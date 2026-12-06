@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn tutorial_tab_renders_at_minimum_size_in_both_themes() {
         let ctx = egui::Context::default();
-        let tutorials = TutorialsState::load(&ctx);
+        let tutorials = TutorialsState::load();
 
         for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
             ctx.set_visuals(visuals);

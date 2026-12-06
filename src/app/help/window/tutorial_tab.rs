@@ -123,8 +123,9 @@ pub(super) fn draw_video_tutorial_body(ui: &mut Ui, tutorial: &TutorialEntry) {
     };
     let thumbnail_width = ui.available_width().clamp(1.0, 720.0);
     let thumbnail_size = Vec2::new(thumbnail_width, thumbnail_width * 9.0 / 16.0);
-    let response = match &tutorial.thumbnail_texture {
-        Some(texture) => ui.add(
+    let thumbnail = tutorial.thumbnail(ui.ctx());
+    let response = match &thumbnail {
+        ThumbnailView::Ready(texture) => ui.add(
             egui::Image::new(egui::load::SizedTexture::new(
                 texture.id(),
                 texture.size_vec2(),
@@ -133,14 +134,14 @@ pub(super) fn draw_video_tutorial_body(ui: &mut Ui, tutorial: &TutorialEntry) {
             .corner_radius(6.0)
             .sense(Sense::click()),
         ),
-        None => {
+        ThumbnailView::Loading | ThumbnailView::Unavailable(_) => {
             let (rect, response) = ui.allocate_exact_size(thumbnail_size, Sense::click());
             ui.painter()
                 .rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Thumbnail unavailable",
+                if matches!(thumbnail, ThumbnailView::Loading) { "Loading thumbnail\u{2026}" } else { "Thumbnail unavailable" },
                 FontId::proportional(14.0),
                 subtle_dark(),
             );
@@ -152,7 +153,7 @@ pub(super) fn draw_video_tutorial_body(ui: &mut Ui, tutorial: &TutorialEntry) {
     let mut response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Watch on YouTube");
-    if let Some(error) = tutorial.thumbnail_error.as_deref() {
+    if let ThumbnailView::Unavailable(Some(error)) = &thumbnail {
         response = response.on_hover_text(error);
     }
     if response.clicked() {

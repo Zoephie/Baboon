@@ -47,16 +47,91 @@ pub(in crate::app) enum TutorialsState {
 }
 
 impl TutorialsState {
-    pub(in crate::app) fn load(ctx: &egui::Context) -> Self {
+    /// The catalog, with each thumbnail's file noted but not read: decoding
+    /// the two 1280x720 PNGs took 20 ms of every start (and of every test
+    /// app), on the UI thread, for a tab that is rarely opened. A thumbnail
+    /// is decoded on a worker when it is first drawn; see
+    /// [`TutorialEntry::thumbnail`].
+    pub(in crate::app) fn load() -> Self {
         let root = locate_help_docs_root();
         match load_tutorial_catalog(&root) {
             Ok(mut catalog) => {
-                hydrate_tutorial_thumbnails(ctx, &root, &mut catalog);
+                note_tutorial_thumbnails(&root, &mut catalog);
                 Self::Loaded(catalog)
             }
             Err(error) => Self::Failed(error),
         }
     }
+}
+
+/// Where a tutorial's thumbnail is: not read yet, being decoded, uploaded, or
+/// failed with the reason.
+#[derive(Default)]
+pub(in crate::app) enum TutorialThumbnail {
+    /// No thumbnail file, or not asked for yet.
+    #[default]
+    NotStarted,
+    Decoding(std::sync::mpsc::Receiver<Result<egui::ColorImage, String>>),
+    Ready(egui::TextureHandle),
+    Failed(String),
+}
+
+/// What a tutorial's thumbnail shows this frame.
+pub(in crate::app) enum ThumbnailView {
+    Ready(egui::TextureHandle),
+    Loading,
+    /// None to show, with the reason when there is one.
+    Unavailable(Option<String>),
+}
+
+impl TutorialEntry {
+    /// The thumbnail to draw: the first ask starts its decode on a worker,
+    /// later asks take the decoded image once it lands and upload it.
+    pub(in crate::app) fn thumbnail(&self, ctx: &egui::Context) -> ThumbnailView {
+        let mut state = self.thumbnail_state.borrow_mut();
+        if matches!(*state, TutorialThumbnail::NotStarted)
+            && let Some(path) = self.thumbnail_path.clone()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::app::shell::worker::spawn_worker(
+                &tx,
+                ctx,
+                move || decode_thumbnail(&path),
+                Err,
+            );
+            *state = TutorialThumbnail::Decoding(rx);
+        }
+        if let TutorialThumbnail::Decoding(rx) = &*state {
+            use std::sync::mpsc::TryRecvError;
+            *state = match rx.try_recv() {
+                Ok(Ok(image)) => TutorialThumbnail::Ready(ctx.load_texture(
+                    &self.thumbnail_name,
+                    image,
+                    egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+                )),
+                Ok(Err(error)) => TutorialThumbnail::Failed(error),
+                Err(TryRecvError::Empty) => return ThumbnailView::Loading,
+                Err(TryRecvError::Disconnected) => {
+                    TutorialThumbnail::Failed("The thumbnail decode ended without an answer".to_owned())
+                }
+            };
+        }
+        match &*state {
+            TutorialThumbnail::Ready(texture) => ThumbnailView::Ready(texture.clone()),
+            TutorialThumbnail::Failed(error) => ThumbnailView::Unavailable(Some(error.clone())),
+            _ => ThumbnailView::Unavailable(None),
+        }
+    }
+}
+
+/// The PNG at `path`, decoded for upload; the reason when it can't be.
+fn decode_thumbnail(path: &Path) -> Result<egui::ColorImage, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|_| format!("Could not decode {} as PNG", path.display()))?;
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
 #[derive(Deserialize)]
@@ -91,10 +166,14 @@ pub(in crate::app) struct TutorialEntry {
     pub(in crate::app) thumbnail: Option<String>,
     #[serde(default)]
     pub(in crate::app) blocks: Vec<TutorialBlock>,
+    /// The thumbnail's file, under the help documents.
     #[serde(skip)]
-    pub(in crate::app) thumbnail_texture: Option<egui::TextureHandle>,
+    pub(in crate::app) thumbnail_path: Option<PathBuf>,
+    /// The texture name the thumbnail is uploaded under.
     #[serde(skip)]
-    pub(in crate::app) thumbnail_error: Option<String>,
+    pub(in crate::app) thumbnail_name: String,
+    #[serde(skip)]
+    pub(in crate::app) thumbnail_state: std::cell::RefCell<TutorialThumbnail>,
 }
 
 #[derive(Deserialize)]
@@ -238,26 +317,10 @@ fn validate_thumbnail_path(index: usize, thumbnail: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn hydrate_tutorial_thumbnails(ctx: &egui::Context, root: &Path, catalog: &mut TutorialCatalog) {
+fn note_tutorial_thumbnails(root: &Path, catalog: &mut TutorialCatalog) {
     for (index, tutorial) in catalog.tutorials.iter_mut().enumerate() {
-        let Some(thumbnail) = tutorial.thumbnail.as_deref() else {
-            continue;
-        };
-        let path = root.join(thumbnail);
-        let texture = std::fs::read(&path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))
-            .and_then(|bytes| {
-                load_png_texture(
-                    ctx,
-                    &format!("tutorial_thumbnail_{}_{}", tutorial.game, index),
-                    &bytes,
-                )
-                .ok_or_else(|| format!("Could not decode {} as PNG", path.display()))
-            });
-        match texture {
-            Ok(texture) => tutorial.thumbnail_texture = Some(texture),
-            Err(error) => tutorial.thumbnail_error = Some(error),
-        }
+        tutorial.thumbnail_path = tutorial.thumbnail.as_deref().map(|thumbnail| root.join(thumbnail));
+        tutorial.thumbnail_name = format!("tutorial_thumbnail_{}_{}", tutorial.game, index);
     }
 }
 
@@ -322,6 +385,26 @@ mod tests {
         }
     }
 
+    /// Loading the catalog reads no thumbnail; the first draw's ask decodes
+    /// one on a worker, and once it answers the texture is uploaded at the
+    /// image's size and kept, with no second decode.
+    #[test]
+    fn shipped_thumbnails_decode_on_a_worker_when_first_asked_for() {
+        let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
+        let TutorialsState::Loaded(catalog) = TutorialsState::load() else { panic!("the shipped catalog should load") };
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned, "loading decoded a thumbnail");
+        let entry = catalog.tutorials.iter().find(|entry| entry.thumbnail.is_some()).expect("a shipped thumbnail");
+        let ctx = egui::Context::default();
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
+        let ThumbnailView::Ready(texture) = settled_thumbnail(entry, &ctx) else { panic!("the shipped thumbnail did not decode") };
+        let bytes = std::fs::read(entry.thumbnail_path.as_ref().unwrap()).unwrap();
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!(texture.size(), [image.width() as usize, image.height() as usize]);
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Ready(_)));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "decoded once");
+    }
+
     #[test]
     fn tutorial_catalog_rejects_unknown_games_and_invalid_json() {
         let unknown_game = VALID_CATALOG.replace("haloce_evolved", "unknown_game");
@@ -339,17 +422,35 @@ mod tests {
         assert!(parse_tutorial_catalog("{ not json }").is_err());
     }
 
+    /// Asks for `entry`'s thumbnail until its worker answers.
+    fn settled_thumbnail(entry: &TutorialEntry, ctx: &egui::Context) -> ThumbnailView {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match entry.thumbnail(ctx) {
+                ThumbnailView::Loading if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ThumbnailView::Loading => panic!("the thumbnail decode never answered"),
+                settled => return settled,
+            }
+        }
+    }
+
     #[test]
     fn missing_thumbnail_keeps_tutorial_metadata_available() {
         let mut catalog = parse_tutorial_catalog(VALID_CATALOG).unwrap();
-        hydrate_tutorial_thumbnails(
-            &egui::Context::default(),
-            Path::new("definitely-missing-tutorial-root"),
-            &mut catalog,
-        );
+        note_tutorial_thumbnails(Path::new("definitely-missing-tutorial-root"), &mut catalog);
         let entry = &catalog.tutorials[0];
-        assert!(entry.thumbnail_texture.is_none());
-        assert!(entry.thumbnail_error.is_some());
+        let ctx = egui::Context::default();
+        let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading), "the first ask decodes on a worker");
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
+        let ThumbnailView::Unavailable(Some(error)) = settled_thumbnail(entry, &ctx) else {
+            panic!("a missing thumbnail did not fail with its reason");
+        };
+        assert!(error.contains("definitely-missing-tutorial-root"), "{error}");
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Unavailable(Some(_))));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "a failure is not retried every frame");
         assert_eq!(entry.title, "Tutorial");
         assert_eq!(
             entry.url.as_deref(),

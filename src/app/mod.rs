@@ -441,7 +441,7 @@ impl Baboon {
             },
             help: HelpFeature {
                 docs: Rc::new(HelpDocsState::load()),
-                tutorials: Rc::new(TutorialsState::load(ctx)),
+                tutorials: Rc::new(TutorialsState::load()),
                 def_docs_cache: HashMap::new(),
             },
             import: ImportFeature {

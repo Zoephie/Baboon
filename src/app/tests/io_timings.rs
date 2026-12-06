@@ -401,10 +401,9 @@ fn io_timings_no_kit() {
     for round in 0..4 {
         rows.time("Baboon assemble with help (for_test; WP02-a-S3-03)", label, &format!("round {round}"), |_| None, Baboon::for_test);
     }
-    let ctx = egui::Context::default();
     for round in 0..3 {
         rows.time("TutorialsState::load (two 1280x720 PNGs; WP02-a-S3-03)", label, &format!("round {round}"), |_| None, || {
-            crate::app::help::TutorialsState::load(&ctx)
+            crate::app::help::TutorialsState::load()
         });
         rows.time("HelpDocsState::load (WP02-a-S3-03)", label, &format!("round {round}"), |_| None, crate::app::help::HelpDocsState::load);
     }
