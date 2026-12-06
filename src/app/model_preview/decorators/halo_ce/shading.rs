@@ -21,7 +21,7 @@ use super::super::super::load::TagReader;
 use super::super::super::materials::decode_image;
 use super::{DetailType, HaloCeCollection};
 use crate::core::shader_translate::SamplerKind;
-use crate::core::hlsl::emit::{Stage, translate};
+use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::{Lines, Preprocessor};
 use std::fmt::Write as _;
@@ -106,7 +106,7 @@ fn translate_file(folder: &Path, file: &str, stage: Stage) -> Result<String, Str
         Some((Arc::<str>::from(name), Arc::new(Lines::of(&text))))
     };
     let tokens = Preprocessor::new(&[], &mut include).run(&text)?;
-    Ok(translate(&parse(&tokens)?, "main", stage)?.source)
+    Ok(translate(&parse(&tokens)?, "main", stage, &TranslateOptions::default())?.source)
 }
 
 /// A translated vertex stage with its colours held to 0 to 1, as Direct3D

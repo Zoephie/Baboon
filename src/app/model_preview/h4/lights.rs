@@ -18,7 +18,7 @@ use super::super::functions::object_value;
 use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{
-    MemoByPath, ObjectAttachment, Placement, object_attachments, placed_at_markers,
+    AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
@@ -548,67 +548,45 @@ pub(crate) fn read_h4_lights(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
     lone_weapon: bool,
 ) -> (Vec<H4Light>, Vec<H4CheapLight>) {
-    let (mut lights, mut cheap) = (Vec::new(), Vec::new());
-    let light_group = u32::from_be_bytes(*b"ligh");
-    let cheap_group = u32::from_be_bytes(*b"gldf");
-    let mut light_tags: MemoByPath<Option<Arc<H4LightTag>>> = MemoByPath::default();
-    let mut cheap_lights: MemoByPath<Option<H4CheapLight>> = MemoByPath::default();
-    for attachment in object_attachments(object, &[light_group, cheap_group]) {
-        let ObjectAttachment {
-            group,
-            path,
-            marker: name,
-            scale_by,
-            secondary_by,
-            change_color,
-            force_on,
-        } = attachment;
-        if group == light_group {
-            let tag = light_tags.get_or_read(&path, |path| read_light_tag(reader, path).map(Arc::new));
-            let Some(tag) = tag.filter(|tag| !tag.first_person_only) else {
-                continue;
-            };
-            for Placement {
-                place,
-                node,
-                only_under,
-            } in placed_at_markers(markers, &name, &frame)
-            {
-                lights.push(H4Light {
+    read_attached_lights(
+        object,
+        markers,
+        &frame,
+        AttachedLightReaders {
+            read_light: |path: &str| read_light_tag(reader, path),
+            first_person_only: |tag: &H4LightTag| tag.first_person_only,
+            read_cheap: |path: &str| read_cheap_light(reader, path),
+            place_light: |attachment: &ObjectAttachment, placement: Placement, tag: &Arc<H4LightTag>| {
+                let Placement { place, node, only_under } = placement;
+                H4Light {
                     object: owner,
                     node,
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
                     only_under,
-                    scale_by: scale_by.clone(),
-                    force_on,
-                    change_color,
+                    scale_by: attachment.scale_by.clone(),
+                    force_on: attachment.force_on,
+                    change_color: attachment.change_color,
                     lone_weapon,
-                    tag: Arc::clone(&tag),
-                });
-            }
-        } else if let Some(read) = cheap_lights.get_or_read(&path, |path| read_cheap_light(reader, path)) {
-            for Placement {
-                place,
-                node,
-                only_under,
-            } in placed_at_markers(markers, &name, &frame)
-            {
-                cheap.push(H4CheapLight {
+                    tag: Arc::clone(tag),
+                }
+            },
+            place_cheap: |attachment: &ObjectAttachment, placement: Placement, read: &H4CheapLight| {
+                let Placement { place, node, only_under } = placement;
+                H4CheapLight {
                     object: owner,
                     node,
                     position: place.position,
                     only_under,
-                    scale_by: scale_by.clone(),
-                    secondary_by: secondary_by.clone(),
-                    change_color,
+                    scale_by: attachment.scale_by.clone(),
+                    secondary_by: attachment.secondary_by.clone(),
+                    change_color: attachment.change_color,
                     ..read.clone()
-                });
-            }
-        }
-    }
-    (lights, cheap)
+                }
+            },
+        },
+    )
 }
 
 fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {

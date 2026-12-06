@@ -18,6 +18,7 @@ use super::super::super::gl::texture::{
 use super::super::super::gl::program::Linked;
 use super::super::super::h4::materials::H4EffectMaterial;
 use super::super::super::h4::materials::submit::blend_constant;
+use blam_tags::material::MaterialAlphaBlendMode;
 use super::super::super::{ModelGpuFrame, TextureImage};
 use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
 
@@ -589,7 +590,8 @@ fn shared_value(
         "vs_bungie_additive_scale_and_exposure" => {
             super::super::lighting::h4_frame_value("ps_view_self_illum_exposure")
         }
-        "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => floats([f32::from(mode), 0.0, 0.0, 0.0]),
+        // The option's index, which `BLEND_MODE_<mode>` defines.
+        "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => floats([f32::from(mode as u8), 0.0, 0.0, 0.0]),
         "ps_tiling_vpos_offset" => floats([0.0; 4]),
         // `ComputeDepthFade(fragpos · z)`: whole pixels.
         "psDepthConstants" => floats([0.0, 0.0, 1.0, 0.0]),
@@ -690,27 +692,38 @@ unsafe fn upload_array(
 /// a packed blend state, 0x070E0408: its colour half is DESTCOLOR and
 /// SRCCOLOR added. The other packed states (shadow mask, constant, forge
 /// lightmap, replace) draw as `alpha_blend`, as `alpha_blend_max`'s colour does.
-fn effect_blend(mode: u8) -> Option<(u32, u32, u32)> {
+fn effect_blend(mode: MaterialAlphaBlendMode) -> Option<(u32, u32, u32)> {
+    use MaterialAlphaBlendMode as Mode;
     Some(match mode {
-        0 | 23 => return None,
-        1 | 24 => (glow::ONE, glow::ONE, glow::FUNC_ADD),
-        2 => (glow::DST_COLOR, glow::ZERO, glow::FUNC_ADD),
-        4 => (glow::DST_COLOR, glow::SRC_COLOR, glow::FUNC_ADD),
-        5 | 7 => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::FUNC_ADD),
-        6 => (glow::ONE, glow::ONE, glow::MAX),
-        8 => (glow::DST_ALPHA, glow::ONE, glow::FUNC_ADD),
-        9 => (glow::SRC_ALPHA, glow::ONE, glow::FUNC_ADD),
-        10 => (glow::ONE_MINUS_SRC_ALPHA, glow::SRC_ALPHA, glow::FUNC_ADD),
-        17 => (glow::ONE, glow::ONE, glow::MIN),
-        18 => (glow::ONE, glow::ONE, glow::FUNC_REVERSE_SUBTRACT),
-        _ => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::FUNC_ADD),
+        Mode::Opaque | Mode::OpaqueAlphaBlend => return None,
+        Mode::Additive | Mode::AlphaBlendAdditiveTransparent => (glow::ONE, glow::ONE, glow::FUNC_ADD),
+        Mode::Multiply => (glow::DST_COLOR, glow::ZERO, glow::FUNC_ADD),
+        Mode::DoubleMultiply => (glow::DST_COLOR, glow::SRC_COLOR, glow::FUNC_ADD),
+        Mode::PreMultipliedAlpha | Mode::MultiplyAdd => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::FUNC_ADD),
+        Mode::Maximum => (glow::ONE, glow::ONE, glow::MAX),
+        Mode::AddSrcTimesDstAlpha => (glow::DST_ALPHA, glow::ONE, glow::FUNC_ADD),
+        Mode::AddSrcTimesSrcAlpha => (glow::SRC_ALPHA, glow::ONE, glow::FUNC_ADD),
+        Mode::InvAlphaBlend => (glow::ONE_MINUS_SRC_ALPHA, glow::SRC_ALPHA, glow::FUNC_ADD),
+        Mode::Minimum => (glow::ONE, glow::ONE, glow::MIN),
+        Mode::RevSubtract => (glow::ONE, glow::ONE, glow::FUNC_REVERSE_SUBTRACT),
+        Mode::AlphaBlend
+        | Mode::MotionBlurStatic
+        | Mode::MotionBlurInhibit
+        | Mode::ApplyShadowIntoShadowMask
+        | Mode::AlphaBlendConstant
+        | Mode::OverdrawApply
+        | Mode::WetScreenEffect
+        | Mode::ForgeLightmap
+        | Mode::ForgeLightmapInv
+        | Mode::ReplaceAllChannels
+        | Mode::AlphaBlendMax => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::FUNC_ADD),
     })
 }
 
 /// # Safety
 ///
 /// The context must be current on this thread, and the GL names used made in it.
-unsafe fn set_blend(gl: &glow::Context, mode: u8) {
+unsafe fn set_blend(gl: &glow::Context, mode: MaterialAlphaBlendMode) {
     unsafe {
         gl.enable(glow::BLEND);
         let Some((source, destination, equation)) = effect_blend(mode) else {
@@ -731,29 +744,30 @@ mod tests {
     /// multiplies both ways rather than blending by alpha.
     #[test]
     fn effects_blend_as_the_engine_sets_each_mode() {
-        assert_eq!(effect_blend(0), None);
-        assert_eq!(effect_blend(23), None, "opaque_alpha_blend");
+        use MaterialAlphaBlendMode as Mode;
+        assert_eq!(effect_blend(Mode::Opaque), None);
+        assert_eq!(effect_blend(Mode::OpaqueAlphaBlend), None, "opaque_alpha_blend");
         assert_eq!(
-            effect_blend(4),
+            effect_blend(Mode::DoubleMultiply),
             Some((glow::DST_COLOR, glow::SRC_COLOR, glow::FUNC_ADD)),
             "double_multiply"
         );
         assert_eq!(
-            effect_blend(7),
-            effect_blend(5),
+            effect_blend(Mode::MultiplyAdd),
+            effect_blend(Mode::PreMultipliedAlpha),
             "multiply_add sets pre_multiplied_alpha's state"
         );
         assert_eq!(
-            effect_blend(3),
+            effect_blend(Mode::AlphaBlend),
             Some((glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::FUNC_ADD))
         );
         assert_eq!(
-            effect_blend(17),
+            effect_blend(Mode::Minimum),
             Some((glow::ONE, glow::ONE, glow::MIN)),
             "minimum"
         );
         assert_eq!(
-            effect_blend(18),
+            effect_blend(Mode::RevSubtract),
             Some((glow::ONE, glow::ONE, glow::FUNC_REVERSE_SUBTRACT)),
             "revsubtract"
         );

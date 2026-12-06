@@ -779,7 +779,7 @@ impl RenderCore {
                 }
                 match take_sized(&mut self.spare_scenes, fits) {
                     Some(scene) => self.scene = Some(scene),
-                    None => match SceneTarget::new(gl, size[0], size[1], texels) {
+                    None => match SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size[0], size[1], texels) {
                         Ok(scene) => self.scene = Some(scene),
                         Err(error) => self.note(format!("the scene target was not made: {error}")),
                     },

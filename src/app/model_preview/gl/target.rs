@@ -262,17 +262,14 @@ pub(in crate::app::model_preview) struct ColorTarget {
 }
 
 impl ColorTarget {
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn new(
-        gl: &glow::Context,
+    /// The target, or none (and nothing left made) when it cannot be made.
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
     ) -> Option<Self> {
-        // SAFETY: the context is current for this call: this fn's contract.
-        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
+        let mut made = Made::current(gl);
         let target = made.color(size, texels, sampling)?;
         made.keep();
         Some(target)
@@ -321,18 +318,13 @@ pub(in crate::app::model_preview) struct ShadowTargets<const N: usize> {
 impl<const N: usize> ShadowTargets<N> {
     /// The targets, made in the order map, extra, mask, or none (and nothing
     /// left made) when one cannot be made or drawn into.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn new(
-        gl: &glow::Context,
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
         map_size: i32,
         mask_size: [i32; 2],
         layout: ShadowLayout,
     ) -> Option<Self> {
-        // SAFETY: the context is current for this call: this fn's contract.
-        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
+        let mut made = Made::current(gl);
         let square = [map_size; 2];
         let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
         let mut extra = Vec::with_capacity(N);
@@ -381,7 +373,7 @@ impl<const N: usize> ShadowTargets<N> {
         }
         if slot.is_none() {
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            *slot = unsafe { Self::new(gl, map_size, mask_size, layout) };
+            *slot = Self::new(unsafe { CurrentGl::assume_current(gl) }, map_size, mask_size, layout);
         }
     }
 
@@ -414,50 +406,39 @@ pub(in crate::app::model_preview) struct SceneTarget {
 }
 
 impl SceneTarget {
-    /// # Safety
-    ///
-    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
-    pub(in crate::app::model_preview) unsafe fn new(
-        gl: &glow::Context,
+    /// The target, or why it could not be made (and nothing left made).
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
         width: i32,
         height: i32,
         texels: Texels,
     ) -> Result<Self, String> {
         let size = [width, height];
-        // SAFETY: the context is current for this call: this fn's contract.
-        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let color = made
-                .texture(size, texels, Sampling::NEAREST_CLAMPED)
-                .ok_or("no color texture")?;
-            let depth = made
-                .renderbuffer(size, glow::DEPTH24_STENCIL8)
-                .ok_or("no depth-stencil renderbuffer")?;
-            let framebuffer = made
-                .framebuffer(&[(glow::COLOR_ATTACHMENT0, color)])
-                .ok_or("no framebuffer")?;
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_STENCIL_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!(
-                    "{width}x{height} framebuffer incomplete: {status:#x}"
-                ));
-            }
-            made.keep();
-            Ok(Self {
-                framebuffer,
-                color,
-                depth,
-                size,
-                texels,
-            })
+        let mut made = Made::current(gl);
+        let color = made
+            .texture(size, texels, Sampling::NEAREST_CLAMPED)
+            .ok_or("no color texture")?;
+        let depth = made
+            .renderbuffer(size, glow::DEPTH24_STENCIL8)
+            .ok_or("no depth-stencil renderbuffer")?;
+        let framebuffer = made
+            .framebuffer(&[(glow::COLOR_ATTACHMENT0, color)])
+            .ok_or("no framebuffer")?;
+        gl.attach_renderbuffer(glow::DEPTH_STENCIL_ATTACHMENT, depth);
+        let status = gl.framebuffer_status();
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            return Err(format!(
+                "{width}x{height} framebuffer incomplete: {status:#x}"
+            ));
         }
+        made.keep();
+        Ok(Self {
+            framebuffer,
+            color,
+            depth,
+            size,
+            texels,
+        })
     }
 
     /// # Safety
@@ -534,7 +515,7 @@ pub(in crate::app::model_preview) unsafe fn copy_frame(
         if copy.is_none() {
             // Making the target binds its framebuffer; one that fails must
             // still leave the frame being drawn bound.
-            let Some(made) = ColorTarget::new(gl, [width, height], texels, Sampling::LINEAR_CLAMPED)
+            let Some(made) = ColorTarget::new(CurrentGl::assume_current(gl), [width, height], texels, Sampling::LINEAR_CLAMPED)
             else {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, drawn_to);
                 return None;
@@ -621,9 +602,9 @@ mod gl_tests {
         let gl = headless_gl();
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let float = ColorTarget::new(&gl, [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
+            let float = ColorTarget::new(super::super::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
                 .expect("a half-float target");
-            let bytes = ColorTarget::new(&gl, [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
+            let bytes = ColorTarget::new(super::super::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
                 .expect("a byte target");
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(bytes.framebuffer));
             assert_eq!(framebuffer_texels(&gl, Some(float.framebuffer)), Texels::RGBA16F);

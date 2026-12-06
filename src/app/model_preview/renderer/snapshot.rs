@@ -162,7 +162,7 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
         // the viewport's own, which every render after adds.
         if request.frame.game_shaders {
             let on_screen = request.size.map(|side| ((side as f32 / request.scale).round() as i32).clamp(1, limit));
-            let target = SceneTarget::new(gl, on_screen[0], on_screen[1], Texels::RGBA16F)?;
+            let target = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), on_screen[0], on_screen[1], Texels::RGBA16F)?;
             renderer.core.held_bloom = false;
             let onto = SnapshotTarget {
                 target: &target,
@@ -354,8 +354,8 @@ unsafe fn draw_tile(
     renderer.core.bloom_window = [x as f32 / width, y as f32 / height, w as f32 / width, h as f32 / height];
     // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
-        let black = SceneTarget::new(gl, w, h, Texels::RGBA16F)?;
-        let white = match SceneTarget::new(gl, w, h, Texels::RGBA16F) {
+        let black = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), w, h, Texels::RGBA16F)?;
+        let white = match SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), w, h, Texels::RGBA16F) {
             Ok(white) => white,
             Err(error) => {
                 black.delete(gl);
@@ -569,7 +569,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
         // target and vertex array made after it.
         let program = crate::app::model_preview::gl::screen::screen_program(gl, MATTE_FRAGMENT)
             .ok_or("the snapshot's matte shader did not build")?;
-        let Some(target) = ColorTarget::new(gl, [width, height], Texels::RGBA8, Sampling::NEAREST_CLAMPED) else {
+        let Some(target) = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), [width, height], Texels::RGBA8, Sampling::NEAREST_CLAMPED) else {
             gl.delete_program(program);
             return Err("the snapshot's image target was not made".to_owned());
         };
@@ -642,7 +642,7 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
     let request = SnapshotRequest::new(frame.clone(), size, Vec::new(), [size[0] as f32, size[1] as f32], 1.0);
     // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
-        let target = SceneTarget::new(gl, size[0], size[1], Texels::RGBA16F).expect("a float target");
+        let target = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size[0], size[1], Texels::RGBA16F).expect("a float target");
         renderer.core.held_bloom = held_bloom;
         let onto = SnapshotTarget {
             target: &target,

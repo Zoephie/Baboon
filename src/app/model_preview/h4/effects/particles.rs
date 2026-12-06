@@ -14,11 +14,7 @@ use super::super::super::common::fields::{elements, has_flag};
 use super::super::super::common::named_function::tag_function_at;
 use super::super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 
-/// `alpha_blend_mode_enum` values the draw tells apart.
-const BLEND_OPAQUE: u8 = 0;
-const BLEND_ADDITIVE: u8 = 1;
-const BLEND_ALPHA: u8 = 3;
-const BLEND_ADD_SRC_TIMES_SRCALPHA: u8 = 9;
+use blam_tags::material::MaterialAlphaBlendMode;
 
 /// The runtime appearance bits `c_particle_definition::postprocess` (X360
 /// 0x831F0A18) adds over the tag's (`particles.md` §2.4).
@@ -252,7 +248,7 @@ pub(crate) fn read_h4_particle_render(
     if has_model {
         appearance |= PARTICLE_MODEL;
     }
-    if material.blend_mode == BLEND_OPAQUE {
+    if material.blend_mode == MaterialAlphaBlendMode::Opaque {
         appearance |= OPAQUE;
     }
     if material.real("SphereWarpStrength").unwrap_or(0.0) > 0.01 {
@@ -303,7 +299,9 @@ pub(crate) fn read_h4_particle_render(
         || has_flag(root, "appearance flags", "random v mirror");
     let bounded = matches!(
         material.blend_mode,
-        BLEND_ADDITIVE | BLEND_ALPHA | BLEND_ADD_SRC_TIMES_SRCALPHA
+        MaterialAlphaBlendMode::Additive
+            | MaterialAlphaBlendMode::AlphaBlend
+            | MaterialAlphaBlendMode::AddSrcTimesSrcAlpha
     ) && !tags_mirror;
     let custom_verts = if bounded {
         bitmap
@@ -716,7 +714,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(render.flags, [0x40, DEPTH_FADE, STATIC_FRAME]);
-        assert_eq!(render.material.blend_mode, BLEND_ADD_SRC_TIMES_SRCALPHA);
+        assert_eq!(render.material.blend_mode, MaterialAlphaBlendMode::AddSrcTimesSrcAlpha);
         assert_eq!(render.sprite, [-1.0, -1.0, 2.0, 2.0]);
         assert_eq!(render.sprites, vec![[0.0, 0.0, 1.0, 1.0]]);
         assert_eq!(render.custom_verts, [UNIT_QUAD; 5]);

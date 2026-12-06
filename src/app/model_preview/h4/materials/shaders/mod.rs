@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::super::super::common::fields::elements;
 use super::super::super::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
-use crate::core::hlsl::emit::{Stage, Translated, translate_full, translate_with};
+use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};
 use crate::core::hlsl::pre::{Lines, Preprocessor, Token};
 
@@ -116,35 +116,22 @@ impl H4ShaderSource {
 /// `BLEND_MODE_<mode>` for each `alpha_blend_mode_enum` option by its index,
 /// which effect shaders compare `vs_alpha_blend_mode` and
 /// `ps_alpha_blend_mode` against (`blend_modes.fxh`) [inferred: the engine's
-/// compile passes them].
-pub(crate) const H4_DEFINES: [(&str, &str); 26] = [
-    ("DX_VERSION", "11"),
-    ("BLEND_MODE_opaque", "0"),
-    ("BLEND_MODE_additive", "1"),
-    ("BLEND_MODE_multiply", "2"),
-    ("BLEND_MODE_alpha_blend", "3"),
-    ("BLEND_MODE_double_multiply", "4"),
-    ("BLEND_MODE_pre_multiplied_alpha", "5"),
-    ("BLEND_MODE_maximum", "6"),
-    ("BLEND_MODE_multiply_add", "7"),
-    ("BLEND_MODE_add_src_times_dstalpha", "8"),
-    ("BLEND_MODE_add_src_times_srcalpha", "9"),
-    ("BLEND_MODE_inv_alpha_blend", "10"),
-    ("BLEND_MODE_motion_blur_static", "11"),
-    ("BLEND_MODE_motion_blur_inhibit", "12"),
-    ("BLEND_MODE_apply_shadow_into_shadow_mask", "13"),
-    ("BLEND_MODE_alpha_blend_constant", "14"),
-    ("BLEND_MODE_overdraw_apply", "15"),
-    ("BLEND_MODE_wet_screen_effect", "16"),
-    ("BLEND_MODE_minimum", "17"),
-    ("BLEND_MODE_revsubtract", "18"),
-    ("BLEND_MODE_forge_lightmap", "19"),
-    ("BLEND_MODE_forge_lightmap_inv", "20"),
-    ("BLEND_MODE_replace_all_channels", "21"),
-    ("BLEND_MODE_alpha_blend_max", "22"),
-    ("BLEND_MODE_opaque_alpha_blend", "23"),
-    ("BLEND_MODE_alpha_blend_additive_transparent", "24"),
-];
+/// compile passes them]. Built once from the engine's
+/// [`MaterialAlphaBlendMode`](blam_tags::material::MaterialAlphaBlendMode),
+/// whose options are the definitions' by name and order; its strings live
+/// for the process.
+pub(crate) static H4_DEFINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> =
+    std::sync::LazyLock::new(|| {
+        use blam_tags::SchemaEnum;
+        use blam_tags::material::MaterialAlphaBlendMode;
+        std::iter::once(("DX_VERSION", "11"))
+            .chain(MaterialAlphaBlendMode::variants().iter().map(|&mode| {
+                let name: &'static str = format!("BLEND_MODE_{}", mode.schema_name()).leak();
+                let index: &'static str = mode.to_index().to_string().leak();
+                (name, index)
+            }))
+            .collect()
+    });
 
 /// One stage of a technique's pass, translated.
 pub(crate) fn translate_pass(
@@ -157,7 +144,7 @@ pub(crate) fn translate_pass(
 }
 
 /// [`translate_pass`], with the vertex inputs `integer_inputs` names fed as
-/// integers (`translate_full`).
+/// integers ([`TranslateOptions::integer_inputs`]).
 pub(crate) fn translate_pass_feeding(
     program: &Program,
     technique: &str,
@@ -184,7 +171,7 @@ pub(crate) fn translate_pass_feeding(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate_full(program, &shader.function, stage, &shader.arguments, integer_inputs)
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs })
 }
 
 /// Which of an explicit shader's two stages a path names.
@@ -267,7 +254,7 @@ pub(crate) fn translate_technique(
         .iter()
         .find(|shader| &*shader.stage == stage_name)
         .ok_or_else(|| format!("no {stage_name} in technique {index}/{pass}"))?;
-    translate_with(program, &shader.function, stage, &shader.arguments)
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, ..TranslateOptions::default() })
 }
 
 /// `ComputeDepthFade`'s decode of the game's reversed depth through

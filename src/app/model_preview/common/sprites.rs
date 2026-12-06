@@ -522,25 +522,10 @@ pub(in crate::app::model_preview) fn layered_distance(layer: GlobalSortLayer, di
     distance - f32::from(layer as i8) * SORT_LAYER_SPAN
 }
 
-/// The sort layer a baked material's number names
-/// (`global_sort_layer_enum_defintion`, by the engine's typed enum); a
-/// number past the enum is `normal`, as an unset layer is.
-pub(in crate::app::model_preview) fn numbered_sort_layer(number: u8) -> GlobalSortLayer {
-    [
-        GlobalSortLayer::Invalid,
-        GlobalSortLayer::PrePass,
-        GlobalSortLayer::Normal,
-        GlobalSortLayer::PostPass,
-    ]
-    .into_iter()
-    .find(|layer| *layer as i8 as u8 == number)
-        .unwrap_or(GlobalSortLayer::Normal)
-}
-
-/// A baked material's sort layer as Halo 4's tracers and light volumes
-/// take it: held within pre-pass to post-pass.
-pub(in crate::app::model_preview) fn numbered_sort_layer_clamped(number: u8) -> GlobalSortLayer {
-    numbered_sort_layer(number).clamp(GlobalSortLayer::PrePass, GlobalSortLayer::PostPass)
+/// A material's sort layer as Halo 4's tracers and light volumes take it:
+/// held within pre-pass to post-pass, so an invalid one is pre-pass.
+pub(in crate::app::model_preview) fn held_sort_layer(layer: GlobalSortLayer) -> GlobalSortLayer {
+    layer.clamp(GlobalSortLayer::PrePass, GlobalSortLayer::PostPass)
 }
 
 /// More than any preview is deep.
@@ -580,7 +565,7 @@ pub(in crate::app::model_preview) fn antenna_quads(
 
 #[cfg(test)]
 mod layer_tests {
-    use super::{GlobalSortLayer, layered_distance, numbered_sort_layer, numbered_sort_layer_clamped};
+    use super::{GlobalSortLayer, held_sort_layer, layered_distance};
 
     #[test]
     fn a_later_layer_draws_after_however_far_it_lies() {
@@ -593,9 +578,6 @@ mod layer_tests {
         assert_eq!(layered_distance(GlobalSortLayer::Invalid, 5.0), 5.0, "an opaque material sits at its distance");
     }
 
-    /// A baked layer's number names the engine's option of that number;
-    /// Halo 4's tracers and volumes hold it within pre-pass to post-pass
-    /// (WP19b-18: the layer typed, not carried as 1, 2, 3).
     /// Each corner of a per-corner quad carries its own colour after its
     /// clip place and map coordinate, in the corners' order (WP15-a-S5-01).
     #[test]
@@ -612,14 +594,12 @@ mod layer_tests {
         assert_eq!(super::mean_color(&colors), [0.5, 0.5, 0.0, 0.5]);
     }
 
+    /// Halo 4's tracers and volumes hold a material's layer within pre-pass
+    /// to post-pass (WP19b-18: the engine's typed layer, not a number).
     #[test]
-    fn a_baked_layer_number_names_its_option() {
-        assert_eq!(numbered_sort_layer(0), GlobalSortLayer::Invalid);
-        assert_eq!(numbered_sort_layer(1), GlobalSortLayer::PrePass);
-        assert_eq!(numbered_sort_layer(2), GlobalSortLayer::Normal);
-        assert_eq!(numbered_sort_layer(3), GlobalSortLayer::PostPass);
-        assert_eq!(numbered_sort_layer(9), GlobalSortLayer::Normal);
-        assert_eq!(numbered_sort_layer_clamped(0), GlobalSortLayer::PrePass);
-        assert_eq!(numbered_sort_layer_clamped(3), GlobalSortLayer::PostPass);
+    fn tracers_and_volumes_hold_the_layer_within_the_passes() {
+        assert_eq!(held_sort_layer(GlobalSortLayer::Invalid), GlobalSortLayer::PrePass);
+        assert_eq!(held_sort_layer(GlobalSortLayer::Normal), GlobalSortLayer::Normal);
+        assert_eq!(held_sort_layer(GlobalSortLayer::PostPass), GlobalSortLayer::PostPass);
     }
 }

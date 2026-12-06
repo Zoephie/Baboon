@@ -132,10 +132,10 @@ impl H4Game {
                         if set_h4_matrix(gl, location.as_ref(), frame, name) {
                             continue;
                         }
-                        // Its blend state is additive (1).
+                        // Its blend state is additive.
                         let value = if name == "ps_material_blend_constant" {
                             Some(Gen3Value::Floats(super::materials::submit::blend_constant(
-                                1,
+                                blam_tags::material::MaterialAlphaBlendMode::Additive,
                             )))
                         } else {
                             h4_frame_values(frame, name, size, 0.0)

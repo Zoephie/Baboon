@@ -6,7 +6,7 @@ use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3
 use super::dialect::RenderMethodDialect;
 use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{translate, translate_with_integer_inputs};
+use crate::core::hlsl::emit::{TranslateOptions, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::pre::Lines;
 use std::collections::HashMap;
@@ -157,11 +157,11 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        translate(&self.program(defines, main)?, entry, stage)
+        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions::default())
     }
 
     /// [`Self::compile`], with the vertex inputs `integer_inputs` names fed
-    /// as integers ([`translate_with_integer_inputs`]).
+    /// as integers ([`TranslateOptions::integer_inputs`]).
     fn compile_feeding(
         &mut self,
         defines: &[(String, String)],
@@ -170,7 +170,7 @@ impl Gen3Sources {
         stage: Stage,
         integer_inputs: &[&str],
     ) -> Result<Translated, String> {
-        translate_with_integer_inputs(&self.program(defines, main)?, entry, stage, integer_inputs)
+        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions { integer_inputs, ..TranslateOptions::default() })
     }
 
     /// `main` preprocessed with `defines` and its includes, and parsed.

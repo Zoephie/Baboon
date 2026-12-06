@@ -12,7 +12,7 @@
 //! position has no need of.
 
 use super::super::super::load::TagReader;
-use crate::core::hlsl::emit::{Stage, translate};
+use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::Preprocessor;
 use std::sync::Arc;
@@ -96,7 +96,7 @@ pub(crate) fn decorator_vertex_source(
         .collect();
     let mut include = |_: &str, _: &str| None;
     let tokens = Preprocessor::new(&[], &mut include).run(&text)?;
-    let translated = translate(&parse(&tokens)?, "main", Stage::Vertex)?;
+    let translated = translate(&parse(&tokens)?, "main", Stage::Vertex, &TranslateOptions::default())?;
     Ok(Arc::from(as_dx9_stage(&translated.source)))
 }
 

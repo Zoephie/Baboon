@@ -241,22 +241,6 @@ fn h4_sweep() {
             );
         }
     };
-    let compile = |kind: u32, text: &str| -> Result<glow::NativeShader, String> {
-        unsafe {
-            let shader = gl.create_shader(kind).unwrap();
-            super::super::gl::glsl::record_source(text);
-            gl.shader_source(shader, text);
-            gl.compile_shader(shader);
-            if gl.get_shader_compile_status(shader) {
-                return Ok(shader);
-            }
-            let log = gl.get_shader_info_log(shader);
-            gl.delete_shader(shader);
-            let first = log.lines().next().unwrap_or("").to_owned();
-            let bad = super::logged_source_line(&log, text).unwrap_or("");
-            Err(format!("{first} || {}", bad.trim()))
-        }
-    };
     if let Ok(needle) = std::env::var("H4_DUMP") {
         let shader = H4ShaderSource::read(
             &crate::app::model_preview::load::TagReader::new(&source),
@@ -274,8 +258,9 @@ fn h4_sweep() {
     }
     let (mut good, mut parse_failed, mut translation, mut driver) = (0, 0, 0, 0);
     // (technique, vertex pass) pairs left unlinked because their pixel stage
-    // failed: their vertex stage is still translated and compiled, so its
-    // own errors show, and the summary counts every pair.
+    // failed: each pair builds through `gl::link::link`, vertex stage first,
+    // so a vertex stage's own errors still show, and the summary counts
+    // every pair. A technique's pixel failure is noted and counted once.
     let mut unpaired = 0;
     for tag in tags.iter().take(limit) {
         let program = match H4ShaderSource::read(
@@ -299,19 +284,15 @@ fn h4_sweep() {
             {
                 continue;
             }
-            let pixel_shader = match translate_pass(&program, technique, "_default", Stage::Pixel) {
-                Ok(pixel) => compile(glow::FRAGMENT_SHADER, &pixel.source)
-                    .map_err(|error| {
-                        driver += 1;
-                        note("GL", tag, &format!("{technique} ps"), &error);
-                    })
-                    .ok(),
+            let pixel = match translate_pass(&program, technique, "_default", Stage::Pixel) {
+                Ok(pixel) => Some(pixel),
                 Err(error) => {
                     translation += 1;
                     note("TR", tag, &format!("{technique} ps"), &error);
                     None
                 }
             };
+            let mut pixel_failed = false;
             for pass in ["rigid", "skinned", "rigid_boned"] {
                 let vertex = match translate_pass(&program, technique, pass, Stage::Vertex) {
                     Ok(vertex) => vertex,
@@ -321,41 +302,47 @@ fn h4_sweep() {
                         continue;
                     }
                 };
-                let vertex_shader = match compile(glow::VERTEX_SHADER, &vertex.source) {
-                    Ok(shader) => shader,
-                    Err(error) => {
-                        driver += 1;
-                        note("GL", tag, &format!("{technique} {pass}"), &error);
-                        continue;
-                    }
-                };
-                let Some(pixel_shader) = pixel_shader else {
-                    unpaired += 1;
-                    unsafe { gl.delete_shader(vertex_shader) };
-                    continue;
-                };
-                unsafe {
-                    let linked = gl.create_program().unwrap();
-                    gl.attach_shader(linked, vertex_shader);
-                    gl.attach_shader(linked, pixel_shader);
-                    gl.link_program(linked);
-                    if gl.get_program_link_status(linked) {
-                        good += 1;
-                    } else {
-                        driver += 1;
-                        note(
-                            "LINK",
-                            tag,
-                            &format!("{technique} {pass}"),
-                            &gl.get_program_info_log(linked),
-                        );
-                    }
-                    gl.delete_program(linked);
-                    gl.delete_shader(vertex_shader);
+                // With no pixel stage the vertex stage builds alone, for its
+                // own errors; linking it alone says nothing.
+                let pixel_source = pixel.as_ref().map_or("", |pixel| pixel.source.as_str());
+                let mut stages = vec![(glow::VERTEX_SHADER, vertex.source.as_str())];
+                if pixel.is_some() && !pixel_failed {
+                    stages.push((glow::FRAGMENT_SHADER, pixel_source));
                 }
-            }
-            if let Some(pixel_shader) = pixel_shader {
-                unsafe { gl.delete_shader(pixel_shader) };
+                let paired = stages.len() == 2;
+                // SAFETY: the headless context is current on this thread.
+                let built = unsafe { super::super::gl::link::link(&gl, &stages, &[]) };
+                match built {
+                    Ok(linked) => {
+                        // SAFETY: as above; `linked` was made in it.
+                        unsafe { gl.delete_program(linked) };
+                        if paired {
+                            good += 1;
+                        } else {
+                            unpaired += 1;
+                        }
+                    }
+                    Err(error) => match super::build_failure(&error, &vertex.source, pixel_source) {
+                        super::BuildFailure::Compile { stage, first, bad } => {
+                            driver += 1;
+                            let what = if stage == "ps" {
+                                pixel_failed = true;
+                                unpaired += 1;
+                                format!("{technique} ps")
+                            } else {
+                                format!("{technique} {pass}")
+                            };
+                            note("GL", tag, &what, &format!("{first} || {}", bad.trim()));
+                        }
+                        super::BuildFailure::Link(log) if paired => {
+                            driver += 1;
+                            note("LINK", tag, &format!("{technique} {pass}"), &log);
+                        }
+                        // A lone vertex stage that compiled: only its link
+                        // failed, which a pair would have needed.
+                        super::BuildFailure::Link(_) => unpaired += 1,
+                    },
+                }
             }
         }
     }

@@ -53,8 +53,8 @@ mod gl_tests {
         let gl = headless_gl();
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let found = ColorTarget::new(&gl, [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();
-            let other = ColorTarget::new(&gl, [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();
+            let found = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();
+            let other = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(found.framebuffer));
             gl.viewport(1, 2, 3, 4);
             gl.scissor(2, 3, 4, 5);

@@ -348,7 +348,7 @@ mod gl_tests {
             };
             let vertex_array = gl.create_vertex_array().unwrap();
             let [scene, input, target] = [(); 3]
-                .map(|_| ColorTarget::new(&gl, [4, 4], Texels::RGBA8, Sampling::NEAREST).unwrap());
+                .map(|_| ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST).unwrap());
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(1, 1, 2, 2);
             gl.enable(glow::SCISSOR_TEST);
