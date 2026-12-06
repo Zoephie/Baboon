@@ -198,8 +198,7 @@ impl Grid {
             driver: HeadlessDriver::new()
                 .with_context(ctx)
                 .with_screen(egui::vec2(1400.0, 2400.0))
-                .with_time_step(1.0 / 60.0)
-                .focused(),
+                .with_time_step(1.0 / 60.0),
             entry: TagEntry {
                 key: TAG_KEY.to_owned(),
                 display_path: "shaders/grid.shader".to_owned(),
@@ -533,7 +532,11 @@ fn a_real_parameter_is_overridden_edited_and_reset() {
         .iter()
         .map(|field| (field.field.as_str(), field.input.as_str()))
         .collect();
-    assert_eq!(fields, [("parameter type", "2"), ("real", "2.0")]);
+    assert_eq!(fields, [("real", "2.0")]);
+    assert_eq!(
+        op.parameter_type,
+        Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::Real))
+    );
     grid.apply();
 
     let parameters = grid.parameters();
@@ -639,8 +642,7 @@ impl Popup {
         Self {
             driver: HeadlessDriver::new()
                 .with_screen(egui::vec2(1400.0, 1000.0))
-                .with_time_step(1.0 / 60.0)
-                .focused(),
+                .with_time_step(1.0 / 60.0),
         }
     }
 
@@ -1402,7 +1404,11 @@ fn a_bool_parameter_is_overridden_then_toggled() {
         .iter()
         .map(|field| (field.field.as_str(), field.input.as_str()))
         .collect();
-    assert_eq!(fields, [("parameter type", "4"), ("int/bool", "0")]);
+    assert_eq!(fields, [("int/bool", "0")]);
+    assert_eq!(
+        op.parameter_type,
+        Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::Bool))
+    );
     grid.apply();
     assert_eq!(grid.parameters()[0].0, "p0_4");
 
@@ -1489,7 +1495,11 @@ fn a_bitmap_parameter_is_overridden_and_expands() {
         .iter()
         .map(|field| (field.field.as_str(), field.input.as_str()))
         .collect();
-    assert_eq!(fields, [("parameter type", "0"), ("bitmap", "NONE")]);
+    assert_eq!(fields, [("bitmap", "NONE")]);
+    assert_eq!(
+        op.parameter_type,
+        Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::Bitmap))
+    );
     grid.apply();
     assert_eq!(grid.parameters()[0].0, "p0_0");
     assert_eq!(grid.count("Override Default"), 7);

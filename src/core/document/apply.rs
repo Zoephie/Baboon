@@ -2263,13 +2263,11 @@ mod tests {
         .unwrap();
         let root = tag.root();
         let parameter = root
-            .field_path(&format!("{PARAMETERS}[0]"))
-            .and_then(|field| field.as_struct())
+            .descend(&format!("{PARAMETERS}[0]"))
             .unwrap();
         assert_eq!(parameter.read_enum_option("parameter type").as_deref(), Some("argb color"));
         let function = root
-            .field_path(&format!("{PARAMETERS}[0]/animated parameters[0]"))
-            .and_then(|field| field.as_struct())
+            .descend(&format!("{PARAMETERS}[0]/animated parameters[0]"))
             .unwrap();
         assert_eq!(function.read_enum_option("type").as_deref(), Some("alpha"));
         let data = root
