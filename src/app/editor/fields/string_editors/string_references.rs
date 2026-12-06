@@ -397,7 +397,7 @@ pub(super) fn draw_row(
             response.clone().on_hover_text(hover);
         }
         if enabled && draft.should_commit(ui, &response) {
-            edit.pending
+            edit.ops.pending
                 .extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
@@ -497,10 +497,10 @@ pub(super) fn draw_row(
     });
     if let Some(id) = picked {
         edit.buffers.draft_mut(&buffer_key, value).text.clone_from(&id);
-        edit.pending.extend(field_edit_ops(path, &id).pending);
+        edit.ops.pending.extend(field_edit_ops(path, &id).pending);
     }
     if let Some(source) = open_source.as_ref().or_else(|| open.then_some(list.source.as_ref()).flatten()) {
-        *edit.open_request = Some(OpenTagRequest {
+        edit.out.open_request = Some(OpenTagRequest {
             group_tag: source.group_tag,
             rel_path: source.path.clone(),
             float: ui.input(|input| input.modifiers.alt),
@@ -726,9 +726,9 @@ mod tests {
                     None,
                     300.0,
                 );
-                pending = edit.pending.clone();
-                edit.pending.clear();
-                open = edit.open_request.take();
+                pending = edit.ops.pending.clone();
+                edit.ops.pending.clear();
+                open = edit.out.open_request.take();
             });
             self.filter_id = filter_id;
             self.field_id = field_id;

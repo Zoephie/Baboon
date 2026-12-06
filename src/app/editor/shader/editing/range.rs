@@ -394,7 +394,7 @@ pub(super) fn draw_shader_function_name(
         if draft.should_commit(ui, &response)
             && let Some(path) = path
         {
-            edit.pending.push(PendingFieldEdit {
+            edit.ops.pending.push(PendingFieldEdit {
                 path: path.to_owned(),
                 input: draft.text.trim().to_owned(),
             });

@@ -418,7 +418,7 @@ pub(in crate::app) fn draw_shader_category_row(
             })
             .clicked()
         {
-            edit.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
+            edit.ops.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
         }
     }
 
@@ -772,7 +772,7 @@ pub(in crate::app) fn draw_shader_flags_row(
         let flag = FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled };
         if draw_findable_flag_option(ui, value_rect, index, id, flag, FindTargetKind::FlagOption(option.bit)).clicked() {
             next_mask ^= bit;
-            edit.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
+            edit.ops.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
         }
     }
     crate::app::search::clear_find_render_cell(ui);
@@ -1162,7 +1162,7 @@ mod shader_section_tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             with_test_shader_grid(false, |edit| {
                                 draw_shader_category_row(ui, &category, edit);
-                                written.set(written.get() + edit.pending.len());
+                                written.set(written.get() + edit.ops.pending.len());
                             });
                         });
                         crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());

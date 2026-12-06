@@ -468,9 +468,9 @@ impl ShaderEditorCategory {
     /// single undo step.
     fn queue_option(&self, edit: &mut FieldEditContext<'_>, input: String) {
         if let Some(path) = &self.edit_path {
-            edit.pending.push(PendingFieldEdit { path: path.clone(), input });
+            edit.ops.pending.push(PendingFieldEdit { path: path.clone(), input });
         } else if let Some(path) = &self.grow_path {
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path.clone(),
                 kind: BlockOpKind::GrowAndSet {
                     len: self.index + 1,

@@ -272,13 +272,7 @@ impl Grid {
                 edit.names = Some(names);
                 edit.editable = true;
                 edit.buffers = buffers;
-                edit.pending = &mut ops.pending;
-                edit.block_ops = &mut ops.block_ops;
-                edit.shader_ops = &mut ops.shader_ops;
-                edit.shader_param_ops = &mut ops.shader_param_ops;
-                edit.h2_shader_param_ops = &mut ops.h2_shader_param_ops;
-                edit.model_variant_ops = &mut ops.model_variant_ops;
-                edit.string_list_ops = &mut ops.string_list_ops;
+                edit.ops = ops;
                 draw_material_tag(
                     ui,
                     DrawnTag {

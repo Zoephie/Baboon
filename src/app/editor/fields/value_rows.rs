@@ -354,7 +354,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             let width = foundation_value_width(ui, &draft.text, available_width - menu_width);
             let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, false);
             draft.note_response(&response);
-            if enabled && draft.should_commit(ui, &response) { edit.pending.extend(field_edit_ops(path, &draft.text).pending); }
+            if enabled && draft.should_commit(ui, &response) { edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending); }
             draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
             // Culling offscreen rows changes automatic UI IDs. Anchor the
             // popup to this field so focusing its search cannot replace it.
@@ -362,7 +362,7 @@ pub(in crate::app) fn draw_foundation_value_row(
                 function_name_suggestions(ui, &buffer_key, &mut draft.text, enabled, function_menu.as_ref())
             }).inner;
             if picked {
-                edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+                edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
                 draft.mark_committed();
             }
         });
@@ -826,7 +826,7 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
         let response = foundation_value_cell(ui, &mut draft.text, width, id, true);
         draft.note_response(&response);
         if draft.should_commit(ui, &response) {
-            edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
     });
@@ -1080,7 +1080,7 @@ fn draw_foundation_data_row(
                                 && refused.is_none()
                                 && let Ok(bytes) = stored_bytes(&draft.text)
                             {
-                                edit.pending.extend(data_edit(path, bytes).pending);
+                                edit.ops.pending.extend(data_edit(path, bytes).pending);
                                 draft.mark_committed();
                             }
                         });
@@ -1260,7 +1260,7 @@ fn draw_foundation_slider_row(
             draft.mark_committed();
         }
         if slider_commit || draft.should_commit(ui, &typed) {
-            edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
         if draft.text.trim().parse::<f32>().is_ok_and(|value| value < range.min || value > range.max) {
@@ -1467,7 +1467,7 @@ pub(in crate::app) fn draw_foundation_enum_row(
             })
             .inner;
         if let Some(picked) = picked {
-            edit.pending.push(PendingFieldEdit {
+            edit.ops.pending.push(PendingFieldEdit {
                 path: path.to_owned(),
                 input: picked.to_string(),
             });
@@ -1598,7 +1598,7 @@ pub(in crate::app) fn draw_foundation_flags_row(
                         } else {
                             next_mask |= bit_mask;
                         }
-                        edit.pending.push(PendingFieldEdit {
+                        edit.ops.pending.push(PendingFieldEdit {
                             path: path.to_owned(),
                             input: next_mask.to_string(),
                         });
@@ -2042,7 +2042,7 @@ mod tests {
                     );
                 });
             });
-            pending.append(edit.pending);
+            pending.append(&mut edit.ops.pending);
             output
         };
 
@@ -2303,7 +2303,7 @@ mod tests {
                         );
                     });
                 });
-                edits.push(std::mem::take(edit.pending));
+                edits.push(std::mem::take(&mut edit.ops.pending));
                 texts = output
                     .shapes
                     .iter()
@@ -2560,7 +2560,7 @@ mod tests {
                         );
                     });
                 });
-                edits.push(std::mem::take(edit.pending));
+                edits.push(std::mem::take(&mut edit.ops.pending));
                 shapes = output.shapes;
             }
         });
@@ -2724,8 +2724,8 @@ mod tests {
                             edit.push_ops(commits.remove(0).1.unwrap());
                         }
                     }
-                    assert_eq!(edit.pending.len(), 1, "{route}: {text}");
-                    let pending = edit.pending.remove(0);
+                    assert_eq!(edit.ops.pending.len(), 1, "{route}: {text}");
+                    let pending = edit.ops.pending.remove(0);
                     crate::core::document::apply::apply_field_edit(&mut tag, path, &pending.input).unwrap();
                     assert!(matches!(tag.root().field_path(path).unwrap().value(),
                         Some(TagFieldData::Point2d(point)) if point.x == expected && point.y == 0));
@@ -2862,9 +2862,9 @@ mod tests {
                 ],
                 edit,
             );
-            assert!(edit.pending.is_empty(), "typing alone must not commit");
+            assert!(edit.ops.pending.is_empty(), "typing alone must not commit");
             frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], edit);
-            pending = std::mem::take(edit.pending);
+            pending = std::mem::take(&mut edit.ops.pending);
         });
         pending
     }

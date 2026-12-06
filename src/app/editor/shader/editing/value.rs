@@ -669,7 +669,7 @@ fn draw_shader_enum_value(
         }
     });
     if let Some(i) = chosen {
-        edit.pending.push(PendingFieldEdit {
+        edit.ops.pending.push(PendingFieldEdit {
             path: path.to_owned(),
             input: i.to_string(),
         });
@@ -698,7 +698,7 @@ fn draw_shader_flags_value(
         };
         if draw_flag_option(ui, rect, bit, id, option).clicked() {
             next_mask ^= bit_mask;
-            edit.pending.push(PendingFieldEdit { path: path.to_owned(), input: next_mask.to_string() });
+            edit.ops.pending.push(PendingFieldEdit { path: path.to_owned(), input: next_mask.to_string() });
         }
     }
 }

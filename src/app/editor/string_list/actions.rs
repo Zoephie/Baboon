@@ -7,7 +7,7 @@ pub(super) fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenu
 ) {
     if target.revision != cache.revision { ui.label("The group changed. Open its menu again."); return; }
     if view.group_rename.is_some() { ui.label("Finish or cancel the group rename first."); return; }
-    let busy = edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.string_list_ops.is_empty();
+    let busy = edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.ops.string_list_ops.is_empty();
     let change = editable && !busy;
     if icon_text_button(ui,ButtonIcon::Rename,"Rename Group",change)
         .on_disabled_hover_text("Finish or cancel the current string edit before renaming a group.").clicked() {
@@ -281,7 +281,7 @@ pub(super) fn apply_actions(
     }
     if actions.cancel_group_rename { view.group_rename = None; }
     if let Some((prefix,text)) = actions.group_rename {
-        if edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.string_list_ops.is_empty() {
+        if edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.ops.string_list_ops.is_empty() {
             set_status(edit,Status::warning("Finish or cancel the current string edit before renaming a group."));
             if let Some(rename) = &mut view.group_rename { rename.focus = true; }
         } else { match super::string_group_edit::rename(list,&prefix,&text) {
@@ -291,7 +291,7 @@ pub(super) fn apply_actions(
                 ui.ctx().request_repaint();
             }
             Ok(plan) => {
-                edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
+                edit.ops.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
                 view.selected=plan.indices.into_iter().collect();
                 view.anchor=view.selected.first().copied();
                 let was_open=view.expanded.remove(&prefix);
@@ -337,7 +337,7 @@ pub(super) fn apply_actions(
         let mut taken: BTreeSet<String> = list.entries.iter().filter_map(|entry| entry.id.clone()).collect();
         // Descending original positions keep every insertion at the intended entry.
         for &(at, count) in groups.iter().rev() {
-            edit.string_list_ops.push(StringListOp { game: edit.game,
+            edit.ops.string_list_ops.push(StringListOp { game: edit.game,
                 edit: StringListEdit::Insert { at, entries: blank_entries(list, count, &mut taken) } });
         }
         let mut added = 0;
@@ -404,7 +404,7 @@ pub(super) fn blank_entries(list: &StringList, count: usize, taken: &mut BTreeSe
 
 pub(super) fn insert_entries(edit: &mut FieldEditContext<'_>, view: &mut StringListView, at: usize, entries: Vec<StringEntry>) {
     let count = entries.len();
-    edit.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::Insert { at, entries } });
+    edit.ops.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::Insert { at, entries } });
     view.selected = (at..at + count).collect();
     view.anchor = Some(at);
     view.scroll_to = Some(at);
@@ -413,7 +413,7 @@ pub(super) fn insert_entries(edit: &mut FieldEditContext<'_>, view: &mut StringL
 pub(super) fn remove_selected(edit: &mut FieldEditContext<'_>, view: &mut StringListView) {
     let indices: Vec<usize> = view.selected.iter().copied().collect();
     let first = indices.first().copied();
-    edit.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::Remove { indices } });
+    edit.ops.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::Remove { indices } });
     view.selected.clear();
     view.anchor = None;
     // A deleted row's former index can now belong to a different, closed

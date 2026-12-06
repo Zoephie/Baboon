@@ -58,7 +58,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
         },
     };
     assert!(!push_shader_override_create(&mut edit, &row_edit));
-    assert!(edit.h2_shader_param_ops.is_empty());
+    assert!(edit.ops.h2_shader_param_ops.is_empty());
     drop(edit);
     assert!(status.text().contains("not a color"), "{status}");
 }
@@ -319,11 +319,11 @@ impl SimplifiedRow {
                         pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
                     }
                 }
-                pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
-                created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
+                pending.extend(edit.ops.pending.drain(..).map(|edit| (edit.path, edit.input)));
+                created.extend(edit.ops.shader_param_ops.drain(..).flat_map(|op| {
                     op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
                 }));
-                *resets += edit.block_ops.drain(..).count();
+                *resets += edit.ops.block_ops.drain(..).count();
             });
         });
         *texts = driver.labels.iter().map(|(text, _)| text.clone()).collect();
@@ -650,7 +650,7 @@ fn shader_range_checkbox_preserves_authored_curves_and_periodic_parameters() {
                     position.set(rect.center());
                     with_test_edit_context(|edit| {
                         draw_shader_range_checkbox(ui, rect, &control, edit);
-                        for pending in edit.pending.iter() {
+                        for pending in edit.ops.pending.iter() {
                             assert_eq!(pending.path, "function/data");
                             let bytes = decode_hex(&pending.input).unwrap();
                             control.function = TagFunction::parse(&bytes).unwrap();
@@ -726,7 +726,7 @@ fn enabling_a_missing_h2_range_uses_h2_function_encoding() {
         let H2ShaderParamOp::EnsureAnimationProperty {
             initial_function_data,
             ..
-        } = &edit.h2_shader_param_ops[0]
+        } = &edit.ops.h2_shader_param_ops[0]
         else {
             panic!("an empty H2 range must create its animation property");
         };
@@ -735,7 +735,7 @@ fn enabling_a_missing_h2_range_uses_h2_function_encoding() {
         assert!(editor.is_ranged());
         assert_eq!(editor.clamp_range(), Some((1.0, 3.5)));
         assert!(
-            edit.pending.is_empty(),
+            edit.ops.pending.is_empty(),
             "H2 must not receive H3 hex field edits"
         );
     });
@@ -755,7 +755,7 @@ fn toggling_h2_color_range_preserves_color_payload() {
         editor.set_ranged(enabled).unwrap();
         with_test_edit_context(|edit| {
             push_shader_range_edit(edit, &control, &editor.clone());
-            let H2ShaderParamOp::EditFunctionData { data, .. } = &edit.h2_shader_param_ops[0]
+            let H2ShaderParamOp::EditFunctionData { data, .. } = &edit.ops.h2_shader_param_ops[0]
             else {
                 panic!("expected H2 function data edit");
             };
@@ -1020,7 +1020,7 @@ fn shader_flags_fill_the_column_and_keep_hidden_bits_when_clicked() {
                     with_test_edit_context(|edit| {
                         edit.editable = editable;
                         draw_shader_editable_value(ui, rect, "flags", &row_edit, edit, &mut None);
-                        commits.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                        commits.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                     });
                 });
             let output = frame(vec![]);
@@ -1128,7 +1128,7 @@ fn drop_onto(kind: ShaderRowEditKind, entry: &TagEntry, editable: bool) -> Vec<S
                             edit,
                             &mut None,
                         );
-                        committed.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                        committed.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                     });
                 });
             },
@@ -1248,7 +1248,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
                     edit.names = Some(&names);
                     edit.editable = true;
                     draw_shader_editable_value(ui, rect, "Reference", &row_edit, &mut edit, &mut None);
-                    committed.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                    committed.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                 });
             },
         )
@@ -1317,9 +1317,9 @@ fn switching_a_template_preserves_saved_parameters() {
             &row_edit,
             "shaders/other.shader_template",
         );
-        assert_eq!(edit.pending.len(), 1);
-        assert!(edit.h2_shader_param_ops.is_empty());
-        assert!(edit.block_ops.is_empty());
+        assert_eq!(edit.ops.pending.len(), 1);
+        assert!(edit.ops.h2_shader_param_ops.is_empty());
+        assert!(edit.ops.block_ops.is_empty());
     });
 }
 

@@ -102,7 +102,7 @@ pub(super) fn draw_shader_reference_cell(
     ))
     .clicked()
     {
-        *edit.open_request = Some(OpenTagRequest {
+        edit.out.open_request = Some(OpenTagRequest {
             group_tag: cell.group_tag,
             rel_path: open_ref.clone(),
             float: ui.input(|i| i.modifiers.alt),

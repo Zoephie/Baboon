@@ -179,12 +179,12 @@ fn apply_shader_clear(
     ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
     if let Some(reset) = function_reset {
         match reset {
-            ShaderFunctionReset::Field(value) => edit.pending.push(value.clone()),
-            ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op.clone()),
+            ShaderFunctionReset::Field(value) => edit.ops.pending.push(value.clone()),
+            ShaderFunctionReset::Halo2(op) => edit.ops.h2_shader_param_ops.push(op.clone()),
             ShaderFunctionReset::Create(action) => push_shader_context_action(edit, action),
         }
     } else if let Some(reset) = reset {
-        edit.block_ops.push(reset.clone());
+        edit.ops.block_ops.push(reset.clone());
     }
 }
 

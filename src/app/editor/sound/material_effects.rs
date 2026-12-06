@@ -161,7 +161,7 @@ pub(in crate::app) fn draw_material_effects_summary(
             });
     });
     if to_open.is_some() {
-        *edit.open_request = to_open;
+        edit.out.open_request = to_open;
     }
     ui.add_space(6.0);
 }

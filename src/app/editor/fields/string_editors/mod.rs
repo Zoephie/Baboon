@@ -316,7 +316,7 @@ pub(in crate::app) fn draw_string_editor_row(
         let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, !valid);
         draft.note_response(&response);
         if enabled && draft.should_commit(ui, &response) {
-            edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
         ui.scope_builder(egui::UiBuilder::new().scope_id(menu_id), |ui| {
@@ -366,7 +366,7 @@ pub(in crate::app) fn draw_string_editor_row(
     });
     if let Some(text) = picked {
         draft.text.clone_from(&text);
-        edit.pending.extend(field_edit_ops(path, &text).pending);
+        edit.ops.pending.extend(field_edit_ops(path, &text).pending);
     }
     ui.data_mut(|data| {
         // Kept only while the popup is open: opening clears the filter, and
@@ -694,7 +694,7 @@ mod tests {
                     None,
                     300.0,
                 );
-                pending = std::mem::take(edit.pending);
+                pending = std::mem::take(&mut edit.ops.pending);
             });
             self.filter_id = filter_id;
             (output, pending)

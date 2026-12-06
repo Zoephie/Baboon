@@ -1421,7 +1421,7 @@ fn variable_combo(
     }
     if let Some(picked) = picked {
         variable.current = Some(picked);
-        edit.pending.push(PendingFieldEdit { path: variable.path.clone(), input: picked.to_string() });
+        edit.ops.pending.push(PendingFieldEdit { path: variable.path.clone(), input: picked.to_string() });
     }
 }
 
@@ -1700,12 +1700,12 @@ pub(super) mod tests {
                     ui, "Default Function", false, view.borrow().clone(), 0,
                     path, edit,
                 );
-                for op in edit.h2_shader_param_ops.iter() {
+                for op in edit.ops.h2_shader_param_ops.iter() {
                     if let H2ShaderParamOp::EditFunctionData { data, .. } = op {
                         view.borrow_mut().function = h2_tag_function(data).unwrap();
                     }
                 }
-                for op in edit.pending.iter() {
+                for op in edit.ops.pending.iter() {
                     let bytes = crate::core::document::value::decode_hex(&op.input).unwrap();
                     view.borrow_mut().function = TagFunction::parse(&bytes).unwrap();
                 }

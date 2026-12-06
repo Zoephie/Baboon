@@ -916,7 +916,7 @@ fn draw_shader_row_menu(
             if let Some(reset) = row_reset.clone()
                 && icon_text_button(ui, ButtonIcon::Clear, plan.clear_label, true).clicked()
             {
-                edit.block_ops.push(reset);
+                edit.ops.block_ops.push(reset);
                 close_menu(ui);
             }
             let mut above = row_reset.is_some();

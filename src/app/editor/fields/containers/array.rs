@@ -82,7 +82,7 @@ pub(in crate::app) fn draw_foundation_array(
     );
     if actions.replace_element && count > 0
         && let Some(elements) = edit.block_clipboard.map(|clip| clip.elements.clone()) {
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
                 kind: BlockOpKind::ReplaceElement { at: sel, elements },
             });

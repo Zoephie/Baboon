@@ -804,7 +804,7 @@ fn draw_shader_reference_row(
                         let right = ui.min_rect().right();
                         ui.ctx().data_mut(|data| data.insert_temp(material_actions_id().with("reference_row_right"), right));
                     }
-                    (std::mem::take(edit.pending), edit.out.tag_reference_picker.take(), edit.open_request.take())
+                    (std::mem::take(&mut edit.ops.pending), edit.out.tag_reference_picker.take(), edit.out.open_request.take())
                 };
                 // The row's last edit stands for every slot naming the shader.
                 if let Some(edit) = pending.into_iter().last() {

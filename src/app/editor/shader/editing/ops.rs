@@ -88,7 +88,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
                 input: row_edit.current.clone(),
             }];
             initial_fields.extend(seed.iter().cloned());
-            edit.shader_param_ops.push(ShaderParamOp {
+            edit.ops.shader_param_ops.push(ShaderParamOp {
                 parameters_block_path: parameters_block_path.clone(),
                 parameter_name: parameter_name.clone(),
                 parameter_type: Some(*parameter_type),
@@ -117,7 +117,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
             true
         }
         ShaderRowEditKind::H2CreateFunctionColor { create_op } => {
-            edit.h2_shader_param_ops.push(create_op.clone());
+            edit.ops.h2_shader_param_ops.push(create_op.clone());
             true
         }
         ShaderRowEditKind::CreateFromAction(action) => {
@@ -134,7 +134,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
             {
                 *initial_function_data = h2_constant_scalar_function_data(value, None);
             }
-            edit.h2_shader_param_ops.push(op);
+            edit.ops.h2_shader_param_ops.push(op);
             true
         }
         ShaderRowEditKind::H2CreateTemplateValue {
@@ -143,7 +143,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
             parameter_type,
             field,
         } => {
-            edit.h2_shader_param_ops
+            edit.ops.h2_shader_param_ops
                 .push(H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
@@ -160,7 +160,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
             field,
         } => {
             let Some(rgba) = shader_create_rgba(edit, &row_edit.current) else { return false };
-            edit.h2_shader_param_ops
+            edit.ops.h2_shader_param_ops
                 .push(H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),

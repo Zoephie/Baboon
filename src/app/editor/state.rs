@@ -776,6 +776,8 @@ pub(in crate::app) struct EditOutputs {
     /// Set when the user clicks "Copy element"; the caller hoists it into
     /// `self.block_clipboard` after rendering.
     pub(in crate::app) block_clip_request: Option<BlockClipboard>,
+    /// Set when the user clicks "Open" on a tag-reference row.
+    pub(in crate::app) open_request: Option<OpenTagRequest>,
 }
 
 /// Per-frame capability bundle passed through schema-driven field rendering.
@@ -840,25 +842,14 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) string_row_document: Option<super::string_row_clipboard::RowDocument>,
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
     pub(in crate::app) buffers: &'a mut EditDrafts,
-    pub(in crate::app) pending: &'a mut Vec<PendingFieldEdit>,
-    pub(in crate::app) block_ops: &'a mut Vec<BlockOp>,
+    /// The edits the rows queue: field values, block and shader ops, model
+    /// variants and string-list edits, applied once the pane has drawn.
+    pub(in crate::app) ops: &'a mut DeferredOps,
     /// What the rows ask of the pane (see [`EditOutputs`]).
     pub(in crate::app) out: &'a mut EditOutputs,
-    /// Set when the user clicks "Open" on a tag-reference row.
-    pub(in crate::app) open_request: &'a mut Option<OpenTagRequest>,
     /// What the sound players read and ask of the audio layer.
     pub(in crate::app) sound: SoundContext<'a>,
     pub(in crate::app) string_list_has_focus: bool,
-    /// Shader-specific deferred ops (add animated parameter + init).
-    pub(in crate::app) shader_ops: &'a mut Vec<ShaderOp>,
-    /// Shader-specific deferred ops (create parameter entry + set real value).
-    pub(in crate::app) shader_param_ops: &'a mut Vec<ShaderParamOp>,
-    /// H2EK-specific deferred ops (create classic shader parameters/animations).
-    pub(in crate::app) h2_shader_param_ops: &'a mut Vec<H2ShaderParamOp>,
-    /// Model-preview variant edits queued from the render model tab.
-    pub(in crate::app) model_variant_ops: &'a mut Vec<ModelVariantOp>,
-    /// Edits queued from a string list tag's Strings tab.
-    pub(in crate::app) string_list_ops: &'a mut Vec<StringListOp>,
     /// Documentation overlay (help/units + explanation blocks) for this tag's
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
@@ -1265,16 +1256,9 @@ pub(in crate::app) fn find_mark_span(top: f32, height: f32, content_height: f32,
 #[derive(Default)]
 pub(in crate::app) struct EditSinks {
     buffers: EditDrafts,
-    pending: Vec<PendingFieldEdit>,
-    block_ops: Vec<BlockOp>,
+    ops: DeferredOps,
     out: EditOutputs,
-    open_request: Option<OpenTagRequest>,
     sound_play_request: std::collections::VecDeque<super::audio::SoundRequest>,
-    shader_ops: Vec<ShaderOp>,
-    shader_param_ops: Vec<ShaderParamOp>,
-    h2_shader_param_ops: Vec<H2ShaderParamOp>,
-    model_variant_ops: Vec<ModelVariantOp>,
-    string_list_ops: Vec<StringListOp>,
 }
 
 impl<'a> FieldEditContext<'a> {
@@ -1316,17 +1300,10 @@ impl<'a> FieldEditContext<'a> {
             string_row_request: None,
             document_revision: (0, 0),
             buffers: &mut sinks.buffers,
-            pending: &mut sinks.pending,
-            block_ops: &mut sinks.block_ops,
+            ops: &mut sinks.ops,
             out: &mut sinks.out,
-            open_request: &mut sinks.open_request,
             sound: SoundContext::idle(super::audio::SoundRequests::new(&mut sinks.sound_play_request, None)),
             string_list_has_focus: false,
-            shader_ops: &mut sinks.shader_ops,
-            shader_param_ops: &mut sinks.shader_param_ops,
-            h2_shader_param_ops: &mut sinks.h2_shader_param_ops,
-            model_variant_ops: &mut sinks.model_variant_ops,
-            string_list_ops: &mut sinks.string_list_ops,
             docs: None,
             block_clipboard: None,
             field_filter: None,
@@ -1446,13 +1423,13 @@ impl FieldEditContext<'_> {
         // Function-data writes come only from the function popup, never from
         // a text row.
         debug_assert!(function_data_ops.is_empty());
-        self.pending.extend(pending);
-        self.block_ops.extend(block_ops);
-        self.shader_ops.extend(shader_ops);
-        self.shader_param_ops.extend(shader_param_ops);
-        self.h2_shader_param_ops.extend(h2_shader_param_ops);
-        self.model_variant_ops.extend(model_variant_ops);
-        self.string_list_ops.extend(string_list_ops);
+        self.ops.pending.extend(pending);
+        self.ops.block_ops.extend(block_ops);
+        self.ops.shader_ops.extend(shader_ops);
+        self.ops.shader_param_ops.extend(shader_param_ops);
+        self.ops.h2_shader_param_ops.extend(h2_shader_param_ops);
+        self.ops.model_variant_ops.extend(model_variant_ops);
+        self.ops.string_list_ops.extend(string_list_ops);
     }
 
     /// The key a field's text buffers and drafts are kept under: this tag's
