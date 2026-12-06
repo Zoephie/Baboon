@@ -1914,11 +1914,11 @@ mod tests {
                 setup: no_setup,
                 check: |app, kit, _| {
                     let dialog = app.dialogs.get::<TagImportDialog>().ok_or("no dialog")?;
-                    ensure(dialog.target_game == "halo3_mcc", "target game")?;
+                    ensure(dialog.target_game == GameId::Halo3, "target game")?;
                     ensure(dialog.target_tags_root == kit.root, "tags root")?;
                     ensure(dialog.destination_rel == FOLDER, format!("{:?}", dialog.destination_rel))?;
                     ensure(dialog.destination_base == FOLDER, "base")?;
-                    ensure(!dialog.source_game.is_empty(), "a source game is offered")
+                    ensure(dialog.source_game == GameId::Halo3, "the source game starts as the kit's")
                 },
             },
             // 14: an existing folder would be opened in the file manager.

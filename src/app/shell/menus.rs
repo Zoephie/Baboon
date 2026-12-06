@@ -137,7 +137,7 @@ impl Baboon {
                         .model
                         .prefs
                         .editing_kit_paths
-                        .get(shortcut.game.as_str())?;
+                        .get(&shortcut.game)?;
                     Some(EditingKitRow {
                         name: shortcut.game.display_name().to_owned(),
                         fallback: shortcut.fallback,
@@ -965,7 +965,7 @@ mod tests {
         let root = crate::core::test_kits::unique_temp_dir("menu-builtin-without-path");
         let h2 = root.join("h2");
         std::fs::create_dir_all(h2.join("tags")).unwrap();
-        let paths = std::collections::HashMap::from([("halo2_mcc".to_owned(), h2)]);
+        let paths = std::collections::HashMap::from([(GameId::Halo2, h2)]);
         let mut app = Baboon::for_test();
         app.model.prefs.editing_kit_paths.clear();
         app.kit_tools.editing_kit_validation = EditingKitValidationCache::new(&paths, &[]);

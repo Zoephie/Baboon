@@ -42,9 +42,7 @@ impl Baboon {
         let source_path = root.clone();
         let game = source
             .game
-            .unwrap_or(GameId::CampaignEvolved)
-            .as_str()
-            .to_owned();
+            .unwrap_or(GameId::CampaignEvolved);
         self.ensure_campaign_project(kit, now);
         // The source may have listed entries since the file was adopted, which is
         // what makes an adopted trail applyable to a document.

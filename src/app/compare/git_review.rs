@@ -1563,7 +1563,7 @@ R100	tags/c.weapon	tags/d.weapon
         GitReviewKit {
             source_root,
             definitions_root: crate::core::bundled::locate_definitions_root(),
-            game: GameId::from_id("halo3_mcc"),
+            game: Some(GameId::Halo3),
             names: Default::default(),
         }
     }

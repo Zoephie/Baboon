@@ -96,7 +96,7 @@ impl Baboon {
         // after a reload mounted the first result picks a container
         // that is mapped.
         self.write_replacing_container(&output, |staging| {
-            blam_tags::iostore::writer::write_new_tag_container(
+            blam_tags::iostore::container::writer::write_new_tag_container(
                 &template,
                 &tag_bytes,
                 &new_pkg,
@@ -398,7 +398,7 @@ impl Baboon {
         // that are mapped.
         let package = package.clone();
         let written = self.write_replacing_container(&output, |staging| {
-            blam_tags::iostore::writer::write_new_tag_container(
+            blam_tags::iostore::container::writer::write_new_tag_container(
                 &template,
                 &bytes,
                 &package,
@@ -490,7 +490,7 @@ pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob) -> InPla
     // index, and only the mounted handle has the rebuilt file list that can
     // name `rel_path`.
     let archive = &job.containers[job.container_idx].archive;
-    let write = blam_tags::iostore::writer::overwrite_tag_in_place_with(
+    let write = blam_tags::iostore::container::writer::overwrite_tag_in_place_with(
         archive,
         &job.utoc_path,
         &job.rel_path,

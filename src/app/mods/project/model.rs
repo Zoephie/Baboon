@@ -64,17 +64,17 @@ impl Model {
     /// restart, since only profiles are saved), then the root of any Campaign
     /// Evolved workspace already open.
     pub(in crate::app) fn campaign_source_candidates(&self) -> Vec<PathBuf> {
-        let game = GameId::CampaignEvolved.as_str();
+        let game = GameId::CampaignEvolved;
         let mut candidates: Vec<PathBuf> = crate::app::kits::configured_kit_roots(&self.prefs)
             .into_iter()
-            .filter(|(kit_game, _)| kit_game == game)
+            .filter(|(kit_game, _)| *kit_game == game)
             .map(|(_, root)| root)
             .collect();
         candidates.extend(
             self.prefs
                 .custom_editing_kit_profiles
                 .iter()
-                .filter(|profile| profile.game.as_str() == game)
+                .filter(|profile| profile.game == game)
                 .map(|profile| profile.root.clone()),
         );
         candidates.extend(self.kits.iter().filter_map(|kit| {

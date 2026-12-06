@@ -2,6 +2,8 @@
 //! No deletion is performed here: callers move files only after preparation succeeds.
 
 use serde::{Deserialize, Serialize};
+
+use crate::core::game::GameId;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -44,9 +46,9 @@ pub(crate) fn safe_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn default_folder(data: &Path, game: Option<&str>, name: Option<&str>) -> PathBuf {
+pub(crate) fn default_folder(data: &Path, game: Option<GameId>, name: Option<&str>) -> PathBuf {
     data.join("deleted-tags")
-        .join(game.unwrap_or("unknown-game"))
+        .join(game.map_or("unknown-game", GameId::as_str))
         .join(name.unwrap_or("misc"))
 }
 
@@ -134,7 +136,8 @@ pub(crate) enum RecoverySource {
 pub(crate) struct RecoveryOrigin {
     pub source: RecoverySource,
     pub tags_root: PathBuf,
-    pub game: Option<String>,
+    /// Written as the game's id.
+    pub game: Option<GameId>,
     pub kit_id: Option<String>,
     pub kit_name: Option<String>,
 }
@@ -394,7 +397,7 @@ mod tests {
             RecoveryOrigin {
                 source: RecoverySource::TagsFolder,
                 tags_root: self.0.join("kit/tags"),
-                game: Some("halo2_mcc".into()),
+                game: Some(GameId::Halo2),
                 kit_id: Some("profile-1".into()),
                 kit_name: Some("Rebalance".into()),
             }
@@ -541,11 +544,11 @@ mod tests {
             assert_eq!(Path::new(&safe).components().count(), 1);
         }
         assert_eq!(
-            default_folder(Path::new("portable"), Some("halo2_mcc"), Some("rebalance")),
+            default_folder(Path::new("portable"), Some(GameId::Halo2), Some("rebalance")),
             Path::new("portable/deleted-tags/halo2_mcc/rebalance")
         );
         assert_eq!(
-            default_folder(Path::new("installed"), Some("halo3_mcc"), None),
+            default_folder(Path::new("installed"), Some(GameId::Halo3), None),
             Path::new("installed/deleted-tags/halo3_mcc/misc")
         );
     }

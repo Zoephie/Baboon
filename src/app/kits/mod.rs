@@ -65,7 +65,7 @@ pub(in crate::app) mod recovery;
 /// tool, the terminal, and a tool import waiting to start.
 pub(in crate::app) struct KitsFeature {
     pub(in crate::app) editing_kit_validation: EditingKitValidationCache,
-    pub(in crate::app) editing_kit_path_inputs: HashMap<String, String>,
+    pub(in crate::app) editing_kit_path_inputs: HashMap<GameId, String>,
     /// A browser drag hovering Sapien's or Guerilla's window, if one is.
     pub(in crate::app) kit_tool_drag: KitToolDragState,
     /// The id the next terminal run takes. Each kit has its own terminal

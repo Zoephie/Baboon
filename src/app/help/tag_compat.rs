@@ -135,8 +135,8 @@ fn lossless_verdict_sql() -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::app) struct CompatPair {
     pub(in crate::app) id: i64,
-    pub(in crate::app) source_game: String,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) source_game: GameId,
+    pub(in crate::app) target_game: GameId,
 }
 
 impl CompatPair {
@@ -182,7 +182,7 @@ pub(in crate::app) struct TagCompatUiState {
     /// The source and target games a focus asked for when the database has
     /// no rows for that pair. The window says so and shows nothing, rather
     /// than answering for whichever pair was selected before.
-    pub(in crate::app) unavailable_pair: Option<(String, String)>,
+    pub(in crate::app) unavailable_pair: Option<(GameId, GameId)>,
 }
 
 impl Default for TagCompatUiState {
@@ -235,13 +235,13 @@ impl TagCompatUiState {
     /// window shows that instead of rows: the link promised this group in
     /// this direction, and another pair's rows would answer a different
     /// question.
-    pub(in crate::app) fn focus(&mut self, source_game: &str, target_game: &str, group: &str) -> bool {
+    pub(in crate::app) fn focus(&mut self, source_game: GameId, target_game: GameId, group: &str) -> bool {
         let Some(index) = self
             .pairs
             .iter()
             .position(|pair| pair.source_game == source_game && pair.target_game == target_game)
         else {
-            self.unavailable_pair = Some((source_game.to_owned(), target_game.to_owned()));
+            self.unavailable_pair = Some((source_game, target_game));
             group.clone_into(&mut self.search);
             self.selected_group = None;
             self.groups.clear();
@@ -387,10 +387,18 @@ fn query_pairs(connection: &Connection) -> Result<Vec<CompatPair>, String> {
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
+            // A game this build does not know fails the read, naming it,
+            // rather than leaving its pair out unannounced.
+            let game = |column: usize| -> rusqlite::Result<GameId> {
+                let id: String = row.get(column)?;
+                id.parse().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
+                })
+            };
             Ok(CompatPair {
                 id: row.get(0)?,
-                source_game: row.get(1)?,
-                target_game: row.get(2)?,
+                source_game: game(1)?,
+                target_game: game(2)?,
             })
         })
         .map_err(|error| error.to_string())?;
@@ -557,7 +565,7 @@ mod tests {
     #[test]
     fn the_animation_graph_reports_its_losses_with_locations() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         state.refresh();
 
         assert_eq!(
@@ -596,11 +604,11 @@ mod tests {
     #[test]
     fn focusing_a_group_selects_it_and_shows_everything() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "sound_looping");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "sound_looping");
         state.refresh();
         assert!(!state.losses_only);
         assert_eq!(state.selected_group.as_deref(), Some("sound_looping"));
-        assert_eq!(state.pairs[state.pair].source_game, "haloreach_mcc");
+        assert_eq!(state.pairs[state.pair].source_game, GameId::HaloReach);
     }
 
     /// The export is the "sheet" deliverable, and it exports what is on screen —
@@ -608,7 +616,7 @@ mod tests {
     #[test]
     fn the_export_matches_what_is_on_screen() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         state.refresh();
         let csv = state.visible_csv();
 
@@ -670,13 +678,13 @@ mod tests {
         );
 
         // A group selected, with rows for the grid to lay out.
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         render(&mut state);
         assert!(!state.fields.is_empty(), "the grid had rows to lay out");
 
         // And the clean case, where the grid is empty and the "nothing to report"
         // message takes its place.
-        state.focus("haloreach_mcc", "haloce_evolved", "sound_looping");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "sound_looping");
         state.losses_only = true;
         render(&mut state);
         assert!(state.fields.is_empty(), "sound_looping loses nothing");
@@ -687,17 +695,17 @@ mod tests {
     #[test]
     fn focusing_a_pair_without_data_shows_nothing_rather_than_another_pair() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         state.refresh();
         assert!(!state.fields.is_empty());
-        assert!(!state.focus("halo3_mcc", "haloce_evolved", "model_animation_graph"));
+        assert!(!state.focus(GameId::Halo3, GameId::CampaignEvolved, "model_animation_graph"));
         assert_eq!(
             state.unavailable_pair,
-            Some(("halo3_mcc".to_owned(), "haloce_evolved".to_owned()))
+            Some((GameId::Halo3, GameId::CampaignEvolved))
         );
         assert!(state.groups.is_empty() && state.fields.is_empty());
         assert!(state.selected_group.is_none());
-        assert!(state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph"));
+        assert!(state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph"));
         assert!(state.unavailable_pair.is_none());
     }
 
@@ -706,10 +714,10 @@ mod tests {
     #[test]
     fn the_two_directions_disagree_about_what_is_dropped() {
         let mut forward = loaded();
-        forward.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        forward.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         forward.refresh();
         let mut backward = loaded();
-        backward.focus("haloce_evolved", "haloreach_mcc", "model_animation_graph");
+        backward.focus(GameId::CampaignEvolved, GameId::HaloReach, "model_animation_graph");
         backward.refresh();
 
         let dropped = |state: &TagCompatUiState| -> Vec<String> {

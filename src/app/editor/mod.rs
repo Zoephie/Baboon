@@ -703,7 +703,7 @@ mod responsive_page_tests {
                     ..Default::default()
                 }, |ui| {
                     fields::with_test_edit_context(|edit| {
-                        edit.game = GameId::from_id("halo2_mcc");
+                        edit.game = Some(GameId::Halo2);
                         draw_test_fields_page(ui, &tag, &entry, edit, true);
                     });
                 });

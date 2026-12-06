@@ -232,7 +232,7 @@ fn a_rewritten_container_keys_a_new_set() {
 /// the likelier: the variants pick what shows, not what is loaded.
 #[test]
 fn every_meshsync_permutation_is_loaded_not_only_the_likeliest() {
-    use blam_tags::iostore::unversioned::{MeshSyncRegions, Permutation, Region};
+    use blam_tags::iostore::object::unversioned::{MeshSyncRegions, Permutation, Region};
     let permutation = |name: &str| Permutation {
         name: name.to_owned(),
         skeletal_meshes: Vec::new(),
@@ -452,7 +452,7 @@ fn the_head_node_is_found_by_name_with_head_m_as_the_fallback() {
 /// parent bone.
 #[test]
 fn merged_regions_fold_by_name_and_drop_repeated_meshes() {
-    use blam_tags::iostore::unversioned::{MeshRef, MeshSyncRegions, Permutation, Region};
+    use blam_tags::iostore::object::unversioned::{MeshRef, MeshSyncRegions, Permutation, Region};
     let mesh = |package: &str, bone: &str| MeshRef {
         package: package.to_owned(),
         asset: String::new(),

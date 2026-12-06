@@ -1359,7 +1359,7 @@ mod tests {
             crate::app::tag_ops::refactor::RefactorSnapshot {
                 root: &kit.root.clone(),
                 names: &kit.names(),
-                game: GameId::from_id(kit.game),
+                game: Some(kit.game_id()),
                 all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
@@ -1557,7 +1557,7 @@ mod tests {
         // The same path reopened with another engine is a different source too.
         let mut source = original.source();
         if let TagSource::LooseFolder { game, .. } = &mut source.source {
-            *game = GameId::from_id("halo2_mcc");
+            *game = Some(GameId::Halo2);
         }
         app.model.kits[0].source = Some(source);
         app.apply_bulk_rename(false, &ctx());

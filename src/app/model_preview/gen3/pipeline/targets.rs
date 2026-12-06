@@ -31,8 +31,16 @@ pub(in crate::app::model_preview) struct Gen3Targets {
     /// `apply_distortions`' two: how far each pixel leans, and what it reads.
     pub(in crate::app::model_preview) distortion: glow::NativeTexture,
     pub(in crate::app::model_preview) distortion_framebuffer: glow::NativeFramebuffer,
+    /// `apply_distortions`' copy of the scene; after the transparents, the
+    /// bloom's source in a frame that drew camo.
     pub(in crate::app::model_preview) scene_copy: glow::NativeTexture,
     pub(in crate::app::model_preview) scene_copy_framebuffer: glow::NativeFramebuffer,
+    /// The light the camo pass let through from what it hides, which the
+    /// bloom leaves out, and its framebuffer with the scene's depth: made
+    /// the first time camo draws with bloom on ([`Self::camo_light`]).
+    camo_light: Option<(glow::NativeTexture, glow::NativeFramebuffer)>,
+    /// Whether making `camo_light` failed, not retried at this size.
+    camo_light_failed: bool,
 }
 
 impl Gen3Targets {
@@ -103,8 +111,47 @@ impl Gen3Targets {
                 distortion_framebuffer: distortion.framebuffer,
                 scene_copy: scene_copy.texture,
                 scene_copy_framebuffer: scene_copy.framebuffer,
+                camo_light: None,
+                camo_light_failed: false,
             })
         }
+    }
+
+    /// The camo's light and its framebuffer, which shares the scene's depth
+    /// so the camo tests as it does in the accumulation; made the first time
+    /// it is asked for, as only camo with bloom on draws into it. `None` when
+    /// it cannot be made, and then not tried again. May leave its
+    /// framebuffer bound.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
+    pub(in crate::app::model_preview) unsafe fn camo_light(
+        &mut self,
+        gl: &glow::Context,
+    ) -> Option<(glow::NativeTexture, glow::NativeFramebuffer)> {
+        if self.camo_light.is_none() && !self.camo_light_failed {
+            let mut made = Made::new(gl);
+            let light = unsafe {
+                made.texture(self.size, Texels::float(glow::RGBA16F), Sampling::NEAREST)
+                    .and_then(|texture| {
+                        let framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
+                        gl.framebuffer_renderbuffer(
+                            glow::FRAMEBUFFER,
+                            glow::DEPTH_STENCIL_ATTACHMENT,
+                            glow::RENDERBUFFER,
+                            Some(self.depth),
+                        );
+                        Some((texture, framebuffer))
+                    })
+            };
+            if light.is_some() {
+                made.keep();
+            }
+            self.camo_light_failed = light.is_none();
+            self.camo_light = light;
+        }
+        self.camo_light
     }
 
     /// # Safety
@@ -119,6 +166,10 @@ impl Gen3Targets {
             gl.delete_framebuffer(self.scene_copy_framebuffer);
             gl.delete_framebuffer(self.picture_framebuffer);
             gl.delete_framebuffer(self.behind_framebuffer);
+            if let Some((texture, framebuffer)) = self.camo_light {
+                gl.delete_framebuffer(framebuffer);
+                gl.delete_texture(texture);
+            }
             for texture in [
                 self.albedo,
                 self.normal,

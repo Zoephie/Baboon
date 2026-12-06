@@ -690,7 +690,7 @@ fn load_path_list(value: &Value, key: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn load_editing_kit_paths(value: &Value) -> HashMap<String, PathBuf> {
+fn load_editing_kit_paths(value: &Value) -> HashMap<GameId, PathBuf> {
     let mut paths = HashMap::new();
     let Some(entries) = value.get("editing_kit_paths").and_then(Value::as_object) else {
         return paths;
@@ -704,7 +704,7 @@ fn load_editing_kit_paths(value: &Value) -> HashMap<String, PathBuf> {
         else {
             continue;
         };
-        paths.insert(shortcut.game.as_str().to_owned(), PathBuf::from(path));
+        paths.insert(shortcut.game, PathBuf::from(path));
     }
     paths
 }
@@ -881,7 +881,7 @@ fn load_ek_folder_aliases(value: &Value) -> Vec<EkFolderAlias> {
                     }
                     Some(EkFolderAlias {
                         folder_name: folder_name.to_owned(),
-                        game: saved_game(alias)?.as_str().to_owned(),
+                        game: saved_game(alias)?,
                     })
                 })
                 .collect()
@@ -1445,15 +1445,14 @@ mod tests {
 
         assert_eq!(paths.len(), 2);
         assert_eq!(
-            paths.get("halo3_mcc"),
+            paths.get(&GameId::Halo3),
             Some(&PathBuf::from("C:/Games/H3EK"))
         );
         assert_eq!(
-            paths.get("haloce_evolved"),
+            paths.get(&GameId::CampaignEvolved),
             Some(&PathBuf::from("D:/Games/Halo Campaign Evolved"))
         );
-        assert!(!paths.contains_key("halo4_mcc"));
-        assert!(!paths.contains_key("unknown"));
+        assert!(!paths.contains_key(&GameId::Halo4));
     }
 
     /// A verbatim spelling and a plain one of the same folder are the same
@@ -2522,7 +2521,7 @@ mod tests {
 
     #[test]
     fn editing_kit_detection_profiles_deduplicate_roots_without_changing_edits() {
-        let paths = HashMap::from([("halo2_mcc".to_owned(), PathBuf::from("Z:/Unavailable/H2EK"))]);
+        let paths = HashMap::from([(GameId::Halo2, PathBuf::from("Z:/Unavailable/H2EK"))]);
         let mut profiles = Vec::new();
         assert_eq!(add_standard_editing_kit_profiles(&mut profiles, &paths), 1);
         profiles[0].name = "Renamed kit".to_owned();

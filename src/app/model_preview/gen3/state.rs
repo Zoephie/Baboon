@@ -85,6 +85,9 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// This frame's copy of the H3 scene's depth, for soft particles; set
     /// only while an H3 picture draws its sprites.
     pub(in crate::app::model_preview) depth_copy: Option<glow::NativeTexture>,
+    /// The bloom source's program in a frame that drew camo: the scene less
+    /// the light camo let through. Kept as `distortion_program` is.
+    pub(in crate::app::model_preview) camo_bloom_program: Option<Option<crate::app::model_preview::gl::program::Linked>>,
     /// The screen effects' blur program, kept as `distortion_program` is.
     pub(in crate::app::model_preview) blur_program: Option<Option<crate::app::model_preview::gl::program::Linked>>,
     /// Where a decorator set's `a_position`, `a_texcoord` and `a_normal`
@@ -129,6 +132,7 @@ impl Default for Gen3State {
             distortion_program: Default::default(),
             targets_failed: Default::default(),
             depth_copy: Default::default(),
+            camo_bloom_program: Default::default(),
             blur_program: Default::default(),
             decorator_attributes: Default::default(),
             screen_alpha: Default::default(),

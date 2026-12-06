@@ -93,8 +93,8 @@ pub(in crate::app) enum HelpCommand {
     /// Open Help on the compatibility of one tag group crossing from one game
     /// to another.
     ShowTagCompat {
-        source_game: String,
-        target_game: String,
+        source_game: GameId,
+        target_game: GameId,
         group: String,
     },
     /// Ask where to write the compatibility rows on show, and write them.
@@ -126,7 +126,7 @@ impl Baboon {
             } => {
                 let help = self.help_window();
                 help.tag_compat.ensure_loaded(&locate_help_docs_root());
-                help.tag_compat.focus(&source_game, &target_game, &group);
+                help.tag_compat.focus(source_game, target_game, &group);
                 help.tab = HelpPanelTab::TagCompat;
                 help.above_dialogs = false;
             }

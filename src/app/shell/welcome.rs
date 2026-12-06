@@ -268,7 +268,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                             let path = cx
                                                                 .model.prefs
                                                                 .editing_kit_paths
-                                                                .get(shortcut.game.as_str())
+                                                                .get(&shortcut.game)
                                                                 .cloned();
                                                             let image = texture.map_or_else(
                                                                 || {
@@ -864,7 +864,7 @@ mod tests {
             [profile("halo3_mcc", "/kits/h3"), profile("haloreach_mcc", "/kits/h3/tags/sub")],
             [profile("haloreach_mcc", "/kits/h3/tags/sub"), profile("halo3_mcc", "/kits/h3")],
         ] {
-            assert_eq!(recent_tag_game(path, &profiles, &validation), GameId::from_id("haloreach_mcc"));
+            assert_eq!(recent_tag_game(path, &profiles, &validation), Some(GameId::HaloReach));
         }
     }
 
