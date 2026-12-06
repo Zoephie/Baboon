@@ -65,7 +65,7 @@ pub(in crate::app) fn render_method_flags_schema(tag: &TagFile, path: &str) -> O
     let raw = match field.value()? {
         blam_tags::TagFieldData::ByteFlags { value, .. } => u64::from(value),
         blam_tags::TagFieldData::WordFlags { value, .. } => u64::from(value),
-        blam_tags::TagFieldData::LongFlags { value, .. } => u64::from(value as u32),
+        blam_tags::TagFieldData::LongFlags { value, .. } => u64::from(value),
         _ => return None,
     };
     let Some(blam_tags::TagOptions::Flags(options)) = field.options() else {

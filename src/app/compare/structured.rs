@@ -880,10 +880,10 @@ fn flag_raw(value: &TagFieldData) -> Option<u64> {
     Some(match value {
         TagFieldData::ByteFlags { value, .. } => *value as u64,
         TagFieldData::WordFlags { value, .. } => *value as u64,
-        TagFieldData::LongFlags { value, .. } => *value as u32 as u64,
+        TagFieldData::LongFlags { value, .. } => u64::from(*value),
         TagFieldData::ByteBlockFlags(value) => *value as u64,
         TagFieldData::WordBlockFlags(value) => *value as u64,
-        TagFieldData::LongBlockFlags(value) => *value as u32 as u64,
+        TagFieldData::LongBlockFlags(value) => u64::from(*value),
         _ => return None,
     })
 }

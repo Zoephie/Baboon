@@ -304,7 +304,7 @@ fn parse_gui_field_value_inner(
             names: Vec::new(),
         }),
         TagFieldType::LongFlags => Ok(TagFieldData::LongFlags {
-            value: mask_bits(trimmed, 32)? as u32 as i32,
+            value: mask_bits(trimmed, 32)? as u32,
             names: Vec::new(),
         }),
         TagFieldType::ByteBlockFlags => {
@@ -314,7 +314,7 @@ fn parse_gui_field_value_inner(
             Ok(TagFieldData::WordBlockFlags(mask_bits(trimmed, 16)? as u16))
         }
         TagFieldType::LongBlockFlags => Ok(TagFieldData::LongBlockFlags(
-            mask_bits(trimmed, 32)? as u32 as i32
+            mask_bits(trimmed, 32)? as u32
         )),
         TagFieldType::CharBlockIndex => Ok(TagFieldData::CharBlockIndex(narrow(
             parse_block_index(trimmed)?,
@@ -1154,7 +1154,7 @@ mod tests {
             // A mask is a bit pattern: every bit of the field is fair game.
             assert!(matches!(
                 parse_gui_field_value_in_game(field, "0xFFFFFFFF", None),
-                Ok(TagFieldData::LongFlags { value: -1, .. })
+                Ok(TagFieldData::LongFlags { value: u32::MAX, .. })
             ));
             assert!(parse_gui_field_value_in_game(field, "0x100000000", None).is_err());
         });

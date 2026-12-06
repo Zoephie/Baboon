@@ -733,10 +733,10 @@ pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(
     match value {
         TagFieldData::ByteFlags { value, names } => Some((*value as u64, names)),
         TagFieldData::WordFlags { value, names } => Some((*value as u64, names)),
-        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names)),
+        TagFieldData::LongFlags { value, names } => Some((u64::from(*value), names)),
         TagFieldData::ByteBlockFlags(value) => Some((*value as u64, &[])),
         TagFieldData::WordBlockFlags(value) => Some((*value as u64, &[])),
-        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, &[])),
+        TagFieldData::LongBlockFlags(value) => Some((u64::from(*value), &[])),
         _ => None,
     }
 }
@@ -950,10 +950,10 @@ pub(in crate::app) fn editable_value_text(
         TagFieldData::LongEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
         TagFieldData::ByteFlags { value: mask, .. } => format!("0x{mask:02X}"),
         TagFieldData::WordFlags { value: mask, .. } => format!("0x{mask:04X}"),
-        TagFieldData::LongFlags { value: mask, .. } => format!("0x{:08X}", *mask as u32),
+        TagFieldData::LongFlags { value: mask, .. } => format!("0x{:08X}", *mask),
         TagFieldData::ByteBlockFlags(mask) => format!("0x{mask:02X}"),
         TagFieldData::WordBlockFlags(mask) => format!("0x{mask:04X}"),
-        TagFieldData::LongBlockFlags(mask) => format!("0x{:08X}", *mask as u32),
+        TagFieldData::LongBlockFlags(mask) => format!("0x{:08X}", *mask),
         TagFieldData::Data(bytes) => crate::core::document::value::encode_hex(bytes),
         // Strings as stored: the summary quotes them, and trimming quotes off
         // would also eat any the string itself starts or ends with.

@@ -2536,7 +2536,7 @@ mod tests {
                 TagFieldData::ArgbColor(ArgbColor(v as u32)),
                 TagFieldData::ByteBlockFlags(v as u8),
                 TagFieldData::WordBlockFlags(v as u16),
-                TagFieldData::LongBlockFlags(v as i32),
+                TagFieldData::LongBlockFlags(v as u32),
                 TagFieldData::CharBlockIndex(v as i8),
                 TagFieldData::CustomCharBlockIndex(v as i8),
                 TagFieldData::ShortBlockIndex(v as i16),

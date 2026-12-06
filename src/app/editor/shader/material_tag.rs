@@ -793,7 +793,7 @@ fn flags_mask(value: Option<TagFieldData>) -> Option<u64> {
     Some(match value? {
         TagFieldData::ByteFlags { value, .. } => u64::from(value),
         TagFieldData::WordFlags { value, .. } => u64::from(value),
-        TagFieldData::LongFlags { value, .. } => value as u32 as u64,
+        TagFieldData::LongFlags { value, .. } => u64::from(value),
         _ => return None,
     })
 }
