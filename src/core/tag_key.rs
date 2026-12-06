@@ -38,10 +38,43 @@ pub(crate) fn key_identity(key: &str) -> String {
 }
 
 /// Which file `path` names, as [`key_identity`] has it: separators and ASCII
-/// letter case aside, as tag paths compare. For telling paths apart; never
-/// saved.
+/// letter case aside, as tag paths compare, and a Windows verbatim prefix
+/// aside too ([`without_verbatim_prefix`]), so a canonicalized root is the
+/// same folder as the plain one a profile stores. For telling paths apart;
+/// never saved.
 pub(crate) fn path_identity(path: &std::path::Path) -> String {
-    key_identity(&path.to_string_lossy())
+    key_identity(&without_verbatim_prefix(path).to_string_lossy())
+}
+
+/// `path` without a Windows verbatim prefix (`\\?\C:\…`, `\\?\UNC\…`), the
+/// spelling `canonicalize` returns. Done on path components rather than on
+/// the displayed text, which replaced any bytes that weren't valid UTF-8, so
+/// such a path no longer named its folder. Unchanged elsewhere.
+pub(crate) fn without_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let plain = match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => Some(std::path::PathBuf::from(format!("{}:", char::from(letter)))),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = std::ffi::OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    Some(std::path::PathBuf::from(unc))
+                }
+                _ => None,
+            };
+            if let Some(mut plain) = plain {
+                // The rest starts at the root, which keeps the new prefix.
+                plain.push(components.as_path());
+                return plain;
+            }
+        }
+    }
+    path.to_path_buf()
 }
 
 /// `path` relative to `root`, or `None` when it is not `root` or inside it.

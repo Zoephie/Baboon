@@ -232,7 +232,9 @@ pub(in crate::app) fn draft_recovery_folder_to_open(
             )
         })?;
     }
-    Ok(folder)
+    // Validated in its canonical form, which on Windows is the verbatim
+    // `\\?\` spelling; the file manager is handed the plain one.
+    Ok(crate::core::tag_key::without_verbatim_prefix(&folder))
 }
 
 impl Baboon {

@@ -1297,7 +1297,19 @@ mod tests {
 
         resolve(&mut app);
         assert!(dialog(&app).staged().is_none(), "picked again, it converts afresh");
-        assert!(dialog(&app).stage_wanted());
+        let d = dialog(&app);
+        assert!(
+            d.stage_wanted(),
+            "conversion {} supported {} facts current {} tag files {:?} staging {} applying {} failed here {} error {:?}",
+            d.is_conversion(),
+            d.conversion_supported(),
+            d.facts_are_current(),
+            d.facts.as_ref().map(|facts| facts.tag_files),
+            d.copy.staging.is_some(),
+            d.copy.applying,
+            d.copy.stage_failed.as_ref() == Some(&d.stage_key()),
+            d.error,
+        );
     }
 
     /// A converted tag's missing references that its own kit has can be

@@ -1906,7 +1906,12 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let current = kit.key("objects/characters/brute.model");
-        let stale = format!("file:{}", path.display()).replacen('/', "\\", 2);
+        // The other separator within the tag path, whichever the platform
+        // writes: on Windows the path already uses backslashes.
+        let shown = format!("file:{}", path.display());
+        let (head, tail) = shown.split_at(shown.rfind("objects").expect("the tag path"));
+        let flipped: String = tail.chars().map(|c| match c { '/' => '\\', '\\' => '/', c => c }).collect();
+        let stale = format!("{head}{flipped}");
         assert_ne!(stale, current, "the saved key must differ for this to test anything");
 
         let restored = app.restored_tag_entry_key(&LastSessionTag {

@@ -184,8 +184,12 @@ impl LooseKit {
     pub(in crate::app) fn new(name: &str, game: &'static str) -> Self {
         // Canonical, so a key made from this path agrees with one made from
         // its canonical form (the temp dir is `/var` -> `/private/var` on
-        // macOS); a real kit's root has no such alias.
-        let base = fs::canonicalize(crate::core::test_kits::unique_temp_dir(name)).unwrap();
+        // macOS); a real kit's root has no such alias. Nor a verbatim `\\?\`
+        // prefix, which canonicalizing gives on Windows and which resolves `.`
+        // and `..` as a typed root never does.
+        let base = crate::core::tag_key::without_verbatim_prefix(
+            &fs::canonicalize(crate::core::test_kits::unique_temp_dir(name)).unwrap(),
+        );
         let root = base.join(ek_folder(game)).join("tags");
         fs::create_dir_all(&root).unwrap();
         let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::from_id(game).unwrap())

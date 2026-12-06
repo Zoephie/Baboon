@@ -824,30 +824,7 @@ fn load_custom_color_swatches(value: &Value) -> Vec<Option<ColorPaletteSwatch>> 
 /// the displayed text, which replaced any bytes that weren't valid UTF-8, so
 /// such a path no longer named its folder.
 pub(in crate::app) fn clean_recent_path(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next() {
-            let plain = match prefix.kind() {
-                Prefix::VerbatimDisk(letter) => Some(PathBuf::from(format!("{}:", char::from(letter)))),
-                Prefix::VerbatimUNC(server, share) => {
-                    let mut unc = std::ffi::OsString::from(r"\\");
-                    unc.push(server);
-                    unc.push(r"\");
-                    unc.push(share);
-                    Some(PathBuf::from(unc))
-                }
-                _ => None,
-            };
-            if let Some(mut plain) = plain {
-                // The rest starts at the root, which keeps the new prefix.
-                plain.push(components.as_path());
-                return plain;
-            }
-        }
-    }
-    path.to_path_buf()
+    crate::core::tag_key::without_verbatim_prefix(path)
 }
 
 pub(super) fn same_recent_path(a: &Path, b: &Path) -> bool {
