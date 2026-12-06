@@ -60,7 +60,7 @@ impl TracerDefinition {
     /// point and palette.
     pub(super) fn apply_properties(&self, state: &TracerState, profile: &mut ProfileState) {
         let [red, green, blue] = self.color.color(state);
-        let [x, y, _] = self.profile_offset.vector(state);
+        let [x, y, _] = self.profile_offset.around(state);
         profile.rotation = self.rotation.scalar(state).rem_euclid(1.0);
         profile.color = [
             red,

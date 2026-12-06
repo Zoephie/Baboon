@@ -1,9 +1,9 @@
 //! A light volume's animated properties: their inputs, states and seeds.
 
 use super::load::Gen3VolumeDefinition;
-use super::{Gen3Blend, high16_over_65535, lcg_step, tag_function_at};
-use blam_tags::{TagFunction, TagStruct};
-use std::sync::Arc;
+use super::{Gen3Blend, high16_over_65535, lcg_step};
+use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
+use blam_tags::TagStruct;
 
 /// `c_light_volume::k_random_seed_count`.
 pub(super) const SEEDS: usize = 2;
@@ -77,35 +77,25 @@ pub(in crate::app::model_preview) struct Gen3VolumeState {
     pub(super) effect_b: f32,
 }
 
-/// `c_editable_property_base`.
-#[derive(Debug, Clone)]
-pub(in crate::app::model_preview) struct Gen3VolumeProperty {
-    pub(super) input: Gen3VolumeInput,
-    pub(super) range: Gen3VolumeInput,
-    /// `output_mod_enum`: added, or else multiplied, by `modifier_input`.
-    pub(super) adds: Option<bool>,
-    pub(super) modifier_input: Gen3VolumeInput,
-    pub(super) function: Arc<TagFunction>,
+impl PropertyInput for Gen3VolumeInput {
+    type State = Gen3VolumeState;
+    const UNSET: Self = Self::Invalid;
+
+    fn named(name: &str) -> Self {
+        Self::named(name)
+    }
+
+    fn of(self, state: &Gen3VolumeState) -> f32 {
+        self.of(state)
+    }
 }
+
+/// A light volume's `c_editable_property_base` ([`EditableProperty`]).
+pub(in crate::app::model_preview) type Gen3VolumeProperty = EditableProperty<Gen3VolumeInput>;
 
 impl Gen3VolumeProperty {
     fn read(holder: TagStruct<'_>, name: &str) -> Option<Self> {
-        let property = holder.descend(name)?;
-        let input = |field: &str| {
-            Gen3VolumeInput::named(&property.read_enum_option(field).unwrap_or_default())
-        };
-        let adds = match property.read_enum_option("Output Modifier").as_deref() {
-            Some("Plus") => Some(true),
-            Some("Times") => Some(false),
-            _ => None,
-        };
-        Some(Self {
-            input: input("Input Variable"),
-            range: input("Range Variable"),
-            adds,
-            modifier_input: input("Output Modifier Input"),
-            function: Arc::new(tag_function_at(&property, "Mapping")?),
-        })
+        Self::unallocated(holder.descend(name)?)
     }
 
     /// What `postprocess` makes of one of the four properties worked out once
@@ -113,7 +103,7 @@ impl Gen3VolumeProperty {
     fn per_volume(mut self) -> Self {
         self.input = self.input.per_volume();
         self.range = self.range.per_volume();
-        self.modifier_input = self.modifier_input.per_volume();
+        self.modifier = self.modifier.per_volume();
         self
     }
 
@@ -125,34 +115,14 @@ impl Gen3VolumeProperty {
             return false;
         }
         let range = self.function.is_ranged().then_some(self.range);
-        let mut inputs = [
-            Some(self.input),
-            range,
-            self.adds.map(|_| self.modifier_input),
-        ]
-        .into_iter()
-        .flatten();
+        let mut inputs = [Some(self.input), range, self.adds.map(|_| self.modifier)]
+            .into_iter()
+            .flatten();
         inputs.any(|input| input != Gen3VolumeInput::Percentile)
     }
 
-    /// `get_max` (tool 0x140E65CE0): the larger end of the function's range,
-    /// its low end alone for a constant.
-    pub(super) fn most(&self) -> f32 {
-        let (low, high) = match &*self.function {
-            TagFunction::Blob(blob) => {
-                (blob.header().clamp_range_min(), blob.header().clamp_range_max())
-            }
-            TagFunction::H2(h2) => (h2.clamp_range_min(), h2.clamp_range_max()),
-        };
-        low.max(if self.function.is_constant() {
-            low
-        } else {
-            high
-        })
-    }
-
     pub(super) fn inputs(&self) -> impl Iterator<Item = Gen3VolumeInput> {
-        let modifier = self.adds.map(|_| self.modifier_input);
+        let modifier = self.adds.map(|_| self.modifier);
         [self.input, self.range].into_iter().chain(modifier)
     }
 
@@ -167,50 +137,8 @@ impl Gen3VolumeProperty {
             allocate_seed(input, next);
         }
         if modified {
-            allocate_seed(&mut self.modifier_input, next);
+            allocate_seed(&mut self.modifier, next);
         }
-    }
-
-    pub(in crate::app::model_preview) fn scalar(&self, state: &Gen3VolumeState) -> f32 {
-        let value = self
-            .function
-            .evaluate(self.input.of(state), self.range.of(state));
-        let modifier = self.modifier_input.of(state);
-        match self.adds {
-            Some(true) => value + modifier,
-            Some(false) => value * modifier,
-            None => value,
-        }
-    }
-
-    /// `get_max` over the mean of `get_min` and it, sampled. 1, no peak,
-    /// for a function whose mean is nothing (0 everywhere, say), whose ratio
-    /// would otherwise be NaN and carry into every profile's alpha.
-    pub(super) fn peak_over_mean(&self) -> f32 {
-        let sample = |at: usize| {
-            let t = at as f32 / 16.0;
-            [
-                self.function.evaluate(t, 0.0),
-                self.function.evaluate(t, 1.0),
-            ]
-        };
-        let (mut least, mut most) = (f32::MAX, f32::MIN);
-        for value in (0..=16).flat_map(sample) {
-            least = least.min(value);
-            most = most.max(value);
-        }
-        let mean = (least + most) * 0.5;
-        if mean.abs() < f32::EPSILON {
-            return 1.0;
-        }
-        most / mean
-    }
-
-    pub(in crate::app::model_preview) fn color(&self, state: &Gen3VolumeState) -> [f32; 3] {
-        let color = self
-            .function
-            .evaluate_color(self.input.of(state), self.range.of(state));
-        [color.red, color.green, color.blue]
     }
 }
 

@@ -149,7 +149,7 @@ pub(super) fn read_tracer(
     };
     // `uv tiling` of 0 is 1, each way.
     let uv_tiling = vector("uv tiling").map(|tiling| if tiling == 0.0 { 1.0 } else { tiling });
-    let most_profiles = (length.most() * density.most()) as i32;
+    let most_profiles = (length.range_most() * density.range_most()) as i32;
     let tracer = TracerDefinition {
         shape: TracerShape::named(
             &element

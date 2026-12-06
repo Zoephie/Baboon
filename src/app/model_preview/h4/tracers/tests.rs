@@ -1,7 +1,7 @@
 use super::super::super::load_referenced_tag_from_source;
 use super::properties::{
     INVALID, MOST_PROFILES, ORIGIN_FADED, PROFILE_RANDOM, TRACER_RANDOM, TRACER_SEED_1,
-    TRACER_SEED_2, TracerProperty, TracerState, state_named,
+    TRACER_SEED_2, TracerInput, TracerProperty, TracerState, state_named,
 };
 use super::*;
 use crate::app::model_preview::common::random::indexed_seeds;
@@ -19,12 +19,13 @@ fn function(kind: FunctionType, low: f32, high: f32) -> TagFunction {
 
 fn property(kind: FunctionType, input: u8, range: u8) -> TracerProperty {
     TracerProperty {
-        input,
-        range,
+        input: TracerInput(input),
+        range: TracerInput(range),
         adds: None,
-        modifier: 0,
-        function: function(kind, 0.0, 1.0),
+        modifier: TracerInput(0),
+        function: std::sync::Arc::new(function(kind, 0.0, 1.0)),
         ends: [[0.0; 3]; 2],
+        scale: 1.0,
     }
 }
 
@@ -43,24 +44,24 @@ fn randoms_take_seeds_as_the_postprocess_hands_them_out() {
     let mut used = 0;
     let mut first = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     first.allocate_seeds(&mut used);
-    assert_eq!(first.input, 4);
+    assert_eq!(first.input.0, 4);
     let mut second = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     second.allocate_seeds(&mut used);
-    assert_eq!(second.input, 5);
+    assert_eq!(second.input.0, 5);
     let mut tracer = property(FunctionType::Identity, TRACER_RANDOM, 0);
     tracer.allocate_seeds(&mut used);
-    assert_eq!(tracer.input, TRACER_SEED_1);
+    assert_eq!(tracer.input.0, TRACER_SEED_1);
     let mut again = property(FunctionType::Identity, TRACER_RANDOM, 0);
     again.allocate_seeds(&mut used);
-    assert_eq!(again.input, TRACER_SEED_2);
+    assert_eq!(again.input.0, TRACER_SEED_2);
     let mut constant = property(FunctionType::Constant, PROFILE_RANDOM, 0);
     constant.allocate_seeds(&mut used);
-    assert_eq!(constant.input, PROFILE_RANDOM, "a constant reads nothing");
+    assert_eq!(constant.input.0, PROFILE_RANDOM, "a constant reads nothing");
     // A tag that names correlation 3 itself pushes the next past it.
     let mut named = 1 << 6;
     let mut after = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     after.allocate_seeds(&mut named);
-    assert_eq!(after.input, 7);
+    assert_eq!(after.input.0, 7);
 }
 
 /// `numProfiles`: at least two, at most a strip's 128; the step between
@@ -141,7 +142,7 @@ fn a_profile_packs_as_the_card_reads_it() {
 
 fn fixed(value: f32) -> TracerProperty {
     TracerProperty {
-        function: function(FunctionType::Constant, value, value),
+        function: std::sync::Arc::new(function(FunctionType::Constant, value, value)),
         ..property(FunctionType::Constant, INVALID, INVALID)
     }
 }

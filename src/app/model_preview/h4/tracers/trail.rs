@@ -237,7 +237,7 @@ impl RunningTracer {
                     ..*state
                 };
                 profile.age += dt / profile.lifespan;
-                let acceleration = tracer.acceleration.vector(&before);
+                let acceleration = tracer.acceleration.around(&before);
                 let moving = profile.position.iter_mut().zip(&mut profile.velocity);
                 for ((place, velocity), push) in moving.zip(acceleration) {
                     *place += *velocity * dt;

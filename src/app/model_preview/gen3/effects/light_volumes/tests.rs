@@ -56,11 +56,13 @@ fn property(input: Gen3VolumeInput, range: Gen3VolumeInput) -> Gen3VolumePropert
         input,
         range,
         adds: None,
-        modifier_input: Gen3VolumeInput::Percentile,
+        modifier: Gen3VolumeInput::Percentile,
         // A curve, for what allocates seeds only past a constant.
         function: Arc::new(
             TagFunction::parse(&[3; 32]).unwrap_or_else(|_| TagFunction::parse(&[0; 32]).unwrap()),
         ),
+        ends: [[0.0; 3]; 2],
+        scale: 1.0,
     }
 }
 
@@ -370,7 +372,7 @@ fn what_a_property_reads_besides_its_place() {
     );
     let modified = Gen3VolumeProperty {
         adds: Some(true),
-        modifier_input: Gen3VolumeInput::EffectA,
+        modifier: Gen3VolumeInput::EffectA,
         ..unranged
     };
     assert!(modified.reads_more_than_its_place());
