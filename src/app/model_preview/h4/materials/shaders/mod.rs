@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::super::super::common::fields::elements;
 use super::super::super::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
-use crate::core::hlsl::emit::{Stage, Translated, translate_full, translate_with};
+use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};
 use crate::core::hlsl::pre::{Lines, Preprocessor, Token};
 
@@ -144,7 +144,7 @@ pub(crate) fn translate_pass(
 }
 
 /// [`translate_pass`], with the vertex inputs `integer_inputs` names fed as
-/// integers (`translate_full`).
+/// integers ([`TranslateOptions::integer_inputs`]).
 pub(crate) fn translate_pass_feeding(
     program: &Program,
     technique: &str,
@@ -171,7 +171,7 @@ pub(crate) fn translate_pass_feeding(
     let shader = program
         .pass_function(technique, pass, stage_name)
         .ok_or_else(|| format!("no {stage_name} in {technique}/{pass}"))?;
-    translate_full(program, &shader.function, stage, &shader.arguments, integer_inputs)
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, integer_inputs })
 }
 
 /// Which of an explicit shader's two stages a path names.
@@ -254,7 +254,7 @@ pub(crate) fn translate_technique(
         .iter()
         .find(|shader| &*shader.stage == stage_name)
         .ok_or_else(|| format!("no {stage_name} in technique {index}/{pass}"))?;
-    translate_with(program, &shader.function, stage, &shader.arguments)
+    translate(program, &shader.function, stage, &TranslateOptions { arguments: &shader.arguments, ..TranslateOptions::default() })
 }
 
 /// `ComputeDepthFade`'s decode of the game's reversed depth through

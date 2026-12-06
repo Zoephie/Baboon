@@ -27,7 +27,7 @@ struct InstanceInput {
     components: i32,
     kind: u32,
     normalized: bool,
-    /// Fed as an integer (`translate_with_integer_inputs`), its bits intact.
+    /// Fed as an integer (`TranslateOptions::integer_inputs`), its bits intact.
     integer: bool,
     offset: i32,
 }

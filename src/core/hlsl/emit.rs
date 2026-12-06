@@ -253,7 +253,7 @@ fn number_code(text: &str) -> Code {
 struct Emitter<'a> {
     program: &'a Program,
     stage: Stage,
-    /// Vertex input semantics fed as integers ([`translate_with_integer_inputs`]).
+    /// Vertex input semantics fed as integers ([`TranslateOptions::integer_inputs`]).
     integer_inputs: &'a [&'a str],
     scopes: Vec<HashMap<Arc<str>, Code>>,
     functions: HashMap<usize, String>,
@@ -277,44 +277,29 @@ struct Emitter<'a> {
     returns: Type,
 }
 
-pub(crate) fn translate(program: &Program, entry: &str, stage: Stage) -> Result<Translated, String> {
-    translate_with(program, entry, stage, &[])
+/// What a translation takes beyond the program, entry and stage. The
+/// default is a plain entry point: no arguments, every input a float.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TranslateOptions<'a> {
+    /// An effect pass's arguments to `entry`: its `uniform` parameters take
+    /// them in order, as fxc binds them. With none they are left unset.
+    pub(crate) arguments: &'a [Expression],
+    /// Vertex input semantics (upper case, `POSITION1`) the caller's buffer
+    /// holds as integers: an input HLSL types as an integer arrives as one,
+    /// its bits intact, where every other arrives as a float. A packed
+    /// `uint` past 24 bits is not a float.
+    pub(crate) integer_inputs: &'a [&'a str],
 }
 
-/// [`translate`] for a vertex stage whose `integer_inputs` (semantics,
-/// upper case, `POSITION1`) the caller's buffer holds as integers: an input
-/// HLSL types as an integer arrives as one, its bits intact, where every
-/// other arrives as a float. A packed `uint` past 24 bits is not a float.
-pub(crate) fn translate_with_integer_inputs(
+/// `entry` of `program` as GLSL for `stage`, with `options`' arguments and
+/// integer inputs.
+pub(crate) fn translate(
     program: &Program,
     entry: &str,
     stage: Stage,
-    integer_inputs: &[&str],
+    options: &TranslateOptions<'_>,
 ) -> Result<Translated, String> {
-    translate_full(program, entry, stage, &[], integer_inputs)
-}
-
-/// [`translate`] for an effect pass that compiles `entry` with `arguments`:
-/// its `uniform` parameters take them in order, as fxc binds them. With
-/// none, they are left as [`translate`] leaves them, unset.
-pub(crate) fn translate_with(
-    program: &Program,
-    entry: &str,
-    stage: Stage,
-    arguments: &[Expression],
-) -> Result<Translated, String> {
-    translate_full(program, entry, stage, arguments, &[])
-}
-
-/// [`translate_with`] and [`translate_with_integer_inputs`] at once: an
-/// effect pass's `arguments`, and the inputs fed as integers.
-pub(crate) fn translate_full(
-    program: &Program,
-    entry: &str,
-    stage: Stage,
-    arguments: &[Expression],
-    integer_inputs: &[&str],
-) -> Result<Translated, String> {
+    let TranslateOptions { arguments, integer_inputs } = *options;
     let index = program
         .functions
         .iter()
@@ -2543,7 +2528,7 @@ mod tests {
     fn glsl(source: &str, entry: &str, stage: Stage) -> Translated {
         let mut include = |_: &str, _: &str| None;
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
-        translate(&parse(&tokens).unwrap(), entry, stage).unwrap()
+        translate(&parse(&tokens).unwrap(), entry, stage, &TranslateOptions::default()).unwrap()
     }
 
     fn pixel(body: &str) -> String {
@@ -2561,7 +2546,7 @@ mod tests {
             let source = format!("static float4 m[2];\n{body}\n");
             let mut include = |_: &str, _: &str| None;
             let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
-            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).map(|done| done.source)
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).map(|done| done.source)
         };
         let error = attempt(
             "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 0; m[i++] += a; return m[0]; }",
@@ -2585,7 +2570,7 @@ mod tests {
         let attempt = |source: &str, entry: &str, stage: Stage| {
             let mut include = |_: &str, _: &str| None;
             let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
-            translate(&parse(&tokens).unwrap(), entry, stage)
+            translate(&parse(&tokens).unwrap(), entry, stage, &TranslateOptions::default())
         };
         let vertex = "struct O { float4 p : SV_Position; float4 t[2] : TEXCOORD0; };\n\
             O main_vs(float4 p : POSITION) { O o; o.p = p; o.t[0] = p; o.t[1] = p; return o; }\n";
@@ -2633,7 +2618,7 @@ mod tests {
         fn attempt(source: &str) -> Result<Translated, String> {
             let mut include = |_: &str, _: &str| None;
             let tokens = Preprocessor::new(&[], &mut include).run(source)?;
-            translate(&parse(&tokens)?, "main_ps", Stage::Pixel)
+            translate(&parse(&tokens)?, "main_ps", Stage::Pixel, &TranslateOptions::default())
         }
         let shaders = [
             "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return saturate(); }",
@@ -2697,7 +2682,7 @@ mod tests {
         let attempt = |source: &str| {
             let mut include = |_: &str, _: &str| None;
             let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
-            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel)
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default())
         };
         assert!(attempt(source).is_err());
         // The same initializer with an argument of the parameter's own shape
@@ -2722,14 +2707,14 @@ mod tests {
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
         let program = parse(&tokens).unwrap();
         let arguments = &program.pass_function("t", "p", "ps").unwrap().arguments;
-        let text = translate_with(&program, "main_ps", Stage::Pixel, arguments).unwrap().source;
+        let text = translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments, ..TranslateOptions::default() }).unwrap().source;
         assert!(text.contains("hlsl_p0 = vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w);"), "{text}");
         assert!(text.contains("hlsl_p1 = true;"), "{text}");
         assert!(text.contains("hlsl_p2 = 2.0;"), "{text}");
-        assert!(translate_with(&program, "main_ps", Stage::Pixel, &arguments[..1]).is_err());
+        assert!(translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments: &arguments[..1], ..TranslateOptions::default() }).is_err());
         let extra = [arguments.clone(), arguments[..1].to_vec()].concat();
-        assert!(translate_with(&program, "main_ps", Stage::Pixel, &extra).is_err());
-        let unbound = translate(&program, "main_ps", Stage::Pixel).unwrap().source;
+        assert!(translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments: &extra, ..TranslateOptions::default() }).is_err());
+        let unbound = translate(&program, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap().source;
         assert!(!unbound.contains("hlsl_p1 = true;"), "no arguments leaves them unset: {unbound}");
     }
 
@@ -2770,7 +2755,7 @@ mod tests {
         let tokens = Preprocessor::new(&[], &mut include)
             .run("float4 main_vs(uint p : POSITION) : SV_Position { return float4(p, 0, 0, 1); }\n")
             .unwrap();
-        let fed = translate_with_integer_inputs(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &["POSITION0"]).unwrap();
+        let fed = translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions { integer_inputs: &["POSITION0"], ..TranslateOptions::default() }).unwrap();
         assert!(fed.source.contains("in uint a_POSITION0;"), "{}", fed.source);
     }
 
@@ -2841,7 +2826,7 @@ mod tests {
         let mut include = |_: &str, _: &str| None;
         let matrix = "struct m { float4x4 x; };\nStructuredBuffer<m> b;\nfloat4 main_vs(uint id : SV_VertexID) : SV_Position { return b[id].x[0]; }\n";
         let tokens = Preprocessor::new(&[], &mut include).run(matrix).unwrap();
-        assert!(translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex).is_err(), "a matrix field is not read");
+        assert!(translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions::default()).is_err(), "a matrix field is not read");
     }
 
     #[test]
@@ -2912,7 +2897,7 @@ mod tests {
             let source = format!("static float4 n[4][3];\nvoid f(out float4 r[3]) {{ r[0] = 0; r[1] = 0; r[2] = 0; }}\n{body}\n");
             let mut include = |_: &str, _: &str| None;
             let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
-            translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex).map(|done| done.source)
+            translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions::default()).map(|done| done.source)
         };
         let error = attempt(
             "float4 main_vs(float4 p : POSITION) : SV_Position { float4 row[3] = { p, p, p }; n[1] = row; return n[1][0]; }",
@@ -2973,10 +2958,10 @@ mod tests {
         let mut include = |_: &str, _: &str| None;
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let fed = translate_with_integer_inputs(&program, "main_vs", Stage::Vertex, &["POSITION1"]).unwrap();
+        let fed = translate(&program, "main_vs", Stage::Vertex, &TranslateOptions { integer_inputs: &["POSITION1"], ..TranslateOptions::default() }).unwrap();
         assert!(fed.source.contains("in uint a_POSITION1;"), "{}", fed.source);
         assert!(fed.source.contains("in vec4 a_COLOR2;"), "only what the caller names: {}", fed.source);
-        let plain = translate(&program, "main_vs", Stage::Vertex).unwrap();
+        let plain = translate(&program, "main_vs", Stage::Vertex, &TranslateOptions::default()).unwrap();
         assert!(plain.source.contains("in float a_POSITION1;"), "{}", plain.source);
     }
 
@@ -2991,7 +2976,7 @@ mod tests {
     fn attempt(source: &str) -> Result<Translated, String> {
         let mut include = |_: &str, _: &str| None;
         let tokens = Preprocessor::new(&[], &mut include).run(source)?;
-        translate(&parse(&tokens)?, "main_ps", Stage::Pixel)
+        translate(&parse(&tokens)?, "main_ps", Stage::Pixel, &TranslateOptions::default())
     }
 
     #[test]
@@ -3077,7 +3062,7 @@ mod tests {
             "struct S { float2 uv; float w; float z; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25}; return s.w; }\n",
         ] {
             let tokens = Preprocessor::new(&[], &mut include).run(short_or_long).unwrap();
-            assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).is_err(), "{short_or_long}");
+            assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).is_err(), "{short_or_long}");
         }
     }
 
@@ -3119,7 +3104,7 @@ mod tests {
         let tokens = Preprocessor::new(&[], &mut include)
             .run("TextureCube q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.Sample(s, u, int2(1, 0)); }\n")
             .unwrap();
-        assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).is_err(), "a cube takes no offset");
+        assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).is_err(), "a cube takes no offset");
     }
 
     #[test]
