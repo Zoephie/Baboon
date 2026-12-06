@@ -49,6 +49,7 @@ fn a_long_view_is_ruled_at_whole_minutes() {
     assert_eq!(step % 60.0, 0.0, "{step}");
 }
 use crate::app::audio::{SoundOwner, SoundRequest, SoundRequests};
+use crate::app::editor::sound::tests::support::click_and_capture;
 use std::collections::VecDeque;
 
 #[test]
@@ -1572,92 +1573,14 @@ fn h3_tag(rel: &str) -> Option<(std::path::PathBuf, TagFile)> {
     Some((root, TagFile::read(&path).expect("read H3 tag")))
 }
 
-/// Draw `draw` for a few frames, clicking each of `clicks` (the `nth` painted
-/// text starting with `text`, top to bottom) in turn; what it painted and
-/// what it queued.
+/// Draw `draw` as Halo 3 over the kit at `root` for a few frames; see
+/// [`click_and_capture`].
 fn run(
     root: &std::path::Path,
     clicks: &[(&str, usize)],
     draw: &dyn Fn(&mut Ui, &mut FieldEditContext<'_>),
 ) -> (Vec<String>, VecDeque<SoundRequest>, egui::Context) {
-    let ctx = egui::Context::default();
-    let mut queued = VecDeque::new();
-    let frame = |events: Vec<egui::Event>, queued: &mut VecDeque<SoundRequest>| {
-        let output = crate::app::run_ui_test(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 900.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let mut sinks = EditSinks::default();
-                    let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
-                    edit.game = Some(GameId::Halo3);
-                    edit.tags_root = Some(root);
-                    edit.sound_play_request = SoundRequests::new(
-                        queued,
-                        Some(SoundOwner {
-                            kit: crate::app::kits::kit::KitId(1),
-                            key: "test".to_owned(),
-                        }),
-                    );
-                    draw(ui, &mut edit);
-                });
-            },
-        );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .chain(take_button_marks(&ctx))
-            .collect::<Vec<_>>()
-    };
-    frame(Vec::new(), &mut queued);
-    let mut texts = frame(Vec::new(), &mut queued);
-    for &(text, nth) in clicks {
-        let mut found: Vec<egui::Rect> = texts
-            .iter()
-            .filter(|(shown, _)| shown.starts_with(text))
-            .map(|(_, rect)| *rect)
-            .collect();
-        found.sort_by(|a, b| {
-            a.top()
-                .total_cmp(&b.top())
-                .then(a.left().total_cmp(&b.left()))
-        });
-        let pos = found
-            .get(nth)
-            .unwrap_or_else(|| panic!("no {nth}th {text:?}"))
-            .center();
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(
-            vec![egui::Event::PointerMoved(pos), button(true)],
-            &mut queued,
-        );
-        frame(vec![button(false)], &mut queued);
-        texts = frame(Vec::new(), &mut queued);
-    }
-    (
-        texts.into_iter().map(|(text, _)| text).collect(),
-        queued,
-        ctx,
-    )
+    click_and_capture(Some(GameId::Halo3), Some(root), clicks, draw)
 }
 
 /// A looping sound lists its component sounds under their tracks, and Play

@@ -700,49 +700,12 @@ mod tests {
     #[test]
     #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn resolves_and_decodes_real_sound_tags() {
-        use blam_tags::iostore::IoStoreArchive;
         use std::path::PathBuf;
-        use std::sync::Arc;
 
         let root = PathBuf::from(
             std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
         );
-
-        let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .expect("read paks dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("utoc"))
-            })
-            .filter(|p| {
-                !p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("global.utoc"))
-            })
-            .collect();
-        utocs.sort();
-
-        let mut containers = Vec::new();
-        let mut packages = ContainerPackageIndex::default();
-        for utoc in utocs {
-            let Ok(archive) = IoStoreArchive::open(&utoc) else {
-                continue;
-            };
-            let idx = containers.len();
-            for e in archive.entries() {
-                if let Some(pkg) = super::super::container_package_name(&e.path) {
-                    packages.insert(pkg, idx, e.path.clone());
-                }
-            }
-            containers.push(MountedContainer {
-                utoc_path: utoc.clone(),
-                chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
-                // Nothing on this path layers shipped against modded — it mounts
-                // everything to resolve one lookup.
-                is_mod: false,
-                archive: Arc::new(archive),
-            });
-        }
+        let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
         assert!(!packages.is_empty(), "no cooked packages indexed");
         println!(
             "indexed {} packages across {} containers",
@@ -874,56 +837,18 @@ mod tests {
     #[test]
     #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn most_sound_tags_resolve_to_media() {
-        use blam_tags::iostore::IoStoreArchive;
         use std::path::PathBuf;
-        use std::sync::Arc;
 
         let root = PathBuf::from(
             std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
         );
-        let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .expect("read paks dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("utoc"))
-            })
-            .filter(|p| {
-                !p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("global.utoc"))
-            })
+        let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
+        let mut tag_packages: Vec<String> = containers
+            .iter()
+            .flat_map(|container| container.archive.ublock_entries())
+            .filter(|entry| entry.path.to_ascii_lowercase().ends_with("-sound.ubulk"))
+            .filter_map(|entry| tag_package_for_rel_path(&entry.path))
             .collect();
-        utocs.sort();
-
-        let mut containers = Vec::new();
-        let mut packages = ContainerPackageIndex::default();
-        let mut tag_packages: Vec<String> = Vec::new();
-        for utoc in utocs {
-            let Ok(archive) = IoStoreArchive::open(&utoc) else {
-                continue;
-            };
-            let idx = containers.len();
-            for e in archive.entries() {
-                if let Some(pkg) = super::super::container_package_name(&e.path) {
-                    packages.insert(pkg, idx, e.path.clone());
-                }
-            }
-            for e in archive.ublock_entries() {
-                if e.path.to_ascii_lowercase().ends_with("-sound.ubulk")
-                    && let Some(pkg) = tag_package_for_rel_path(&e.path)
-                {
-                    tag_packages.push(pkg);
-                }
-            }
-            containers.push(MountedContainer {
-                utoc_path: utoc.clone(),
-                chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
-                // Nothing on this path layers shipped against modded — it mounts
-                // everything to resolve one lookup.
-                is_mod: false,
-                archive: Arc::new(archive),
-            });
-        }
         tag_packages.sort();
         tag_packages.dedup();
 

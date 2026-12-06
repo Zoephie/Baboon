@@ -39,14 +39,27 @@ pub(super) fn run(tag: &TagFile, clicks: &[(&str, usize)]) -> (Vec<String>, VecD
     run_drawing("haloce_mcc", clicks, &|ui, edit| draw_sound_player(ui, tag, edit))
 }
 
-/// Draw `draw` for a few frames as `game`, clicking each of `clicks` (the
-/// `nth` painted text starting with `text`, top to bottom) in turn; what the
-/// last frame painted and every sound request queued.
+/// Draw `draw` for a few frames as `game`; see [`click_and_capture`].
 pub(super) fn run_drawing(
     game: &'static str,
     clicks: &[(&str, usize)],
     draw: &dyn Fn(&mut Ui, &mut FieldEditContext<'_>),
 ) -> (Vec<String>, VecDeque<SoundRequest>) {
+    let (texts, queued, _) = click_and_capture(GameId::from_id(game), None, clicks, draw);
+    (texts, queued)
+}
+
+/// Draw `draw` for a few frames as `game` over `tags_root`, clicking each of
+/// `clicks` (the `nth` painted text starting with `text`, top to bottom) in
+/// turn, the pointer sliding onto it over three frames first; what the last
+/// frame painted, every sound request queued, and the context it drew in.
+/// The one click-and-capture harness of the sound and player tests.
+pub(in crate::app::editor::sound) fn click_and_capture(
+    game: Option<GameId>,
+    tags_root: Option<&std::path::Path>,
+    clicks: &[(&str, usize)],
+    draw: &dyn Fn(&mut Ui, &mut FieldEditContext<'_>),
+) -> (Vec<String>, VecDeque<SoundRequest>, egui::Context) {
     let ctx = egui::Context::default();
     let mut queued = VecDeque::new();
     let mut time = 0.0;
@@ -67,7 +80,8 @@ pub(super) fn run_drawing(
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut sinks = EditSinks::default();
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
-                    edit.game = GameId::from_id(game);
+                    edit.game = game;
+                    edit.tags_root = tags_root;
                     edit.sound_play_request = SoundRequests::new(
                         queued,
                         Some(SoundOwner {
@@ -89,7 +103,7 @@ pub(super) fn run_drawing(
                 )),
                 _ => None,
             })
-            .chain(super::super::player::take_button_marks(&ctx))
+            .chain(crate::app::editor::sound::player::take_button_marks(&ctx))
             .collect::<Vec<_>>()
     };
     frame(Vec::new(), &mut queued);
@@ -124,7 +138,7 @@ pub(super) fn run_drawing(
         frame(vec![button(false)], &mut queued);
         texts = frame(Vec::new(), &mut queued);
     }
-    (texts.into_iter().map(|(text, _)| text).collect(), queued)
+    (texts.into_iter().map(|(text, _)| text).collect(), queued, ctx)
 }
 
 pub(super) fn h3_tag(group: &str) -> TagFile {

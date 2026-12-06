@@ -107,6 +107,66 @@ pub(crate) fn ce_paks_present() -> Option<PathBuf> {
     Some(path)
 }
 
+/// The `Paks` folder the ignored Campaign Evolved audio tests run against:
+/// `BLAM_TEST_CE_PAKS`. `None`, saying so, when it is unset or not there,
+/// so the test skips.
+pub(crate) fn ce_paks_var() -> Option<PathBuf> {
+    let Some(root) = std::env::var_os("BLAM_TEST_CE_PAKS").map(PathBuf::from) else {
+        eprintln!("skip: BLAM_TEST_CE_PAKS not set");
+        return None;
+    };
+    if !root.exists() {
+        eprintln!("skip: no Campaign Evolved paks at {}", root.display());
+        return None;
+    }
+    Some(root)
+}
+
+/// Every container in the `Paks` folder at `root` (bar `global.utoc`, which
+/// has no directory index), in name order, with the package index over them:
+/// the plain mount the audio tests resolve one lookup against. Nothing here
+/// layers shipped against modded, as [`mount_ce_paks`]'s full mount does; a
+/// container that fails to open is left out.
+pub(crate) fn mount_ce_utocs(
+    root: &Path,
+) -> (Vec<crate::core::source::MountedContainer>, crate::core::source::ContainerPackageIndex) {
+    use crate::core::source::{ContainerPackageIndex, MountedContainer, container_package_name};
+    let mut utocs: Vec<PathBuf> = std::fs::read_dir(root)
+        .expect("read paks dir")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("utoc")))
+        .filter(|path| !path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("global.utoc")))
+        .collect();
+    utocs.sort();
+    let mut containers = Vec::new();
+    let mut packages = ContainerPackageIndex::default();
+    for utoc in utocs {
+        let Ok(archive) = blam_tags::iostore::IoStoreArchive::open(&utoc) else {
+            continue;
+        };
+        let index = containers.len();
+        for entry in archive.entries() {
+            if let Some(package) = container_package_name(&entry.path) {
+                packages.insert(package, index, entry.path.clone());
+            }
+        }
+        containers.push(MountedContainer {
+            chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
+            utoc_path: utoc,
+            is_mod: false,
+            archive: std::sync::Arc::new(archive),
+        });
+    }
+    (containers, packages)
+}
+
+/// The tags folder named by the variable `var` when it is set, else the
+/// editing kit's of the game with id `game` (`halo3_mcc`): how the ignored
+/// sound checks let one test run against any game's tags.
+pub(crate) fn env_or_kit_tags(var: &str, game: &str) -> PathBuf {
+    std::env::var_os(var).map_or_else(|| PathBuf::from(tag_path(game, "")), PathBuf::from)
+}
+
 /// The install's containers mounted as a tag source, or `None` when there is
 /// no install ([`ce_paks_present`]).
 pub(crate) fn mount_ce_paks() -> Option<crate::core::source::LoadedSourceData> {

@@ -112,7 +112,7 @@ use blam_tags::TagFieldData;
 use crate::app::audio::{InlineCodec, SoundAction, SoundOwner, SoundRequest, SoundRequests};
 use std::collections::VecDeque;
 
-mod support;
+pub(super) mod support;
 use support::*;
 mod kit_fixtures;
 mod synthetic;

@@ -182,56 +182,13 @@ fn ce_extract_writes_a_valid_wav() {
     use crate::app::audio::AudioState;
     use crate::app::export::sound_extract::{ExtractItem, ExtractRequest, ExtractSource};
     use crate::core::source::ce_audio::{CeSoundMedia, resolve_sound_binding};
-    use crate::core::source::{ContainerPackageIndex, MountedContainer, container_package_name};
-    use blam_tags::iostore::{IoStoreArchive, usmap::Usmap};
+    use blam_tags::iostore::usmap::Usmap;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
-    let Ok(root) = std::env::var("BLAM_TEST_CE_PAKS") else {
-        eprintln!("skip: BLAM_TEST_CE_PAKS not set");
+    let Some(root) = crate::core::test_kits::ce_paks_var() else {
         return;
     };
-    let root = PathBuf::from(root);
-    if !root.exists() {
-        eprintln!("skip: no Campaign Evolved paks at {}", root.display());
-        return;
-    }
-
-    let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
-        .expect("read paks dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("utoc"))
-        })
-        .filter(|p| {
-            !p.file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("global.utoc"))
-        })
-        .collect();
-    utocs.sort();
-
-    let mut containers = Vec::new();
-    let mut packages = ContainerPackageIndex::default();
-    for utoc in utocs {
-        let Ok(archive) = IoStoreArchive::open(&utoc) else {
-            continue;
-        };
-        let idx = containers.len();
-        for e in archive.entries() {
-            if let Some(pkg) = container_package_name(&e.path) {
-                packages.insert(pkg, idx, e.path.clone());
-            }
-        }
-        containers.push(MountedContainer {
-            utoc_path: utoc.clone(),
-            chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
-            // Nothing on this path layers shipped against modded — it mounts
-            // everything to resolve one lookup.
-            is_mod: false,
-            archive: Arc::new(archive),
-        });
-    }
+    let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
 
     let usmap = Usmap::meteorite().expect("bundled usmap");
     let binding = resolve_sound_binding(
@@ -304,8 +261,7 @@ fn ce_extract_writes_a_valid_wav() {
 fn sound_player_permutations_resolve_and_decode() {
     use blam_tags::audio::SoundBanks;
     // Overridable so the same check runs against any game's tags + banks.
-    let root = std::env::var("SND_TAGS_ROOT")
-        .unwrap_or_else(|_| crate::core::test_kits::tag_path("halo3_mcc", "").to_owned());
+    let root = crate::core::test_kits::env_or_kit_tags("SND_TAGS_ROOT", "halo3_mcc");
     let rel = std::env::var("SND_TAG")
         .unwrap_or_else(|_| "sound/visual_fx/ambient_vehicle_destroyed_large.sound".to_owned());
     let tags_root = std::path::Path::new(&root);
@@ -359,8 +315,7 @@ fn sound_player_permutations_resolve_and_decode() {
 #[ignore]
 fn h4_event_resolves_and_decodes() {
     use blam_tags::audio::WwiseBanks;
-    let root = std::env::var("H4_TAGS_ROOT")
-        .unwrap_or_else(|_| crate::core::test_kits::tag_path("halo4_mcc", "").to_owned());
+    let root = crate::core::test_kits::env_or_kit_tags("H4_TAGS_ROOT", "halo4_mcc");
     let rel = std::env::var("H4_SND_TAG")
         .unwrap_or_else(|_| "sound/ui/m30_a_60_sfx.sound".to_owned());
     let tags_root = std::path::Path::new(&root);
@@ -404,8 +359,7 @@ fn h4_event_resolves_and_decodes() {
 fn fmod_id_resolves_every_permutation() {
     use blam_tags::audio::{SoundBanks, fmod_bank_subsound_id_hash, fmod_pitch_range_folder};
 
-    let root = std::env::var("SND_TAGS_ROOT")
-        .unwrap_or_else(|_| crate::core::test_kits::tag_path("haloreach_mcc", "").to_owned());
+    let root = crate::core::test_kits::env_or_kit_tags("SND_TAGS_ROOT", "haloreach_mcc");
     let tags_root = std::path::Path::new(&root);
     if !tags_root.exists() {
         eprintln!("skip: no tags at {}", tags_root.display());
@@ -433,7 +387,7 @@ fn fmod_id_resolves_every_permutation() {
     }
     eprintln!(
         "scanning {} .sound tags under {} for {:?}",
-        sound_tags.len(), root, language
+        sound_tags.len(), root.display(), language
     );
 
     let (mut perms, mut by_id, mut by_name, mut id_miss_name_hit, mut absent, mut no_pr) =
@@ -691,8 +645,7 @@ fn ce_extract_writes_wav_and_raw_ogg() {
 #[test]
 #[ignore]
 fn bank_extract_writes_wav() {
-    let root = std::env::var("SND_TAGS_ROOT")
-        .unwrap_or_else(|_| crate::core::test_kits::tag_path("halo3_mcc", "").to_owned());
+    let root = crate::core::test_kits::env_or_kit_tags("SND_TAGS_ROOT", "halo3_mcc");
     let rel = std::env::var("SND_TAG")
         .unwrap_or_else(|_| "sound/visual_fx/ambient_vehicle_destroyed_large.sound".to_owned());
     let tags_root = std::path::Path::new(&root);
