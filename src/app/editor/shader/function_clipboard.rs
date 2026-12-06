@@ -119,10 +119,13 @@ fn paste_into_new_function(
     create: &ShaderContextAction,
 ) -> Result<(ShaderContextAction, PasteKeeps), &'static str> {
     const UNREADABLE: &str = "This row's starting function couldn't be read";
-    let adapt = |default: &[u8]| {
-        let default = TagFunction::parse(default).map_err(|_| UNREADABLE)?;
+    // A row's starting function is read in its own game's format: Halo 2's
+    // is the classic byte block, which the Halo 3+ parse refuses.
+    let adapt_parsed = |default: Option<TagFunction>| {
+        let default = default.ok_or(UNREADABLE)?;
         function_for_row(&copied.function, &default, ColorTypeChoices::All)
     };
+    let adapt = |default: &[u8]| adapt_parsed(TagFunction::parse(default).ok());
     match create {
         ShaderContextAction::AnimatedParameter(op) => {
             let (function, keeps) = adapt(&op.initial_function)?;
@@ -146,7 +149,7 @@ fn paste_into_new_function(
             initial_function_data,
             ..
         }) => {
-            let (function, keeps) = adapt(initial_function_data)?;
+            let (function, keeps) = adapt_parsed(crate::app::editor::h2_tag_function(initial_function_data))?;
             Ok((
                 ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                     parameters_block_path: parameters_block_path.clone(),
