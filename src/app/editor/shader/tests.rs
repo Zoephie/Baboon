@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::test_support::HeadlessDriver;
 use blam_tags::render_method::{
 BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode, RenderMethodDefinitionCategory,
 RenderMethodDefinitionCategoryOption, RenderMethodParameterType,
@@ -132,11 +133,14 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
 /// What one frame painted: each text with its screen rectangle.
 type Painted = Vec<(String, egui::Rect)>;
 
+/// The channels the grid records its controls' rects under.
+const TEST_RECT_CHANNELS: [&str; 3] = ["shader_clear_test_rects", "shader_options_test_rects", "shader_lock_test_rects"];
+
 /// The shader pane, without the rest of the app: the document, the caches,
 /// the popups the grid opens, and the ops it raised since the last apply.
 struct Grid {
-    ctx: egui::Context,
-    time: f64,
+    /// Draws the frames: a 1400×2400 focused screen at 60 frames a second.
+    driver: HeadlessDriver,
     doc: TagDocument,
     revision: u64,
     entry: TagEntry,
@@ -191,8 +195,11 @@ impl Grid {
         ctx.set_fonts(foundation_fonts());
         egui_extras::install_image_loaders(&ctx);
         Self {
-            ctx,
-            time: 0.0,
+            driver: HeadlessDriver::new()
+                .with_context(ctx)
+                .with_screen(egui::vec2(1400.0, 2400.0))
+                .with_time_step(1.0 / 60.0)
+                .focused(),
             entry: TagEntry {
                 key: TAG_KEY.to_owned(),
                 display_path: "shaders/grid.shader".to_owned(),
@@ -220,23 +227,17 @@ impl Grid {
 
     /// Draw one frame of the grid with `events`, collecting what it raised.
     fn frame(&mut self, events: Vec<egui::Event>) -> &Painted {
-        for channel in ["shader_clear_test_rects", "shader_options_test_rects", "shader_lock_test_rects"] {
-            take_test_rects(&self.ctx, channel);
-        }
-        self.time += 1.0 / 60.0;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1400.0, 2400.0),
-            )),
-            time: Some(self.time),
-            focused: true,
-            events,
-            ..Default::default()
-        };
+        self.drive(|driver, draw| {
+            driver.frame(events, draw);
+        })
+    }
+
+    /// Run `drive` against the grid's driver, each frame it draws drawing
+    /// the grid, and then collect what the last frame painted.
+    fn drive(&mut self, drive: impl FnOnce(&mut HeadlessDriver, &mut dyn FnMut(&mut egui::Ui))) -> &Painted {
         let definitions_root = locate_definitions_root();
         let Self {
-            ctx,
+            driver,
             doc,
             revision,
             entry,
@@ -253,7 +254,11 @@ impl Grid {
             ..
         } = self;
         let (game, locked) = (*game, *locked);
-        let output = crate::app::run_ui_test(ctx, input, |ui| {
+        drive(driver, &mut |ui: &mut egui::Ui| {
+            // What the last frame recorded; this one records its own.
+            for channel in TEST_RECT_CHANNELS {
+                take_test_rects(ui.ctx(), channel);
+            }
             egui::CentralPanel::default().show(ui, |ui| {
                 let mut sinks = EditSinks::default();
                 let mut edit = FieldEditContext::read_only(&mut sinks, "test", TAG_KEY);
@@ -295,22 +300,13 @@ impl Grid {
                 );
             });
         });
-        self.painted = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect();
-        let clear_rects = take_test_rects(&self.ctx, "shader_clear_test_rects");
+        self.painted = self.driver.labels.clone();
+        let [clear, options, lock] = TEST_RECT_CHANNELS;
+        let clear_rects = take_test_rects(&self.driver.ctx, clear);
         self.painted.extend(clear_rects.into_iter().map(|(_, rect)| ("×".to_owned(), rect)));
-        let menu_rects = take_test_rects(&self.ctx, "shader_options_test_rects");
+        let menu_rects = take_test_rects(&self.driver.ctx, options);
         self.painted.extend(menu_rects.into_iter().map(|(label, rect)| (format!("Options:{label}"), rect)));
-        let lock_rects = take_test_rects(&self.ctx, "shader_lock_test_rects");
+        let lock_rects = take_test_rects(&self.driver.ctx, lock);
         self.painted.extend(lock_rects.into_iter().map(|(label, rect)| (format!("Lock:{label}"), rect)));
         &self.painted
     }
@@ -347,41 +343,18 @@ impl Grid {
             .unwrap_or_else(|| panic!("no {nth}th {text:?} in {:?}", self.texts()))
     }
 
-    /// Slide the pointer onto `pos` over a few frames, then click it.
+    /// Slide the pointer onto `pos` over a few frames, then click it. The
+    /// press draws one more frame after the release: a popup the click opened
+    /// lays itself out unseen on its first frame, and that one shows it.
     fn click_at(&mut self, pos: egui::Pos2) {
-        for step in 1..=3 {
-            let t = step as f32 / 3.0;
-            let from = egui::pos2(pos.x - 40.0, pos.y - 40.0);
-            self.frame(vec![egui::Event::PointerMoved(from + (pos - from) * t)]);
-        }
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(vec![button(true)]);
-        self.frame(vec![button(false)]);
-        // A popup the click opened lays itself out unseen on its first
-        // frame; one more shows it.
-        self.frame(Vec::new());
+        self.drive(|driver, draw| driver.click_at(pos, draw));
     }
 
     fn right_click_at(&mut self, pos: egui::Pos2) {
-        for step in 1..=3 {
-            let t = step as f32 / 3.0;
-            let from = egui::pos2(pos.x - 40.0, pos.y - 40.0);
-            self.frame(vec![egui::Event::PointerMoved(from + (pos - from) * t)]);
-        }
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(vec![button(true)]);
-        self.frame(vec![button(false)]);
-        self.frame(Vec::new());
+        self.drive(|driver, draw| {
+            driver.slide_to(pos, draw);
+            driver.press(egui::PointerButton::Secondary, draw);
+        });
     }
 
     fn click(&mut self, text: &str, nth: usize) {
@@ -395,24 +368,12 @@ impl Grid {
         }
     }
 
+    /// Replace the focused box's text with `text` and press Enter.
     fn type_text(&mut self, text: &str) {
-        let select_all = egui::Event::Key {
-            key: egui::Key::A,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        };
-        self.frame(vec![select_all]);
-        self.frame(vec![egui::Event::Text(text.to_owned())]);
-        let enter = egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(vec![enter]);
+        self.drive(|driver, draw| {
+            driver.replace_text(text, draw);
+            driver.key(egui::Key::Enter, egui::Modifiers::NONE, draw);
+        });
     }
 
     /// Apply what the grid raised, as the tag pane does after its draw, and
@@ -675,75 +636,38 @@ fn a_typed_shader_value_commits_without_its_row() {
 /// Frames of a free-standing popup (the colour picker, the function editor),
 /// drawn by `draw` against the popup state it owns.
 struct Popup {
-    ctx: egui::Context,
-    time: f64,
-    painted: Painted,
+    /// A 1400×1000 focused screen at 60 frames a second.
+    driver: HeadlessDriver,
 }
 
 impl Popup {
     fn new() -> Self {
         Self {
-            ctx: egui::Context::default(),
-            time: 0.0,
-            painted: Vec::new(),
+            driver: HeadlessDriver::new()
+                .with_screen(egui::vec2(1400.0, 1000.0))
+                .with_time_step(1.0 / 60.0)
+                .focused(),
         }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        self.time += 1.0 / 60.0;
-        let output = crate::app::run_ui_test(
-            &self.ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1400.0, 1000.0),
-                )),
-                time: Some(self.time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| draw(ui),
-        );
-        self.painted = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect();
+        self.driver.frame(events, draw);
     }
 
     fn find(&self, text: &str) -> egui::Rect {
-        self.painted
+        self.driver
+            .labels
             .iter()
             .find(|(shown, _)| shown == text)
             .map(|(_, rect)| *rect)
             .unwrap_or_else(|| {
-                let texts: Vec<_> = self.painted.iter().map(|(text, _)| text).collect();
+                let texts: Vec<_> = self.driver.labels.iter().map(|(text, _)| text).collect();
                 panic!("no {text:?} in {texts:?}")
             })
     }
 
     fn click_at(&mut self, pos: egui::Pos2, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        for step in 1..=3 {
-            let t = step as f32 / 3.0;
-            let from = egui::pos2(pos.x - 40.0, pos.y - 40.0);
-            self.frame(vec![egui::Event::PointerMoved(from + (pos - from) * t)], draw);
-        }
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(vec![button(true)], draw);
-        self.frame(vec![button(false)], draw);
-        self.frame(Vec::new(), draw);
+        self.driver.click_at(pos, draw);
     }
 
     fn click(&mut self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {

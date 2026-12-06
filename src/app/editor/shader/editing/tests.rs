@@ -237,9 +237,9 @@ fn cached_function_row_uses_the_current_theme_background() {
 /// Draws `row` in a Simplified grid frame by frame, as a user would see
 /// it, collecting what it asks of the tag.
 struct SimplifiedRow {
-    ctx: egui::Context,
+    /// A 900×300 focused screen at 60 frames a second.
+    driver: crate::app::test_support::HeadlessDriver,
     sinks: EditSinks,
-    time: f64,
     /// The row's text box, from the last frame.
     text_box: egui::Rect,
     /// Field edits, values given to new parameters, and resets, asked
@@ -261,10 +261,13 @@ impl SimplifiedRow {
         let ctx = egui::Context::default();
         Baboon::configure_context(&ctx);
         Self {
-            ctx,
+            driver: crate::app::test_support::HeadlessDriver::new()
+                .with_context(ctx)
+                .with_screen(Vec2::new(900.0, 300.0))
+                .with_time_step(1.0 / 60.0)
+                .focused(),
             classic: false,
             sinks: EditSinks::default(),
-            time: 0.0,
             text_box: egui::Rect::NOTHING,
             pending: Vec::new(),
             created: Vec::new(),
@@ -275,64 +278,55 @@ impl SimplifiedRow {
     }
 
     fn frame(&mut self, row: &ShaderGridRow, events: Vec<egui::Event>) {
-        self.time += 1.0 / 60.0;
-        let text_box = std::cell::Cell::new(egui::Rect::NOTHING);
-        let (mut pending, mut created, mut resets) = (Vec::new(), Vec::new(), 0);
-        let sinks = &mut self.sinks;
-        let flush = std::mem::take(&mut self.flush);
-        let classic = self.classic;
-        let output = crate::app::run_ui_test(
-            &self.ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 300.0))),
-                time: Some(self.time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let mut edit = FieldEditContext::read_only(sinks, "test", "test");
-                    edit.game = Some(GameId::Halo3);
-                    edit.editable = true;
-                    edit.shader_grid_classic = classic;
-                    draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
-                    let key = row.edit.as_ref().unwrap().draft_key("test", &row.label);
-                    for id in [
-                        edit.widget_id(("shader_text", &key)),
-                        edit.widget_id(("shader_create_scalar", &row.label)),
-                        edit.widget_id(("structural_ref", "text", &key)),
-                    ] {
-                        if let Some(response) = ui.ctx().read_response(id) {
-                            text_box.set(response.rect);
-                        }
+        self.drive(row, |driver, draw| {
+            driver.frame(events, draw);
+        });
+    }
+
+    /// Run `drive` against the driver, each frame it draws drawing `row`
+    /// and collecting what the row asked of the tag.
+    fn drive(
+        &mut self,
+        row: &ShaderGridRow,
+        drive: impl FnOnce(&mut crate::app::test_support::HeadlessDriver, &mut dyn FnMut(&mut egui::Ui)),
+    ) {
+        let Self { driver, sinks, text_box, pending, created, resets, texts, flush, classic } = self;
+        let classic = *classic;
+        let mut flush = std::mem::take(flush);
+        drive(driver, &mut |ui: &mut egui::Ui| {
+            *text_box = egui::Rect::NOTHING;
+            // Only the first frame commits what a save would.
+            let flush = std::mem::take(&mut flush);
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut edit = FieldEditContext::read_only(sinks, "test", "test");
+                edit.game = Some(GameId::Halo3);
+                edit.editable = true;
+                edit.shader_grid_classic = classic;
+                draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
+                let key = row.edit.as_ref().unwrap().draft_key("test", &row.label);
+                for id in [
+                    edit.widget_id(("shader_text", &key)),
+                    edit.widget_id(("shader_create_scalar", &row.label)),
+                    edit.widget_id(("structural_ref", "text", &key)),
+                ] {
+                    if let Some(response) = ui.ctx().read_response(id) {
+                        *text_box = response.rect;
                     }
-                    if flush {
-                        for (_, ops) in edit.buffers.take_uncommitted(DraftFlush::All) {
-                            let ops = ops.expect("a flushed draft builds its edits");
-                            pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
-                        }
+                }
+                if flush {
+                    for (_, ops) in edit.buffers.take_uncommitted(DraftFlush::All) {
+                        let ops = ops.expect("a flushed draft builds its edits");
+                        pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
                     }
-                    pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
-                    created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
-                        op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
-                    }));
-                    resets += edit.block_ops.drain(..).count();
-                });
-            },
-        );
-        self.text_box = text_box.get();
-        self.pending.extend(pending);
-        self.created.extend(created);
-        self.resets += resets;
-        self.texts = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
+                }
+                pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
+                created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
+                    op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
+                }));
+                *resets += edit.block_ops.drain(..).count();
+            });
+        });
+        *texts = driver.labels.iter().map(|(text, _)| text.clone()).collect();
     }
 
     /// One frame that commits every uncommitted draft, as a save does.
@@ -342,18 +336,11 @@ impl SimplifiedRow {
     }
 
     fn click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
-        self.frame(row, vec![egui::Event::PointerMoved(at)]);
-        for pressed in [true, false] {
-            self.frame(row, vec![egui::Event::PointerButton {
-                pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-            }]);
-        }
+        self.drive(row, |driver, draw| driver.click_at(at, draw));
     }
 
     fn key(&mut self, row: &ShaderGridRow, key: egui::Key) {
-        self.frame(row, vec![egui::Event::Key {
-            key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
-        }]);
+        self.drive(row, |driver, draw| driver.key(key, egui::Modifiers::NONE, draw));
     }
 }
 
