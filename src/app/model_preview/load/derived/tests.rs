@@ -715,6 +715,42 @@ fn the_ass_collision_layer_becomes_the_collision_region() {
     );
 }
 
+/// An ASS-built BSP's collision (Halo 2's, every structure BSP drawn
+/// through the ASS builder) is drawn per collision material, as a tag-built
+/// BSP's is: each `@` material's faces name its shader and take its colour,
+/// the `@collision_only` marker's name nothing and keep collision pink, and
+/// all of them stay in the collision region (PR142-D-preview-09).
+#[test]
+fn ass_collision_faces_are_coloured_and_named_by_collision_material() {
+    use super::collision::collision_material_color;
+    let ass = AssFile {
+        materials: vec![ass_material("@rock"), ass_material("@metal"), ass_material("@collision_only"), ass_material("stone")],
+        objects: vec![ass_mesh(0), ass_mesh(1), ass_mesh(2), ass_mesh(3)],
+        instances: (0..4).map(|object_index| AssInstance { object_index, ..AssInstance::default() }).collect(),
+        ..Default::default()
+    };
+    let preview = ass_to_preview(&ass, false);
+    let collision: Vec<(&str, Option<[u8; 3]>)> = preview
+        .batches
+        .iter()
+        .filter(|batch| batch.region_name == COLLISION_REGION)
+        .map(|batch| (preview.materials[usize::from(batch.material_index)].surface.as_str(), batch.flat_color))
+        .collect();
+    assert_eq!(
+        collision,
+        [
+            ("rock", Some(collision_material_color("rock"))),
+            ("metal", Some(collision_material_color("metal"))),
+            ("", Some(COLLISION_COLOR)),
+        ]
+    );
+    assert_ne!(collision_material_color("rock"), collision_material_color("metal"), "the two materials draw apart");
+    // A render shader is neither collision nor named as a collision material.
+    let render = preview.batches.iter().find(|batch| batch.region_name == "render").expect("the render face");
+    assert_eq!(render.flat_color, None);
+    assert_eq!(preview.materials[usize::from(render.material_index)].surface, "");
+}
+
 /// Merging offsets vertices, indices, and material references — an overlay
 /// whose indices still pointed at its own vertex 0 would draw garbage out of
 /// the render model's buffer.
