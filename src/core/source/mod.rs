@@ -652,7 +652,9 @@ pub struct LoadedSourceData {
     pub all_entries: SharedEntries,
     /// Reverse dependency cache for loose-folder sources. Built lazily by
     /// folder moves so future refactors can touch only dependent tags.
-    pub reverse_dependencies: Option<ReverseDependencyIndex>,
+    /// Shared, so a worker can read it while the UI thread goes on: a change
+    /// copies it only while such a reader still holds it.
+    pub reverse_dependencies: Option<Arc<ReverseDependencyIndex>>,
     pub initial_tag: Option<(String, TagFile)>,
     /// Where each looked-up key was last found. See [`Self::entry_for_key`].
     pub key_hints: EntryKeyHints,

@@ -439,7 +439,7 @@ mod tests {
             label: "test".to_owned(),
             names,
             game: Some(game),
-            reverse_dependencies: Some(ReverseDependencyIndex::default()),
+            reverse_dependencies: Some(std::sync::Arc::new(ReverseDependencyIndex::default())),
             complete_scan: false,
             ..LoadedSourceData::for_test(
                 crate::core::source::TagSource::LooseFolder {

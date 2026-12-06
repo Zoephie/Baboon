@@ -139,7 +139,7 @@ fn load_resolved_folder(
         // empty folder still gets its first scan.
         complete_scan: !all_entries.is_empty(),
         all_entries: all_entries.into(),
-        reverse_dependencies,
+        reverse_dependencies: reverse_dependencies.map(Arc::new),
         initial_tag: None,
         key_hints: Default::default(),
         chosen_kit_layout: None,

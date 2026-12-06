@@ -2806,7 +2806,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            reverse_dependencies: Some(index),
+            reverse_dependencies: Some(std::sync::Arc::new(index)),
             complete_scan: false,
             ..LoadedSourceData::for_test(TagSource::SingleFile {
                 path: root.join("x"),

@@ -649,7 +649,7 @@ pub(in crate::app) fn apply_container_rename_source_state(
     // is all that moves. The referred-to side is keyed by path, and the tags
     // that refer to this one still name its old path, because nothing
     // rewrote them, so their rows stay as they are.
-    if let Some(index) = source.reverse_dependencies.as_mut() {
+    if let Some(index) = source.reverse_dependencies.as_mut().map(std::sync::Arc::make_mut) {
         let moved = index.dependencies_of(old_key).to_vec();
         index.clear_tag(old_key);
         index.set_tag_dependencies(entry.key.clone(), moved);
@@ -2011,7 +2011,7 @@ mod tests {
             rel_path: "objects\\vehicles\\warthog\\bitmaps\\hull".to_owned(),
         };
         index.set_tag_dependencies(OLD_KEY.to_owned(), [target.clone()]);
-        source.reverse_dependencies = Some(index);
+        source.reverse_dependencies = Some(std::sync::Arc::new(index));
         apply(&mut source);
         let index = source.reverse_dependencies.as_ref().expect("the index is kept");
         assert!(!index.contains_tag(OLD_KEY));

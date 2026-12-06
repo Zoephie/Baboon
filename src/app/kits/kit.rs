@@ -572,6 +572,7 @@ impl Kit {
             .source
             .as_mut()
             .and_then(|source| source.reverse_dependencies.as_mut())
+            .map(std::sync::Arc::make_mut)
         {
             match &references {
                 Some(references) => index.set_tag_dependencies(key.to_owned(), references.clone()),

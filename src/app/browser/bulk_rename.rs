@@ -224,9 +224,42 @@ fn ancestor_key_ends(key: &str) -> Option<impl Iterator<Item = usize> + '_> {
     Some(std::iter::once(key.len()).chain(separators).chain(std::iter::once(root)))
 }
 
+/// What a [`RenameReferences`] is built for: the kit's generation and
+/// whether its reference index was being built, then the index's tag count,
+/// the entry count and whether the scan is complete. A list built for an
+/// older stamp is thrown away when it lands.
+type ReferencesStamp = ((u64, bool), (usize, usize, bool));
+
+/// What [`RenameReferences::build`] reads of the kit, taken on the UI thread
+/// without copying (the entries and the index are shared), so the build can
+/// run on a worker while the dialog goes on drawing.
+struct ReferencesSnapshot {
+    entries: std::sync::Arc<Vec<TagEntry>>,
+    names: TagNameIndex,
+    index: std::sync::Arc<crate::core::source::ReverseDependencyIndex>,
+    complete_scan: bool,
+}
+
+impl ReferencesSnapshot {
+    /// `None` while the kit has no reference index.
+    fn of(source: &LoadedSourceData) -> Option<Self> {
+        Some(Self {
+            entries: source.shared_full_entry_set(),
+            names: source.names.clone(),
+            index: source.reverse_dependencies.clone()?,
+            complete_scan: source.complete_scan,
+        })
+    }
+}
+
+/// A referrer list being built on a worker, and the stamp it is for.
+struct ReferencesJob {
+    stamp: ReferencesStamp,
+    receiver: std::sync::mpsc::Receiver<Option<RenameReferences>>,
+}
+
 /// Known referrers for the entire selection, available before editing names.
 struct RenameReferences {
-    signature: (usize, usize, bool),
     complete: bool,
     /// Display path and tag group of each known referring tag.
     paths: Vec<(String, u32)>,
@@ -242,9 +275,37 @@ impl RenameReferences {
             source.complete_scan,
         ))
     }
+    /// The list for `items` as `source` stands, built here and now.
+    #[cfg(test)]
     fn new(items: &[RenameItem], source: &LoadedSourceData) -> Option<Self> {
-        let index = source.reverse_dependencies.as_ref()?;
-        let entries = source.full_entry_set();
+        Some(Self::build(items, &ReferencesSnapshot::of(source)?))
+    }
+    /// Start building the list for `items` from `source` on a worker; the
+    /// dialog polls the job each frame ([`BulkRenameDialog::poll_references`]).
+    /// It took 11-28 ms on Reach's 62,016 tags (and more on a large folder
+    /// selection), all of it on the UI thread inside the dialog's draw.
+    fn spawn(
+        items: &[RenameItem],
+        source: &LoadedSourceData,
+        stamp: ReferencesStamp,
+        ctx: &egui::Context,
+    ) -> Option<ReferencesJob> {
+        let snapshot = ReferencesSnapshot::of(source)?;
+        let items = items.to_vec();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        crate::app::shell::spawn_worker(
+            &sender,
+            ctx,
+            move || Some(Self::build(&items, &snapshot)),
+            // A build that panicked leaves the list unknown, which the dialog
+            // says; the rename itself checks references again.
+            |_| None,
+        );
+        Some(ReferencesJob { stamp, receiver })
+    }
+    fn build(items: &[RenameItem], snapshot: &ReferencesSnapshot) -> Self {
+        let index = &*snapshot.index;
+        let entries = snapshot.entries.as_slice();
         let owners: HashMap<_, _> = items
             .iter()
             .enumerate()
@@ -297,7 +358,7 @@ impl RenameReferences {
                     inside[item] += 1;
                 }
             }
-            let reference = crate::app::references::dependency_entry_reference_path(entry, &source.names);
+            let reference = crate::app::references::dependency_entry_reference_path(entry, &snapshot.names);
             for &item in &selected {
                 keys[item].extend(
                     index
@@ -311,7 +372,7 @@ impl RenameReferences {
         // Found in the same pass as whether the index holds every entry.
         let referrers: HashSet<&str> = keys.iter().flatten().copied().collect();
         let mut display: HashMap<&str, (&str, u32)> = HashMap::new();
-        let mut complete = source.complete_scan;
+        let mut complete = snapshot.complete_scan;
         if complete || !referrers.is_empty() {
             for entry in entries {
                 if complete && !index.contains_tag(&entry.key) {
@@ -348,12 +409,7 @@ impl RenameReferences {
             .into_iter()
             .collect();
         paths.sort_by_cached_key(|(path, _)| crate::core::source::natural_key(path));
-        Some(Self {
-            signature: Self::signature(source)?,
-            complete,
-            paths,
-            inside,
-        })
+        Self { complete, paths, inside }
     }
     /// The boxed "N References to Fix" list: each referring tag with its
     /// icon and a muted folder path, scrolling within `height`.
@@ -506,14 +562,36 @@ pub(in crate::app) struct BulkRenameDialog {
     /// reuses them until the options or the occupied names change, so a
     /// selection of thousands of tags is not renamed again every frame.
     preview_cache: Option<(RenameOptions, std::sync::Arc<Vec<PreviewRow>>)>,
+    /// The last referrer list that landed, kept while a newer one builds.
     references: Option<RenameReferences>,
-    references_revision: Option<(u64, bool)>,
+    /// The stamp of the last list asked for, built or still building.
+    references_for: Option<ReferencesStamp>,
+    /// The list being built, until it lands.
+    references_job: Option<ReferencesJob>,
     /// Scripts that name the selected tags, checked once in the background.
     scripts: Option<crate::app::tag_ops::script_fixes::ScriptCheck>,
     error: Option<String>,
     focus: bool,
 }
 impl BulkRenameDialog {
+    /// Take the referrer list the worker built, if it has landed and is for
+    /// `current` (the stamp the kit is at now); one for an older stamp is
+    /// dropped, the newer job being already on its way.
+    fn poll_references(&mut self, current: Option<ReferencesStamp>) {
+        let Some(job) = &self.references_job else {
+            return;
+        };
+        match job.receiver.try_recv() {
+            Ok(built) => {
+                if Some(job.stamp) == current {
+                    self.references = built;
+                }
+                self.references_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.references_job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
     /// The preview for the current options, built again only when they (or
     /// the occupied names, which clear the cache) have changed.
     fn preview_rows(&mut self) -> std::sync::Arc<Vec<PreviewRow>> {
@@ -585,26 +663,27 @@ impl Dialog for BulkRenameDialog {
             let kit = &cx.model.kits[index];
             let source = kit.source.as_ref().unwrap();
             let revision = (kit.generation, kit.index_jobs.building_references);
-            if let Some(signature) = RenameReferences::signature(source) {
-                if self.references_revision != Some(revision)
-                    || self
-                        .references
-                        .as_ref()
-                        .map(|references| references.signature)
-                        != Some(signature)
-                {
-                    self.references = RenameReferences::new(&self.items, source);
-                    self.references_revision = Some(revision);
+            let stamp = RenameReferences::signature(source).map(|signature| (revision, signature));
+            if let Some(stamp) = stamp {
+                if self.references_for != Some(stamp) {
+                    // A job for an older stamp is let go: its result, if it
+                    // lands, has no receiver.
+                    self.references_job = RenameReferences::spawn(&self.items, source, stamp, cx.egui);
+                    self.references_for = Some(stamp);
                 }
             } else {
                 // Keep the last known list while a new index is being built.
-                self.references_revision = None;
+                self.references_for = None;
+                self.references_job = None;
             }
-            refreshing_references =
-                source.reverse_dependencies.is_none() || kit.index_jobs.building_references;
+            self.poll_references(stamp);
+            refreshing_references = source.reverse_dependencies.is_none()
+                || kit.index_jobs.building_references
+                || (self.references.is_some() && self.references_job.is_some());
         } else {
             self.references = None;
-            self.references_revision = None;
+            self.references_for = None;
+            self.references_job = None;
         }
         // Every tag in the selection could get a new path. The new names are
         // still being typed, so the rows say how many paths each script has.
@@ -615,10 +694,18 @@ impl Dialog for BulkRenameDialog {
                 cx,
                 self.request.stamp.kit,
                 |entries| {
+                    // Every selected item's key starts with this, so an entry
+                    // whose path does not is under none of them and is passed
+                    // over without walking its components against each item:
+                    // that walk, over every entry, was 5-7 ms of the dialog's
+                    // first draw on Reach's 62,016 tags (WP04a-14).
+                    let keys: Vec<String> = items.iter().map(|item| path_key(&item.path)).collect();
+                    let common = common_prefix(keys.iter().map(String::as_str));
                     crate::core::script_paths::ScriptChanges::renaming(entries.iter().filter_map(
                         |entry| match &entry.location {
                             TagEntryLocation::LooseFile(path)
-                                if items.iter().any(|item| path.starts_with(&item.path)) =>
+                                if path.to_str().is_none_or(|text| starts_with_key(text, common))
+                                    && items.iter().any(|item| path.starts_with(&item.path)) =>
                             {
                                 Some((entry.display_path.as_str(), None))
                             }
@@ -965,7 +1052,8 @@ impl Baboon {
                 preview_cache: None,
                 references: None,
                 scripts: None,
-                references_revision: None,
+                references_for: None,
+                references_job: None,
                 error: None,
                 focus: true,
             })
@@ -1050,7 +1138,7 @@ impl Baboon {
                             names: &names,
                             game,
                             all_entries: entries,
-                            reverse_dependencies: dependencies,
+                            reverse_dependencies: dependencies.map(std::sync::Arc::unwrap_or_clone),
                         },
                         &roots,
                         &context,
@@ -1117,7 +1205,8 @@ impl BulkRenameDialog {
             preview_cache: None,
             references: None,
             scripts: None,
-            references_revision: None,
+            references_for: None,
+            references_job: None,
             error: None,
             focus: true,
         }
@@ -1171,6 +1260,79 @@ mod tests {
         );
     }
     /// The referring tags the dialog lists in its count.
+    /// Draw frames until the dialog's referrer list has landed (its worker
+    /// is done), and hand back the frame that showed it.
+    fn frame_until_references_land(driver: &mut PromptDriver, app: &mut Baboon) -> Vec<(String, egui::Rect)> {
+        let started = std::time::Instant::now();
+        loop {
+            let page = driver.frame(app, Vec::new());
+            let building = app.dialogs.get::<BulkRenameDialog>().is_some_and(|dialog| dialog.references_job.is_some());
+            if !building {
+                return page;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the referrer list never landed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The dialog's first draw starts the referrer list on a worker and
+    /// returns without it, saying it is not ready; a later frame shows it.
+    /// Built in the draw, it held the UI thread 11-28 ms on Reach's kit
+    /// (WP04a-14).
+    #[test]
+    fn the_referrer_list_is_built_on_a_worker_and_lands_later() {
+        let kit = LooseKit::new("bulk-rename-references-worker", "halo3_mcc");
+        let group = group_tag(kit.game, "render_model");
+        kit.write_mcc("crate", "render_model", |_| {});
+        kit.write_mcc("user", "model", |tag| set_reference(tag, "render model", group, "crate"));
+        let mut app = app();
+        kit.install_indexed(&mut app);
+        app.begin_browser_bulk("pane".into(), vec![kit.key("crate.render_model")], BulkAction::Rename, &ctx());
+        let mut driver = PromptDriver::new();
+        let spawned = crate::app::shell::workers_spawned_on_this_thread();
+        let first = driver.frame(&mut app, Vec::new());
+        let dialog = app.dialogs.get::<BulkRenameDialog>().unwrap();
+        assert!(
+            crate::app::shell::workers_spawned_on_this_thread() > spawned,
+            "the first draw spawns the build"
+        );
+        assert!(dialog.references.is_none(), "the first draw does not build the list itself");
+        assert!(
+            first.iter().any(|(text, _)| text.contains("Reference list is not ready yet")),
+            "{first:?}"
+        );
+        let page = frame_until_references_land(&mut driver, &mut app);
+        assert!(page.iter().any(|(text, _)| text == "1 Reference to Fix"), "{page:?}");
+        assert!(known_references(&app).iter().any(|path| path == "user.model"));
+        // The same stamp starts nothing more.
+        let spawned = crate::app::shell::workers_spawned_on_this_thread();
+        driver.frame(&mut app, Vec::new());
+        assert_eq!(crate::app::shell::workers_spawned_on_this_thread(), spawned, "no new build for the same index");
+    }
+
+    /// A list built for an older stamp is dropped when it lands: only the
+    /// one asked for last is shown.
+    #[test]
+    fn a_referrer_list_for_an_older_stamp_is_dropped() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let built = || RenameReferences { complete: true, paths: vec![("old.model".to_owned(), 0)], inside: Vec::new() };
+        let older: ReferencesStamp = ((1, false), (1, 1, true));
+        let current: ReferencesStamp = ((2, false), (1, 1, true));
+        let mut dialog = BulkRenameDialog::for_smoke(app().model.kit_stamp());
+        dialog.references_job = Some(ReferencesJob { stamp: older, receiver });
+        sender.send(Some(built())).unwrap();
+        dialog.poll_references(Some(current));
+        assert!(dialog.references.is_none() && dialog.references_job.is_none(), "the older list is dropped");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        dialog.references_job = Some(ReferencesJob { stamp: current, receiver });
+        dialog.poll_references(Some(current));
+        assert!(dialog.references_job.is_some(), "a job that has not landed is kept");
+        sender.send(Some(built())).unwrap();
+        dialog.poll_references(Some(current));
+        assert!(dialog.references.is_some() && dialog.references_job.is_none(), "the current list is taken");
+    }
+
     fn known_references(app: &Baboon) -> Vec<String> {
         app.dialogs
             .get::<BulkRenameDialog>()
@@ -1397,7 +1559,7 @@ mod tests {
             [dependency(r"group\a"), dependency("b")],
         );
         index.set_tag_dependencies(kit.key("outside/only_b.model"), [dependency("b")]);
-        source.reverse_dependencies = Some(index);
+        source.reverse_dependencies = Some(std::sync::Arc::new(index));
         let items = vec![
             RenameItem {
                 path: kit.path("group"),
@@ -1434,10 +1596,7 @@ mod tests {
                 r"outside\shared.model"
             ]
         );
-        source
-            .reverse_dependencies
-            .as_mut()
-            .unwrap()
+        std::sync::Arc::make_mut(source.reverse_dependencies.as_mut().unwrap())
             .clear_tag(&kit.key("outside/only_b.model"));
         assert!(!RenameReferences::new(&items, &source).unwrap().complete);
     }
@@ -1544,7 +1703,7 @@ mod tests {
         app.begin_browser_bulk("pane".into(), keys, BulkAction::Rename, &ctx());
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());
-        let initial = driver.frame(&mut app, Vec::new());
+        let initial = frame_until_references_land(&mut driver, &mut app);
         assert!(
             initial
                 .iter()
@@ -1693,7 +1852,7 @@ mod tests {
             .replacement = "new_{name}".into();
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());
-        driver.frame(&mut app, Vec::new());
+        frame_until_references_land(&mut driver, &mut app);
         assert!(
             known_references(&app)
                 .iter()
@@ -1736,7 +1895,13 @@ mod tests {
             }),
             &ctx,
         );
+        // While the new list builds, the last one stays up.
         let page = driver.frame(&mut app, Vec::new());
+        assert!(
+            page.iter().any(|(text, _)| text == "2 References to Fix"),
+            "reference list vanished after refresh: {page:?}"
+        );
+        let page = frame_until_references_land(&mut driver, &mut app);
         assert!(
             page.iter().any(|(text, _)| text == "2 References to Fix"),
             "reference list vanished after refresh: {page:?}"

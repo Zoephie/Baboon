@@ -344,7 +344,7 @@ impl LooseKit {
     /// [`Self::install`], with the reference index already built.
     pub(in crate::app) fn install_indexed(&self, app: &mut Baboon) {
         let mut source = self.source();
-        source.reverse_dependencies = Some(self.index());
+        source.reverse_dependencies = Some(std::sync::Arc::new(self.index()));
         app.install_loaded_source(source);
     }
 }

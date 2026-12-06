@@ -508,7 +508,7 @@ mod tests {
         let tag = crate::core::source::read_tag_at_path(&file, game, Some(&locate_definitions_root()), crate::app::loose_fixture::group_tag(kit.game, group)).unwrap();
         let mut source = kit.source();
         if indexed {
-            source.reverse_dependencies = Some(kit.index());
+            source.reverse_dependencies = Some(std::sync::Arc::new(kit.index()));
         }
         let key = kit.key(rel);
         let entry = source.entry_for_key(&key).expect("the tag's entry").clone();

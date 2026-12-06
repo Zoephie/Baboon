@@ -130,7 +130,8 @@ impl Baboon {
                         names: &names,
                         game,
                         all_entries: existing_all_entries,
-                        reverse_dependencies: existing_reverse_dependencies,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: existing_reverse_dependencies.map(Arc::unwrap_or_clone),
                     },
                     FolderMove {
                         rel_path: &rel_path,
@@ -547,7 +548,8 @@ impl Baboon {
                         names: &names,
                         game,
                         all_entries,
-                        reverse_dependencies,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: reverse_dependencies.map(Arc::unwrap_or_clone),
                     },
                     &context,
                     &entry,
@@ -2005,7 +2007,7 @@ impl Baboon {
             source.all_entries = done.all_entries.into();
             source.tree = done.tree;
             source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
-            source.reverse_dependencies = done.reverse_dependencies;
+            source.reverse_dependencies = done.reverse_dependencies.map(Arc::new);
             // The worker already persisted changed rows. Saving full indexes
             // here would repeat O(all tags) work while blocking the UI.
         }

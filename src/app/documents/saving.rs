@@ -1261,7 +1261,7 @@ mod tests {
 
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            reverse_dependencies: Some(ReverseDependencyIndex::default()),
+            reverse_dependencies: Some(std::sync::Arc::new(ReverseDependencyIndex::default())),
             ..loose_source(&root, Some(game), names.clone(), entries)
         });
         crate::core::document::apply::apply_field_edit(&mut tag, "render model", "mode:objects/crate")
