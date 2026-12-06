@@ -12,6 +12,7 @@ use super::{
     CeRandom, CeSecondaryMap, CeSpriteSheet, FramebufferBlend, PointPhysics, ViewFrame, cross,
     posed_on,
 };
+use crate::app::model_preview::common::math::plus;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -631,13 +632,16 @@ fn new_particles(
         *room -= 1;
         let rotation = random.range(0.0, std::f32::consts::TAU);
         let (position, forward) = markers[random.index(markers.len())];
-        let (position, mut velocity, axis) = match physics {
-            CreationPhysics::Explosion => explosion(kind, position, random),
-            CreationPhysics::Jet => jet(kind, position, forward, random),
-            CreationPhysics::Default => (position, [0.0; 3], [0.0; 3]),
+        // Each creation adds the system's own velocity; a jet adds it before
+        // it works out its axis.
+        let (position, velocity, axis) = match physics {
+            CreationPhysics::Explosion => {
+                let (position, velocity, axis) = explosion(kind, position, random);
+                (position, plus(velocity, system_velocity), axis)
+            }
+            CreationPhysics::Jet => jet(kind.constants, position, forward, system_velocity, random),
+            CreationPhysics::Default => (position, system_velocity, [0.0; 3]),
         };
-        // Each creation adds the system's own velocity.
-        velocity = std::array::from_fn(|axis| velocity[axis] + system_velocity[axis]);
         run.particles.push_front(PsParticle {
             forward: true,
             valid: true,
@@ -682,23 +686,25 @@ fn explosion(
     (position, velocity, axis)
 }
 
-/// `particle_system_new_particle_jet`: along the marker's forward at the
-/// first constant per tick, a share (the second) of it at random; the axis
-/// is square to the way it goes and the forward, or to up when the third
-/// constant is set.
-fn jet(
-    kind: &ParticleType,
+/// `particle_system_new_particle_jet` (HCEX 0x8373B830): along the marker's
+/// forward at the first constant per tick, a share (the second) of it at
+/// random, plus the system's velocity; the axis is square to the way it then
+/// goes (the system's velocity included, as the game crosses after the add)
+/// and the forward, or to up when the third constant is set.
+pub(super) fn jet(
+    [speed, spread, upright]: [f32; 3],
     marker: [f32; 3],
     forward: [f32; 3],
+    system_velocity: [f32; 3],
     random: &mut CeRandom,
 ) -> ([f32; 3], [f32; 3], [f32; 3]) {
-    let [speed, spread, upright] = kind.constants;
     let per_tick = speed * STEP;
     let scattered = spread * per_tick;
     let straight = (1.0 - spread) * per_tick;
     let direction = random.direction3d();
-    let velocity: [f32; 3] =
-        std::array::from_fn(|axis| direction[axis] * scattered + forward[axis] * straight);
+    let velocity: [f32; 3] = std::array::from_fn(|axis| {
+        direction[axis] * scattered + forward[axis] * straight + system_velocity[axis]
+    });
     let axis = if upright == 0.0 {
         cross(forward, velocity)
     } else {
@@ -779,6 +785,11 @@ fn update_particles(
                 current.radius * multipliers.radius * kind.radius,
             ),
             Some(next) => {
+                // The physics and the radius blend in opposite directions on
+                // purpose: `point_physics_definition_interpolate(current,
+                // next, t)` (HCEX 0x836E06C0) gives `current * (1 - t) + next
+                // * t`, while the radius is `current * t + next * (1 - t)`.
+                // That is the game's, so it stays.
                 let physics = match (current.physics, next.physics) {
                     (Some(a), Some(b)) => Some(a.lerp(&b, t)),
                     (a, b) => a.or(b),
