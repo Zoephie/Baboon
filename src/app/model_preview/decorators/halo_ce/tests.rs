@@ -1,7 +1,7 @@
 //! Kit tests: Halo CE's detail object collections read, laid out and built.
 
-use super::super::super::harness::kit::{kit_preview, kit_root, sweep};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::harness::kit::{kit_preview, kit_root, sweep};
+use crate::app::model_preview::load::TagReader;
 use super::placement::LATTICE;
 use crate::core::game::GameId;
 
@@ -76,7 +76,7 @@ fn a_patch_past_what_an_i64_counts_still_lays_out() {
         types: vec![super::DetailType::default()],
         ..Default::default()
     };
-    let layout = super::super::Layout {
+    let layout = crate::app::model_preview::decorators::Layout {
         size: f32::MAX,
         count: 3,
         ..Default::default()

@@ -4,12 +4,12 @@
 
 use blam_tags::math::Matrix4;
 
-use super::super::super::common::marker::{MarkerFrame, attach_point, attach_vector};
-use super::super::super::common::math::{
+use crate::app::model_preview::common::marker::{MarkerFrame, attach_point, attach_vector};
+use crate::app::model_preview::common::math::{
     axis_of, cross, dot, matrix_of, minus, place_of, plus, rigid_inverse, scaled,
     unit_by_reciprocal,
 };
-use super::super::super::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
 
 /// Clips the game runs without weapon IK, by the last word of their names.
 /// Halo CE's rule, whose clip names are space-separated: Halo 2 and later
@@ -255,7 +255,7 @@ pub(in crate::app::model_preview) fn reach_with_arm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::super::super::common::math::IDENTITY;
+    use crate::app::model_preview::common::math::IDENTITY;
 
     fn at(x: f32, y: f32, z: f32) -> Matrix4 {
         matrix_of(MarkerFrame::ORIGIN.axes, [x, y, z])

@@ -3,8 +3,8 @@
 
 use eframe::glow;
 
-use super::super::common::slots::GameSlot;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::common::slots::GameSlot;
+use crate::app::model_preview::frame::ModelGpuFrame;
 
 /// Halo 4's state for one of the renderer's slots.
 #[derive(Default)]

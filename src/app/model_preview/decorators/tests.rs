@@ -1,7 +1,7 @@
 //! Kit tests: real decorator sets read and laid out.
 
-use super::super::harness::kit::{kit_preview, kit_root, kit_source, sweep};
-use super::super::load::TagReader;
+use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source, sweep};
+use crate::app::model_preview::load::TagReader;
 use crate::core::game::GameId;
 
 /// With `BLAM_TEST_H3EK`: the Isolation dead grass reads by its option
@@ -156,7 +156,7 @@ fn strips_disagree(
         let Some(geometry) = blam_tags::render_model::extract_decorator_subparts(&tag) else {
             continue;
         };
-        let placements: Vec<String> = super::super::common::fields::elements(tag.root(), "instance placements")
+        let placements: Vec<String> = crate::app::model_preview::common::fields::elements(tag.root(), "instance placements")
             .iter()
             .map(|element| element.read_string_id("name").unwrap_or_default())
             .collect();

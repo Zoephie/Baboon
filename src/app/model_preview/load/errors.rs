@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use super::super::common::fields::field_name_matches;
-use super::super::{
+use crate::app::model_preview::common::fields::field_name_matches;
+use crate::app::model_preview::data::{
     MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape,
-    ModelPreviewLayer, RenderModelPreview, TagField, TagFieldData, TagFile, TagStruct,
+    ModelPreviewLayer, RenderModelPreview,
 };
+use blam_tags::{TagField, TagFieldData, TagFile, TagStruct};
 
 /// Attach every drawable error-report primitive in `tag` to `preview`.
 ///
@@ -347,14 +348,15 @@ mod tests {
     //! Real-tag coverage for model error extraction and wrapper/overlay plumbing.
 
     use crate::core::format::TagNameIndexExt as _;
-    use super::super::super::{
-        GameId, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, TagEntry, TagEntryLocation,
-        TagFile, TagNameIndex, TagSource, file_entry_key,
+    use crate::app::{
+        GameId, model_preview::data::{ModelErrorShape, ModelPreviewLayer, RenderModelPreview},
+        TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key,
     };
-    use super::super::jobs::PreviewLoadSettings;
-    use super::super::overlays::hlmt_collision_overlay;
-    use super::super::render_model::build_render_preview;
-    use super::super::{
+    use blam_tags::TagFile;
+    use crate::app::model_preview::load::jobs::PreviewLoadSettings;
+    use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
+    use crate::app::model_preview::load::render_model::build_render_preview;
+    use crate::app::model_preview::load::{
         build_collision_preview, build_physics_preview, build_sbsp_preview, load_model_preview,
     };
     use super::*;

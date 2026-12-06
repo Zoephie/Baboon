@@ -1,7 +1,7 @@
 //! preview application state.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
-use super::{ModelPreviewData, PreviewAnimationPlayback};
+use crate::app::model_preview::{data::ModelPreviewData, animation::PreviewAnimationPlayback};
 use std::collections::HashMap;
 
 /// The Model Setup sidebar's width, in points, before it is dragged.
@@ -200,7 +200,7 @@ pub(in crate::app) struct ModelPreviewState {
 /// model loads again with new settings.
 pub(in crate::app) struct ReloadingPreview {
     pub(in crate::app) data: ModelPreviewData,
-    pub(in crate::app) animation: super::PreviewAnimationPlayback,
+    pub(in crate::app) animation: crate::app::model_preview::animation::PreviewAnimationPlayback,
 }
 
 /// A reload's page before it, held until the new model's page is complete.
@@ -347,7 +347,7 @@ impl ModelPreviewState {
             return true;
         }
         let had_overlays = settling.page.data.preview.batches.iter().any(|batch| {
-            matches!(batch.layer, super::ModelPreviewLayer::Collision | super::ModelPreviewLayer::Physics)
+            matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Collision | crate::app::model_preview::data::ModelPreviewLayer::Physics)
         });
         let materials = !self.render_mode.uses_textures()
             || data.preview.materials.is_empty()
@@ -441,14 +441,14 @@ impl ModelPreviewState {
     /// that draws the panel around it.
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
-        let preview = super::RenderModelPreview {
-            regions: vec![super::RenderModelPreviewRegion {
+        let preview = crate::app::model_preview::data::RenderModelPreview {
+            regions: vec![crate::app::model_preview::data::RenderModelPreviewRegion {
                 name: "body".into(),
                 permutations: vec!["base".into()],
             }],
             ..Default::default()
         };
-        let data = super::model_preview_data(
+        let data = crate::app::model_preview::data::model_preview_data(
             entry_key.to_owned(),
             entry_key.to_owned(),
             preview,
@@ -481,12 +481,12 @@ impl ModelPreviewState {
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let mut preview = (*data.preview).clone();
         for (index, (group, path)) in shaders.iter().enumerate() {
-            preview.materials.push(super::RenderModelPreviewMaterial {
+            preview.materials.push(crate::app::model_preview::data::RenderModelPreviewMaterial {
                 shader_path: (*path).to_owned(),
                 shader_group: u32::from_be_bytes(**group),
                 ..Default::default()
             });
-            preview.batches.push(super::RenderModelPreviewBatch {
+            preview.batches.push(crate::app::model_preview::data::RenderModelPreviewBatch {
                 region_name: "body".to_owned(),
                 permutation_name: "base".to_owned(),
                 material_index: index as u16,
@@ -735,11 +735,11 @@ mod tests {
         let frame_of = |state: &ModelPreviewState| {
             let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
             let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
-            super::super::frame::build_frame(data, state, rect, 0.0, [0.0; 3], &[])
+            crate::app::model_preview::frame::build_frame(data, state, rect, 0.0, [0.0; 3], &[])
         };
         let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
         let old = frame_of(&state);
-        let source = super::super::snapshot::SnapshotSource {
+        let source = crate::app::model_preview::snapshot::SnapshotSource {
             frame: std::sync::Arc::new(old.clone()),
             points: eframe::egui::vec2(64.0, 64.0),
             pixels_per_point: 1.0,

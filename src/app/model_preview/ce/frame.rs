@@ -1,8 +1,8 @@
 //! What a frame holds of Halo CE's: each object's state, its point lights and
 //! the panel's plays of its event effects.
 
-use super::super::ModelPreviewData;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::frame::ModelGpuFrame;
 
 /// What a frame holds of Halo CE's.
 #[derive(Clone, Default)]

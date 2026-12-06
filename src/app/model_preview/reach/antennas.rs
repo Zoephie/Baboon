@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::antennas::{
+use crate::app::model_preview::antennas::{
     Antenna, AntennaCurve, AntennaSpring, AntennaSprite, AntennaVertex, antenna_sprite,
 };
-use super::super::common::attached::Attached as _;
-use super::super::common::fields::{argb, elements, object_block};
-use super::super::common::marker::MarkerFrame;
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::materials::decode_image;
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::attached::Attached as _;
+use crate::app::model_preview::common::fields::{argb, elements, object_block};
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::materials::decode_image;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use crate::core::shader_translate::SamplerKind;
 
 /// What Reach takes off a sprite's pixels besides its spacing:

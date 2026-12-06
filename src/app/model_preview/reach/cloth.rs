@@ -1,7 +1,7 @@
 //! Reach's cloth rules, which Halo 4 runs too.
 
-use super::super::cloth::{ClothRules, ClothSheetBasis, ClothWind, MOST_VERTICES};
-use super::super::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::cloth::{ClothRules, ClothSheetBasis, ClothWind, MOST_VERTICES};
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 
 /// `cloth_setup_attachments` (the 360's 0x82C8E450) fetches up to
 /// `NUMBEROF(marker)`, ten, of the attachment's markers.

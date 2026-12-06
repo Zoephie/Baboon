@@ -1,8 +1,10 @@
 //! Merging one preview into another: overlays into a model, BSPs into a scenario, and attached objects into their parent.
 
-use super::super::{ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch};
-use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::common::marker::{MarkerFrame, attach_point, attach_vector};
+use crate::app::model_preview::data::{
+    ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch,
+};
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use crate::app::model_preview::common::marker::{MarkerFrame, attach_point, attach_vector};
 
 /// Append every region of `src` into `dst`, offsetting vertex, index, and
 /// material references. Regions with a name `dst` already lists are merged
@@ -135,7 +137,7 @@ impl AttachedVariant {
     /// within the masks of the permutations it shows) over the object's
     /// own regions, each placement under the first region allowing it.
     fn shown_placements(&self, other: &RenderModelPreview) -> Vec<Option<(String, String)>> {
-        let selections = super::super::selection::selection_of(other, self.variant.as_ref());
+        let selections = crate::app::model_preview::selection::selection_of(other, self.variant.as_ref());
         let mut shown = vec![None; other.instances.names.len().min(128)];
         for region in &other.regions {
             let Some(selection) = selections.get(&region.name).filter(|found| found.enabled)
@@ -248,7 +250,7 @@ pub(in crate::app::model_preview) fn merge_attached(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
+    use crate::app::model_preview::data::{
         RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
     };
     use super::*;

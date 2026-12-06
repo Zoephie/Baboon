@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::RenderModelPreviewBatch;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::{Gen3PassHooks, camera_to_world, view_projection};
-use super::super::gen3::shaders::{Gen3Dialect, Gen3Material, Gen3Pass, Gen3Value, Gen3Values};
-use super::super::gen3::state::Gen3State;
+use crate::app::model_preview::data::RenderModelPreviewBatch;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::{Gen3PassHooks, camera_to_world, view_projection};
+use crate::app::model_preview::gen3::shaders::{Gen3Dialect, Gen3Material, Gen3Pass, Gen3Value, Gen3Values};
+use crate::app::model_preview::gen3::state::Gen3State;
 use super::materials::submit::{DrawnObject, H4Draw, object_parameters};
 
 /// Halo 4's pass hooks, and what its stages set for them.

@@ -2,15 +2,15 @@
 //! mask, its lights inline and on the screen, its camo, shield, bloom and
 //! composite.
 
-use super::super::gen3::pipeline::FrameValues;
+use crate::app::model_preview::gen3::pipeline::FrameValues;
 use super::lighting::reach_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::SlotSurfaces;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::gen3_set_cull;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::render::{Gen3Batch, Gen3Game};
+use crate::app::model_preview::common::slots::SlotSurfaces;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::gen3_set_cull;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Game};
 use super::lights::{ReachLitLight, inline_rows};
 
 /// Reach's hooks, and the self shadow mask from its making to the lit pass.
@@ -33,7 +33,7 @@ pub(in crate::app::model_preview) struct ReachGame {
     /// `rasterizer_globals`) uploads its own; a failed upload keeps its image
     /// with no texture, so it is not tried again every frame.
     pub(super) noise: Option<(
-        std::sync::Arc<super::super::common::image::Image>,
+        std::sync::Arc<crate::app::model_preview::common::image::Image>,
         Option<glow::NativeTexture>,
     )>,
     /// The composites drawn, for the noise's frame-to-frame offset.
@@ -65,8 +65,8 @@ impl Gen3Game for ReachGame {
     /// Its `shield_impact`'s maps.
     fn shield_textures<'a>(
         &self,
-        frame: &'a super::super::frame::ModelGpuFrame,
-    ) -> Vec<&'a super::super::gen3::shaders::Gen3Texture> {
+        frame: &'a crate::app::model_preview::frame::ModelGpuFrame,
+    ) -> Vec<&'a crate::app::model_preview::gen3::shaders::Gen3Texture> {
         frame
             .preview
             .reach
@@ -76,7 +76,7 @@ impl Gen3Game for ReachGame {
             .collect()
     }
 
-    fn pass_hooks(&self) -> Box<dyn super::super::gen3::pipeline::Gen3PassHooks> {
+    fn pass_hooks(&self) -> Box<dyn crate::app::model_preview::gen3::pipeline::Gen3PassHooks> {
         Box::new(super::pass_hooks::ReachPassHooks)
     }
 

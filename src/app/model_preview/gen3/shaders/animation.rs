@@ -197,7 +197,7 @@ mod tests {
 
 #[cfg(test)]
 mod sample_tests {
-    use super::super::*;
+    use crate::app::model_preview::gen3::shaders::*;
 
     fn animation(input: &str, range: &str) -> Gen3Animation {
         Gen3Animation {

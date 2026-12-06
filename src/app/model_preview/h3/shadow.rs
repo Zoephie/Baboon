@@ -1,15 +1,15 @@
 //! Halo 3's and ODST's self shadow: drawn through the dx9 passes with its
 //! own map size, bias and light, and applied after the opaque pass.
 
-use super::super::dx9::passes::{
+use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9DrawPass, Dx9Layer,
     PASS_GLSL_VERSION, shadow_pass,
 };
-use super::super::dx9::shadow::{ShadowNormalTarget, ShadowStyle};
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3;
-use super::super::gen3::pipeline::{dominant_light, frame_probe, gen3_shadow_alpha};
+use crate::app::model_preview::dx9::shadow::{ShadowNormalTarget, ShadowStyle};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3;
+use crate::app::model_preview::gen3::pipeline::{dominant_light, frame_probe, gen3_shadow_alpha};
 
 /// Where Halo 3's and ODST's shadow apply reads the albedo pass's normals.
 pub(in crate::app::model_preview) const H3_NORMAL_TARGET_UNIT: u32 = 9;
@@ -34,7 +34,7 @@ pub(in crate::app::model_preview) fn h3_shadow_style(
         map_size: H3_SHADOW_MAP_SIZE,
         bias: Some((
             H3_SHADOW_SLOPE_BIAS,
-            H3_SHADOW_DEPTH_BIAS * super::super::DEPTH_UNITS,
+            H3_SHADOW_DEPTH_BIAS * crate::app::model_preview::common::camera::DEPTH_UNITS,
         )),
         stencil_mask: false,
         toward,

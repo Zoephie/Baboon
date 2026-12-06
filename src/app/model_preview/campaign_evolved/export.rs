@@ -1,7 +1,9 @@
 //! A Campaign Evolved preview built from the game's exported meshes, with the tool's JMS conventions.
 
 use crate::app::{TagEntry, TagSource};
-use super::super::{ModelPreviewData, TagReader, model_preview_data, render_model_to_preview};
+use crate::app::model_preview::{
+    data::{ModelPreviewData, model_preview_data}, load::{TagReader, render_model_to_preview},
+};
 use super::meshes::{CevModelMeshes, cev_mesh_parts, resolve_ce_model_meshes};
 use super::packages::CevMount;
 use blam_tags::{RenderModel, TagFile};
@@ -59,8 +61,8 @@ fn build_campaign_evolved_preview(
     let preview = render_model_to_preview(
         &render_model,
         &render_meshes,
-        super::super::load::PartRule::Every,
-        &super::super::load::PartSort::Authored,
+        crate::app::model_preview::load::PartRule::Every,
+        &crate::app::model_preview::load::PartSort::Authored,
     );
     if preview.batches.is_empty() {
         return Err("Reconstructed CE model has no previewable geometry.".to_owned());

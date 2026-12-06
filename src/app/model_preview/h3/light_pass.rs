@@ -1,9 +1,9 @@
 //! Halo 3's and ODST's object lights, each drawn on its own over the
 //! object's `dynamic_light` passes after the static lighting.
 
-use super::super::common::features::paths::H3_LIGHTS;
-use super::super::gen3::render::{Gen3Batch, Gen3Cx};
-use super::super::gen3::state::PassLight;
+use crate::app::model_preview::common::features::paths::H3_LIGHTS;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Cx};
+use crate::app::model_preview::gen3::state::PassLight;
 
 /// `submit_visibility_and_render`: each shown light the frame lights, its
 /// passes drawn by it.

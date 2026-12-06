@@ -3,11 +3,9 @@
 //! bounding sphere).
 
 use crate::app::ui_kit::style::foundation_input_edge;
-use super::{
-    MAX_PREVIEW_SCALE, ModelPreviewData, ModelPreviewState, PreviewCamera, armature_node_matrices,
-    armature_node_positions, pose_beneath,
-    build_frame, min_preview_scale, model_gl_failure, paint_model_gl, preview_background,
-    preview_center_radius, preview_clock, unrotate_view_vector, viewport_wheel_zoom,
+use crate::app::{
+    model_preview::{common::camera::{MAX_PREVIEW_SCALE, PreviewCamera, min_preview_scale, preview_center_radius, unrotate_view_vector}, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, renderer::{model_gl_failure, paint_model_gl, preview_background}},
+    ui_kit::wheel::viewport_wheel_zoom,
 };
 use eframe::egui;
 use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, Ui, Vec2};
@@ -42,7 +40,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
     // Shared by this pass's paint and the snapshot source it leaves.
-    let frame = Arc::new(super::ModelGpuFrame {
+    let frame = Arc::new(crate::app::model_preview::frame::ModelGpuFrame {
         // Which models are on screen, so none loses its GPU slot.
         ui_frame: ui.ctx().cumulative_frame_nr(),
         ..build_frame(
@@ -461,7 +459,7 @@ fn camera_settling(ui: &Ui, viewport: egui::Id, moving: bool) -> bool {
 
 /// The most nodes any joint has above it: the longest chain a drag can
 /// turn.
-pub(super) fn deepest_chain(nodes: &[super::RenderModelPreviewNode]) -> usize {
+pub(super) fn deepest_chain(nodes: &[crate::app::model_preview::data::RenderModelPreviewNode]) -> usize {
     (0..nodes.len())
         .map(|joint| super::pose::chain_above(nodes, joint, nodes.len()).len())
         .max()

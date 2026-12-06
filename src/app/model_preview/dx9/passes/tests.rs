@@ -1,4 +1,4 @@
-use super::super::super::functions::object_input;
+use crate::app::model_preview::functions::object_input;
 use super::*;
 use blam_tags::TagFunction;
 use std::sync::Arc;

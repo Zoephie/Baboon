@@ -2,9 +2,9 @@
 
 #[cfg(test)]
 use crate::app::{TagEntry, TagSource};
-use super::super::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 #[cfg(test)]
-use super::super::{ModelPreviewData, ModelPreviewState};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState};
 #[cfg(test)]
 use super::decode::decode_held_animation;
 #[cfg(test)]
@@ -63,7 +63,7 @@ pub(crate) struct DecodedAnimationPose {
     /// The animation's `loop frame index`.
     pub loop_frame: usize,
     /// What the clip solves after its sampled pose, in order.
-    pub solvers: Vec<std::sync::Arc<dyn super::super::animation::ik::solve::PoseSolver>>,
+    pub solvers: Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>>,
 }
 
 impl DecodedAnimationPose {
@@ -109,7 +109,7 @@ pub(crate) struct PreviewAnimationPose {
     /// The frame looping playback continues from after the last; 0 restarts.
     pub loop_frame: usize,
     /// What the clip solves after each sampled pose, in order.
-    pub solvers: Vec<std::sync::Arc<dyn super::super::animation::ik::solve::PoseSolver>>,
+    pub solvers: Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>>,
 }
 
 impl PreviewAnimationPose {

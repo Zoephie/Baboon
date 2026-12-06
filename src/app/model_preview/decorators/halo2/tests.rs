@@ -1,7 +1,7 @@
 //! Kit tests: Halo 2's decorator sets read, laid out and built.
 
-use super::super::super::harness::kit::{kit_preview, kit_root, kit_source, sweep};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source, sweep};
+use crate::app::model_preview::load::TagReader;
 use super::ClassKind;
 use crate::core::game::GameId;
 
@@ -122,7 +122,7 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             .all(|rate| [0.375, 0.1875, 0.125].contains(rate))
     );
     let dim = super::bake_halo_2(&set, 0.5);
-    let brightness = |preview: &super::super::super::RenderModelPreview| {
+    let brightness = |preview: &crate::app::model_preview::data::RenderModelPreview| {
         preview
             .decorator_stream
             .iter()

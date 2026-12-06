@@ -1,15 +1,15 @@
 //! The GPU slots a preview's buffers and textures live in, least recently drawn first out.
 
-use super::super::dx9::draw::sort_points;
-use super::super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
-use super::super::gl::buffer::slice_bytes;
-use super::super::common::image::Image;
-use super::super::gl::texture::upload_image;
-use super::super::load::vertex_streams;
-use super::super::particles::{sprite_maps, upload_cheap_render_texture};
-use super::super::{
-    ALL_SLOTS, DetailComposition, ModelGpuFrame, RenderModelPreview, RenderModelPreviewVertex, SLOT_COUNT, antennas,
-    cloth, effects, gen3, particles,
+use crate::app::model_preview::dx9::draw::sort_points;
+use crate::app::model_preview::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
+use crate::app::model_preview::gl::buffer::slice_bytes;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::gl::texture::upload_image;
+use crate::app::model_preview::load::vertex_streams;
+use crate::app::model_preview::particles::{sprite_maps, upload_cheap_render_texture};
+use crate::app::model_preview::{
+    materials::{ALL_SLOTS, DetailComposition, SLOT_COUNT}, frame::ModelGpuFrame,
+    data::{RenderModelPreview, RenderModelPreviewVertex}, antennas, cloth, effects, gen3, particles,
 };
 use super::grid::grid_line_vertices;
 use super::program::bind_preview_vertex_layout;
@@ -214,7 +214,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     /// The GL textures `materials` bind, by the image each was made from:
     /// the slots' maps, and the DX9 passes'.
     slot_pool: TexturePool<(usize, bool, bool), Arc<Vec<u8>>>,
-    pass_pool: TexturePool<usize, Arc<super::super::common::image::Image>>,
+    pass_pool: TexturePool<usize, Arc<crate::app::model_preview::common::image::Image>>,
     /// Halo 3's and Halo 4's lens flares of `flare_geometry`: per distinct
     /// flare, then per image, each uploaded once however many markers it is
     /// on. [`Self::flare_images`] finds a flare instance's.
@@ -227,7 +227,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     /// Halo 3's, ODST's, Reach's and Halo 4's flares' occlusion queries, by
     /// flare, read a frame or more late as the games read them.
     pub(in crate::app::model_preview) flare_occlusion:
-        super::super::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
+        crate::app::model_preview::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
     pub(in crate::app::model_preview) antenna_textures: Vec<Option<glow::NativeTexture>>,
     pub(in crate::app::model_preview) volume_textures: Vec<Option<glow::NativeTexture>>,
     /// The cheap particles' library's render texture array.
@@ -235,7 +235,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     pub(in crate::app::model_preview) strip_textures: Vec<[Option<glow::NativeTexture>; 4]>,
     pub(in crate::app::model_preview) particle_textures: Vec<[Option<glow::NativeTexture>; 4]>,
     /// An opened decorator set's meshes and placements, for Game Shaders.
-    pub(in crate::app::model_preview) decorators: Option<super::super::decorators::DecoratorBuffers>,
+    pub(in crate::app::model_preview) decorators: Option<crate::app::model_preview::decorators::DecoratorBuffers>,
 }
 
 impl ModelGpuSlot {
@@ -376,7 +376,7 @@ impl ModelGpuSlot {
                 gl.delete_texture(texture);
             }
             self.flare_occlusion
-                .clear(&mut super::super::gl::occlusion::GlQueries::new(gl));
+                .clear(&mut crate::app::model_preview::gl::occlusion::GlQueries::new(gl));
             if let Some(decorators) = self.decorators.take() {
                 decorators.destroy(gl);
             }
@@ -514,7 +514,7 @@ impl ModelGpuSlot {
             }
             // Another geometry's flares are other flares.
             self.flare_occlusion
-                .clear(&mut super::super::gl::occlusion::GlQueries::new(gl));
+                .clear(&mut crate::app::model_preview::gl::occlusion::GlQueries::new(gl));
             // A flare on many markers is one flare: uploaded once (its
             // bitmap's image is the one `Arc` each instance holds).
             let (mut textures, mut taken) = crate::app::model_preview::gl::upload::upload_distinct(
@@ -793,7 +793,7 @@ impl Default for MaterialGlTextures {
 
 /// Where particles land: the grid, or under the object if that hangs below
 /// it. It depends on the mesh alone, so it is found when the mesh uploads.
-pub(in crate::app::model_preview) fn particle_ground(preview: &super::super::RenderModelPreview) -> f32 {
+pub(in crate::app::model_preview) fn particle_ground(preview: &crate::app::model_preview::data::RenderModelPreview) -> f32 {
     preview.vertices.iter().map(|vertex| vertex.position[2]).fold(0.0, f32::min)
 }
 
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn particles_land_on_the_grid_or_under_the_object() {
         let vertex = |z: f32| RenderModelPreviewVertex { position: [0.0, 0.0, z], ..Default::default() };
-        let mut preview = super::super::super::RenderModelPreview {
+        let mut preview = crate::app::model_preview::data::RenderModelPreview {
             vertices: vec![vertex(1.0), vertex(3.0)],
             ..Default::default()
         };
@@ -820,7 +820,7 @@ mod tests {
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_texture_pool_uploads_each_image_once_and_keeps_only_what_is_bound() {
-        let gl = crate::app::model_preview::headless_gl();
+        let gl = crate::app::model_preview::harness::headless_gl();
         let mut pool: TexturePool<usize, ()> = TexturePool::default();
         let mut uploads = 0;
         let take = |pool: &mut TexturePool<usize, ()>, image: usize, uploads: &mut usize| {

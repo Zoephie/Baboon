@@ -1,8 +1,8 @@
 //! The shared ring of cheap particles: stepping, spawning and building vertices.
 
-use super::super::super::{SimClock, frame_steps, resume_point};
-use super::super::rules::PRE_ROLL;
-use super::super::sim::SimFrame;
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::particles::rules::PRE_ROLL;
+use crate::app::model_preview::particles::sim::SimFrame;
 use crate::app::model_preview::common::random::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,

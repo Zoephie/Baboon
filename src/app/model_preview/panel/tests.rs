@@ -5,13 +5,9 @@ use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
 use crate::app::{Baboon, TagSource};
-use super::super::{
-    TICKS_PER_SECOND, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
-    ModelPreviewState, ModelRegionSelection, ModelShading, PHYSICS_REGION,
-    PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose, RenderModelPreview,
-    RenderModelPreviewBatch, RenderModelPreviewRegion, build_render_preview, frame,
-    is_model_physics_overlay_region, load_referenced_tag_from_source, merge_preview_append,
-    model_preview_data, reset_model_preview_selection, selected_variant_regions,
+use crate::app::{
+    model_preview::{common::time::TICKS_PER_SECOND, state::{MIN_MODEL_SETUP_WIDTH, ModelPreviewState, ModelRegionSelection, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewRegion, model_preview_data}, load::{PHYSICS_REGION, build_render_preview, merge_preview_append}, animation::{PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose}, frame, selection::{is_model_physics_overlay_region, reset_model_preview_selection, selected_variant_regions}},
+    export::load_referenced_tag_from_source,
 };
 use super::animation::{
     ANIMATION_SEARCH_SALT, advance_playback_clock, draw_animation_combo, frame_tick_xs,
@@ -515,7 +511,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
     )
     .unwrap();
     let mut preview = build_render_preview(&render, None).unwrap();
-    let collision = super::super::ce::overlays::halo1_object_collision_overlay(
+    let collision = crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(
         &object,
         &crate::app::model_preview::load::TagReader::new(&source),
     )
@@ -768,7 +764,7 @@ fn cards_fill_their_rects(panel: &super::layout::PreviewPanel<'_>) {
     for (page_width, setup_width) in [(1_600.0, 360.0), (1_600.0, 800.0), (700.0, 300.0)] {
         let mut state = ModelPreviewState::default();
         // Untextured, so the viewport draws rather than waiting on textures.
-        state.set_shading(crate::app::model_preview::ModelShading::Solid);
+        state.set_shading(crate::app::model_preview::state::ModelShading::Solid);
         let context = egui::Context::default();
         context.set_fonts(foundation_fonts());
         context.set_global_style(foundation_style());
@@ -1020,7 +1016,7 @@ fn model_toggles_take_alt_and_shift_clicks() {
 /// plays from the top.
 #[test]
 fn a_reloaded_clip_resumes_as_it_was() {
-    use super::super::animation::resume_or_start;
+    use crate::app::model_preview::animation::resume_or_start;
     for (playing, stopped) in [(false, false), (false, true), (true, false)] {
         let mut playback = PreviewAnimationPlayback {
             playing,
@@ -1249,7 +1245,7 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
 
 #[test]
 fn the_weapon_picker_filters_only_a_list_that_scrolls() {
-    let weapon = |class: &str, name: &str| super::super::weapons::WeaponOption {
+    let weapon = |class: &str, name: &str| crate::app::model_preview::weapons::WeaponOption {
         path: name.to_owned(),
         name: name.to_owned(),
         class: class.to_owned(),
@@ -1805,7 +1801,7 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
         }
         let mid: Vec<f32> = (0..3).map(|a| (min[a] + max[a]) * 0.5).collect();
         let state = ModelPreviewState::default();
-        let root = crate::app::model_preview::armature_node_matrices(&data, &state);
+        let root = crate::app::model_preview::animation::armature_node_matrices(&data, &state);
         let placed = sphere
             .expect("a bounding sphere")
             .about_root(root.first());
@@ -1860,7 +1856,7 @@ fn the_preview_header_never_overlaps_itself() {
         state.pose.follow(&data.preview.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
-        state.set_shading(crate::app::model_preview::ModelShading::Solid);
+        state.set_shading(crate::app::model_preview::state::ModelShading::Solid);
         let context = egui::Context::default();
         let mut card = egui::Rect::NOTHING;
         let mut shapes = Vec::new();
@@ -1981,7 +1977,7 @@ fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
         }],
         ..RenderModelPreview::default()
     };
-    let variant = super::super::ModelVariantPreview {
+    let variant = crate::app::model_preview::data::ModelVariantPreview {
         name: "helmeted".to_owned(),
         regions: std::collections::HashMap::from([("head".to_owned(), "helmet".to_owned())]),
         hidden_regions: Default::default(),

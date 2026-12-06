@@ -1,10 +1,11 @@
 //! What a pass's uniforms read: the frame's values, the view and node matrices, and the slot's uploaded maps.
 
-use super::super::super::{
-    HashMap, ModelGpuCamera, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, eye_position,
-    rotate_view_vector, unrotate_view_vector,
+use std::collections::HashMap;
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, eye_position, rotate_view_vector, unrotate_view_vector},
+    frame::ModelGpuFrame, renderer::RenderCore, data::RenderModelPreviewBatch,
 };
-use super::super::render::Gen3Game;
+use crate::app::model_preview::gen3::render::Gen3Game;
 use super::lighting::{
     DOMINANT_DIRECTION, DOMINANT_INTENSITY, H3_RENDER_EXPOSURE, dominant_light, frame_probe,
     lighting_constants,

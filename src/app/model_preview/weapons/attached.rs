@@ -1,13 +1,15 @@
 //! An object held or carried by another, folded into its preview: its own
 //! features by its game's readers, then its geometry, functions and change colors.
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::functions::{change_colors_for, read_change_colors};
-use super::super::load::LoadCx;
-use super::super::load::{
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::functions::{change_colors_for, read_change_colors};
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::load::{
     AttachedVariant, merge_attached, read_attached_features, read_extension_weapon_features,
 };
-use super::super::{RenderModelPreview, RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{
+    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
+};
 use crate::app::model_preview::animation::ik::weapon::attached_marker_frame;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::TagFile;
@@ -72,7 +74,7 @@ pub(in crate::app::model_preview) fn fold_attached(
     // Its geometry is already merged and drawn, so functions that do not
     // read leave it with none rather than calling it unattached.
     let functions =
-        super::super::functions::read_object_functions(object, Some(model)).unwrap_or_default();
+        crate::app::model_preview::functions::read_object_functions(object, Some(model)).unwrap_or_default();
     // `object_set_initial_change_colors`: each object its own, from its own tag.
     let change_colors = change_colors_for(&read_change_colors(object), variant);
     Some(AttachedObject {
@@ -94,7 +96,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
     preview: &mut RenderModelPreview,
 ) {
     let LoadCx { reader, object, .. } = *cx;
-    let Some(holder) = super::super::common::fields::object_block(object, "weapons") else {
+    let Some(holder) = crate::app::model_preview::common::fields::object_block(object, "weapons") else {
         return;
     };
     for entry in elements(holder, "weapons") {
@@ -107,7 +109,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
         let Ok(weapon) = reader.load(&path, "weapon", *b"weap") else {
             continue;
         };
-        let object = super::super::common::fields::object_block(&weapon, "bounding radius");
+        let object = crate::app::model_preview::common::fields::object_block(&weapon, "bounding radius");
         if !object.is_some_and(|object| has_flag(object, "flags", "extension of parent")) {
             continue;
         }
@@ -125,6 +127,6 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
 pub(crate) struct AttachedObject {
     /// What its materials carry as `object`.
     pub(crate) owner: u8,
-    pub(crate) functions: super::super::functions::ObjectFunctions,
+    pub(crate) functions: crate::app::model_preview::functions::ObjectFunctions,
     pub(crate) change_colors: [[f32; 3]; 4],
 }

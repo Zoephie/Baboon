@@ -1,7 +1,7 @@
 //! The picture finished: distortion, the suck and vision effects, and the composite.
 use super::FrameSlot;
 
-use super::super::super::{RenderCore, RenderModelPreviewBatch};
+use crate::app::model_preview::{renderer::RenderCore, data::RenderModelPreviewBatch};
 use super::blend::gen3_set_blend;
 use super::{Gen3Cx, Gen3Game, Gen3State, screen_program};
 use crate::app::model_preview::gen3;

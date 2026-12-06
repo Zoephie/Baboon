@@ -1,7 +1,7 @@
 //! The caches a resolve shares across a model's materials.
 
 use crate::app::TagNameIndex;
-use super::super::TextureImage;
+use crate::app::model_preview::materials::TextureImage;
 use super::{Gen3Shield, Gen3Sources, Image, SamplerKind};
 use blam_tags::render_method::{RenderMethod, RenderMethodDefinition, RenderMethodOption};
 use std::collections::HashMap;
@@ -17,8 +17,8 @@ use std::sync::Arc;
 pub(in crate::app::model_preview) struct ResolveCaches {
     /// Halo 4's: its material shaders, bitmap kinds, hologram screens and
     /// camo texture.
-    pub(in crate::app::model_preview) h4: super::super::h4::materials::H4ResolveCaches,
-    pub(in crate::app::model_preview) gen3_shield: super::super::common::lazy::Tried<Arc<Gen3Shield>>,
+    pub(in crate::app::model_preview) h4: crate::app::model_preview::h4::materials::H4ResolveCaches,
+    pub(in crate::app::model_preview) gen3_shield: crate::app::model_preview::common::lazy::Tried<Arc<Gen3Shield>>,
     pub(in crate::app::model_preview) gen3_sources: Option<Gen3Sources>,
     pub(in crate::app::model_preview) definitions:
         HashMap<String, Option<Arc<RenderMethodDefinition>>>,
@@ -29,13 +29,13 @@ pub(in crate::app::model_preview) struct ResolveCaches {
     /// masterchief's visor variants all reach for the same detail map.
     pub(in crate::app::model_preview) bitmaps: HashMap<(String, i16), Option<TextureImage>>,
     /// Halo 2's: its shader templates and the kit's camo shader.
-    pub(in crate::app::model_preview) h2: super::super::h2::shader::resolve::H2ResolveCaches,
+    pub(in crate::app::model_preview) h2: crate::app::model_preview::h2::shader::resolve::H2ResolveCaches,
     /// Pass maps by path and shape; a shader samples each in only one shape.
     /// By path, shape and image.
     pub(in crate::app::model_preview) dx9_images:
         HashMap<(String, SamplerKind, usize), Option<Arc<Image>>>,
     /// Halo CE's: its camouflage, bitmap image counts and model shader.
-    pub(in crate::app::model_preview) ce: super::super::ce::shaders::resolve::CeResolveCaches,
+    pub(in crate::app::model_preview) ce: crate::app::model_preview::ce::shaders::resolve::CeResolveCaches,
     /// The kit's own group → extension names. The cross-game table answers
     /// with the H3+ meaning on a collision, and Halo CE's
     /// `shader_transparent_meter` (`smet`) is Halo 4's `structure_meta` there.

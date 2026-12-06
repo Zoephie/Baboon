@@ -1,6 +1,6 @@
 //! Halo 4's lens flares: their flags, curves and reflections, read off the tag and placed on an object.
 
-use super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::{
     Gen3Bitmap, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached, elements, has_flag, object_attachments, read_gen3_bitmap,
     rotation_function, tag_function_at,

@@ -1,7 +1,8 @@
 //! Preview tag loading and render-model resolution: the data a preview
 //! draws, read from its tags (drawing it is the renderer's).
 
-use super::{ModelPreviewData, TagEntry, TagFile, TagNameIndex, TagSource};
+use crate::app::{model_preview::data::ModelPreviewData, TagEntry, TagNameIndex, TagSource};
+use blam_tags::TagFile;
 use model::load_model;
 use std::sync::Arc;
 
@@ -123,7 +124,7 @@ fn load_tag_preview(
     if let Some(result) = load_own_object(model_tag, entry, reader, settings) {
         return result;
     }
-    if super::is_object_family_group(
+    if crate::app::editor::is_object_family_group(
         model_tag.header.group_tag,
         reader.and_then(|reader| reader.source.game()),
     ) {

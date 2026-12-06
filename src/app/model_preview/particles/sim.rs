@@ -1,6 +1,6 @@
 //! The simulation: runtime particles, emitters and fields, emitting and stepping a fixed step at a time.
 
-use super::super::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
 use super::emitter::{EmissionShape, Emitter, ParticleAxis, ParticleTrigger, emit_from_points};
 use super::look::ParticleLook;
 use super::movement::turbulence_push;

@@ -1,10 +1,10 @@
 //! The import-tool error overlay: each primitive drawn in its colour, and the hover that names it.
 
-use super::super::{
-    ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewState, PreviewCamera,
-    model_layer_visible,
+use crate::app::model_preview::{
+    data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape}, state::ModelPreviewState,
+    common::camera::PreviewCamera, frame::model_layer_visible,
 };
-use super::super::animation::skin_point;
+use crate::app::model_preview::animation::skin_point;
 use super::screen::{
     draw_preview_hover_label, point_in_polygon, point_segment_distance, polygon_area_twice,
     polygon_edges, screen_edge_length,
@@ -291,10 +291,10 @@ fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
+    use crate::app::model_preview::data::{
         ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer,
     };
-    use super::super::screen::{point_in_polygon, polygon_area_twice};
+    use crate::app::model_preview::viewport::screen::{point_in_polygon, polygon_area_twice};
     use super::*;
     use eframe::egui;
     use eframe::egui::Color32;

@@ -1,7 +1,7 @@
 //! Placing Halo 2's flares and lights on an object's markers, and the function values that scale them.
 
-use super::super::attachments::{LENS_FLARE_MARKERS, LIGHT_MARKERS, h2_attachments, h2_markers};
-use super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::h2::attachments::{LENS_FLARE_MARKERS, LIGHT_MARKERS, h2_attachments, h2_markers};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
 use super::light::{H2GelLight, H2Light, H2PointLight, ReadLight, read_h2_light};
 use super::{

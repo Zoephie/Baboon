@@ -1,6 +1,6 @@
 //! The per-game particle rules and the rules the tool's postprocess bakes: rest, fades, controllers and update kinds.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::emitter::Emitter;
 use super::look::{Billboard, ParticleLook, ParticleMaterialReader};
 use super::property::ParticleProperty;
@@ -95,7 +95,7 @@ impl ParticleRules {
 
     /// The kit's game's, by its rules.
     pub(in crate::app::model_preview) fn of(game: Option<GameId>) -> Self {
-        super::super::load::rules(game).particles
+        crate::app::model_preview::load::rules(game).particles
     }
 }
 

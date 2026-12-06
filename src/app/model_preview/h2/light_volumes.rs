@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::image::Image;
-use super::super::common::named_function::function_of;
-use super::super::common::view::posed_on;
-use super::super::effects::{for_each_attached_part, part_markers};
-use super::super::functions::FunctionValues;
-use super::super::common::lazy::Tried;
-use super::super::materials::{decode_image, read_glow};
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::named_function::function_of;
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::common::lazy::Tried;
+use crate::app::model_preview::materials::{decode_image, read_glow};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::effect_part::H2EffectPart;
 use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
@@ -737,7 +737,7 @@ impl crate::app::model_preview::common::attached::Attached for H2LightVolume {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::common::attached::Attached;
     use crate::app::model_preview::harness::kit::{kit_root, kit_source_at, tags_under};

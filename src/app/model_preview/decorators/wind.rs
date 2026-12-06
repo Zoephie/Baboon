@@ -6,8 +6,8 @@
 //! A level names its wind; a set on its own has none, so the preview blows
 //! the globals' `default wind settings`.
 
-use super::super::common::named_function::tag_function_at;
-use super::super::load::TagReader;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::load::TagReader;
 use blam_tags::{TagFile, TagFunction};
 
 /// A `.wind` tag, as its functions and gust noise.
@@ -95,7 +95,7 @@ impl WindClock {
         if time < self.time {
             *self = Self::default();
         }
-        self.time = super::super::common::clock::resume_point(self.time, time, 0.0);
+        self.time = crate::app::model_preview::common::clock::resume_point(self.time, time, 0.0);
         while self.time + WIND_STEP <= time {
             let (sin, cos) = direction(wind, self.time).sin_cos();
             let frequency = WindDefinition::evaluate(&wind.frequency, speed(wind, self.time));

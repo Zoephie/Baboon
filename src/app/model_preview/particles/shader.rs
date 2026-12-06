@@ -1,6 +1,6 @@
 //! The sprite shader that particles, strips, leaves and tracers share, read from its render method, and the sprite vertex.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::look::{AlbedoConstants, ParticleAlbedo, ParticleLighting};
 use super::rules::ParticleRules;
 use super::{

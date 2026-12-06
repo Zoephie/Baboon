@@ -2,10 +2,13 @@
 //! attached at their markers.
 
 use crate::app::tag_path;
-use super::super::common::fields::elements;
-use super::super::common::fields::holder_of;
-use super::super::load::build_render_preview;
-use super::super::{ModelVariantPreview, RenderModelPreview, TagReader, object_default_variant};
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::fields::holder_of;
+use crate::app::model_preview::load::build_render_preview;
+use crate::app::{
+    model_preview::{data::{ModelVariantPreview, RenderModelPreview}, load::TagReader},
+    editor::object_default_variant,
+};
 use super::attached::{AttachedObject, AttachedTags, fold_attached};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::{TagFile, TagStruct};
@@ -70,7 +73,7 @@ pub(in crate::app::model_preview) fn object_variant(
     model: &TagFile,
     wanted: &str,
 ) -> Option<ModelVariantPreview> {
-    let variants = super::super::load::read_model_variants(model);
+    let variants = crate::app::model_preview::load::read_model_variants(model);
     let wanted = match wanted {
         "" => object_default_variant(object).unwrap_or_default(),
         name => name.to_owned(),

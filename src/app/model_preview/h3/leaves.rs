@@ -6,14 +6,16 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 use blam_tags::bitmap::BitmapDefinition;
 
-use super::super::cloth::{SharedWind, away_from_pole, turned_about};
-use super::super::common::fields::{elements, object_block};
-use super::super::effects::marker_name;
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::particles::{ParticleCorner, SpriteShader};
-use super::super::{RenderModelPreviewMarker, SimClock, TagReader, frame_steps};
+use crate::app::model_preview::cloth::{SharedWind, away_from_pole, turned_about};
+use crate::app::model_preview::common::fields::{elements, object_block};
+use crate::app::model_preview::effects::marker_name;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::particles::{ParticleCorner, SpriteShader};
+use crate::app::model_preview::{
+    data::RenderModelPreviewMarker, common::clock::{SimClock, frame_steps}, load::TagReader,
+};
 use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
 use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
 use crate::core::shader_translate::SamplerKind;

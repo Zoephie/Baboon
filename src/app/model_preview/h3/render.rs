@@ -6,19 +6,19 @@
 use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::{GameSlots, SlotSurfaces};
-use super::super::common::sprites::layered_distance;
-use super::super::dx9::binds::NoOwnBinds;
-use super::super::dx9::passes::Dx9Layer;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::PictureCopies;
-use super::super::gen3::pipeline::gen3_lighting_constants;
-use super::super::gl::pass_state::PassState;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::render::{Gen3Batch, Gen3Game};
-use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
-use super::super::particles::{ParticleLight, ParticleMaps, particle_floats};
+use crate::app::model_preview::common::slots::{GameSlots, SlotSurfaces};
+use crate::app::model_preview::common::sprites::layered_distance;
+use crate::app::model_preview::dx9::binds::NoOwnBinds;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::PictureCopies;
+use crate::app::model_preview::gen3::pipeline::gen3_lighting_constants;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Game};
+use crate::app::model_preview::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
+use crate::app::model_preview::particles::{ParticleLight, ParticleMaps, particle_floats};
 use super::bloom::H3Bloom;
 use super::light_pass::draw_dynamic_lights;
 use super::shadow::h3_shadow_style;
@@ -48,7 +48,7 @@ impl Gen3Game for H3Game {
     fn light_gels<'a>(
         &self,
         frame: &'a ModelGpuFrame,
-    ) -> Vec<Option<&'a super::super::common::image::Image>> {
+    ) -> Vec<Option<&'a crate::app::model_preview::common::image::Image>> {
         frame
             .preview
             .h3
@@ -62,7 +62,7 @@ impl Gen3Game for H3Game {
     fn shield_settings<'a>(
         &self,
         frame: &'a ModelGpuFrame,
-    ) -> Option<&'a super::super::gen3::shaders::Gen3ShieldSettings> {
+    ) -> Option<&'a crate::app::model_preview::gen3::shaders::Gen3ShieldSettings> {
         frame.preview.h3.shield.as_deref()
     }
 
@@ -70,7 +70,7 @@ impl Gen3Game for H3Game {
     fn object_shields<'a>(
         &self,
         frame: &'a ModelGpuFrame,
-    ) -> Option<&'a [super::super::gen3::shaders::Gen3ObjectShield]> {
+    ) -> Option<&'a [crate::app::model_preview::gen3::shaders::Gen3ObjectShield]> {
         Some(&frame.preview.h3.object_shields)
     }
 

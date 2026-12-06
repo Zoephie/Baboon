@@ -5,17 +5,17 @@
 use crate::app::model_preview::load::TagReader;
 use std::sync::Arc;
 
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::SHIELD_DAMAGE;
-use super::super::gen3::shield::{ShieldDraw, shield_parts};
-use super::super::gen3::state::Gen3State;
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE;
+use crate::app::model_preview::gen3::shield::{ShieldDraw, shield_parts};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::renderer::RenderCore;
 use eframe::glow;
 
 use blam_tags::TagFile;
 
-use super::super::gen3::shaders::{Gen3Pass, Gen3Sources};
-use super::super::gen3::shield::{
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
+use crate::app::model_preview::gen3::shield::{
     DepthDecode, OSCILLATION, PLASMA, ShieldSettings, rewire_depth_decode, shield_impact_path,
 };
 use crate::core::hlsl::parse::TextureKind;

@@ -2,12 +2,12 @@
 //! effects' sprite groups, far to near, as `render_transparent_geometry` has them.
 
 use crate::app::model_preview::dx9::draw::Dx9Batches;
-use super::super::super::common::sprite_gl::link_sprite_gl;
-use super::super::super::common::view::camera_view_frame;
-use super::super::super::dx9::binds::Dx9Binds;
-use super::super::super::dx9::passes::Dx9Layer;
-use super::super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::super::{ModelGpuFrame, RenderCore, common};
+use crate::app::model_preview::common::sprite_gl::link_sprite_gl;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::{frame::ModelGpuFrame, renderer::RenderCore, common};
 use super::effect_gl::CeEffectGl;
 use super::sprites::{CeGroup, ce_groups, ce_has_groups, ce_z_sort, draw_ce_group};
 use crate::app::model_preview::ce;

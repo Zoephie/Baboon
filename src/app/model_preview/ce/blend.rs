@@ -1,6 +1,6 @@
 //! Halo CE's framebuffer blend modes, which effects, particle systems, contrails and widgets draw with.
 
-use super::super::dx9::passes::{Dx9Blend, Dx9BlendEquation, Dx9BlendFactor};
+use crate::app::model_preview::dx9::passes::{Dx9Blend, Dx9BlendEquation, Dx9BlendFactor};
 use blam_tags::TagStruct;
 
 /// A Halo CE `framebuffer blend function`, by name. A number the list does

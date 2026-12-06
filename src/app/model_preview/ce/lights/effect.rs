@@ -1,6 +1,6 @@
 //! The lights an effect brings.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::light::CeLight;
 use super::point::read_light_tag;
 use super::transition_evaluate;
@@ -27,7 +27,7 @@ pub(in crate::app::model_preview) fn read_effect_light(
     light.dynamic = true;
     Some(CeEffectLightDef {
         light,
-        duration: root.read_real("duration").unwrap_or(0.0) * super::super::super::common::time::TICKS_PER_SECOND,
+        duration: root.read_real("duration").unwrap_or(0.0) * crate::app::model_preview::common::time::TICKS_PER_SECOND,
         falloff: TransitionFunction::read(root, "falloff function").unwrap_or_default(),
     })
 }

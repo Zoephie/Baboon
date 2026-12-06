@@ -11,17 +11,17 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::functions::FunctionValues;
-use super::super::gen3::shaders::{Gen3Pass, Gen3Texture};
-use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Texture};
+use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 use crate::app::model_preview::h4::materials::shaders::rewire_depth_fade;
 use crate::core::hlsl::emit::Stage;
 
 /// `rasterizer_globals`' explicit shader 61, `shield_impact`.
 const SHIELD_IMPACT: usize = 61;
 /// What the preview's depth reads back as world distance with: as Reach's.
-pub(crate) const DEPTH_DECODE: &str = super::super::gen3::shield::DEPTH_DECODE;
-pub(crate) const WORLD_SCALE: &str = super::super::gen3::shield::WORLD_SCALE;
+pub(crate) const DEPTH_DECODE: &str = crate::app::model_preview::gen3::shield::DEPTH_DECODE;
+pub(crate) const WORLD_SCALE: &str = crate::app::model_preview::gen3::shield::WORLD_SCALE;
 
 /// The shield's settings, its textures under Halo 4's names, and its pass.
 #[derive(Debug)]
@@ -107,7 +107,7 @@ pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen
         "_default",
         Stage::Pixel,
     )?;
-    let mut pass = super::super::gen3::shaders::pass_of(vertex, pixel);
+    let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
     rewire_depth_fade(&mut pass)?;
     Ok(pass)
 }

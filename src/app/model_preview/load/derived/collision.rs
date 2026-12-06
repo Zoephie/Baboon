@@ -1,11 +1,11 @@
 //! Collision models as preview geometry: the JMS scene, posed by the bind pose, and its error points.
 
-use super::super::super::{
-    MAX_PREVIEW_BONES, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer,
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewVertex, TagFile, collision_jms_for_game,
+use crate::app::{
+    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}},
+    export::collision_jms_for_game,
 };
-use super::super::errors::append_model_errors;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
     COLLISION_COLOR, Overflow, VertexBase, empty_preview, ensure_preview_region_permutation,
     face_normal, finish_preview, place, point, rotate, to_world,

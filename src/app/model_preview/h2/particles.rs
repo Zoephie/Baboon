@@ -4,11 +4,11 @@
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::TagStruct;
 
-use super::super::TagReader;
-use super::super::common::fields::{elements, has_flag};
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::particles::{
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::particles::{
     AlbedoConstants, Billboard, EmissionShape, Emitter, MOST_FRAMES, ParticleAlbedo, ParticleAxis,
     ParticleController, ParticleLook, ParticleProperty, ParticleTrigger, ParticleUpdate,
     SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_movement, sprite_corner,
@@ -372,7 +372,7 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::particles::lod_amount;
+    use crate::app::model_preview::particles::lod_amount;
     use super::*;
 
     #[test]

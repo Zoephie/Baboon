@@ -6,16 +6,16 @@
 //! Solid and Textured, they face the way that shader would turn them for an
 //! eye looking along +Y.
 
-use super::super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::super::common::math::{cross, perpendicular};
-use super::super::super::h2::H2MaterialLook;
-use super::super::super::h2::shader::decorator_stage::DecoratorSlot;
-use super::super::super::{
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use crate::app::model_preview::common::math::{cross, perpendicular};
+use crate::app::model_preview::h2::H2MaterialLook;
+use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+use crate::app::model_preview::data::{
     RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
-use super::super::bake::{PERMUTATION, type_name};
-use super::super::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
+use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
 
 /// Shader references' group.

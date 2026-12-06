@@ -1,8 +1,8 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
-use super::super::super::{SimClock, frame_steps, resume_point};
-use super::super::effects::CeAdvanceTo;
-use super::super::ticks::{PRE_ROLL, STEP};
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::ce::effects::CeAdvanceTo;
+use crate::app::model_preview::ce::ticks::{PRE_ROLL, STEP};
 use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
     CeParticleSystemAt, CePctlDef, CreationPhysics, ParticleType, ParticleVariables,

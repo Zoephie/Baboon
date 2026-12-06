@@ -3,11 +3,13 @@
 
 use crate::app::model_preview::dx9::draw::Dx9Batches;
 use crate::app::model_preview::common::math::cross;
-use super::super::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
-use super::super::gl::pass_state::PassState;
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::{Made, Sampling, Texels};
-use super::super::{ModelGpuFrame, RenderCore, RenderModelPreview};
+use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::{Made, Sampling, Texels};
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, data::RenderModelPreview,
+};
 use super::binds::Dx9Binds;
 use eframe::glow::{self, HasContext as _};
 
@@ -96,7 +98,7 @@ pub(in crate::app::model_preview) fn shadow_matrix(
     preview: &RenderModelPreview,
     toward: [f32; 3],
 ) -> [f32; 16] {
-    let center = crate::app::model_preview::preview_center(preview);
+    let center = crate::app::model_preview::common::camera::preview_center(preview);
     let radius = (0..3)
         .map(|axis| (preview.bounds_max[axis] - preview.bounds_min[axis]).powi(2))
         .sum::<f32>()

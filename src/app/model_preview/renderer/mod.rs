@@ -1,7 +1,7 @@
 //! Depth-tested Glow rendering of loaded preview data: the GL slots, the
 //! shared program, snapshots and the hand-off to each game's drawing.
 
-use super::ModelGpuFrame;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use super::gl::scope::PostScope;
 use eframe::egui;
 use eframe::glow::{self, HasContext as _};

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use super::super::gen3::pipeline::Gen3PassHooks;
-use super::super::gen3::shaders::{Gen3Dialect, Gen3Material, Gen3Pass, Gen3Value};
+use crate::app::model_preview::gen3::pipeline::Gen3PassHooks;
+use crate::app::model_preview::gen3::shaders::{Gen3Dialect, Gen3Material, Gen3Pass, Gen3Value};
 
 /// Reach's pass hooks.
 pub(in crate::app::model_preview) struct ReachPassHooks;
@@ -72,7 +72,7 @@ pub(in crate::app::model_preview) fn reach_draws_two_sided(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::gen3::shaders::{Gen3Blend, Gen3MaterialDialect};
+    use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3MaterialDialect};
     use super::*;
 
     /// Reach's foliage draws both faces of its own passes; any other group

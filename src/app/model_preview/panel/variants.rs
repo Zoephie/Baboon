@@ -7,11 +7,10 @@ use crate::app::ui_kit::button_icons::{
 };
 use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
-use super::super::{
-    BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,
-    ActiveVariant, ModelVariantPreview, combo_scroll_next_index, default_permutation, detect_active_variant,
-    is_model_physics_overlay_region, normalized_new_variant_name,
-    reset_model_preview_selection, selected_variant_regions,
+use crate::app::{
+    editor::{BlockConfirm, FieldEditContext},
+    model_preview::{data::{ModelPreviewData, ModelVariantPreview}, state::{ModelPreviewState, ModelRegionSelection}, selection::{ActiveVariant, default_permutation, detect_active_variant, is_model_physics_overlay_region, normalized_new_variant_name, reset_model_preview_selection, selected_variant_regions}},
+    ui_kit::wheel::combo_scroll_next_index,
 };
 use crate::app::editor::{PickerButton, PickerSearch, searchable_picker};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
@@ -435,8 +434,8 @@ const COMPACT_SAVE_BELOW: f32 = 320.0;
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::ui_kit::style::{foundation_fonts, foundation_style};
-    use super::super::super::ModelVariantPreview;
+    use crate::app::ui_kit::style::{foundation_fonts, foundation_style};
+    use crate::app::model_preview::data::ModelVariantPreview;
     use super::*;
     use eframe::egui;
     use eframe::egui::Vec2;

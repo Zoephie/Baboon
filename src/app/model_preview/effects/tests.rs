@@ -1,4 +1,4 @@
-use super::super::RenderModelPreviewMarker;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
 use super::*;
 use blam_tags::{TagFieldData, TagFile};
 

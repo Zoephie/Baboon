@@ -13,7 +13,7 @@
 //! Reach's and Halo 4's `align random` turns up to a random direction.
 
 use crate::app::model_preview::common::math::cross;
-use super::super::common::random::Random;
+use crate::app::model_preview::common::random::Random;
 use super::{DecoratorSet, Placement};
 
 /// What the patch is filled with, and how its stand-ins for a level draw it.
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn types_are_picked_by_weight_and_kept_apart() {
-        use super::super::DecoratorType;
+        use crate::app::model_preview::decorators::DecoratorType;
         let kind = |weight: f32, spacing: f32| DecoratorType {
             scale: [1.0, 1.0],
             minimum_distance: spacing,

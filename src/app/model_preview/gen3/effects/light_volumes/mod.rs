@@ -4,19 +4,19 @@
 //! Halo 4 draws them through their material from each profile's packed
 //! state (`h4_light_volume_pass`), which is worked out here the same way.
 
-use super::super::super::common::extension::Extension;
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{PartFollow, ViewFrame};
-use super::super::super::effects::{
+use crate::app::model_preview::common::extension::Extension;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use crate::app::model_preview::effects::{
     EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
-use super::super::super::functions::FunctionValues;
-use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap, resolve_embedded_method};
-use super::super::super::gen3::pipeline::stops_alt_exposure;
-use super::super::super::particles::inline_real;
-use super::super::effects::strips::EPSILON;
-use super::super::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use super::super::shaders::{Gen3Blend, read_h3_definition};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap, resolve_embedded_method};
+use crate::app::model_preview::gen3::pipeline::stops_alt_exposure;
+use crate::app::model_preview::particles::inline_real;
+use crate::app::model_preview::gen3::effects::strips::EPSILON;
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::shaders::{Gen3Blend, read_h3_definition};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::common::marker::MarkerFrame;

@@ -114,7 +114,7 @@ pub(crate) trait Gen3MaterialExtension: Extension {
     fn frame(
         &self,
         uniform: &str,
-        values: Option<&super::super::super::functions::FunctionValues>,
+        values: Option<&crate::app::model_preview::functions::FunctionValues>,
         time: f32,
         owner: u8,
     ) -> Option<usize>;
@@ -242,12 +242,12 @@ impl Gen3BoundSphere {
     pub(in crate::app::model_preview) fn read(
         object: &blam_tags::TagFile,
         frame: &dyn Fn(
-            &crate::app::model_preview::RenderModelPreviewMarker,
+            &crate::app::model_preview::data::RenderModelPreviewMarker,
         ) -> (crate::app::model_preview::common::marker::MarkerFrame, usize),
     ) -> Option<Self> {
         let fields = crate::app::editor::object_struct(object)?;
         let offset = fields.read_point3d("bounding offset");
-        let origin = crate::app::model_preview::RenderModelPreviewMarker {
+        let origin = crate::app::model_preview::data::RenderModelPreviewMarker {
             name: String::new(),
             node_index: 0,
             position: [offset.x, offset.y, offset.z],
@@ -300,7 +300,7 @@ pub(crate) struct Gen3ShieldSettings {
 
 #[cfg(test)]
 mod scene_tests {
-    use super::super::*;
+    use crate::app::model_preview::gen3::shaders::*;
     use crate::core::hlsl::parse::TextureKind;
     use std::sync::Arc;
 

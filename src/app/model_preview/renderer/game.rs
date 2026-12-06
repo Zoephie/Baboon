@@ -1,11 +1,11 @@
 //! The game table: what each game's renderer is handed per frame, the trait it implements, and the route from a preview to its game.
 
 use crate::app::GameId;
-use super::super::dx9::render::Dx9Pipeline;
-use super::super::gen3::render::Gen3Pipeline;
-use super::super::{
-    ModelGpuFrame, ModelPreviewData, ModelPreviewState, RenderCore, RenderModelPreview, ce, common,
-    h2, h3, h4, reach,
+use crate::app::model_preview::dx9::render::Dx9Pipeline;
+use crate::app::model_preview::gen3::render::Gen3Pipeline;
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, data::{ModelPreviewData, RenderModelPreview}, state::ModelPreviewState,
+    renderer::RenderCore, ce, common, h2, h3, h4, reach,
 };
 use eframe::glow;
 
@@ -184,8 +184,8 @@ impl Route {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::GameId;
-    use super::super::super::RenderModelPreview;
+    use crate::app::GameId;
+    use crate::app::model_preview::data::RenderModelPreview;
     use super::*;
 
     /// Each game's preview goes to its own drawing; one of no game goes

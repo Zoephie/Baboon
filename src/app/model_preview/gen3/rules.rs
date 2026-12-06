@@ -1,8 +1,8 @@
 //! What each Halo 3 family game's loads do differently: part of its
-//! [`GameRules`](super::super::load::GameRules).
+//! [`GameRules`](crate::app::model_preview::load::GameRules).
 
-use super::super::TagReader;
-use super::super::common::image::ImageTexels;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::image::ImageTexels;
 use super::effects::light_volumes::Gen3VolumeDefinition;
 use super::shaders::{Gen3Clock, Gen3Pass, RenderMethodDialect};
 use blam_tags::TagStruct;

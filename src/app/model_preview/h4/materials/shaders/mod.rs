@@ -12,8 +12,8 @@ use crate::app::model_preview::load::TagReader;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::super::super::common::fields::elements;
-use super::super::super::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::gen3::shield::{DepthDecode, rewire_depth_decode};
 use crate::core::hlsl::emit::{Stage, TranslateOptions, Translated, translate};
 use crate::core::hlsl::parse::{Program, parse};

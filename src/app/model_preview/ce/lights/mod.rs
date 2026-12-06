@@ -1,13 +1,13 @@
 //! Halo CE's lens flares: what `attachments_new` hangs on an object as a
 //! `light`, and the sprites `rasterizer_lens_flares_draw` makes of one.
 
-use super::super::common::color::{rgb_colors_interpolate, RgbInterpolation};
-use super::super::common::fields::{
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use crate::app::model_preview::common::fields::{
     elements, function_slot_of, has_flag, has_flag_in_any,
 };
-use super::super::common::flares::{FlareSprite, OcclusionOffset};
-use super::super::common::image::Image;
-use super::super::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 use super::shaders::periodic_evaluate;
 use crate::app::model_preview::ce::transition::transition_evaluate;
 use crate::app::model_preview::common::fields::argb;

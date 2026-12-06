@@ -1,6 +1,6 @@
 //! An effect's material: its shader resolved for the effect passes.
 
-use super::super::super::{ResolveCaches, TagReader};
+use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use super::options::{ENTRY_DEFAULT, read_shader};
 use super::resolve::{Frames, bake_material, baked_texture};
 use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, translate_pass};
@@ -88,7 +88,7 @@ fn resolve_with_shader(
 ) -> Result<H4EffectMaterial, String> {
     let vertex = translate_pass(&shader.program, "_default", vertex_pass, Stage::Vertex)?;
     let pixel = translate_pass(&shader.program, "_default", "_default", Stage::Pixel)?;
-    let mut pass = super::super::super::gen3::shaders::pass_of(vertex, pixel);
+    let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
     // The depth fade reads the preview's depth, where the pixel shader has one.
     if pass.pixel.contains("psDepthConstants") {
         super::shaders::rewire_depth_fade(&mut pass)?;

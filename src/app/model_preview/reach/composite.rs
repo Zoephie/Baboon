@@ -4,9 +4,9 @@
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::HALF_LENS;
-use super::super::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::HALF_LENS;
+use crate::app::model_preview::gen3::render::Gen3Cx;
 use super::render::ReachGame;
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::image::Sampler;
@@ -96,7 +96,7 @@ impl ReachGame {
             self.noise_frame = self.noise_frame.wrapping_add(1);
             let frame_number = self.noise_frame as f32;
             let random =
-                [0, 1].map(|salt| super::super::common::random::hashed_real(frame_number, salt));
+                [0, 1].map(|salt| crate::app::model_preview::common::random::hashed_real(frame_number, salt));
             let [x, y] = reach_noise_offset(self.noise_frame, random);
             gl.uniform_2_f32(
                 at("noise_offset").as_ref(),
@@ -158,7 +158,7 @@ pub(in crate::app::model_preview) const REACH_COMPOSITE_FRAGMENT: &str =
 /// its bright and dark noise from (sampler 7 of MCC `sub_140841DE0`).
 pub(in crate::app::model_preview) fn read_reach_screen_noise(
     reader: &TagReader,
-) -> Option<super::super::gen3::materials::Gen3Bitmap> {
+) -> Option<crate::app::model_preview::gen3::materials::Gen3Bitmap> {
     let globals = reader
         .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
@@ -167,7 +167,7 @@ pub(in crate::app::model_preview) fn read_reach_screen_noise(
     let path = noise
         .read_tag_ref_path("default bitmaps")
         .filter(|path| !path.is_empty())?;
-    super::super::gen3::materials::read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
+    crate::app::model_preview::gen3::materials::read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
 }
 
 #[cfg(test)]

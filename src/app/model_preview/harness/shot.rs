@@ -51,7 +51,19 @@
 //! reports them as ignored: run one with `cargo test --release <name> --
 //! --ignored` and its variable set.
 
-use super::super::*;
+use crate::app::model_preview::*;
+use crate::app::model_preview::state::ModelRenderMode;
+use crate::app::export::load_referenced_tag_from_source;
+use crate::app::model_preview::ce::frame::object_states;
+use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::common::camera::preview_center_radius;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::load::PreviewLoadSettings;
+use crate::app::model_preview::load::load_model_preview;
+use crate::app::model_preview::renderer::ModelGlRenderer;
+use crate::app::model_preview::renderer::preview_background;
+use crate::app::model_preview::selection::default_variant_index;
+use crate::app::model_preview::selection::reset_model_preview_selection;
 use super::gl::{headless_gl, headless_gl_recording, take_feedback_loops, take_gl_log, unlogged};
 use super::gl_state::gl_state;
 use crate::core::game::GameId;
@@ -500,8 +512,8 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     reset_model_preview_selection(&mut state, &data, variant.or(default_variant_index(&data)));
     // The Material Editor's list, of the materials with a part shown: what
     // `highlight` and `without_material` count in.
-    let shown = super::super::frame::visible_batch_indices(&data.preview, &state);
-    let editor_materials: Vec<_> = super::super::material_editor::editor_materials(&data.preview)
+    let shown = crate::app::model_preview::frame::visible_batch_indices(&data.preview, &state);
+    let editor_materials: Vec<_> = crate::app::model_preview::material_editor::editor_materials(&data.preview)
         .into_iter()
         .filter(|material| {
             shown
@@ -514,7 +526,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
         editor_materials.iter().find(|material| material.key.path.ends_with(&name))
     };
     if let Some(material) = pick(&options.highlight) {
-        state.material_editor = Some(super::super::material_editor::MaterialEditorState {
+        state.material_editor = Some(crate::app::model_preview::material_editor::MaterialEditorState {
             hovered: Some(material.key.clone()),
             ..Default::default()
         });
@@ -567,7 +579,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
             .insert(data.geometry_id, name.clone(), *value);
     }
     let background = shot_clear_color(options);
-    let mut frame = super::super::frame::build_frame(
+    let mut frame = crate::app::model_preview::frame::build_frame(
         &data,
         &state,
         rect,
@@ -690,10 +702,10 @@ fn paint_shot(
         // again, at the same time, while a result is owed, as the viewport
         // does, so the shot shows them settled. The call log is the last
         // paint's.
-        super::super::gl::occlusion::take_owed();
+        crate::app::model_preview::gl::occlusion::take_owed();
         renderer.paint(gl, frame);
         for _ in 0..4 {
-            if !super::super::gl::occlusion::take_owed() {
+            if !crate::app::model_preview::gl::occlusion::take_owed() {
                 break;
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -832,7 +844,7 @@ fn draw_markers(
     rect: egui::Rect,
     bones: Option<&Vec<[f32; 4]>>,
 ) {
-    use super::super::viewport::{
+    use crate::app::model_preview::viewport::{
         DIMMED_MARKER_OPACITY, animated_marker_transform, marker_axis_screen_deltas, marker_shown,
     };
     const COLORS: [[u8; 3]; 3] = [[220, 35, 28], [20, 180, 45], [40, 85, 235]];
@@ -880,7 +892,7 @@ fn draw_markers(
 pub(in crate::app::model_preview) struct Shown {
     /// RGBA, bottom row first.
     pub(in crate::app::model_preview) pixels: Vec<u8>,
-    /// A line per simulation field its slot kept: [`super::super::gates::field_lines`].
+    /// A line per simulation field its slot kept: [`crate::app::model_preview::gates::field_lines`].
     pub(in crate::app::model_preview) simulation: String,
     /// A line per GL setting the paint left.
     pub(in crate::app::model_preview) gl_state: String,
@@ -914,7 +926,7 @@ pub(in crate::app::model_preview) fn shoot(
             let gl_calls = take_gl_log();
             let mut simulation = String::new();
             renderer.for_each_simulation(geometry_id, |name, state| {
-                super::super::gates::field_lines(&mut simulation, name, &state);
+                crate::app::model_preview::gates::field_lines(&mut simulation, name, &state);
             });
             let feedback_loops = take_feedback_loops();
             Shown {

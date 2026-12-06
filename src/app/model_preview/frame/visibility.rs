@@ -1,8 +1,8 @@
 //! Which batches, instances, markers and layers a frame draws.
 
-use super::super::{
-    MaterialTextures, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
-    RenderModelPreview,
+use crate::app::model_preview::{
+    materials::MaterialTextures, data::{ModelPreviewLayer, RenderModelPreview},
+    state::{ModelPreviewState, ModelRegionSelection},
 };
 use std::collections::HashMap;
 
@@ -157,9 +157,10 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
-        MaterialTextures, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
-        RenderModelPreview, RenderModelPreviewBatch,
+    use crate::app::model_preview::{
+        materials::MaterialTextures,
+        data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch},
+        state::{ModelPreviewState, ModelRegionSelection},
     };
     use super::*;
     use std::collections::HashMap;

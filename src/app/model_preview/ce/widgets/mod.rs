@@ -3,13 +3,13 @@
 //! `widgets` block and drawn as screen-facing sprites.
 
 use super::random::CeRandom;
-use super::super::common::color::{rgb_colors_interpolate, RgbInterpolation};
-use super::super::common::fields::{
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use crate::app::model_preview::common::fields::{
     elements, function_slot, function_slot_of, has_flag, object_block,
 };
-use super::super::common::image::Image;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::materials::decode_image;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};

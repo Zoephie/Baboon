@@ -1598,7 +1598,7 @@ fn gate_options() {
     // Each kit's tags of the table's extensions, from one walk of the kit.
     let mut walked: std::collections::HashMap<GameId, KitTags> = std::collections::HashMap::new();
     for (game, extension) in groups {
-        let Some(root) = super::super::harness::kit::kit_root(game) else {
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(game) else {
             eprintln!("skipping {game:?} {extension}");
             continue;
         };

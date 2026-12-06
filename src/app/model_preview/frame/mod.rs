@@ -3,9 +3,10 @@
 
 use super::dx9::passes::Dx9Layer;
 use super::functions::change_colors_for;
-use super::{
-    MaterialTextures, ModelGpuCamera, ModelPreviewData, ModelPreviewLayer, ModelPreviewState,
-    ModelRenderMode, PreviewCamera, RenderModelPreview, animation_skinning_rows, ce, common,
+use crate::app::model_preview::{
+    materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
+    state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce,
 };
 use eframe::egui;
 use eframe::egui::Ui;
@@ -328,7 +329,7 @@ impl ModelGpuFrame {
 
 #[cfg(test)]
 mod tests {
-    use super::super::material_editor::MaterialKey;
+    use crate::app::model_preview::material_editor::MaterialKey;
     use super::*;
 
     fn frame_of(state: &ModelPreviewState) -> ModelGpuFrame {
@@ -346,7 +347,7 @@ mod tests {
             &[(b"shad", "shaders\\overshield")],
         );
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
-        let overshield = super::super::gen3::pipeline::OVERSHIELD.to_owned();
+        let overshield = crate::app::model_preview::gen3::pipeline::OVERSHIELD.to_owned();
         assert!(!shader_input_names(data, 0).contains(&overshield));
         let mut preview = (*data.preview).clone();
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
@@ -359,8 +360,8 @@ mod tests {
     /// a single-sided one is, and with Game Shaders off every material is.
     #[test]
     fn only_a_two_sided_materials_batches_keep_their_backs() {
-        use super::super::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
-        use super::super::dx9::stage::Dx9VertexStage;
+        use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
+        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
         let state = ModelPreviewState::loaded_with_shaders_for_test(
             "objects\\leaves.render_model",
             &[(b"soso", "shaders\\leaf"), (b"soso", "shaders\\bark")],
@@ -416,7 +417,7 @@ mod tests {
         // As a load picks it.
         state.region_selections.insert(
             "body".to_owned(),
-            super::super::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+            crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
         );
         assert_eq!(frame_of(&state).visible_batches, [0, 1]);
         assert!(frame_of(&state).highlight.is_empty(), "nothing hovered");
@@ -428,7 +429,7 @@ mod tests {
         // Its region hidden, it has no part to light.
         state.region_selections.insert(
             "body".to_owned(),
-            super::super::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
+            crate::app::model_preview::state::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
         );
         assert!(frame_of(&state).highlight.is_empty(), "hidden parts stay dark");
     }

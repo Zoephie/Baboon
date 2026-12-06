@@ -3,8 +3,8 @@
 //! blurred and added to the one above. The final composite adds the top level
 //! ahead of its tone curve.
 
-use super::super::gl::chain::{ScreenChain, SurfaceSet};
-use super::super::gl::target::{ColorTarget, FailedAt};
+use crate::app::model_preview::gl::chain::{ScreenChain, SurfaceSet};
+use crate::app::model_preview::gl::target::{ColorTarget, FailedAt};
 use eframe::glow::{self, HasContext};
 
 /// `globals\default.camera_fx_settings`.

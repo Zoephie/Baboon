@@ -1,6 +1,6 @@
 //! A light's lens flare and how it is read.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::light::CeReflection;
 use super::{
     Image, OcclusionOffset, argb, elements, has_flag, has_flag_in_any, RgbInterpolation,

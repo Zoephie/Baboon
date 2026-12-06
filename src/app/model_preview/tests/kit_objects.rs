@@ -2,6 +2,9 @@
 //! firing, flags, lights and particle systems, read off real tags.
 
 use super::*;
+use crate::app::model_preview::frame::visible_batch_indices;
+use crate::app::model_preview::selection::default_variant_index;
+use crate::app::model_preview::selection::reset_model_preview_selection;
 use crate::app::model_preview::common::attached::Attached;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::harness::kit::{kit_preview, kit_preview_with};
@@ -26,8 +29,8 @@ fn cyborg_holding(root: &std::path::Path, rifle: &str) -> ModelPreviewData {
 
 /// A Halo CE object's function inputs at rest: no outputs on, white change
 /// colours.
-const IDLE_INPUTS: super::super::ce::effects::CeObjectInputs =
-    super::super::ce::effects::CeObjectInputs {
+const IDLE_INPUTS: crate::app::model_preview::ce::effects::CeObjectInputs =
+    crate::app::model_preview::ce::effects::CeObjectInputs {
         outputs: [0.0; 4],
         active: [false; 4],
         change_colors: [[1.0; 3]; 4],
@@ -158,7 +161,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
     assert!(spring.physics.is_some(), "warthog_antenna_steel");
     let (marker, forward) = antenna.marker(None);
     assert!(forward[2] > 0.99, "the marker faces up: {forward:?}");
-    let mut field = super::super::antennas::spring::AntennaSprings::default();
+    let mut field = crate::app::model_preview::antennas::spring::AntennaSprings::default();
     field.advance(antennas, None, 0.0, 0);
     let tip = field.advance(antennas, None, 20.0, 0)[0].unwrap();
     let rest: [f32; 3] = std::array::from_fn(|axis| marker[axis] + forward[axis] * spring.length);
@@ -171,7 +174,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
         tip[0] < rest[0],
         "toward where it leans: {tip:?} against {rest:?}, {forward:?}"
     );
-    let view = super::super::common::view::ViewFrame {
+    let view = crate::app::model_preview::common::view::ViewFrame {
         eye: [0.0, -3.0, 1.0],
         forward: [0.0, 1.0, 0.0],
         right: [1.0, 0.0, 0.0],
@@ -251,7 +254,7 @@ fn kit_reach_flag_hangs_from_all_ten_markers() {
     let data = kit_preview(&root, GameId::HaloReach, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), super::super::cloth::ClothGame::Reach);
+    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Reach);
     assert_eq!(
         cloths[0].pinned_vertices(),
         [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
@@ -283,7 +286,7 @@ fn kit_halo_3_cloth_and_antennas_stay_halo_3s() {
     let data = kit_preview(&root, GameId::Halo3, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
-    assert_eq!(cloths[0].game(), super::super::cloth::ClothGame::Halo3);
+    assert_eq!(cloths[0].game(), crate::app::model_preview::cloth::ClothGame::Halo3);
     assert!(cloths[0].pinned_vertices().len() <= 6);
     let path = "objects\\vehicles\\warthog\\warthog";
     let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
@@ -340,9 +343,9 @@ fn a_flag_restarted_late_starts_settled() {
     );
     let flags = &data.preview.ce.flags;
     assert!(!flags.is_empty(), "the flag weapon's flag");
-    let at_open = super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
+    let at_open = crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
     let a_minute_in =
-        super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
+        crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
     assert_eq!(at_open, a_minute_in);
 }
 
@@ -362,7 +365,7 @@ fn a_flag_moves_only_on_frames_a_tick_runs() {
         *b"weap",
     );
     let flags = &data.preview.ce.flags;
-    let mut field = super::super::ce::flags::CeFlagField::default();
+    let mut field = crate::app::model_preview::ce::flags::CeFlagField::default();
     let mut last = field.advance(flags, None, 0.0, 10.0, 0);
     let mut moved = Vec::new();
     for frame in 1..=12 {
@@ -393,7 +396,7 @@ fn a_halo_3_child_object_has_its_own_change_colors() {
         .iter()
         .find(|attached| attached.change_colors != [[1.0; 3]; 4]);
     let colored = colored.expect("a child with change colors");
-    let hull = super::super::functions::change_colors_for(&data.change_colors, "default");
+    let hull = crate::app::model_preview::functions::change_colors_for(&data.change_colors, "default");
     assert_ne!(colored.change_colors, hull);
     let owned = data
         .preview
@@ -419,17 +422,17 @@ fn an_attached_object_answers_the_names_its_effects_read() {
     );
     let name = "warthog_chaingun_illumination";
     assert!(
-        !super::super::frame::shader_input_names(&data, 0)
+        !crate::app::model_preview::frame::shader_input_names(&data, 0)
             .iter()
             .any(|read| read == name)
     );
-    let values = super::super::frame::attached_values(&data, 0.0);
+    let values = crate::app::model_preview::frame::attached_values(&data, 0.0);
     for attached in &data.attached {
         let (_, own) = values
             .iter()
             .find(|(owner, _)| *owner == attached.owner)
             .unwrap();
-        for read in super::super::frame::shader_input_names(&data, attached.owner).iter() {
+        for read in crate::app::model_preview::frame::shader_input_names(&data, attached.owner).iter() {
             assert!(
                 own.contains_key(read),
                 "owner {} lacks {read}",
@@ -527,7 +530,7 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
     let path = "objects\\levels\\solo\\030_outskirts\\hog_light\\hog_light";
     let data = kit_preview(&root, GameId::Halo3, path, "scenery", *b"scen");
     assert_eq!(data.preview.h3.lights.len(), 1);
-    assert!(super::super::frame::has_effects(&data.preview));
+    assert!(crate::app::model_preview::frame::has_effects(&data.preview));
 }
 
 /// A Halo CE part sorts from its centroid on the node tool's postprocess
@@ -647,7 +650,7 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
         .iter()
         .filter(|batch| batch.layer == ModelPreviewLayer::Render)
     {
-        let super::super::BatchSortPosition { point, node, farther } = batch
+        let crate::app::model_preview::data::BatchSortPosition { point, node, farther } = batch
             .sort_position
             .expect("every CE part knows where it sorts");
         assert_eq!(farther, 0.0, "Halo CE takes no region offset");
@@ -676,7 +679,7 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
 /// and has one, lives to be drawn.
 #[test]
 fn a_played_firing_effect_runs_once_on_the_held_weapon() {
-    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
+    use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -788,7 +791,7 @@ fn a_preview_knows_its_game() {
 /// recovery time. Unfired, it is dark.
 #[test]
 fn firing_the_held_rifle_lights_its_muzzle_flash() {
-    use super::super::ce::firing::{CeWeaponShots, fired_input};
+    use crate::app::model_preview::ce::firing::{CeWeaponShots, fired_input};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -808,8 +811,8 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
     let flash = functions
         .output_named("muzzle flash")
         .expect("the rifle's muzzle flash function");
-    let mut shots = super::super::ce::firing::CeShots::new();
-    let at = |shots: &super::super::ce::firing::CeShots, time: f32| {
+    let mut shots = crate::app::model_preview::ce::firing::CeShots::new();
+    let at = |shots: &crate::app::model_preview::ce::firing::CeShots, time: f32| {
         let fired = fired_input(&preview.ce.firing, shots, data.geometry_id, 1, time);
         let inputs = functions.with_fired(
             functions.inputs_for(&Default::default(), (data.geometry_id, 1)),
@@ -837,7 +840,7 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
 /// so it runs through once and is let go.
 #[test]
 fn a_played_event_effect_does_not_loop() {
-    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
+    use crate::app::model_preview::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -891,7 +894,7 @@ fn a_played_event_effect_does_not_loop() {
 /// taken by effects' systems, the steam jets make only what is left.
 #[test]
 fn particle_systems_make_only_what_the_shared_array_has_room_for() {
-    use super::super::ce::particle_systems::{CeParticleSystemField, MOST_SYSTEM_PARTICLES};
+    use crate::app::model_preview::ce::particle_systems::{CeParticleSystemField, MOST_SYSTEM_PARTICLES};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -906,7 +909,7 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
     let made = |others: usize| {
         let mut field = CeParticleSystemField::default();
-        let to = super::super::ce::effects::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
+        let to = crate::app::model_preview::ce::effects::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
         field.advance(systems, on, to, others);
         field.particle_count()
     };
@@ -1072,7 +1075,7 @@ fn kit_h3_object_lists_its_own_strips_before_the_carried_ones() {
     let mut both = Vec::new();
     for (path, extension, group) in objects {
         let data = kit_preview(&root, GameId::Halo3, path, extension, group);
-        let carried = super::super::particles::carried_strips(&data.preview.particles);
+        let carried = crate::app::model_preview::particles::carried_strips(&data.preview.particles);
         let kinds: Vec<bool> = data
             .preview
             .gen3

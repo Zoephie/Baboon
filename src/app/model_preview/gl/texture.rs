@@ -8,7 +8,7 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::image::{Image, ImageTexels, Sampler};
+use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
 
 /// The texture bound to a slot whose material has none: one opaque white
 /// texel, never sampled for its value (the slot's `have` flag is zero), only
@@ -440,7 +440,7 @@ mod signed_tests {
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
-    use crate::app::model_preview::TextureImage;
+    use crate::app::model_preview::materials::TextureImage;
 
     fn flat(side: usize) -> Image {
         Image::Flat(TextureImage {

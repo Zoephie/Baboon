@@ -6,8 +6,8 @@
 //! drag turns the joint about that axis. To scale it: a circle flat to the
 //! screen, which a drag outward grows and inward shrinks.
 
-use super::super::PreviewCamera;
-use super::super::pose::{Axes, Lock};
+use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::pose::{Axes, Lock};
 use super::screen::{point_segment_distance, polygon_area_twice};
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke, Vec2};
 
@@ -382,7 +382,7 @@ mod tests {
             scale: 1.0,
             perspective,
         };
-        let axes = super::super::super::pose::GLOBAL_AXES;
+        let axes = crate::app::model_preview::pose::GLOBAL_AXES;
         let pick = |perspective: bool, y: f32| {
             locked_target(&camera(perspective), Lock::Plane(2), [0.0; 3], Pos2::new(100.0, y), &axes)
         };
@@ -441,7 +441,7 @@ mod tests {
             scale: 1.0,
             perspective: false,
         };
-        let gizmo = PoseGizmo::at(&camera, [0.0; 3], &super::super::super::pose::GLOBAL_AXES)
+        let gizmo = PoseGizmo::at(&camera, [0.0; 3], &crate::app::model_preview::pose::GLOBAL_AXES)
             .expect("the joint is in view");
         let [near, far] = SQUARE;
         for normal in 0..3 {
@@ -471,7 +471,7 @@ mod tests {
             scale: 1.0,
             perspective: false,
         };
-        let axes = super::super::super::pose::GLOBAL_AXES;
+        let axes = crate::app::model_preview::pose::GLOBAL_AXES;
         let rings = PoseRings::at(&camera, [0.0; 3], &axes).expect("the joint is in view");
         let eye = camera.ray(camera.project([0.0; 3]).pos).1;
         for axis in 0..3 {

@@ -2,7 +2,7 @@
 //! textures, parameters, vertex constants and animations, before it becomes
 //! a `Dx9DrawPass`.
 
-use super::super::super::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Depth};
+use crate::app::model_preview::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Depth};
 use crate::core::shader_translate::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]

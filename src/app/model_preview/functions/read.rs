@@ -1,8 +1,8 @@
 //! Reading an object's functions: their flags, clocks, switches and inputs.
 
-use super::super::common::fields::{elements, has_flag, object_block};
-use super::super::common::named_function::tag_function_at;
-use super::super::common::random::{high16_over_65535, lcg_step};
+use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -310,7 +310,7 @@ pub(crate) fn read_object_functions(
             })
         })
         .collect();
-    let rules = super::super::load::function_rules(blam_tags::game::Game::of(object));
+    let rules = crate::app::model_preview::load::function_rules(blam_tags::game::Game::of(object));
     let switches = object_block(object, "function switches")
         .map(|block| read_function_switches(block, &name))
         .unwrap_or_default();
@@ -318,7 +318,7 @@ pub(crate) fn read_object_functions(
         functions,
         switches,
         rules,
-        exports: super::super::load::type_exports(object, model),
+        exports: crate::app::model_preview::load::type_exports(object, model),
     })
 }
 

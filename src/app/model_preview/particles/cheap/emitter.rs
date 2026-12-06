@@ -1,7 +1,7 @@
 //! Cheap particle emitters: the emitter tag, its spawn maths, the definitions and their markers on an object.
 
-use super::super::super::{RenderModelPreviewMarker, TagReader};
-use super::super::rules::particle_game_time;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::app::model_preview::particles::rules::particle_game_time;
 use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::common::view::PartFollow;
 use super::library::{CheapLibrary, CheapTexels};

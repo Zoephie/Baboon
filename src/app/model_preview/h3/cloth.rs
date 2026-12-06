@@ -1,6 +1,6 @@
 //! Halo 3's and ODST's cloth rules.
 
-use super::super::cloth::{
+use crate::app::model_preview::cloth::{
     ClothRules, ClothSheetBasis, ClothWind, MOST_ATTACHMENTS, MOST_ITERATIONS, MOST_PASSES,
     MOST_VERTICES,
 };

@@ -9,8 +9,8 @@
 //! (`floor(side / divisor + 0.5)`, no fixed sizes; O8) and the pixel size a
 //! pass steps by, the source's.
 
-use super::super::gl::chain::{ScreenChain, SurfaceSet, divided};
-use super::super::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::chain::{ScreenChain, SurfaceSet, divided};
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use eframe::glow::{self, HasContext};
 
 /// What a chain runs on: a camera fx's bloom fields.

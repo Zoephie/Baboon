@@ -1,6 +1,6 @@
 //! A gen3 material's shield settings.
 
-use super::super::super::{ResolveCaches, TagReader, decode_image};
+use crate::app::model_preview::{materials::{ResolveCaches, decode_image}, load::TagReader};
 use super::{
     Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, SamplerKind,
     has_flag,
@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             0.0,
         ])
     };
-    let mut values = super::super::super::gen3::shaders::Gen3Values::new();
+    let mut values = crate::app::model_preview::gen3::shaders::Gen3Values::new();
     let mut set = |name: &str, value: Gen3Value| {
         values.insert(name.to_owned(), value);
     };

@@ -5,11 +5,11 @@
 
 use blam_tags::TagFile;
 
-use super::super::RenderModelPreviewMarker;
-use super::super::common::attached::attachment_refs;
-use super::super::common::fields::function_slot_of;
-use super::super::common::marker::markers_named;
-use super::super::effects::marker_name;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
+use crate::app::model_preview::common::attached::attachment_refs;
+use crate::app::model_preview::common::fields::function_slot_of;
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::effects::marker_name;
 
 /// How many markers of a name `contrail_new` (0x1C0020) follows.
 pub(super) const CONTRAIL_MARKERS: usize = 4;

@@ -2,9 +2,10 @@
 
 use crate::app::ui_kit::checkbox::ThemedCheckbox;
 use crate::app::ui_kit::style::subtle_dark;
-use super::super::{
-    ModelPreviewData, ModelPreviewState, ModelRenderMode, RenderModelPreview,
-    draw_model_viewport, min_preview_scale, model_preview_data,
+use crate::app::model_preview::{
+    data::{ModelPreviewData, RenderModelPreview, model_preview_data},
+    state::{ModelPreviewState, ModelRenderMode}, viewport::draw_model_viewport,
+    common::camera::min_preview_scale,
 };
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use eframe::egui::{RichText, Ui, Vec2};

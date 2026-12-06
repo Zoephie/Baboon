@@ -2,10 +2,10 @@
 //! and the joint names it paints, through [`draw_model_viewport`] as the
 //! panel draws it.
 
-use super::super::pose::GizmoMode;
-use super::super::{
-    ModelPreviewData, ModelPreviewState, PreviewCamera, RenderModelPreview, RenderModelPreviewNode,
-    armature_node_positions, model_preview_data,
+use crate::app::model_preview::pose::GizmoMode;
+use crate::app::model_preview::{
+    data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewNode, model_preview_data},
+    state::ModelPreviewState, common::camera::PreviewCamera, animation::armature_node_positions,
 };
 use super::draw_model_viewport;
 use eframe::egui;

@@ -1,6 +1,6 @@
 //! ASS scenes as preview geometry: one region per layer, instances placed.
 
-use super::super::super::{
+use crate::app::model_preview::data::{
     RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewVertex,
 };

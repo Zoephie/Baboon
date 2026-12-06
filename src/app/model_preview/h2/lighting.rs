@@ -4,13 +4,13 @@
 use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::features::paths;
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::features::paths;
+use crate::app::model_preview::dx9::passes::{
     Dx9Compare, Dx9DrawPass, Dx9Layer, Dx9Light, PASS_GLSL_VERSION, shadow_pass,
 };
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::gl::glsl::fill;
-use super::super::{ModelGpuFrame, RenderCore};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::glsl::fill;
+use crate::app::model_preview::{frame::ModelGpuFrame, renderer::RenderCore};
 use super::prt::H2Binds;
 
 /// Draw the object's sphere lights over `order`, each over its diffuse and

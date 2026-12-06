@@ -7,9 +7,9 @@ use blam_tags::animation::{Animation, AnimationGroup};
 use blam_tags::math::{RealPoint3d, RealQuaternion};
 use blam_tags::{NodeTransform, OverlayDelta, Pose, Skeleton, TagFile, TagStruct};
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::math::{cross, dot, minus};
-use super::super::common::named_function::tag_function_at;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::math::{cross, dot, minus};
+use crate::app::model_preview::common::named_function::tag_function_at;
 
 /// The weights' `EPS`.
 const EPS: f32 = 0.0001;

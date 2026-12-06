@@ -1,9 +1,9 @@
 //! What the gen3 games' attached-feature readers share: the skeleton every
 //! one opens with, and the effect reads Halo 3, ODST and Reach make alike.
 
-use super::super::cloth::ClothGame;
-use super::super::load::LoadCx;
-use super::super::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::cloth::ClothGame;
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
 use crate::app::model_preview::common::attached::named;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub(in crate::app::model_preview) fn cloth_alone<
     if cx.reader.game_shaders() {
         return false;
     }
-    super::super::cloth::read_cloth(cx, preview, game, center);
+    crate::app::model_preview::cloth::read_cloth(cx, preview, game, center);
     true
 }
 
@@ -48,9 +48,9 @@ pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
         frame,
         name,
     } = *cx;
-    let particles = super::super::particles::read_particles(reader, object, owner, markers, frame);
+    let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
     let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
-    let carried = super::super::particles::carried_strips(&particles);
+    let carried = crate::app::model_preview::particles::carried_strips(&particles);
     preview.particles.extend(particles);
     let strips = super::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
     preview

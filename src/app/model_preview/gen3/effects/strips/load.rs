@@ -1,6 +1,6 @@
 //! Reading beams and contrails: their properties, shapes, looks and definitions, and the strips on an object.
 
-use super::super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
     part_frame, read_part_placement, read_sprite_shader,

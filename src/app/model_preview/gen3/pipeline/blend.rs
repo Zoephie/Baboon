@@ -1,6 +1,6 @@
 //! A pass's blend, cull and decal depth state.
 
-use super::super::super::{ModelGpuFrame, RenderModelPreviewBatch};
+use crate::app::model_preview::{frame::ModelGpuFrame, data::RenderModelPreviewBatch};
 use super::{Gen3Blend, Gen3Material, Gen3Pass, Gen3PrtKind, PassState};
 use eframe::glow;
 use eframe::glow::HasContext as _;

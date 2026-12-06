@@ -143,7 +143,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         "the cannon's muzzle flash is read"
     );
     // And a shot lights it, as the held rifle's does.
-    use super::super::firing::{CeShots, fired_input};
+    use crate::app::model_preview::ce::firing::{CeShots, fired_input};
     let functions = data.ce.attached[0]
         .functions
         .as_ref()
@@ -208,7 +208,7 @@ fn a_spawned_effect_hands_on_its_velocity_per_second() {
 /// and a particle's undrawn frames count once per clock time.
 #[test]
 fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
-    use super::super::particle_systems::CeParticleSystemField;
+    use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
     let Some(root) = kit_root(GameId::HaloCe) else {

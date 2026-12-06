@@ -41,7 +41,7 @@ pub(crate) struct CeMaterialLook {
     pub permutation: usize,
 }
 
-impl super::RenderModelPreviewMaterial {
+impl crate::app::model_preview::data::RenderModelPreviewMaterial {
     /// Whether it is drawn over the whole of its object from no batch of its
     /// own: Halo CE's `modifier shader`.
     pub(in crate::app::model_preview) fn overlays_object(&self) -> bool {

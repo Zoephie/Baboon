@@ -2,7 +2,9 @@
 
 use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachments_of;
-use super::super::{RenderModelPreviewMarker, TagReader, object_reference};
+use crate::app::{
+    model_preview::{data::RenderModelPreviewMarker, load::TagReader}, editor::object_reference,
+};
 use super::events::{
     EventEffectRef, WORLD_AXES, WORLD_ORIENTATION, collect_event_effects, event_function_name,
     with_nested_effects,

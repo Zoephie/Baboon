@@ -1,7 +1,8 @@
 //! A pose made world: muted nodes, world and bind matrices, skinning rows, weapon IK and the armature.
 
-use super::super::{
-    MAX_PREVIEW_BONES, ModelPreviewData, ModelPreviewState, RenderModelPreviewNode,
+use crate::app::model_preview::{
+    renderer::MAX_PREVIEW_BONES, data::{ModelPreviewData, RenderModelPreviewNode},
+    state::ModelPreviewState,
 };
 use super::playback::{PreviewAnimationEntry, sampled_frames};
 use super::pose::blend_transforms;
@@ -110,7 +111,7 @@ pub(in crate::app::model_preview) fn posed_node_matrices(
     }
     let mut matrices = animated.unwrap_or_else(|| bind_node_matrices(nodes));
     if posed {
-        super::super::pose::apply(nodes, &mut matrices, &state.pose);
+        crate::app::model_preview::pose::apply(nodes, &mut matrices, &state.pose);
     }
     Some(matrices)
 }
@@ -171,7 +172,7 @@ pub(super) fn held_layers(
     index: usize,
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-) -> Vec<super::super::weapons::PoseLayer> {
+) -> Vec<crate::app::model_preview::weapons::PoseLayer> {
     let (Some(weapons), Some(clip)) = (data.weapons.as_ref(), clips.get(index)) else {
         return Vec::new();
     };

@@ -3,14 +3,14 @@
 //! way `c_structure_renderer::render_decorators` draws a type: its mesh once
 //! per placement.
 
-use super::super::ModelGpuFrame;
-use super::super::common::camera::{ModelGpuCamera, PERSPECTIVE_FOV_Y, eye_position};
-use super::super::gen3::pipeline::{DEFAULT_PROBE, dominant_light, sh_eval_direction};
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gl::buffer::slice_bytes;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::common::camera::{ModelGpuCamera, PERSPECTIVE_FOV_Y, eye_position};
+use crate::app::model_preview::gen3::pipeline::{DEFAULT_PROBE, dominant_light, sh_eval_direction};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gl::buffer::slice_bytes;
 use super::instances::{INSTANCE_BYTES, InstanceLayout, PackedInstances, pack};
 use super::lod::{self, Block, LevelDraw};
-use super::super::common::lazy::Tried;
+use crate::app::model_preview::common::lazy::Tried;
 use super::stipple::StippleWriter;
 use super::wind::WindClock;
 use super::{DecoratorSet, Placement};
@@ -622,7 +622,7 @@ fn placement_light(placement: &Placement, light: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DecoratorSet, DecoratorShader, Layout};
+    use crate::app::model_preview::decorators::{DecoratorSet, DecoratorShader, Layout};
     use super::lod_constants;
 
     /// Halo 3's fade: whole at its start fade, at the alpha test's 0.3 at

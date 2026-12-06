@@ -1,6 +1,7 @@
 //! Decoding a gen3 bitmap tag into an image, with its stored mips.
 
-use super::super::super::{TagFile, TagReader, TextureImage, decode_image};
+use blam_tags::TagFile;
+use crate::app::model_preview::{load::TagReader, materials::{TextureImage, decode_image}};
 use super::{Image, ImageTexels, SamplerKind, elements};
 use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;

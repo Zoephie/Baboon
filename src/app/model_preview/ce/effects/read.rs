@@ -1,6 +1,6 @@
 //! Reading a Halo CE effect: its particle definitions, parts, events and their flags.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::events::Distribution;
 use super::sim::created_here;
 use super::{

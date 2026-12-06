@@ -4,9 +4,10 @@ use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
 use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
-use super::super::{
-    MaterialTextures, ModelPreviewData, ModelPreviewLayer, RenderModelPreview, ModelPreviewState, RenderModelPreviewMaterial,
-    draw_model_viewport, model_gl_notes,
+use crate::app::model_preview::{
+    materials::MaterialTextures,
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial},
+    state::ModelPreviewState, viewport::draw_model_viewport, renderer::model_gl_notes,
 };
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
@@ -313,7 +314,7 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
+    use crate::app::model_preview::data::{
         ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
     };
 

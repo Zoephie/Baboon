@@ -1,7 +1,7 @@
 //! How a Halo 4 unit holds a weapon.
 
-use super::super::common::fields::{elements, holder_of};
-use super::super::weapons::string_id_in;
+use crate::app::model_preview::common::fields::{elements, holder_of};
+use crate::app::model_preview::weapons::string_id_in;
 use blam_tags::TagFile;
 
 /// Halo 4's `unit_show_weapon_from_inventory` (X360 0x84AB9B40): the unit's

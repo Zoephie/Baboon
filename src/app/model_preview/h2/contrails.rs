@@ -10,17 +10,19 @@ use std::sync::Arc;
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use super::super::ce::options::{CeOption, FadeMode};
-use super::super::common::contrail::{
+use crate::app::model_preview::ce::options::{CeOption, FadeMode};
+use crate::app::model_preview::common::contrail::{
     ContrailScales, ContrailSequence, contrail_fade, contrail_frames, points_due, scaled_by,
     spread_point, trim_done_tail,
 };
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::image::Image;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::functions::FunctionValues;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::{RenderModelPreviewMarker, SimClock, TagReader, frame_steps};
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::{
+    data::RenderModelPreviewMarker, common::clock::{SimClock, frame_steps}, load::TagReader,
+};
 use super::attachments::{CONTRAIL_MARKERS, h2_attachments_of, h2_markers};
 use super::lights::attachment_value;
 use crate::app::model_preview::common::attached::attached;
@@ -737,7 +739,7 @@ attached!(keeps function: H2ContrailAt);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::super::resume_point;
+    use crate::app::model_preview::common::clock::resume_point;
 
     /// A contrail's scale is the frame's function value, read per contrail -- not per
     /// contrail per step. A field that has just reset replays `PRE_ROLL` of its own history,

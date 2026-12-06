@@ -12,11 +12,11 @@
 use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
-use super::super::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
-use super::super::frame::ModelGpuFrame;
-use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::target::{ColorTarget, Made, Sampling, Texels};
+use crate::app::model_preview::renderer::RenderCore;
 use super::prt::H2Binds;
 
 /// The blur amount `rasterizer_postprocess_scene` passes, in downsampled texels.
@@ -87,7 +87,7 @@ impl H2Bloom {
                 (glow::VERTEX_SHADER, vertex.as_str()),
                 (glow::FRAGMENT_SHADER, fragment.as_str()),
             ];
-            let program = super::super::gl::link::link(gl, &stages, &[])
+            let program = crate::app::model_preview::gl::link::link(gl, &stages, &[])
                 .map_err(|error| format!("the bloom did not link: {error}"))?;
             let vertex_array = match gl.create_vertex_array() {
                 Ok(vertex_array) => vertex_array,

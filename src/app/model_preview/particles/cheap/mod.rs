@@ -5,15 +5,15 @@
 //! other transparent. They collide only with what is on screen, which the
 //! preview leaves out (see [`CheapField::update`]).
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::named_function::tag_function_at;
-use super::super::common::view::ViewFrame;
-use super::super::effects::{
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::effects::{
     CHEAP_PARTICLE_EMITTER, EffectOnsets, EffectTimes, for_each_attached_part, part_frame,
     read_part_placement,
 };
-use super::super::functions::FunctionValues;
-use super::super::functions::object_value;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::functions::object_value;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};

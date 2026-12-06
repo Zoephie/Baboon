@@ -7,12 +7,12 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::render::Gen3Batch;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shadow::{ShadowDepthMap, shadow_casters};
-use super::super::gen3::state::Gen3State;
-use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::gen3::render::Gen3Batch;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::shadow::{ShadowDepthMap, shadow_casters};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
+use crate::app::model_preview::renderer::RenderCore;
 use super::pass_hooks::h4_normal_axis;
 use super::render::H4Game;
 use super::shadow::{DEPTH_BIAS, FADE, H4ShadowCamera, SLOPE_BIAS, VSM};

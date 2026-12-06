@@ -1,8 +1,8 @@
-use super::super::super::common::fields::path_elements;
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::path_elements;
+use crate::app::model_preview::dx9::passes::{
     Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9Layer, animated_vector,
 };
-use super::super::super::functions::read_change_colors;
+use crate::app::model_preview::functions::read_change_colors;
 use super::template::{
     ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant,
     ParameterKind, RegisterBank,

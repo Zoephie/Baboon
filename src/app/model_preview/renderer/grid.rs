@@ -1,6 +1,8 @@
 //! The ground grid and the theme colours behind it.
 
-use super::super::{RenderModelPreview, RenderModelPreviewVertex, preview_center_radius};
+use crate::app::model_preview::{
+    data::{RenderModelPreview, RenderModelPreviewVertex}, common::camera::preview_center_radius,
+};
 use eframe::egui;
 
 /// Ground-reference grid on the z = 0 plane (the world ground in Halo's
@@ -80,7 +82,7 @@ pub(super) fn grid_line_color(background: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::RenderModelPreview;
+    use crate::app::model_preview::data::RenderModelPreview;
     use super::*;
     use eframe::egui;
 

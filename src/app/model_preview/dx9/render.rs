@@ -2,8 +2,8 @@
 //! own draw, the dx9 passes with the game's hooks, then its sprites and
 //! bloom. The game table holds one for each dx9 game.
 
-use super::super::frame::ModelGpuFrame;
-use super::super::renderer::{FrameCx, GameRender};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::renderer::{FrameCx, GameRender};
 use super::pipeline::Dx9Game;
 
 /// A dx9 game's drawing, through `G`'s hooks.

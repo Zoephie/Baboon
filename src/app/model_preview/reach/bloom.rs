@@ -5,8 +5,8 @@
 //! clamps where the game's shaders do. The final composite adds the top level
 //! at eight times.
 
-use super::super::gl::chain::{ScreenChain, SurfaceSet, divided};
-use super::super::gl::target::FailedAt;
+use crate::app::model_preview::gl::chain::{ScreenChain, SurfaceSet, divided};
+use crate::app::model_preview::gl::target::FailedAt;
 use eframe::glow;
 
 /// `globals\defaults\default.camera_fx_settings`, which every bloom parameter

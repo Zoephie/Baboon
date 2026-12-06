@@ -8,15 +8,16 @@ use crate::app::model_preview::common::math::{Rows, rows4_scaling, rows_product}
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::super::common::fields::{elements, has_flag, has_flag_labelled};
-use super::super::super::common::named_function::tag_function_at;
-use super::super::super::common::view::{PartFollow, ViewFrame};
-use super::super::super::effects::{
+use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use crate::app::model_preview::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
-use super::super::super::functions::FunctionValues;
-use super::super::super::{
-    RenderModelPreview, RenderModelPreviewMarker, RenderModelPreviewMaterial, TagReader,
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::{
+    data::{RenderModelPreview, RenderModelPreviewMarker, RenderModelPreviewMaterial},
+    load::TagReader,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 
@@ -809,7 +810,7 @@ pub(crate) fn gen3_screen_settings<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
@@ -1124,7 +1125,7 @@ mod tests {
             )
             .is_empty()
         );
-        let (image, ..) = super::super::super::super::reach::composite::read_reach_screen_noise(
+        let (image, ..) = crate::app::model_preview::reach::composite::read_reach_screen_noise(
             &crate::app::model_preview::load::TagReader::new(&source),
         )
         .expect("monochrome_random");

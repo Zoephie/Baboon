@@ -1,6 +1,6 @@
 //! A translated pass: its programs' sources, its varyings and its blend.
 
-use super::super::super::MAX_PREVIEW_BONES;
+use crate::app::model_preview::renderer::MAX_PREVIEW_BONES;
 use super::{TextureKind, Translated, Type};
 use blam_tags::render_method::BLEND_MODES;
 

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use eframe::glow;
 
-use super::super::{RenderModelPreview, RenderModelPreviewBatch};
-use super::super::common::image::Image;
-use super::super::common::plain::PlainRender;
-use super::super::frame::ModelGpuFrame;
-use super::super::renderer::{FrameCx, GameRender, RenderCore, keep_sized};
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewBatch};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::plain::PlainRender;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::renderer::{FrameCx, GameRender, RenderCore, keep_sized};
 use super::effects::screen::Gen3ScreenSettings;
 use super::pipeline::stops_exposure;
 use super::pipeline::{FrameValues, Gen3PassHooks, NoPassHooks, PictureCopies, plain_frame_values};

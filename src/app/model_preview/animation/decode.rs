@@ -1,7 +1,7 @@
 //! Decoding an animation into poses: held layers over a base, and Halo CE's own clips.
 
 use crate::app::{TagEntry, TagSource};
-use super::super::{load_referenced_tag_from_source, preview_model_tag};
+use crate::app::{export::load_referenced_tag_from_source, model_preview::load::preview_model_tag};
 use super::graph::{inherited_animation_order, load_graph_chain};
 use super::pose::DecodedAnimationPose;
 use blam_tags::paths::tag_ref_path;
@@ -53,9 +53,9 @@ fn lay_over(
     base_graph: usize,
     skeleton: &Skeleton,
     left_arm: &[bool],
-    layer: &super::super::weapons::PoseLayer,
+    layer: &crate::app::model_preview::weapons::PoseLayer,
 ) {
-    use super::super::weapons::Arm;
+    use crate::app::model_preview::weapons::Arm;
     let Some((graph, group)) = find_in_chain(animations, &layer.clip) else {
         return;
     };
@@ -122,11 +122,11 @@ pub(super) fn decode_held_animation(
     source: &TagSource,
     entry: &TagEntry,
     animation_index: usize,
-    layers: &[super::super::weapons::PoseLayer],
+    layers: &[crate::app::model_preview::weapons::PoseLayer],
 ) -> Result<DecodedAnimationPose, String> {
     let model =
         crate::core::source::read_entry(source, entry).map_err(|error| error.to_string())?;
-    if let Some(decoded) = super::super::load::decode_own_animation(source, &model, animation_index)
+    if let Some(decoded) = crate::app::model_preview::load::decode_own_animation(source, &model, animation_index)
     {
         return decoded;
     }
@@ -218,7 +218,7 @@ pub(super) fn decode_held_animation(
     // Reach's data-driven board lays the state's blend screens over an
     // action: at rest, aiming and looking ahead.
     if !matches!(kind, JmaKind::Jmo | JmaKind::Jmr) {
-        super::super::animation::blend_screens::lay_blend_screens(
+        crate::app::model_preview::animation::blend_screens::lay_blend_screens(
             jmad,
             animation,
             &skeleton,
@@ -227,7 +227,7 @@ pub(super) fn decode_held_animation(
         );
     }
     if !layers.is_empty() {
-        let left_arm = super::super::weapons::left_arm_nodes(jmad);
+        let left_arm = crate::app::model_preview::weapons::left_arm_nodes(jmad);
         for layer in layers {
             lay_over(&mut pose, &chain, &animations, graph, &skeleton, &left_arm, layer);
         }
@@ -236,7 +236,7 @@ pub(super) fn decode_held_animation(
     let loop_frame = usize::try_from(group.loop_frame_index).unwrap_or(0);
     let graphs: Vec<&TagFile> = chain[graph..].iter().collect();
     Ok(DecodedAnimationPose {
-        solvers: super::super::load::read_pose_solvers(&graphs, group),
+        solvers: crate::app::model_preview::load::read_pose_solvers(&graphs, group),
         ..DecodedAnimationPose::new(&skeleton, &pose, loop_frame)
     })
 }

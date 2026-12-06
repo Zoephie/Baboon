@@ -115,9 +115,9 @@ pub(in crate::app::model_preview) struct Placement {
 /// finds them (`root` the object's origin when it has no marker of the
 /// name), each framed by `frame`.
 pub(in crate::app::model_preview) fn placed_at_markers(
-    markers: &[crate::app::model_preview::RenderModelPreviewMarker],
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
     name: &str,
-    frame: &impl Fn(&crate::app::model_preview::RenderModelPreviewMarker) -> (
+    frame: &impl Fn(&crate::app::model_preview::data::RenderModelPreviewMarker) -> (
         crate::app::model_preview::common::marker::MarkerFrame,
         usize,
     ),
@@ -179,8 +179,8 @@ pub(in crate::app::model_preview) struct AttachedLightReaders<ReadLight, FirstPe
 /// left out of a third-person view.
 pub(in crate::app::model_preview) fn read_attached_lights<Tag, Light, Cheap: Clone>(
     object: &blam_tags::TagFile,
-    markers: &[crate::app::model_preview::RenderModelPreviewMarker],
-    frame: &impl Fn(&crate::app::model_preview::RenderModelPreviewMarker) -> (
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    frame: &impl Fn(&crate::app::model_preview::data::RenderModelPreviewMarker) -> (
         crate::app::model_preview::common::marker::MarkerFrame,
         usize,
     ),

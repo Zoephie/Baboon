@@ -1,9 +1,10 @@
 //! Object tags: the model an object names, its features, its colours and functions, and the weapons a unit holds.
 
-use super::super::{
-    ModelPreviewData, RenderModelPreview, TagEntry, TagFile, TagNameIndex, object_default_variant,
-    read_change_colors,
+use crate::app::{
+    model_preview::{data::{ModelPreviewData, RenderModelPreview}, functions::read_change_colors},
+    TagEntry, TagNameIndex, editor::object_default_variant,
 };
+use blam_tags::TagFile;
 use super::jobs::PreviewLoadSettings;
 use super::render_model::preview_model_tag;
 use super::{TagReader, feature, feature_into, load_tag_preview};
@@ -43,7 +44,7 @@ pub(super) fn load_object(
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
-            super::super::weapons::variants::attach_variant_objects(
+            crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model, variants, preview,
             )
         };
@@ -89,7 +90,7 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || super::super::functions::read_object_functions(model_tag, Some(model));
+        let functions = || crate::app::model_preview::functions::read_object_functions(model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
     }
 
@@ -110,7 +111,7 @@ impl ObjectLoad<'_> {
         let known = settings.equippable.as_deref();
         let is_biped = model_tag.header.group_tag == u32::from_be_bytes(*b"bipd");
         let weapons = feature(notes, "the unit's weapons", || {
-            is_biped.then(|| super::super::weapons::unit_weapons(reader, model_tag, known))
+            is_biped.then(|| crate::app::model_preview::weapons::unit_weapons(reader, model_tag, known))
         });
         if let Some(weapons) = weapons {
             let preview = std::sync::Arc::make_mut(&mut data.preview);
@@ -123,7 +124,7 @@ impl ObjectLoad<'_> {
                 // `unit_apply_ik` leaves two weapons in their own hands.
                 let ik = (secondary.is_none() && legacy_weapon_ik).then_some(&weapons);
                 let attach = |preview: &mut RenderModelPreview| {
-                    super::super::weapons::attach_weapon(
+                    crate::app::model_preview::weapons::attach_weapon(
                         reader, model_tag, path, left, owner, ik, preview,
                     )
                 };

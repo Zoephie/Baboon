@@ -5,13 +5,12 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagEntry, TagNameIndex, TagSource};
-use super::super::ce::animation::{
+use crate::app::model_preview::ce::animation::{
     ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
 };
-use super::super::{
-    MAX_PREVIEW_BONES, ModelPreviewData, ModelPreviewState, ModelVariantPreview,
-    RenderModelPreview, RenderModelPreviewNode, build_render_preview, compute_variant_selection,
-    load_referenced_tag_from_source, model_preview_data, object_reference, preview_skeleton_nodes,
+use crate::app::{
+    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelPreviewData, ModelVariantPreview, RenderModelPreview, RenderModelPreviewNode, model_preview_data}, state::ModelPreviewState, load::{build_render_preview, preview_skeleton_nodes}, selection::compute_variant_selection},
+    export::load_referenced_tag_from_source, editor::object_reference,
 };
 use super::decode::decode_model_animation;
 use super::graph::list_model_animations;
@@ -67,7 +66,7 @@ fn halo_4_pelican_variant_reads_its_muted_nodes() {
     let path = std::path::Path::new(&root)
         .join("objects/vehicles/human/storm_pelican/storm_pelican.model");
     let variants =
-        super::super::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
+        crate::app::model_preview::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
     let cockpit = variants
         .iter()
         .find(|variant| variant.name == "m70_gunship_opaque_cockpit")
@@ -886,12 +885,12 @@ fn an_object_previews_through_its_model() {
     let tag = crate::core::source::read_entry(&source, &entry).unwrap();
     let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
     let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
-    let data = super::super::load::load_model_preview(
+    let data = crate::app::model_preview::load::load_model_preview(
         &tag,
         &entry,
         &names,
         Some(&source),
-        &super::super::load::PreviewLoadSettings::default(),
+        &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .expect("the vehicle's model loads");
     assert!(!data.preview.batches.is_empty());
@@ -910,12 +909,12 @@ fn a_variant_shows_the_permutation_it_names() {
     let tag = crate::core::source::read_entry(&source, &entry).unwrap();
     let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
     let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
-    let data = super::super::load::load_model_preview(
+    let data = crate::app::model_preview::load::load_model_preview(
         &tag,
         &entry,
         &names,
         Some(&source),
-        &super::super::load::PreviewLoadSettings::default(),
+        &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .unwrap();
     let helmet = |variant: &str| {

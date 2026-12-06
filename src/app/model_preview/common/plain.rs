@@ -1,7 +1,7 @@
 //! A frame no game shades: the slot's own draw of its batches, and nothing
 //! of any game's over it.
 
-use super::super::renderer::{FrameCx, GameRender};
+use crate::app::model_preview::renderer::{FrameCx, GameRender};
 
 /// The shared program's draw alone, for a frame of no game the preview
 /// shades, or one whose game's shading cannot draw. Its steps rely on what

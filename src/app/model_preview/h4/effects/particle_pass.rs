@@ -5,10 +5,10 @@
 //! `SetMaterialRenderState`'s constants. See
 //! `docs/h4-preview-research/particles.md`.
 
-use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value};
-use super::super::super::particles::LiveEmitter;
-use super::super::effects::gl::{EffectStates, H4EffectCx, MaterialValues, H4EffectGl, material_functions};
-use super::super::effects::particles::{
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Value};
+use crate::app::model_preview::particles::LiveEmitter;
+use crate::app::model_preview::h4::effects::gl::{EffectStates, H4EffectCx, MaterialValues, H4EffectGl, material_functions};
+use crate::app::model_preview::h4::effects::particles::{
     H4ParticleRender, custom_vert_registers, pack_particle_state,
 };
 use crate::core::hlsl::parse::Type;
@@ -176,7 +176,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
                     _ => None,
                 };
                 match value {
-                    Some(value) => super::super::super::gen3::pipeline::set_value(
+                    Some(value) => crate::app::model_preview::gen3::pipeline::set_value(
                         gl,
                         location.as_ref(),
                         ty,

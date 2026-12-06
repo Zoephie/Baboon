@@ -8,10 +8,10 @@
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use super::super::common::color::hsv_interpolate;
-use super::super::common::fields::has_flag;
-use super::super::common::time::TICKS_PER_SECOND;
-use super::super::functions::{ChangeColors, ChangePermutation};
+use crate::app::model_preview::common::color::hsv_interpolate;
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::functions::{ChangeColors, ChangePermutation};
 use super::options::{CeOption, PeriodicFunction, TransitionFunction, ce_options};
 use super::shaders::periodic_evaluate;
 use super::transition::transition_evaluate;
@@ -521,7 +521,7 @@ pub(in crate::app::model_preview) fn ce_change_colors(colors: &ChangeColors) -> 
 mod tests {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
-    use crate::app::model_preview::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use crate::core::game::GameId;
 
     /// With `BLAM_TEST_HCEEK`: a function's `invert` is read by the option's

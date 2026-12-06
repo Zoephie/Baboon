@@ -3,7 +3,9 @@
 
 use eframe::egui::{self, Vec2};
 
-use super::super::{ModelPreviewData, ModelPreviewState, RenderModelPreview};
+use crate::app::model_preview::{
+    data::{ModelPreviewData, RenderModelPreview}, state::ModelPreviewState,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct ModelGpuCamera {
@@ -479,7 +481,7 @@ pub(in crate::app::model_preview) fn sprite_pixels(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::RenderModelPreview;
+    use crate::app::model_preview::data::RenderModelPreview;
     use super::*;
 
     #[test]

@@ -2,10 +2,13 @@
 //! to in a box in the viewport's bottom-left corner, as the bitmap preview
 //! names the pixel under it.
 
-use super::super::{BatchOutline, ModelGpuFrame, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
+use crate::app::model_preview::{
+    data::{BatchOutline, ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
+    frame::ModelGpuFrame, common::camera::PreviewCamera,
+};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
-use super::super::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
-use super::super::animation::skin_point;
+use crate::app::model_preview::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
+use crate::app::model_preview::animation::skin_point;
 use crate::app::ui_kit::tag_icons::{MATERIAL_EFFECTS_ICON, tag_icon, tag_icon_image};
 use crate::core::game::GameId;
 use eframe::egui;
@@ -517,7 +520,9 @@ pub(in crate::app::model_preview) fn draw_face_details(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::{RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex};
+    use crate::app::model_preview::data::{
+        RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex,
+    };
 
     fn vertex(position: [f32; 3]) -> RenderModelPreviewVertex {
         RenderModelPreviewVertex { position, ..Default::default() }

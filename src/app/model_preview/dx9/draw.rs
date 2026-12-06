@@ -1,22 +1,23 @@
 //! The DX9 pass machinery on the shared core: preparing the programs, binding a pass's
 //! uniforms, drawing each material's passes in order, the texaccum fill and the frame copy.
 
-use super::super::common::streams::VertexStreamKind;
-use super::super::dx9::passes::{Dx9Clock, Dx9TextureSource};
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::streams::VertexStreamKind;
+use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9TextureSource};
+use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9DrawPass,
     Dx9Layer, Dx9Light, PASS_GLSL_VERSION, normalization_face,
 };
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::gl::buffer::model_draw_range;
-use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::gl::program::{Linked, LocationTable};
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::SceneTarget;
-use super::super::load::has_vertex_stream;
-use super::super::{
-    DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreview, TextureSlot, eye_position,
-    link_pass_program, rotate_view_vector, unrotate_view_vector,
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::buffer::model_draw_range;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::program::{Linked, LocationTable};
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::SceneTarget;
+use crate::app::model_preview::load::has_vertex_stream;
+use crate::app::model_preview::{
+    common::camera::{DEPTH_UNITS, eye_position, rotate_view_vector, unrotate_view_vector},
+    frame::ModelGpuFrame, renderer::{RenderCore, link_pass_program}, data::RenderModelPreview,
+    materials::TextureSlot,
 };
 use super::binds::Dx9Binds;
 use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, shadow_matrix};
@@ -928,9 +929,9 @@ impl RenderCore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::DEPTH_UNITS;
-    use super::super::super::dx9::passes::{Dx9Blend, Dx9Depth};
-    use super::super::super::gl::pass_state::StateCall;
+    use crate::app::model_preview::common::camera::DEPTH_UNITS;
+    use crate::app::model_preview::dx9::passes::{Dx9Blend, Dx9Depth};
+    use crate::app::model_preview::gl::pass_state::StateCall;
     use super::*;
 
     /// A pass finds the program linked for its own stage and fragment, and

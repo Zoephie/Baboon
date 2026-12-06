@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::TagReader;
-use super::super::antennas::{ANTENNA_TRIM, AntennaSprite, aimed, antenna_sprite, vertex_rest_offset};
-use super::super::common::fields::{elements, object_block};
-use super::super::common::image::Image;
-use super::super::common::math::{cross, dot, nonzero_unit};
-use super::super::common::sprites::AntennaQuad;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::materials::decode_image;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::antennas::{ANTENNA_TRIM, AntennaSprite, aimed, antenna_sprite, vertex_rest_offset};
+use crate::app::model_preview::common::fields::{elements, object_block};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
+use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::materials::decode_image;
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::fields::argb;
 use crate::core::shader_translate::SamplerKind;
@@ -212,7 +212,7 @@ pub(in crate::app::model_preview) fn read_ce_antennas(
 mod tests {
     use super::*;
 
-    use super::super::lights::tests::VIEW;
+    use crate::app::model_preview::ce::lights::tests::VIEW;
 
     #[test]
     fn an_antenna_runs_straight_out_of_its_marker_facing_the_viewer() {

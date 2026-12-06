@@ -13,7 +13,9 @@
 //! (`editor::material_editor`); this is what it reads from the preview, and
 //! what the viewport draws for its hover.
 
-use super::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch};
+use crate::app::model_preview::data::{
+    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
+};
 
 /// One shader the preview draws with: its group and tag path, the path
 /// compared without case or slash style, as tag paths are.
@@ -240,7 +242,7 @@ impl EditorMaterial {
 /// [`editor_materials`] of `data`'s preview, found once for it: the Material
 /// Editor and the frame's highlight both ask on every paint, and a scenario
 /// names hundreds of materials over thousands of parts.
-pub(in crate::app) fn editor_materials_of(data: &super::ModelPreviewData) -> std::sync::Arc<[EditorMaterial]> {
+pub(in crate::app) fn editor_materials_of(data: &crate::app::model_preview::data::ModelPreviewData) -> std::sync::Arc<[EditorMaterial]> {
     data.editor_materials.get_or_find(data, 0, || editor_materials(&data.preview).into())
 }
 
@@ -347,7 +349,7 @@ pub(in crate::app) fn highlighted_batches(preview: &RenderModelPreview, material
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::{RenderModelPreviewBatch, RenderModelPreviewMaterial};
+    use crate::app::model_preview::data::{RenderModelPreviewBatch, RenderModelPreviewMaterial};
 
     fn material(path: &str, object: u8) -> RenderModelPreviewMaterial {
         RenderModelPreviewMaterial {

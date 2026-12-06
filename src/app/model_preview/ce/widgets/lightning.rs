@@ -1,7 +1,7 @@
 //! Lightning widgets: their markers, bolts and quads.
 
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::{
     CeRandom, FramebufferBlend, Image, SamplerKind, ViewFrame, argb, cross, decode_image, elements,
     function_slot_of, has_flag, nonzero_unit, posed_on,
@@ -9,7 +9,7 @@ use super::{
 use blam_tags::TagFile;
 use std::sync::Arc;
 
-impl super::super::functions::ReadsOutputs for CeLightning {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLightning {
     fn object(&self) -> u8 {
         self.object
     }

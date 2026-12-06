@@ -7,13 +7,13 @@
 //! location moves, so one on an object at rest draws nothing (the game's
 //! `TracerGpu::Render` skips one profile or fewer); those are not built.
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::view::{posed_on, posed_part};
-use super::super::effects::{
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::view::{posed_on, posed_part};
+use crate::app::model_preview::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
-use super::super::functions::FunctionValues;
-use super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 use super::effects::particles::{pack_argb8, pack_half2, pack_ushort2n};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;

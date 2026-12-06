@@ -1,7 +1,7 @@
 //! Reading a decorator set and the meshes its types draw.
 
-use super::super::common::fields::{elements, elements_at, has_flag};
-use super::super::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, elements_at, has_flag};
+use crate::app::model_preview::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
 use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple, WindDefinition};
 use crate::core::game::GameId;

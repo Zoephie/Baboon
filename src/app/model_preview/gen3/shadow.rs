@@ -2,8 +2,10 @@
 //! and applies: the casters, `render_shadow_generate`'s biased depth, the
 //! scene's depth, and an apply blended by its least into the mask.
 
-use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch};
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, data::RenderModelPreviewBatch,
+};
 use super::shaders::{Gen3Material, Gen3Pass};
 use super::state::Gen3State;
 use crate::app::model_preview::gen3;
@@ -85,7 +87,7 @@ impl Gen3State {
             gl.clear(glow::DEPTH_BUFFER_BIT);
             PassState::new()
                 .enable(glow::POLYGON_OFFSET_FILL)
-                .polygon_offset(slope, depth * super::super::DEPTH_UNITS)
+                .polygon_offset(slope, depth * crate::app::model_preview::common::camera::DEPTH_UNITS)
                 .cull_back_unless(frame.show_backfaces)
                 .bind_vertex_array(core.slots[slot].vertex_array)
                 .apply(gl);
@@ -116,7 +118,7 @@ impl Gen3State {
     ) {
         unsafe {
             gl.viewport(0, 0, size[0], size[1]);
-            super::super::gl::blit::blit_depth(gl, scene, depth_copy, size);
+            crate::app::model_preview::gl::blit::blit_depth(gl, scene, depth_copy, size);
         }
     }
 

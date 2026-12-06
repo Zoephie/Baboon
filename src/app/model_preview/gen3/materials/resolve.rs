@@ -1,6 +1,7 @@
 //! Resolving a render method: Reach's references and version update, embedded methods and their maps.
 
-use super::super::super::{TagReader, TagStruct};
+use crate::app::model_preview::load::TagReader;
+use blam_tags::TagStruct;
 use super::bitmap::{Gen3Bitmap, read_gen3_bitmap};
 use super::{Gen3Material, Gen3Pass, Gen3Texture, Sampler, SamplerKind};
 use blam_tags::render_method::{

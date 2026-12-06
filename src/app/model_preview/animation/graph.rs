@@ -1,7 +1,7 @@
 //! An object's animation graphs: their chain, inheritance and listed animations.
 
 use crate::app::{TagEntry, TagSource};
-use super::super::{load_referenced_tag_from_source, preview_model_tag};
+use crate::app::{export::load_referenced_tag_from_source, model_preview::load::preview_model_tag};
 use super::playback::PreviewAnimationEntry;
 use blam_tags::paths::tag_ref_path;
 use blam_tags::{Animation, TagFile};
@@ -16,7 +16,7 @@ pub(super) fn list_model_animations(
     // A game whose objects list their animations their own way (Halo CE's
     // name a `model_animations`); Halo 2 and the Halo 3 family name a
     // `model_animation_graph` from the `.model`.
-    if let Some(listed) = super::super::load::list_own_animations(source, &model) {
+    if let Some(listed) = crate::app::model_preview::load::list_own_animations(source, &model) {
         return listed;
     }
     let model = preview_model_tag(source, &model)?.unwrap_or(model);

@@ -1,8 +1,10 @@
 //! What hangs on a Halo 2 object, its own or one attached to another.
 
-use super::super::cloth::ClothGame;
-use super::super::load::LoadCx;
-use super::super::{RenderModelPreview, RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::cloth::ClothGame;
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::{
+    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
+};
 use crate::app::model_preview::common::attached::named;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::TagFile;
@@ -29,7 +31,7 @@ pub(in crate::app::model_preview) fn read_h2_features<
     } = *cx;
     // Without Game Shaders, the cloth alone (`TagReader::game_shaders`).
     if !reader.game_shaders() {
-        super::super::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
+        crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
         return;
     }
     extend_h2_flares(cx, preview);
@@ -37,19 +39,19 @@ pub(in crate::app::model_preview) fn read_h2_features<
     // brings none.
     if name.is_none() {
         preview.antennas =
-            super::super::antennas::read_antennas(reader, object, markers, frame, None);
+            crate::app::model_preview::antennas::read_antennas(reader, object, markers, frame, None);
     }
     // Particle systems carry the held object's event effects (`firing
     // effect` and the rest), which its owner's panel plays by name.
-    let particles = super::super::particles::read_particles(reader, object, owner, markers, frame);
+    let particles = crate::app::model_preview::particles::read_particles(reader, object, owner, markers, frame);
     preview
         .particles
         .extend(named(particles, name).map(Arc::new));
     extend_h2_volumes_and_contrails(cx, preview);
     let liquids = super::liquid::read_h2_liquids(reader, object, owner, markers, frame);
     preview.h2.liquids.extend(named(liquids, name));
-    super::super::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
-    super::super::weapons::attached::read_extension_weapons(cx, preview);
+    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo2, [0.0; 3]);
+    crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
 }
 
 /// `cx`'s object's flares, point lights and gel lights, under its name.
@@ -116,7 +118,7 @@ pub(in crate::app::model_preview) fn read_h2_extension_weapon_features<
     if !reader.game_shaders() {
         return;
     }
-    let particles = super::super::particles::read_particles(reader, weapon, owner, markers, frame);
+    let particles = crate::app::model_preview::particles::read_particles(reader, weapon, owner, markers, frame);
     preview
         .particles
         .extend(named(particles, within).map(Arc::new));
@@ -133,7 +135,7 @@ pub(in crate::app::model_preview) fn read_h2_object_features(
 ) {
     let markers = std::mem::take(&mut preview.markers);
     let frame = crate::app::model_preview::common::marker::own_marker_frame;
-    let cx = super::super::load::LoadCx {
+    let cx = crate::app::model_preview::load::LoadCx {
         reader,
         object: model_tag,
         owner: 0,

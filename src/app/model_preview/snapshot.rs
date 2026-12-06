@@ -366,7 +366,7 @@ mod tests {
     /// so riding on later passes after a discarded one never draws it twice.
     #[test]
     fn a_snapshot_request_is_painted_once() {
-        let state = crate::app::model_preview::ModelPreviewState::loaded_empty_for_test("x.vehicle");
+        let state = crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test("x.vehicle");
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
         let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(8.0, 8.0));
         let frame = crate::app::model_preview::frame::build_frame(data, &state, rect, 0.0, [0.0; 3], &[]);

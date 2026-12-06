@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{PartFollow, ViewFrame};
-use super::super::super::effects::{
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use crate::app::model_preview::effects::{
     EffectTimes, for_each_attached_part, part_frame, part_markers,
     read_part_placement,
 };
-use super::super::super::functions::FunctionValues;
+use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::common::flares::{
     CoronaRotation, FlareColorCurve, FlareSprite, OcclusionOffset, bitmap_aspect, block_function,
     corona_rotation, occlusion_inner_scale,
@@ -22,10 +22,10 @@ use crate::app::model_preview::common::flares::{
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::tag_function::transition_function_evaluate;
 
-use super::super::super::common::named_function::tag_function_at;
-use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-use super::super::super::{RenderModelPreviewMarker, TagReader};
-use super::super::pipeline::H3_RENDER_EXPOSURE;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
 use crate::core::shader_translate::SamplerKind;

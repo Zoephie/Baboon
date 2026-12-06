@@ -2,10 +2,10 @@
 //! headless. First its premise, that every game blends the background in
 //! linearly, so two renders give each pixel's colour and cover.
 
-use super::super::harness::gl::headless_gl;
-use super::super::harness::kit::kit_source;
-use super::super::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
-use super::super::renderer::ModelGlRenderer;
+use crate::app::model_preview::harness::gl::headless_gl;
+use crate::app::model_preview::harness::kit::kit_source;
+use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
+use crate::app::model_preview::renderer::ModelGlRenderer;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 use std::sync::Arc;
@@ -79,7 +79,7 @@ fn every_games_frame_is_linear_in_its_background() {
             // As the snapshot draws them: black first, building the bloom the
             // others add as it is.
             let [black, grey, white] = [(0.0, false), (0.5, true), (1.0, true)].map(|(background, held)| unsafe {
-                super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
+                crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
             });
             let label = format!("{game:?} {model} shaders {shaders}");
             // Covered: some of the background hidden, white showing less than
@@ -131,9 +131,9 @@ fn halo_3_chief(bloom: bool) -> Option<(crate::app::model_preview::snapshot::Sna
         size.map(|edge| edge as f32),
         1.0,
     );
-    let image = unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+    let image = unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
     let [black, white] = [(0.0, false), (1.0, true)].map(|(background, held)| unsafe {
-        super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
+        crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
     });
     Some((image, black, white))
 }
@@ -216,7 +216,7 @@ enum Between {
 
 /// The frame at 1.5 s of one load of `model`, which each of [`after`]'s
 /// runs draws: every clock keeps the load it runs for
-/// ([`SimClock`](super::super::common::clock::SimClock)), and Halo 4's
+/// ([`SimClock`](crate::app::model_preview::common::clock::SimClock)), and Halo 4's
 /// effect materials an id no other load reuses, so runs on loads of their
 /// own would differ by those alone.
 fn first_frame(source: &TagSource, game: GameId, model: &str, kind: &str) -> ShotFrame {
@@ -232,11 +232,11 @@ fn first_frame(source: &TagSource, game: GameId, model: &str, kind: &str) -> Sho
 /// and simulations the in-between draw touches are the ones compared.
 fn after(first: &ShotFrame, next: f32, between: Between) -> (String, Vec<f32>) {
     let size = SHOT_SIZE.map(|edge| edge as i32);
-    let second = super::super::frame::build_frame(&first.data, &first.state, first.rect, next, first.frame.background, &[]);
+    let second = crate::app::model_preview::frame::build_frame(&first.data, &first.state, first.rect, next, first.frame.background, &[]);
     assert_eq!(second.geometry_id, first.frame.geometry_id);
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &first.frame, size, 0.2, false) };
+    unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &first.frame, size, 0.2, false) };
     match between {
         Between::Nothing => {}
         Between::Snapshot => {
@@ -247,18 +247,18 @@ fn after(first: &ShotFrame, next: f32, between: Between) -> (String, Vec<f32>) {
                 size.map(|edge| edge as f32),
                 1.0,
             );
-            unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+            unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
         }
         Between::LaterFrame => {
             let mut later = first.frame.clone();
             later.time = next + 0.1;
-            unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &later, size, 0.2, false) };
+            unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &later, size, 0.2, false) };
         }
     }
-    let pixels = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &second, size, 0.2, false) };
+    let pixels = unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &second, size, 0.2, false) };
     let mut simulations = String::new();
     renderer.for_each_simulation(first.data.geometry_id, |name, state| {
-        super::super::gates::field_lines(&mut simulations, name, &state);
+        crate::app::model_preview::gates::field_lines(&mut simulations, name, &state);
     });
     (simulations, pixels)
 }
@@ -307,10 +307,10 @@ fn the_snapshots_render_is_the_viewports_frame() {
             frame.show_grid = false;
             let gl = Arc::new(headless_gl());
             let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-            let viewport = unsafe { super::super::harness::shot::paint_frame(&gl, &mut renderer, &frame, size) };
+            let viewport = unsafe { crate::app::model_preview::harness::shot::paint_frame(&gl, &mut renderer, &frame, size) };
             let gl = Arc::new(headless_gl());
             let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-            let floats = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, 0.0, false) };
+            let floats = unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, 0.0, false) };
             // `zip` stops at the shorter side, so an empty or short draw would compare nothing and pass.
             assert!(!viewport.is_empty(), "{game:?} {model} shaders {shaders}: the viewport drew nothing");
             assert_eq!(floats.len(), viewport.len(), "{game:?} {model} shaders {shaders}: the two draws differ in size");
@@ -368,7 +368,7 @@ fn the_snapshot_has_the_helpers_shown_over_the_frame() {
         texture
     };
     let request = crate::app::model_preview::snapshot::SnapshotRequest::new(frame, size, helpers, size.map(|edge| edge as f32), 1.0);
-    let image = unsafe { super::super::renderer::draw_snapshot(&gl, &|_| Some(white), &mut renderer, &request) }.expect("a snapshot");
+    let image = unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| Some(white), &mut renderer, &request) }.expect("a snapshot");
     let at = |x: usize, y: usize| image.rgba[(y * image.width + x) * 4..(y * image.width + x) * 4 + 4].to_vec();
     assert_eq!(at(30, 25), [255, 128, 0, 255], "the helper, whole");
     assert_eq!(at(70, 25), [0, 0, 0, 0], "beside it, clear");
@@ -400,7 +400,7 @@ fn a_tiled_snapshot_puts_the_helpers_where_an_untiled_one_does() {
         let gl = Arc::new(headless_gl());
         let mut renderer = ModelGlRenderer::new(&gl).unwrap();
         let white = white_texture(&gl);
-        unsafe { super::super::renderer::draw_snapshot_in_tiles(&gl, &|_| Some(white), &mut renderer, &request, limit) }
+        unsafe { crate::app::model_preview::renderer::draw_snapshot_in_tiles(&gl, &|_| Some(white), &mut renderer, &request, limit) }
             .expect("a snapshot")
             .finished()
     };
@@ -455,7 +455,7 @@ fn snapshot_of(
         [SHOT_SIZE[0] as f32, SHOT_SIZE[1] as f32],
         size[0] as f32 / SHOT_SIZE[0] as f32,
     );
-    unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot")
+    unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot")
 }
 
 /// `image` halved each way, each pixel the mean of the four it covers, in
@@ -571,7 +571,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
             let draw = |limit: i32| {
                 let gl = Arc::new(headless_gl());
                 let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-                unsafe { super::super::renderer::draw_snapshot_in_tiles(&gl, &|_| None, &mut renderer, &request, limit) }
+                unsafe { crate::app::model_preview::renderer::draw_snapshot_in_tiles(&gl, &|_| None, &mut renderer, &request, limit) }
                     .expect("a snapshot")
                     .finished()
             };
@@ -587,7 +587,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
             let mean = differences.iter().map(|&d| d as f64).sum::<f64>() / differences.len() as f64;
             let worst = differences.iter().copied().max().unwrap_or(0);
             // Where the differences are: on the tiles' seams, or anywhere.
-            let tiles = super::super::renderer::snapshot_tiles(size, 1024, 64).unwrap();
+            let tiles = crate::app::model_preview::renderer::snapshot_tiles(size, 1024, 64).unwrap();
             let on_seam = |x: i32, y: i32| {
                 tiles.iter().any(|tile| {
                     let [kx, ky, kw, kh] = tile.kept;

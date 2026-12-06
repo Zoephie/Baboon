@@ -1,6 +1,6 @@
 //! Halo: Campaign Evolved's load rules.
 
-use super::super::load::GameRules;
+use crate::app::model_preview::load::GameRules;
 
 /// A Campaign Evolved model previews through its Unreal meshes, with none of
 /// the later games' readers.

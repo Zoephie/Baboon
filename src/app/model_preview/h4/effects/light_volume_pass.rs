@@ -4,8 +4,8 @@
 //! `light_volume` pass with `SetMaterialState`'s overall state
 //! (X360 0x82B96320) and a strip of rows in order.
 
-use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
+use crate::app::model_preview::h4::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
 use super::light_volumes::H4VolumeDraw;
 use eframe::glow::HasContext;
 
@@ -121,7 +121,7 @@ mod tests {
     /// (`ProfileIndexToBufferIndex`).
     #[test]
     fn the_strip_puts_each_profile_at_its_own_state() {
-        let rows = super::super::gl::strip_rows();
+        let rows = crate::app::model_preview::h4::effects::gl::strip_rows();
         let buffer_index = |profile: usize| {
             rows[profile / PROFILES_PER_ROW] as usize * PROFILES_PER_ROW
                 + profile % PROFILES_PER_ROW

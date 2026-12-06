@@ -14,12 +14,11 @@ use crate::app::ui_kit::style::{
 use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
-use super::super::load::{DetailLevels, OwnViewSettings};
+use crate::app::model_preview::load::{DetailLevels, OwnViewSettings};
 use super::carry_through_reload;
-use super::super::{
-    BoundingSphere, MAX_PREVIEW_SCALE, ModelPreviewBackground, ModelPreviewData,
-    ModelPreviewLayer, ModelPreviewState, ModelShading, is_object_family_group,
-    min_preview_scale,
+use crate::app::{
+    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer}},
+    editor::is_object_family_group,
 };
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use blam_tags::TagFile;
@@ -121,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_shading_menu(
             const NEEDS_GAME_SHADERS: &str = "Needs Game Shaders shading.";
             let game_shaders = state.game_shaders;
             // What a game's models draw no differently for, its rules leave out.
-            let lit_options = super::super::load::rules(data.preview.game).lit_options;
+            let lit_options = crate::app::model_preview::load::rules(data.preview.game).lit_options;
             if lit_options {
                 ui.add_enabled(
                     game_shaders,
@@ -242,7 +241,7 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
     if !is_object_family_group(tag.header.group_tag, game) {
         return None;
     }
-    let holder = super::super::common::fields::object_block(tag, "bounding radius")?;
+    let holder = crate::app::model_preview::common::fields::object_block(tag, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = holder.read_point3d("bounding offset");
     (radius > 0.0).then_some(BoundingSphere {
@@ -325,7 +324,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
 fn draw_lod_model_choice(
     ui: &mut Ui,
     state: &mut ModelPreviewState,
-    lod: &super::super::load::StandIn,
+    lod: &crate::app::model_preview::load::StandIn,
 ) {
     ui.label(RichText::new("Level of Detail").color(subtle_dark()).small());
     let why_not = lod.missing.as_deref().or((!state.show_render).then_some(
@@ -568,7 +567,7 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
         }
         ui.separator();
     }
-    use super::super::pose::GizmoMode;
+    use crate::app::model_preview::pose::GizmoMode;
     for (mode, icon, label, tip) in [
         (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
         (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),

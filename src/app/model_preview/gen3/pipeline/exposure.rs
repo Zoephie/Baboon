@@ -126,7 +126,7 @@ pub(crate) fn stops_alt_exposure(stops: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::reach::composite::REACH_DARK_MULTIPLIER;
+    use crate::app::model_preview::reach::composite::REACH_DARK_MULTIPLIER;
     use super::*;
 
     /// `get_render_exposure` and `get_illum_render_scale` at the screen

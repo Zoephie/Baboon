@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::super::ModelRegionSelection;
-use super::super::RenderModelPreview;
-use super::super::frame::marker_active;
+use crate::app::model_preview::state::ModelRegionSelection;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::frame::marker_active;
 
 /// One of the things a preview carries.
 pub(in crate::app::model_preview) trait Feature {
@@ -474,17 +474,17 @@ macro_rules! attached_feature {
 pub(in crate::app::model_preview) use attached_feature;
 
 attached_feature!(
-    sprite particles super::super::particles::ParticleSystem,
+    sprite particles crate::app::model_preview::particles::ParticleSystem,
     moves: |_at| true,
     inputs: |at| at.scale_names().into_iter().collect()
 );
 attached_feature!(
-    sprite super::super::particles::cheap::CheapEmitterAt,
+    sprite crate::app::model_preview::particles::cheap::CheapEmitterAt,
     moves: |_at| true,
     inputs: |at| at.scale_names().into_iter().collect()
 );
 
-impl Feature for super::super::antennas::Antenna {
+impl Feature for crate::app::model_preview::antennas::Antenna {
     const SPRITE: bool = true;
 
     fn only_under(&self) -> Option<&(String, String)> {
@@ -498,7 +498,7 @@ impl Feature for super::super::antennas::Antenna {
     }
 }
 
-impl Feature for super::super::cloth::ClothAt {
+impl Feature for crate::app::model_preview::cloth::ClothAt {
     fn moves(&self) -> bool {
         true
     }
@@ -509,7 +509,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::app::model_preview::ModelPreviewData;
+    use crate::app::model_preview::data::ModelPreviewData;
 
     fn paths(group: &dyn Features) -> Vec<&'static str> {
         let mut found = Vec::new();
@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn kit_reach_antenna_shows_only_with_its_permutation() {
         use crate::app::model_preview::harness::kit::kit_root;
-        use crate::app::model_preview::{ModelPreviewState, ModelRegionSelection};
+        use crate::app::model_preview::state::{ModelPreviewState, ModelRegionSelection};
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::HaloReach) else {
             return;

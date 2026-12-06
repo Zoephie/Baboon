@@ -1,7 +1,7 @@
 //! The self-shadow passes, and the plain pass the games' own shadow passes
 //! are made from.
 
-use super::super::super::gl::glsl::fill;
+use crate::app::model_preview::gl::glsl::fill;
 use super::Dx9VertexStage;
 use super::layer::Dx9Layer;
 use super::lights::SHADOW_BIAS;

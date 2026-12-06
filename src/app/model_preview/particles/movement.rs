@@ -1,6 +1,6 @@
 //! Movement controllers, read and run: physics, the collider, flocks and turbulence.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::property::{ParticleProperty, ParticleState};
 use super::rules::{GRAVITY, movement_parameter, movement_parameter_or};
 use super::seeds::SeedAllocator;

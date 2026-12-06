@@ -1,4 +1,4 @@
-use super::super::super::effects::EffectTimes;
+use crate::app::model_preview::effects::EffectTimes;
 use super::*;
 use std::sync::Arc;
 use crate::app::model_preview::common::flares::CoronaRotation;

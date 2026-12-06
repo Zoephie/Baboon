@@ -1,8 +1,8 @@
 //! The cheap particle program Reach and Halo 4 draw their cheap particles with.
 
-use super::super::super::gen3::shaders::Gen3Blend;
-use super::super::super::gl::buffer::{FloatStream, slice_bytes};
-use super::super::super::{gen3, link_pass_program};
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes};
+use crate::app::model_preview::{gen3, renderer::link_pass_program};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
 

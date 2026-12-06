@@ -1,6 +1,6 @@
 //! A Halo 4 tracer on an object, and reading the tracers an object carries.
 
-use super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{
     EffectTimes, MarkerFrame, elements, for_each_attached_part, has_flag, part_frame,

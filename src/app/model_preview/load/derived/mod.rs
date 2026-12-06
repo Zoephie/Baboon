@@ -4,14 +4,14 @@
 //! [`RenderModelPreview`]s; render_model decoding, the GL renderer, and the
 //! panel presentation belong elsewhere.
 
-use super::super::common::geometry::{Overflow, VertexBase};
-use super::super::common::math::{cross, length, minus};
-use super::super::{
-    ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
-    TagFile, model_preview_data, owning_model_skeleton,
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+use crate::app::model_preview::common::math::{cross, length, minus};
+use crate::app::{
+    model_preview::data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data},
+    TagEntry, export::owning_model_skeleton,
 };
-use super::super::common::geometry::{
+use blam_tags::TagFile;
+use crate::app::model_preview::common::geometry::{
     empty_preview, expand_preview_bounds_local, zero_unreached_bounds,
 };
 use super::TagReader;

@@ -1,7 +1,7 @@
 //! The panel's function controls and event effects.
 
 use crate::app::ui_kit::button_icons::ButtonIcon;
-use super::super::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
+use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
 use crate::app::ui_kit::ThemedCheckbox;
 use super::read::{FunctionInputs, FunctionValues, ObjectFunctions};
 use eframe::egui;
@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn function_names<'a>(
     }
     names
         .into_iter()
-        .partition(|name| super::super::effects::is_event_function(name))
+        .partition(|name| crate::app::model_preview::effects::is_event_function(name))
 }
 
 /// Turns on each event effect pressed last frame. Run every frame, whether

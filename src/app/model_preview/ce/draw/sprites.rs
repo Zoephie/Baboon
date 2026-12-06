@@ -1,12 +1,13 @@
 //! Halo CE's effect sprites: advancing the effects, grouping their sprites by key and depth, and drawing each group.
 
-use super::super::super::common::sprite_gl::SpriteGl;
-use super::super::super::dx9::draw::{gl_blend_equation, gl_blend_factor};
-use super::super::super::gl::buffer::slice_bytes;
-use super::super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::super::gl::texture::upload_image;
-use super::super::super::{
-    ModelGpuCamera, ModelGpuFrame, RenderModelPreview, clip_position, common,
+use crate::app::model_preview::common::sprite_gl::SpriteGl;
+use crate::app::model_preview::dx9::draw::{gl_blend_equation, gl_blend_factor};
+use crate::app::model_preview::gl::buffer::slice_bytes;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::texture::upload_image;
+use crate::app::model_preview::{
+    common::{self, camera::{ModelGpuCamera, clip_position}}, frame::ModelGpuFrame,
+    data::RenderModelPreview,
 };
 use super::effect_gl::{CE_EFFECT_FLOATS, CeEffectGl, ce_effect_gl};
 use crate::app::model_preview::ce;
@@ -24,8 +25,8 @@ pub(in crate::app::model_preview) fn ce_events_running(geometry_id: u64) -> bool
 /// Whether a played event effect or a weapon's shots still run on `data` at
 /// `time`, so the view keeps drawing.
 pub(in crate::app::model_preview) fn runs_on(
-    data: &crate::app::model_preview::ModelPreviewData,
-    state: &crate::app::model_preview::ModelPreviewState,
+    data: &crate::app::model_preview::data::ModelPreviewData,
+    state: &crate::app::model_preview::state::ModelPreviewState,
     time: f32,
 ) -> bool {
     let firing = ce::firing::shots_moving(
@@ -743,7 +744,7 @@ pub(in crate::app::model_preview) fn ce_sorts_transparents(frame: &ModelGpuFrame
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::common;
+    use crate::app::model_preview::common;
     use super::*;
     use crate::app::model_preview::ce;
 

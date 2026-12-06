@@ -1,7 +1,7 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
-use super::super::common::marker::own_marker_frame;
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::common::marker::own_marker_frame;
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::TagFile;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
 ) {
     let frame = own_marker_frame;
     let markers = preview.markers.clone();
-    let cx = super::super::load::LoadCx {
+    let cx = crate::app::model_preview::load::LoadCx {
         reader,
         object: model_tag,
         owner: 0,
@@ -30,7 +30,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     // extension weapons and any later attachment, whose screen effects read
     // VISR with the object's class.
     if reader.game_shaders() {
-        preview.h3.vision_class = Some(super::super::h3::vision::vision_class(model_tag));
+        preview.h3.vision_class = Some(crate::app::model_preview::h3::vision::vision_class(model_tag));
     }
     // What hangs on any Halo 3 object, read as an attached one is, under no
     // name and on owner 0 (WP16b-06). The game has no fixed order between an
@@ -48,15 +48,15 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .root()
         .read_tag_ref_path("shield impact parameter override")
         .filter(|path| !path.is_empty())
-        .and_then(|path| super::super::gen3::materials::read_shield_settings(reader, &path));
-    preview.h3.object_shields = vec![super::super::gen3::shaders::Gen3ObjectShield::read(
+        .and_then(|path| crate::app::model_preview::gen3::materials::read_shield_settings(reader, &path));
+    preview.h3.object_shields = vec![crate::app::model_preview::gen3::shaders::Gen3ObjectShield::read(
         0,
         model_tag.header.group_tag.to_be_bytes(),
         Some(model.root()),
         preview.h3.shield.clone(),
-        super::super::gen3::shaders::Gen3BoundSphere::read(model_tag, &frame),
+        crate::app::model_preview::gen3::shaders::Gen3BoundSphere::read(model_tag, &frame),
     )];
-    super::super::weapons::attached::read_extension_weapons(&cx, preview);
+    crate::app::model_preview::weapons::attached::read_extension_weapons(&cx, preview);
     // After the extension weapons, whose screen effects join the object's:
     // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live
     // screen effect at the camera whatever made it, and VISR and the suck
@@ -69,7 +69,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
             .any(|effect| effect.turns_on_vision())
     {
         preview.h3.vision =
-            super::super::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);
+            crate::app::model_preview::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);
     }
     if preview
         .gen3
@@ -77,10 +77,10 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .iter()
         .any(|effect| effect.sucks())
     {
-        preview.h3.motion_blur = super::super::h3::vision::read_h3_motion_blur(reader);
+        preview.h3.motion_blur = crate::app::model_preview::h3::vision::read_h3_motion_blur(reader);
     }
-    let middle = crate::app::model_preview::preview_center(preview);
-    let leaves = super::super::h3::leaves::read_h3_leaves(reader, model_tag, &markers, middle);
+    let middle = crate::app::model_preview::common::camera::preview_center(preview);
+    let leaves = crate::app::model_preview::h3::leaves::read_h3_leaves(reader, model_tag, &markers, middle);
     // Framed by a null model alone, the eye sits among the leaves and
     // one passing the lens fills the view.
     for corner in leaves.iter().flat_map(|system| system.emission_corners()) {

@@ -4,8 +4,8 @@
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFunction;
 
-use super::super::common::named_function::tag_function_at;
-use super::super::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use super::composite::REACH_DARK_MULTIPLIER;
 
 /// `active camo[0]`'s third person curves.
@@ -33,7 +33,7 @@ pub(crate) fn read_active_camo<T>(
 ) -> Option<T> {
     let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
     let root = globals.root();
-    let camo = super::super::common::fields::elements(root, "active camo")
+    let camo = crate::app::model_preview::common::fields::elements(root, "active camo")
         .into_iter()
         .next()?;
     let curve = |name: &str| tag_function_at(&camo.descend(name)?, "function");

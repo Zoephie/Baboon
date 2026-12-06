@@ -107,7 +107,7 @@ fn real_ce_model() -> Option<(
     crate::core::source::LoadedSourceData,
     crate::core::source::TagEntry,
     blam_tags::TagFile,
-    crate::app::model_preview::ModelPreviewData,
+    crate::app::model_preview::data::ModelPreviewData,
 )> {
     let paks = crate::core::test_kits::ce_paks();
     if !paks.is_dir() {

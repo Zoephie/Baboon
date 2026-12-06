@@ -1,6 +1,6 @@
 //! Halo 2's lens flares: their reflections, how they are read, and the sprites and occlusion they draw.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::light::H2Light;
 use super::place::{attachment_value, scale_function};
 use crate::app::model_preview::common::flares::{CoronaRotation, occlusion_inner_scale};

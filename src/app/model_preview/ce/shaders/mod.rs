@@ -8,14 +8,14 @@
 
 use crate::app::model_preview::load::TagReader;
 
-use super::super::common::fields::{argb, has_flag, has_flag_in_any};
-use super::super::common::image::Image;
-use super::super::dx9::passes::PassAnimation;
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::{argb, has_flag, has_flag_in_any};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::dx9::passes::PassAnimation;
+use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
     Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
 };
-use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};

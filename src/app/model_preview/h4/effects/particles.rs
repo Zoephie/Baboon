@@ -3,16 +3,16 @@
 //! `pack_particle_state` packs it for the vertex shader to unpack. See
 //! `docs/h4-preview-research/particles.md`.
 
-use super::super::super::particles::{
+use crate::app::model_preview::particles::{
     LiveParticle, MOST_FRAMES, ParticleMaterial, plate_aspect, sprite_corner, sprite_frame,
 };
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::BitmapDefinition;
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::named_function::tag_function_at;
-use super::super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 
 use blam_tags::material::MaterialAlphaBlendMode;
 

@@ -2,8 +2,8 @@
 //! hooks `draw_pass` asks as it binds a pass's uniforms and textures, which
 //! each game's pipeline keeps on its state.
 
-use super::super::super::{ModelGpuFrame, RenderModelPreviewBatch};
-use super::super::shaders::Gen3Values;
+use crate::app::model_preview::{frame::ModelGpuFrame, data::RenderModelPreviewBatch};
+use crate::app::model_preview::gen3::shaders::Gen3Values;
 use super::{Gen3Material, Gen3Pass, Gen3Value};
 use eframe::glow;
 use std::sync::Arc;

@@ -1,18 +1,18 @@
 //! Halo 4's place in the gen3 pipeline: its holograms, full camo, self
 //! shadow mask, screen lights, shield, flares, bloom and composite.
 
-use super::super::gen3::pipeline::FrameValues;
+use crate::app::model_preview::gen3::pipeline::FrameValues;
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::{GameSlots, SlotSurfaces};
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::gen3_set_cull;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::render::{Gen3Batch, Gen3Game};
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
+use crate::app::model_preview::common::slots::{GameSlots, SlotSurfaces};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::gen3_set_cull;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Game};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
 use super::camo::H4CamoDraw;
 use super::effects::gl::H4EffectFrame;
 use super::holograms::{HologramPicture, draws_as_hologram};
@@ -25,7 +25,7 @@ pub(super) struct FlareGeometry {
     pub(super) vertex_array: glow::NativeVertexArray,
     pub(super) buffer: glow::NativeBuffer,
     pub(super) laid_out_for: Option<(
-        std::sync::Arc<super::super::gen3::shaders::Gen3Pass>,
+        std::sync::Arc<crate::app::model_preview::gen3::shaders::Gen3Pass>,
         glow::NativeProgram,
     )>,
 }
@@ -85,7 +85,7 @@ pub(in crate::app::model_preview) struct H4Pane {
     /// load always uploads its own. A failed upload keeps its image with no
     /// texture, so it is not tried again every frame.
     pub(super) grading: crate::app::model_preview::gl::upload::ArcKeyed<
-        super::super::common::image::Image,
+        crate::app::model_preview::common::image::Image,
         Option<glow::NativeTexture>,
     >,
 }
@@ -105,7 +105,7 @@ impl Gen3Game for H4Game {
     fn shield_textures<'a>(
         &self,
         frame: &'a ModelGpuFrame,
-    ) -> Vec<&'a super::super::gen3::shaders::Gen3Texture> {
+    ) -> Vec<&'a crate::app::model_preview::gen3::shaders::Gen3Texture> {
         frame
             .preview
             .h4
@@ -115,7 +115,7 @@ impl Gen3Game for H4Game {
             .collect()
     }
 
-    fn pass_hooks(&self) -> Box<dyn super::super::gen3::pipeline::Gen3PassHooks> {
+    fn pass_hooks(&self) -> Box<dyn crate::app::model_preview::gen3::pipeline::Gen3PassHooks> {
         Box::new(super::pass_hooks::H4PassHooks::default())
     }
 
@@ -362,7 +362,7 @@ impl Gen3Game for H4Game {
         if let Gen3Sprite::Tracer(index) = sprite
             && !frame
                 .shown
-                .is(super::super::common::features::paths::H4_TRACERS, index)
+                .is(crate::app::model_preview::common::features::paths::H4_TRACERS, index)
         {
             return true;
         }

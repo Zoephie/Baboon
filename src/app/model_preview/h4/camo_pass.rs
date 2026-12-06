@@ -1,8 +1,8 @@
 //! Halo 4's full camo, drawn after the composite.
 
-use super::super::gen3::pipeline::gen3_set_cull;
-use super::super::gen3::render::Gen3Cx;
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::gen3::pipeline::gen3_set_cull;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::renderer::RenderCore;
 use super::render::H4Game;
 use eframe::glow::{self, HasContext};
 
@@ -24,7 +24,7 @@ impl H4Game {
     pub(super) unsafe fn draw_camo(
         &mut self,
         cx: &mut Gen3Cx<'_>,
-        batches: &[super::super::gen3::render::Gen3Batch],
+        batches: &[crate::app::model_preview::gen3::render::Gen3Batch],
         draw: super::camo::H4CamoDraw,
         size: [i32; 2],
     ) {

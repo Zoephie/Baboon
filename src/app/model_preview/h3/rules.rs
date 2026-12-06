@@ -1,9 +1,9 @@
 //! Halo 3's and ODST's load rules.
 
-use super::super::gen3::rules::Gen3Rules;
-use super::super::gen3::shaders::Gen3Clock;
-use super::super::load::GameRules;
-use super::super::particles::ParticleRules;
+use crate::app::model_preview::gen3::rules::Gen3Rules;
+use crate::app::model_preview::gen3::shaders::Gen3Clock;
+use crate::app::model_preview::load::GameRules;
+use crate::app::model_preview::particles::ParticleRules;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,

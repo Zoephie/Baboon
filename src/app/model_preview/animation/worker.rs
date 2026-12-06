@@ -1,11 +1,11 @@
 //! The background animation worker that decodes a preview's animations.
 
 use crate::app::Baboon;
-use super::super::{
-    KitStamp, MAX_PREVIEW_BONES, ModelPreviewState, WorkerMessage, is_object_family_group,
-    spawn_worker,
+use crate::app::{
+    kits::KitStamp, model_preview::{renderer::MAX_PREVIEW_BONES, state::ModelPreviewState},
+    shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
 };
-use super::super::load::OwnClip;
+use crate::app::model_preview::load::OwnClip;
 use super::decode::decode_held_animation;
 use super::graph::list_model_animations;
 use super::playback::{PreviewAnimationEntry, PreviewAnimationPlayback};
@@ -207,7 +207,7 @@ impl Baboon {
             Ok(entries) => {
                 if let Some(Ok(data)) = state.data.as_mut() {
                     // Taken only by the game it is for: the rest read it below.
-                    match super::super::load::own_clip_after_listing(
+                    match crate::app::model_preview::load::own_clip_after_listing(
                         data,
                         &mut state.clip_after_load,
                         state.weapon.as_ref(),

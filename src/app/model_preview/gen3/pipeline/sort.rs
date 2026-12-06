@@ -2,9 +2,11 @@
 
 use std::sync::{Arc, Weak};
 
-use super::super::super::{ModelGpuFrame, RenderModelPreview, RenderModelPreviewBatch};
-use super::super::super::common::view::posed_on;
-use super::super::render::Gen3BatchRef;
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, data::{RenderModelPreview, RenderModelPreviewBatch},
+};
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::gen3::render::Gen3BatchRef;
 use super::camera_view_frame;
 
 /// Each batch's middle in bind space and the node that carries most of it,
@@ -146,7 +148,7 @@ pub(super) fn batch_distance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::RenderModelPreviewVertex;
+    use crate::app::model_preview::data::RenderModelPreviewVertex;
 
     fn preview(x: f32) -> Arc<RenderModelPreview> {
         let vertex = |position| RenderModelPreviewVertex {
@@ -239,7 +241,7 @@ mod tests {
             indices: vec![0, 1],
             batches: vec![RenderModelPreviewBatch {
                 index_count: 2,
-                sort_position: Some(crate::app::model_preview::BatchSortPosition {
+                sort_position: Some(crate::app::model_preview::data::BatchSortPosition {
                     point: [5.0, 0.0, 1.0],
                     node: 1,
                     farther: 0.2,

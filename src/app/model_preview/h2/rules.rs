@@ -1,7 +1,7 @@
 //! Halo 2's load rules.
 
-use super::super::load::GameRules;
-use super::super::particles::{OwnParticleSystem, ParticleRules};
+use crate::app::model_preview::load::GameRules;
+use crate::app::model_preview::particles::{OwnParticleSystem, ParticleRules};
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,
