@@ -72,7 +72,7 @@ impl SourceIdentity {
 }
 pub(super) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
     let Some(tag) = edit.string_editor_tag else { return false; };
-    let Some(editors) = string_editors(edit.definitions_root, edit.game) else { return false; };
+    let Some(editors) = edit.string_editors() else { return false; };
     let path = crate::app::browser::entry_rel_path(tag.entry);
     let context = EditorContext { tag: tag.tag, tag_path: &path, field_path: "" };
     let Some(list) = editors.string_references("hud_message", &context, &super::KitTags::new(tag.source)) else { return false; };

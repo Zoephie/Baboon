@@ -1341,17 +1341,21 @@ impl<'a> FieldEditContext<'a> {
     }
 }
 
-/// The game's group hierarchy and block-element label rules, as a
+/// The game's group hierarchy, block-element label rules and string editors, as a
 /// [`FieldEditContext`]'s rows ask for them: resolved on first use for the
 /// context's definitions folder and game, and reused by every later row while
 /// those stay the same. Each lookup behind them takes a global lock and hashes
 /// the folder's path; a tag page asked once per reference row and once per
-/// block header, every frame (the audit's WP05a-04).
+/// block header, every frame (the audit's WP05a-04). String editors too, once
+/// per string-id row.
 #[derive(Default)]
 pub(in crate::app) struct DefinitionLookups<'a> {
     hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<GroupHierarchy>)>>,
     element_labels: std::cell::RefCell<
         Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::element_label::ElementLabels>>)>,
+    >,
+    string_editors: std::cell::RefCell<
+        Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::string_editor::StringEditors>>)>,
     >,
 }
 
@@ -1388,6 +1392,24 @@ impl<'a> FieldEditContext<'a> {
                 let labels = super::fields::element_labels(key.0, key.1);
                 *cached = Some((key, labels.clone()));
                 labels
+            }
+        }
+    }
+
+    /// The game's string editors (see
+    /// [`super::fields::string_editors::string_editors`]), resolved once for
+    /// this context's definitions folder and game.
+    pub(in crate::app) fn string_editors(
+        &self,
+    ) -> Option<std::sync::Arc<blam_tags::string_editor::StringEditors>> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.string_editors.borrow_mut();
+        match &*cached {
+            Some((at, editors)) if *at == key => editors.clone(),
+            _ => {
+                let editors = super::fields::string_editors::string_editors(key.0, key.1);
+                *cached = Some((key, editors.clone()));
+                editors
             }
         }
     }
@@ -1643,6 +1665,21 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A context's string editors are the game's, looked up again only when
+    /// its game changes: none without a game.
+    #[test]
+    fn a_context_resolves_its_string_editors_for_its_game() {
+        let mut sinks = EditSinks::default();
+        let mut edit = FieldEditContext::read_only(&mut sinks, "scope", "tag");
+        assert!(edit.string_editors().is_none(), "no game, no editors");
+        edit.game = Some(GameId::CampaignEvolved);
+        let global = super::super::fields::string_editors::string_editors(None, Some(GameId::CampaignEvolved))
+            .expect("bundled Campaign Evolved string editors");
+        let first = edit.string_editors().expect("the game's editors once it has one");
+        assert!(Arc::ptr_eq(&first, &global));
+        assert!(Arc::ptr_eq(&edit.string_editors().unwrap(), &first), "reused");
+    }
 
     /// A read-only context starts its sound players idle and puts what its
     /// rows ask for in its sinks' one [`EditOutputs`], where it is dropped.

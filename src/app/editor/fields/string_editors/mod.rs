@@ -49,7 +49,7 @@ pub(in crate::app) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
 /// The string editor of the field at `path`, with the game's editors.
 pub(in crate::app) fn field_string_editor(edit: &FieldEditContext<'_>, path: &str) -> Option<(Arc<StringEditors>, String)> {
     let root = edit.root?;
-    let editors = string_editors(edit.definitions_root, edit.game)?;
+    let editors = edit.string_editors()?;
     let editor = editors.editor_at(root, path)?.to_owned();
     Some((editors, editor))
 }
