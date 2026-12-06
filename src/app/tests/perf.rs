@@ -118,30 +118,13 @@ fn setup_real_tag(h: &mut Harness) {
         .unwrap_or_else(|| panic!("{REAL_TAG} should be game|path, not {spec:?}"));
     let game = GameId::from_id(game_id).unwrap_or_else(|| panic!("no game {game_id:?}"));
     let root = PathBuf::from(crate::core::test_kits::tag_path(game_id, ""));
-    let names = TagNameIndex::load_game(&locate_definitions_root(), game).unwrap();
-    let entries = crate::core::source::scan_folder_subtree_entries(
-        &root,
-        std::path::Path::new(""),
-        &names,
-    )
-    .unwrap();
+    let entries = super::shots::install_kit_subtree(h, &root, game, "");
     let key = entries
         .iter()
         .find(|entry| entry.display_path == tag_path::from_input(rel))
         .unwrap_or_else(|| panic!("{rel} is not in {}", root.display()))
         .key
         .clone();
-    h.app.install_loaded_source(LoadedSourceData::for_entries(
-        "perf",
-        TagSource::LooseFolder {
-            root,
-            game: Some(game),
-            definitions_root: locate_definitions_root(),
-        },
-        Some(game),
-        names,
-        entries,
-    ));
     // The periodic index refresh would rescan the kit mid-measurement.
     let active = h.app.model.active;
     h.app.model.kits[active].index_jobs.next_refresh_at = f64::INFINITY;

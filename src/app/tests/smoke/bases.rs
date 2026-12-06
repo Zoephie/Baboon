@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::loose_fixture::LooseKit;
 
 // ---------------------------------------------------------------------------
 // Bases
@@ -10,6 +11,20 @@ thread_local! {
     /// Folders the current case's bases made, removed after its frames.
     static TEMP_DIRS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Loose kits the current case's bases installed, kept until its
+    /// frames are done; each removes its folder when dropped.
+    static LOOSE_KITS: std::cell::RefCell<Vec<LooseKit>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Install `kit` as the active kit under `label`, and keep it (and so its
+/// folder) until the harness goes.
+fn install_loose_kit(h: &mut Harness, kit: LooseKit, label: &str) {
+    h.app.install_loaded_source(LoadedSourceData {
+        label: label.to_owned(),
+        ..kit.source()
+    });
+    LOOSE_KITS.with(|kits| kits.borrow_mut().push(kit));
 }
 
 pub(in crate::app::tests) fn temp_dir(name: &str) -> PathBuf {
@@ -26,6 +41,7 @@ pub(in crate::app::tests) struct TempDirs;
 
 impl Drop for TempDirs {
     fn drop(&mut self) {
+        drop(LOOSE_KITS.with(|kits| std::mem::take(&mut *kits.borrow_mut())));
         for dir in TEMP_DIRS.with(|dirs| std::mem::take(&mut *dirs.borrow_mut())) {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -40,27 +56,15 @@ pub(in crate::app::tests) fn memory_kit(h: &mut Harness) {
 /// A loose Halo 3 editing kit in a fresh temporary folder, holding a few
 /// synthetic tags written from the definitions.
 pub(in crate::app::tests) fn loose_kit(h: &mut Harness) {
-    // Canonical, as LooseKit's is, so a key made from this root agrees with
-    // one made from its canonical form (`/var` is `/private/var` on macOS).
-    let root = std::fs::canonicalize(temp_dir("frame-smoke-kit")).unwrap().join("tags");
+    let kit = LooseKit::new("frame-smoke-kit", fixture::GAME);
     for (rel, group) in [
-        ("objects\\weapons\\rifle\\rifle.biped", "biped"),
-        ("objects\\weapons\\rifle\\rifle.scenery", "scenery"),
-        ("levels\\smoke\\smoke.scenario", "scenario"),
+        ("objects\\weapons\\rifle\\rifle", "biped"),
+        ("objects\\weapons\\rifle\\rifle", "scenery"),
+        ("levels\\smoke\\smoke", "scenario"),
     ] {
-        let path = root.join(tag_path::to_relative(rel));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fixture::new_tag(group).write(&path).unwrap();
+        kit.write_mcc(rel, group, |_| {});
     }
-    let source = crate::core::source::load_editing_kit_layout(
-        root,
-        "Smoke Kit".to_owned(),
-        GameId::from_id(fixture::GAME).unwrap(),
-        &h.app.model.default_names,
-        &locate_definitions_root(),
-    )
-    .expect("the synthetic loose kit loads");
-    h.app.install_loaded_source(source);
+    install_loose_kit(h, kit, "Smoke Kit");
 }
 
 /// Port Tags open in the loose kit on a two-tag download, as if checked:
@@ -285,23 +289,9 @@ pub(in crate::app::tests) fn loose_path(h: &Harness, rel: &str) -> PathBuf {
 }
 
 pub(in crate::app::tests) fn halo2_bitmap_kit(h: &mut Harness) {
-    let root = std::fs::canonicalize(temp_dir("frame-smoke-h2-bitmap")).unwrap().join("tags");
-    let path = root.join(tag_path::to_relative("bitmaps\\smoke.bitmap"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fixture::new_tag_for("halo2_mcc", "bitmap").write(&path).unwrap();
-    let mut source = crate::core::source::load_editing_kit_layout(
-        root.clone(),
-        "Halo 2 Smoke Kit".to_owned(),
-        GameId::Halo2,
-        &h.app.model.default_names,
-        &locate_definitions_root(),
-    ).expect("the synthetic Halo 2 kit loads");
-    *source.entries = crate::core::source::scan_folder_subtree_entries(
-        &root, std::path::Path::new(""), &source.names,
-    ).unwrap();
-    source.all_entries = source.entries.to_vec().into();
-    source.complete_scan = true;
-    h.app.install_loaded_source(source);
+    let kit = LooseKit::new("frame-smoke-h2-bitmap", "halo2_mcc");
+    kit.write_mcc("bitmaps\\smoke", "bitmap", |_| {});
+    install_loose_kit(h, kit, "Halo 2 Smoke Kit");
 }
 
 pub(in crate::app::tests) const CE_TAG: &str = "objects\\weapons\\rifle\\rifle.weapon";
