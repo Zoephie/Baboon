@@ -18,6 +18,9 @@ impl Baboon {
                 WorkerMessage::BrowserBulkFinished { stamp, result } => {
                     self.handle_browser_bulk_finished(stamp, result.map(|outcome| *outcome), ctx)
                 }
+                WorkerMessage::ScriptScenariosRead { stamp, script_key, result } => {
+                    self.handle_script_scenarios_read(stamp, &script_key, result, ctx)
+                }
                 WorkerMessage::TerminalLine(line) => self.handle_terminal_line(line),
                 WorkerMessage::TerminalRunLine { run_id, line } => self.handle_terminal_run_line(run_id, line),
                 WorkerMessage::TerminalLogError(error) => self.handle_terminal_log_error(error),

@@ -175,6 +175,9 @@ pub(in crate::app) struct ContainerDeleteResult {
 /// still resolves.
 pub(in crate::app) enum WorkerMessage {
     BrowserBulkFinished { stamp: KitStamp, result: Result<Box<crate::app::browser::bulk::BulkOutcome>, String> },
+    /// Recompile's read of the scenarios beside a script tag: those that list
+    /// the script at `script_key`.
+    ScriptScenariosRead { stamp: KitStamp, script_key: String, result: Result<Vec<TagEntry>, String> },
     SourceLoaded {
         /// Which kit this load was started for.
         kit: KitId,

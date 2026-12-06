@@ -217,8 +217,20 @@ fn io_timings_halo3() {
     rows.time("recompile_script scenario scan (WP11b-29)", label, "levels/solo/100_citadel (3 scenarios read)", |_| None, || {
         h.app.recompile_script(&script_key, &ctx)
     });
-    let status = format!("{:?}", h.app.model.status);
-    assert!(status.contains("lists this script") || status.contains("No scenario"), "Recompile did not stop at its scan: {status}");
+    // The scan itself now runs on a worker: what was timed above is the UI
+    // thread's part. The worker's answer lands within a few frames.
+    let scanned = Instant::now();
+    let deadline = scanned + Duration::from_secs(60);
+    let stopped = |h: &Harness| {
+        let status = format!("{:?}", h.app.model.status);
+        status.contains("lists this script") || status.contains("No scenario")
+    };
+    while !stopped(&h) {
+        assert!(Instant::now() < deadline, "Recompile did not stop at its scan: {:?}", h.app.model.status);
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    eprintln!("[io] recompile_script scan answered on its worker after {:.1} ms", scanned.elapsed().as_secs_f64() * 1000.0);
 
     // WP11b-13: a refresh landing, with eight folder tabs open.
     let id = h.app.model.kits[active].id;
