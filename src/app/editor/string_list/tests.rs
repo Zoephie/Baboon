@@ -2340,7 +2340,7 @@ fn copying_requests_whole_rows_instead_of_language_only_tool_text() {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
             apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { copy: true, ..ToolbarActions::default() });
-            let request = edit.string_row_request.take().unwrap();
+            let request = edit.out.string_row_request.take().unwrap();
             assert_eq!(request.selected, BTreeSet::from([0, 1]));
             assert!(matches!(request.action, RowAction::Copy { cut: false }));
         });

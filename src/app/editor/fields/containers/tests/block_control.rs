@@ -450,7 +450,7 @@ fn field_nav_selects_target_element_in_any_pane_scope() {
             egui::CentralPanel::default().show(ui, |ui| {
                 assert_eq!(block_selected_index(ui, edit, "sounds#2", 5), 0);
 
-                edit.field_nav = Some(first);
+                edit.rows.nav = Some(first);
                 assert_eq!(block_selected_index(ui, edit, "sounds#2", 5), 3);
                 // Blocks off the target path are left alone.
                 assert_eq!(block_selected_index(ui, edit, "other#4", 5), 0);
@@ -460,12 +460,12 @@ fn field_nav_selects_target_element_in_any_pane_scope() {
                 assert_eq!(block_selected_index(ui, edit, "sounds#2", 5), 1);
 
                 // A new navigation to the same block selects again.
-                edit.field_nav = Some(second);
+                edit.rows.nav = Some(second);
                 assert_eq!(block_selected_index(ui, edit, "sounds#2", 5), 3);
 
                 // Another tag's navigation does not move this pane.
                 set_block_selected_index(ui, edit, "sounds#2", 2);
-                edit.field_nav = Some(other_tag);
+                edit.rows.nav = Some(other_tag);
                 assert_eq!(block_selected_index(ui, edit, "sounds#2", 5), 2);
             });
         });

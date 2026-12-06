@@ -58,14 +58,7 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
     let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
     feature_into(notes, "its antennas and cloth", preview, |preview| {
-        let cx = LoadCx {
-            reader,
-            object: model_tag,
-            owner: 0,
-            markers: &markers,
-            frame: &frame,
-            name: None,
-        };
+        let cx = LoadCx::own(reader, model_tag, &markers, &frame);
         super::attached::read_h4_attached_features(&cx, center, preview);
     });
 }

@@ -483,10 +483,11 @@ impl RenderCore {
             self.draw_batches(
                 gl,
                 frame,
-                &frame.visible_batches,
-                false,
-                replaced,
-                Self::bound_materials(frame, &self.slots[slot].materials),
+                BatchDraw {
+                    replaced,
+                    materials: Self::bound_materials(frame, &self.slots[slot].materials),
+                    ..BatchDraw::flat(&frame.visible_batches, false)
+                },
             )
         }
     }
@@ -516,10 +517,10 @@ impl RenderCore {
                 self.draw_batches(
                     gl,
                     frame,
-                    &frame.visible_batches,
-                    true,
-                    &|_, _| false,
-                    Self::bound_materials(frame, &self.slots[slot].materials),
+                    BatchDraw {
+                        materials: Self::bound_materials(frame, &self.slots[slot].materials),
+                        ..BatchDraw::flat(&frame.visible_batches, true)
+                    },
                 );
                 // The game's finish (sprites, bloom) runs next and does not
                 // set the polygon mode itself; left at LINE it would draw
@@ -558,7 +559,7 @@ impl RenderCore {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(1.0, 1.0);
             let draw = |core: &Self, wire: bool| {
-                core.draw_batches(gl, frame, &frame.overlay_batches, wire, &|_, _| false, &[]);
+                core.draw_batches(gl, frame, BatchDraw::flat(&frame.overlay_batches, wire));
             };
             // Depth first, so the faces below blend only where they are
             // nearest.
@@ -636,8 +637,8 @@ impl RenderCore {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(-1.0, -1.0);
             let draw = |core: &Self, wire: bool, color: Color32| {
-                let look = BatchColor { wire, fixed: Some(color) };
-                core.draw_batches_in(gl, frame, &frame.highlight, look, &|_, _| false, &[]);
+                let batches = BatchDraw { fixed: Some(color), ..BatchDraw::flat(&frame.highlight, wire) };
+                core.draw_batches(gl, frame, batches);
             };
             gl.color_mask(false, false, false, false);
             gl.depth_func(glow::LESS);
@@ -930,31 +931,8 @@ impl RenderCore {
     /// # Safety
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
-    pub(super) unsafe fn draw_batches(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batches: &[usize],
-        wire: bool,
-        replaced: &dyn Fn(&Self, usize) -> bool,
-        materials: &[MaterialGlTextures],
-    ) {
-        let look = BatchColor { wire, fixed: None };
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe { self.draw_batches_in(gl, frame, batches, look, replaced, materials) }
-    }
-
-    /// [`Self::draw_batches`], every batch in `look.fixed` when given one.
-    unsafe fn draw_batches_in(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batches: &[usize],
-        look: BatchColor,
-        replaced: &dyn Fn(&Self, usize) -> bool,
-        materials: &[MaterialGlTextures],
-    ) {
-        let BatchColor { wire, fixed } = look;
+    unsafe fn draw_batches(&self, gl: &glow::Context, frame: &ModelGpuFrame, draw: BatchDraw<'_>) {
+        let BatchDraw { batches, wire, fixed, replaced, materials } = draw;
         for &batch_index in batches {
             let Some(batch) = frame.preview.batches.get(batch_index) else {
                 continue;
@@ -1022,13 +1000,30 @@ impl RenderCore {
     }
 }
 
-/// How [`RenderCore::draw_batches_in`] colours its batches: as the
-/// wireframe pass (flat, untextured) or not, and all in one `fixed` colour
-/// when given one.
+/// What one [`RenderCore::draw_batches`] call draws and how: the batches
+/// (indices into the frame's preview batches), as the wireframe pass (flat,
+/// untextured) or not, all in one `fixed` colour when given one, skipping
+/// the materials `replaced` says a game pass draws instead, and binding
+/// `materials`' textures.
 #[derive(Clone, Copy)]
-struct BatchColor {
+struct BatchDraw<'a> {
+    batches: &'a [usize],
     wire: bool,
     fixed: Option<Color32>,
+    replaced: &'a dyn Fn(&RenderCore, usize) -> bool,
+    materials: &'a [MaterialGlTextures],
+}
+
+impl<'a> BatchDraw<'a> {
+    /// `batches` in their own colours, none replaced and no textures bound.
+    fn flat(batches: &'a [usize], wire: bool) -> Self {
+        Self { batches, wire, fixed: None, replaced: &never_replaced, materials: &[] }
+    }
+}
+
+/// [`BatchDraw::replaced`] for a draw no game pass takes over.
+fn never_replaced(_: &RenderCore, _: usize) -> bool {
+    false
 }
 
 /// How strongly collision and physics faces cover what is behind them.

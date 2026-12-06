@@ -652,7 +652,9 @@ pub struct LoadedSourceData {
     pub all_entries: SharedEntries,
     /// Reverse dependency cache for loose-folder sources. Built lazily by
     /// folder moves so future refactors can touch only dependent tags.
-    pub reverse_dependencies: Option<ReverseDependencyIndex>,
+    /// Shared, so a worker can read it while the UI thread goes on: a change
+    /// copies it only while such a reader still holds it.
+    pub reverse_dependencies: Option<Arc<ReverseDependencyIndex>>,
     pub initial_tag: Option<(String, TagFile)>,
     /// Where each looked-up key was last found. See [`Self::entry_for_key`].
     pub key_hints: EntryKeyHints,
@@ -1036,9 +1038,10 @@ pub struct EntryIndexRefresh {
     pub added: usize,
     pub updated: usize,
     pub removed: usize,
-    /// Entries added or changed since the cached index: the only ones whose
-    /// index rows and references need rewriting.
-    pub touched: Vec<TagEntry>,
+    /// Positions in [`Self::entries`] of the entries added or changed since
+    /// the cached index: the only ones whose index rows and references need
+    /// rewriting. Read them through [`Self::touched_entries`].
+    pub touched: Vec<usize>,
     /// Keys the cached index had that are gone, or no longer tags.
     pub removed_keys: Vec<String>,
     /// References of each touched tag, read by whoever applies the refresh.
@@ -1047,6 +1050,14 @@ pub struct EntryIndexRefresh {
     /// What could not be read or written while applying the refresh to the
     /// on-disk indexes, for the status line. Empty from the refresh itself.
     pub errors: Vec<String>,
+}
+
+impl EntryIndexRefresh {
+    /// The entries added or changed since the cached index, in
+    /// [`Self::touched`] order.
+    pub fn touched_entries(&self) -> impl Iterator<Item = &TagEntry> {
+        self.touched.iter().map(|&index| &self.entries[index])
+    }
 }
 
 #[cfg(test)]
@@ -1060,6 +1071,11 @@ impl EntryIndexRefresh {
     /// [`Self::of`] for a refresh that changed the index.
     pub(crate) fn changed(entries: Vec<TagEntry>) -> Self {
         Self::of(entries, true)
+    }
+
+    /// [`Self::changed`] with every one of `entries` touched.
+    pub(crate) fn all_touched(entries: Vec<TagEntry>) -> Self {
+        Self { touched: (0..entries.len()).collect(), ..Self::changed(entries) }
     }
 }
 

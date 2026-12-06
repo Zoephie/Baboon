@@ -1867,7 +1867,7 @@ mod tests {
                     label: "props".to_owned(),
                 },
                 setup: |app, kit| {
-                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(kit.index());
+                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(std::sync::Arc::new(kit.index()));
                 },
                 check: |app, _, _| {
                     let state = app
@@ -2117,7 +2117,7 @@ mod tests {
             Case {
                 action: |kit| A::FindReferences(kit.key(RENDER)),
                 setup: |app, kit| {
-                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(kit.index());
+                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(std::sync::Arc::new(kit.index()));
                 },
                 check: |app, kit, _| {
                     let results = &app.dialogs.get::<QueryResultsWindow>().ok_or("no results")?.results;
@@ -2173,7 +2173,7 @@ mod tests {
             Case {
                 action: |kit| A::RenameTag(kit.key(RENDER)),
                 setup: |app, kit| {
-                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(kit.index());
+                    app.model.kits[0].source.as_mut().unwrap().reverse_dependencies = Some(std::sync::Arc::new(kit.index()));
                 },
                 check: |app, kit, _| {
                     let state = app.dialogs.get::<RenameTagState>().ok_or("no dialog")?;

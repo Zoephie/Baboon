@@ -76,7 +76,7 @@ impl Baboon {
                     }
                 });
             }
-            source.reverse_dependencies = Some(index);
+            source.reverse_dependencies = Some(std::sync::Arc::new(index));
             self.model.set_status(if missing > 0 {
                 Status::error(format!(
                     "Reference index built without {missing} tag(s): they could not be read. \

@@ -124,9 +124,9 @@ impl TextBoxRows {
                 .widget_id(("data_text", &format!("{}|notes#3", edit.tag_key)))
                 .with("resize")
                 .with("__resize_corner");
-            edit.row_heights = Some(heights);
+            edit.rows.heights = Some(heights);
             for (index, (offset, events)) in steps.iter().enumerate() {
-                edit.row_heights.as_deref_mut().unwrap().begin(
+                edit.rows.heights.as_deref_mut().unwrap().begin(
                     RowHeightsBasis { layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 900.0, pixels_per_point: 1.0, expert_mode: false, filtering: false, filter: 0 },
                     culling,
                 );
@@ -381,7 +381,7 @@ fn a_field_name_shows_as_written_with_its_range_closed() {
     let mut texts = Vec::new();
     with_test_edit_context(|edit| {
         edit.docs = Some(docs);
-        edit.expand_all = Some(true);
+        edit.rows.expand_all = Some(true);
         for _ in 0..2 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
@@ -513,10 +513,10 @@ fn a_field_link_opens_the_section_holding_its_target() {
     let elsewhere = ["emitters#0[0]/emitter name#0".to_owned()];
     with_test_edit_context(|edit| {
         assert_eq!(edit.section_open(&holding, false), None, "nothing links or filters");
-        edit.field_nav = Some(link("test"));
+        edit.rows.nav = Some(link("test"));
         assert_eq!(edit.section_open(&holding, false), Some(true), "its target is inside");
         assert_eq!(edit.section_open(&elsewhere, false), None, "its target is not");
-        edit.field_nav = Some(link("another tag"));
+        edit.rows.nav = Some(link("another tag"));
         assert_eq!(edit.section_open(&holding, false), None, "a link into another tag");
     });
 }

@@ -517,7 +517,7 @@ mod tests {
             vec![DependencyRef { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "objects\\gone".to_owned() }],
         );
         let mut source = fixture.source();
-        source.reverse_dependencies = Some(index);
+        source.reverse_dependencies = Some(std::sync::Arc::new(index));
         let mut app = app();
         app.install_loaded_source(source);
         let (children, missing, unavailable) = app.model.children_of_entry(&key);
@@ -547,7 +547,7 @@ mod tests {
             ],
         );
         let mut source = fixture.source();
-        source.reverse_dependencies = Some(index);
+        source.reverse_dependencies = Some(std::sync::Arc::new(index));
         let mut app = app();
         app.install_loaded_source(source);
         let (children, missing, _) = app.model.children_of_entry(&key);

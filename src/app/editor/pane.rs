@@ -551,12 +551,13 @@ pub(in crate::app) fn draw_tag_body(
         index_targets,
         expert_mode,
         show_block_sizes: cx.model.prefs.show_block_sizes,
-        string_list_checkboxes: cx.model.prefs.string_list_checkboxes,
-        string_list_wrap_text: cx.model.prefs.string_list_wrap_text,
         shader_grid_classic: cx.model.prefs.shader_grid_classic,
-        string_list_help_requested: false,
-        string_row_document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
-        string_row_request: None,
+        string_list: StringListContext {
+            checkboxes: cx.model.prefs.string_list_checkboxes,
+            wrap_text: cx.model.prefs.string_list_wrap_text,
+            has_focus: sound_has_focus,
+            document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
+        },
         buffers: &mut view.edit_buffers,
         ops: &mut ops,
         out: &mut outputs,
@@ -574,27 +575,29 @@ pub(in crate::app) fn draw_tag_body(
             ce_paks_root,
             help_requested: false,
         },
-        string_list_has_focus: sound_has_focus,
         docs: def_docs.as_deref(),
         block_clipboard: editor.block_clipboard.as_ref(),
-        field_filter: field_filter.as_ref(),
-        // Only the pane being navigated to sees the request. The scroll
-        // gate downstream matches on the field path alone, so an unfiltered
-        // nav scrolled every pane whose tag happened to have a field at the
-        // same path — which, between two tags of the same group, is most of
-        // them. Splitting a tag view is what exposed this.
-        field_nav: field_nav.filter(|nav| nav.kit == kit_id && nav.tag_key == key),
-        expand_all,
-        nested_default: cx.model.prefs.nested_default,
-        row_heights: Some(row_heights),
-        // Matches name tags by key alone: a pane of another kit showing the
-        // same key is not marked with this kit's matches.
-        find_marks: (find.open && !find.query.text.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
-            .then_some(FindScrollMarks {
-                occurrences: &find.occurrences,
-                generation: find.occurrences.generation(),
-                active: find.active,
-            }),
+        rows: RowsView {
+            filter: field_filter.as_ref(),
+            // Only the pane being navigated to sees the request. The scroll
+            // gate downstream matches on the field path alone, so an
+            // unfiltered nav scrolled every pane whose tag happened to have a
+            // field at the same path — which, between two tags of the same
+            // group, is most of them. Splitting a tag view is what exposed
+            // this.
+            nav: field_nav.filter(|nav| nav.kit == kit_id && nav.tag_key == key),
+            expand_all,
+            nested_default: cx.model.prefs.nested_default,
+            heights: Some(row_heights),
+            // Matches name tags by key alone: a pane of another kit showing
+            // the same key is not marked with this kit's matches.
+            find_marks: (find.open && !find.query.text.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
+                .then_some(FindScrollMarks {
+                    occurrences: &find.occurrences,
+                    generation: find.occurrences.generation(),
+                    active: find.active,
+                }),
+        },
         hud_message_usage,
         string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {
             tag: doc.tag(),
@@ -699,16 +702,16 @@ pub(in crate::app) fn draw_tag_body(
             edit_context.shader_grid_classic = shader_grid_classic;
         }
         if crate::app::editor::string_list::supports_group(entry.group_tag) {
-            if edit_context.string_list_help_requested {
+            if edit_context.out.string_list_help_requested {
                 cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::STRING_EDITOR_HELP_SECTION));
             }
             string_list::publish_find_context(ui, kit_id, &edit_context);
-            if edit_context.string_list_checkboxes != cx.model.prefs.string_list_checkboxes {
-                let checked = edit_context.string_list_checkboxes;
+            if edit_context.string_list.checkboxes != cx.model.prefs.string_list_checkboxes {
+                let checked = edit_context.string_list.checkboxes;
                 cx.edit_prefs(move |prefs| prefs.string_list_checkboxes = checked);
             }
-            if edit_context.string_list_wrap_text != cx.model.prefs.string_list_wrap_text {
-                let wrap = edit_context.string_list_wrap_text;
+            if edit_context.string_list.wrap_text != cx.model.prefs.string_list_wrap_text {
+                let wrap = edit_context.string_list.wrap_text;
                 cx.edit_prefs(move |prefs| prefs.string_list_wrap_text = wrap);
             }
         }
@@ -752,7 +755,7 @@ pub(in crate::app) fn draw_tag_body(
         }
     }
 
-    let row_command = edit_context.string_row_request.take().map(|request| string_row_clipboard::RowCommand {
+    let row_command = edit_context.out.string_row_request.take().map(|request| string_row_clipboard::RowCommand {
         document: string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id },
         revision: Some(doc.dirty.revision()), request, confirmed: false, cut_token: None,
     });
@@ -775,6 +778,9 @@ pub(in crate::app) fn draw_tag_body(
         block_table_request,
         block_clip_request,
         open_request,
+        // Read off the context above, while the document was at hand.
+        string_list_help_requested: _,
+        string_row_request: _,
     } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);

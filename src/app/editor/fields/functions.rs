@@ -1206,14 +1206,14 @@ mod tests {
             edit.game = Some(GameId::Halo2);
             edit.group_tag = u32::from_be_bytes(*b"nhdt");
             edit.docs = Some(docs);
-            edit.row_heights = Some(heights);
+            edit.rows.heights = Some(heights);
             let mut time = 0.0;
             let mut frame = |events| {
                 time += 0.1;
                 let editing = ctx.memory(|memory| memory.focused().is_some());
                 // As the pane does: rows already drawn stay drawn while a
                 // widget of its holds focus.
-                let heights = edit.row_heights.as_deref_mut().unwrap();
+                let heights = edit.rows.heights.as_deref_mut().unwrap();
                 heights.begin(RowHeightsBasis {
                     layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 1200.0, pixels_per_point: 1.0,
                     expert_mode: false, filtering: false, filter: 0,

@@ -135,14 +135,7 @@ pub(in crate::app::model_preview) fn read_h2_object_features(
 ) {
     let markers = std::mem::take(&mut preview.markers);
     let frame = crate::app::model_preview::common::marker::own_marker_frame;
-    let cx = crate::app::model_preview::load::LoadCx {
-        reader,
-        object: model_tag,
-        owner: 0,
-        markers: &markers,
-        frame: &frame,
-        name: None,
-    };
+    let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     read_h2_features(&cx, preview);
     preview.markers = markers;
 }

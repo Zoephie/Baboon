@@ -464,8 +464,7 @@ impl Baboon {
 /// its extension.
 fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
     refresh
-        .touched
-        .iter()
+        .touched_entries()
         .any(|entry| is_render_method_layout_group(entry.group_tag))
         || refresh.removed_keys.iter().any(|key| {
             let key = key.to_ascii_lowercase();
@@ -476,7 +475,7 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
 /// Whether a refresh wrote or removed a render method, which may be a
 /// template other shaders' grids read.
 fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
-    refresh.touched.iter().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
+    refresh.touched_entries().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
             crate::core::tag_path::split_extension(key)
                 .and_then(|(_, extension)| {
@@ -1624,7 +1623,11 @@ pub(in crate::app) fn persist_entry_index_changes(
     // transaction. Written apart with the errors dropped, a failure between
     // them left a current fingerprint over stale references, and no later
     // refresh would look at that tag again.
-    for entry in &refresh.touched {
+    // Gathered apart and appended after: the loop borrows `refresh` for its
+    // entries.
+    let mut touched_dependencies = Vec::with_capacity(refresh.touched.len());
+    let mut errors = Vec::new();
+    for entry in refresh.touched_entries() {
         // Stat before reading: the row's fingerprint must not be newer than
         // the references it is written with.
         let stamp = crate::core::source::ReadStamp::take(entry);
@@ -1638,20 +1641,18 @@ pub(in crate::app) fn persist_entry_index_changes(
             None => Ok(()),
         };
         if let Err(error) = written {
-            refresh
-                .errors
-                .push(format!("{}: {error:#}", entry.display_path));
+            errors.push(format!("{}: {error:#}", entry.display_path));
         }
         match references {
-            Ok(references) => refresh
-                .touched_dependencies
-                .push((entry.key.clone(), references)),
-            Err(error) => refresh.errors.push(format!(
+            Ok(references) => touched_dependencies.push((entry.key.clone(), references)),
+            Err(error) => errors.push(format!(
                 "{}: could not read its references: {error}",
                 entry.display_path
             )),
         }
     }
+    refresh.errors.append(&mut errors);
+    refresh.touched_dependencies.append(&mut touched_dependencies);
     refresh
 }
 
@@ -1728,8 +1729,8 @@ mod tests {
     /// still opens as the container set it holds.
     #[test]
     fn a_folder_in_an_editing_kit_is_not_searched_for_containers() {
-        let root = std::env::temp_dir().join(format!("baboon-paks-in-kit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let guard = crate::core::test_kits::guarded_temp_dir("baboon-paks-in-kit");
+        let root = guard.path().to_path_buf();
         for parent in ["H3EK", "Elsewhere"] {
             let paks = root.join(parent).join("mods").join("Paks");
             std::fs::create_dir_all(&paks).unwrap();
@@ -1741,7 +1742,6 @@ mod tests {
             paks_dir_for_folder(&root.join("Elsewhere"), &[]),
             Some(root.join("Elsewhere").join("mods").join("Paks")),
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The borrowed folder key of a plainly spelled tag path is the one the
@@ -1973,9 +1973,8 @@ mod tests {
             location: TagEntryLocation::LooseFile(PathBuf::from(key)),
         };
         let refresh = |touched: Vec<TagEntry>, removed: Vec<&str>| EntryIndexRefresh {
-            touched,
             removed_keys: removed.into_iter().map(str::to_owned).collect(),
-            ..EntryIndexRefresh::changed(Vec::new())
+            ..EntryIndexRefresh::all_touched(touched)
         };
         assert!(!refresh_touches_render_methods(&refresh(
             vec![entry(b"hlmt", "file:a.model")],
@@ -2807,7 +2806,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            reverse_dependencies: Some(index),
+            reverse_dependencies: Some(std::sync::Arc::new(index)),
             complete_scan: false,
             ..LoadedSourceData::for_test(TagSource::SingleFile {
                 path: root.join("x"),

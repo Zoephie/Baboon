@@ -740,9 +740,7 @@ impl<'a> SoundContext<'a> {
 /// pane owns one per draw and acts on what it holds afterwards; a read-only
 /// view's is dropped. A new request is a field here and nowhere else.
 ///
-/// The deferred edit ops (`pending`, `block_ops`, the shader, model-variant
-/// and string-list ops) and `open_request` are still fields of the context
-/// of their own: the shader editor writes them by those names.
+/// The deferred edit ops are not here: they go to the context's `ops`.
 #[derive(Default)]
 pub(in crate::app) struct EditOutputs {
     /// Set when a block action needs confirming first.
@@ -778,6 +776,67 @@ pub(in crate::app) struct EditOutputs {
     pub(in crate::app) block_clip_request: Option<BlockClipboard>,
     /// Set when the user clicks "Open" on a tag-reference row.
     pub(in crate::app) open_request: Option<OpenTagRequest>,
+    /// The String Editor's About was pressed.
+    pub(in crate::app) string_list_help_requested: bool,
+    /// A string-list row copy or paste, which the pane turns into a command
+    /// against its document after the draw.
+    pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
+}
+
+/// What a [`FieldEditContext`]'s string-list editor reads and sets. The
+/// pane fills it from preferences and reads the toggles back after the draw.
+#[derive(Default)]
+pub(in crate::app) struct StringListContext {
+    /// Selection checkboxes shown (the editor's toggle, saved as a preference).
+    pub(in crate::app) checkboxes: bool,
+    /// Cells wrap their text (the editor's toggle, saved as a preference).
+    pub(in crate::app) wrap_text: bool,
+    /// Whether this pane is the focused tab, where the table's shortcuts act.
+    pub(in crate::app) has_focus: bool,
+    /// The document the table's rows are copied from and pasted into, to
+    /// tell a cut in this tag from one in another. `None` outside a tag pane.
+    pub(in crate::app) document: Option<super::string_row_clipboard::RowDocument>,
+}
+
+/// Which of a [`FieldEditContext`]'s rows show, which containers open, and
+/// what the pane marks: Find's filter and scroll-bar marks, a reference
+/// jump, a one-shot expand or collapse, the nesting preference, and the row
+/// heights that let rows out of view be skipped.
+pub(in crate::app) struct RowsView<'a> {
+    /// Find's current visual filter action. While filtering, it keeps matching
+    /// paths visible and their containers open; disabling the filter emits one
+    /// restore-defaults pass.
+    pub(in crate::app) filter: Option<&'a FieldFilterAction>,
+    /// Active reference-jump navigation. When set for this tag, its target
+    /// field's ancestor blocks are force-opened and the field is glowed.
+    pub(in crate::app) nav: Option<&'a FieldNav>,
+    /// One-shot "expand everything" / "collapse everything" for this tag,
+    /// consumed by the pane that draws it. egui remembers each container's
+    /// state, so a single frame of forcing is enough to make it stick.
+    pub(in crate::app) expand_all: Option<bool>,
+    /// How nested containers start out, from preferences.
+    pub(in crate::app) nested_default: NestedDefault,
+    /// The pane's row heights, for skipping rows out of view; `None` draws
+    /// every row.
+    pub(in crate::app) heights: Option<&'a mut RowHeights>,
+    /// Find's matches, marked along the pane's scroll bar while its box
+    /// holds text (not while it filters the fields).
+    pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
+}
+
+impl Default for RowsView<'_> {
+    /// Every row shown and drawn, nothing forced open, nested containers as
+    /// the schema has them, no marks.
+    fn default() -> Self {
+        Self {
+            filter: None,
+            nav: None,
+            expand_all: None,
+            nested_default: NestedDefault::default(),
+            heights: None,
+            find_marks: None,
+        }
+    }
 }
 
 /// Per-frame capability bundle passed through schema-driven field rendering.
@@ -833,14 +892,11 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) show_block_sizes: bool,
     pub(in crate::app) hud_message_usage: super::hud_messages::HudMessageUsage,
-    pub(in crate::app) string_list_checkboxes: bool,
-    pub(in crate::app) string_list_wrap_text: bool,
     /// Shader pages draw the Classic grid, with Default and Override columns,
     /// rather than the Simplified one. The tabs over a shader page set it.
     pub(in crate::app) shader_grid_classic: bool,
-    pub(in crate::app) string_list_help_requested: bool,
-    pub(in crate::app) string_row_document: Option<super::string_row_clipboard::RowDocument>,
-    pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
+    /// What a string-list editor reads and sets (see [`StringListContext`]).
+    pub(in crate::app) string_list: StringListContext,
     pub(in crate::app) buffers: &'a mut EditDrafts,
     /// The edits the rows queue: field values, block and shader ops, model
     /// variants and string-list edits, applied once the pane has drawn.
@@ -849,32 +905,14 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) out: &'a mut EditOutputs,
     /// What the sound players read and ask of the audio layer.
     pub(in crate::app) sound: SoundContext<'a>,
-    pub(in crate::app) string_list_has_focus: bool,
     /// Documentation overlay (help/units + explanation blocks) for this tag's
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
     pub(in crate::app) docs: Option<&'a DefDocs>,
     /// The current block clipboard (read), for gating "Paste" in block menus.
     pub(in crate::app) block_clipboard: Option<&'a BlockClipboard>,
-    /// Find's current visual filter action. While filtering, it keeps matching
-    /// paths visible and their containers open; disabling the filter emits one
-    /// restore-defaults pass.
-    pub(in crate::app) field_filter: Option<&'a FieldFilterAction>,
-    /// Active reference-jump navigation. When set for this tag, its target
-    /// field's ancestor blocks are force-opened and the field is glowed.
-    pub(in crate::app) field_nav: Option<&'a FieldNav>,
-    /// One-shot "expand everything" / "collapse everything" for this tag,
-    /// consumed by the pane that draws it. egui remembers each container's
-    /// state, so a single frame of forcing is enough to make it stick.
-    pub(in crate::app) expand_all: Option<bool>,
-    /// How nested containers start out, from preferences.
-    pub(in crate::app) nested_default: NestedDefault,
-    /// The pane's row heights, for skipping rows out of view; `None` draws
-    /// every row.
-    pub(in crate::app) row_heights: Option<&'a mut RowHeights>,
-    /// Find's matches, marked along the pane's scroll bar while its box
-    /// holds text (not while it filters the fields).
-    pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
+    /// Which rows show, open and are marked (see [`RowsView`]).
+    pub(in crate::app) rows: RowsView<'a>,
     /// The tag being drawn, for string editors' menus: the tag itself, its
     /// path in the kit's tags folder (`\`-separated, no extension), a stamp
     /// that changes with every edit to it, and the kit it came from (to open
@@ -1315,26 +1353,16 @@ impl<'a> FieldEditContext<'a> {
             expert_mode: false,
             show_block_sizes: false,
             hud_message_usage: Default::default(),
-            string_list_checkboxes: false,
-            string_list_wrap_text: false,
             shader_grid_classic: false,
-            string_list_help_requested: false,
-            string_row_document: None,
-            string_row_request: None,
+            string_list: StringListContext::default(),
             document_revision: (0, 0),
             buffers: &mut sinks.buffers,
             ops: &mut sinks.ops,
             out: &mut sinks.out,
             sound: SoundContext::idle(super::audio::SoundRequests::new(&mut sinks.sound_play_request, None)),
-            string_list_has_focus: false,
             docs: None,
             block_clipboard: None,
-            field_filter: None,
-            field_nav: None,
-            expand_all: None,
-            nested_default: NestedDefault::default(),
-            row_heights: None,
-            find_marks: None,
+            rows: RowsView::default(),
             string_editor_tag: None,
             lookups: DefinitionLookups::default(),
         }
@@ -1475,7 +1503,7 @@ impl FieldEditContext<'_> {
     /// a container the user has since opened or closed by hand keeps whatever
     /// they chose — egui only consults a default when it has nothing stored.
     pub(in crate::app) fn default_open(&self, schema_default: bool) -> bool {
-        self.nested_default.applies_to(schema_default)
+        self.rows.nested_default.applies_to(schema_default)
     }
 
     /// Decide the forced open-state for a collapsible node at `node_path`,
@@ -1487,18 +1515,18 @@ impl FieldEditContext<'_> {
         // instruction about this whole tag, issued this frame. Every container
         // type -- groups, structs, blocks, arrays -- resolves its open state
         // here, so this one line reaches all of them.
-        if self.expand_all.is_some() {
-            return self.expand_all;
+        if self.rows.expand_all.is_some() {
+            return self.rows.expand_all;
         }
         // A reference-jump forces every ancestor of its target field open so the
         // field can be scrolled into view. Takes precedence over the search filter.
-        if let Some(nav) = self.field_nav
+        if let Some(nav) = self.rows.nav
             && nav.tag_key == self.tag_key
                 && path_is_ancestor(node_path, &nav.field_path)
             {
                 return Some(true);
             }
-        match self.field_filter? {
+        match self.rows.filter? {
             // Query cleared: snap every node back to its normal default.
             FieldFilterAction::RestoreDefaults => Some(default_open),
             FieldFilterAction::Apply(filter) => {
@@ -1520,15 +1548,15 @@ impl FieldEditContext<'_> {
     /// path of its own, so it goes by the `field_paths` it holds: open while
     /// Find filters (its matches are inside), and when a jump lands in it.
     pub(in crate::app) fn section_open(&self, field_paths: &[String], default_open: bool) -> Option<bool> {
-        if self.expand_all.is_some() {
-            return self.expand_all;
+        if self.rows.expand_all.is_some() {
+            return self.rows.expand_all;
         }
-        if let Some(nav) = self.field_nav
+        if let Some(nav) = self.rows.nav
             && nav.tag_key == self.tag_key
             && field_paths.iter().any(|path| path_is_ancestor(path, &nav.field_path)) {
                 return Some(true);
             }
-        match self.field_filter? {
+        match self.rows.filter? {
             FieldFilterAction::RestoreDefaults => Some(default_open),
             FieldFilterAction::Apply(_) => Some(true),
         }
@@ -1538,14 +1566,14 @@ impl FieldEditContext<'_> {
     /// is hiding non-matches. Used to also suppress injected section/explanation
     /// rows so no orphan headers remain.
     pub(in crate::app) fn is_active_filter(&self) -> bool {
-        matches!(self.field_filter, Some(FieldFilterAction::Apply(_)))
+        matches!(self.rows.filter, Some(FieldFilterAction::Apply(_)))
     }
 
     /// Whether `path`'s field should render at all. While a query is active only
     /// matches, their ancestor containers, and name-matched containers' contents
     /// are shown; everything else is hidden. Always visible with no query.
     pub(in crate::app) fn field_visible(&self, path: &str) -> bool {
-        match self.field_filter {
+        match self.rows.filter {
             Some(FieldFilterAction::Apply(filter)) => {
                 filter.visible_paths.contains(&*strip_node_indices(path))
             }
@@ -1556,7 +1584,7 @@ impl FieldEditContext<'_> {
     /// Whether the exact `indexed_path` field is the live reference-jump target
     /// and still within its glow window — used to pulse the landed-on field.
     pub(in crate::app) fn field_nav_glow(&self, indexed_path: &str, now: f64) -> bool {
-        self.field_nav.is_some_and(|nav| {
+        self.rows.nav.is_some_and(|nav| {
             nav.tag_key == self.tag_key && nav.field_path == indexed_path && now < nav.glow_until
         })
     }
@@ -1690,13 +1718,20 @@ mod tests {
         assert_eq!((edit.sound.volume, edit.sound.speed), (1.0, 1.0));
         assert!(edit.sound.status.is_none() && edit.sound.language.is_none() && edit.sound.ce.is_none());
         assert!(!edit.sound.help_requested && !edit.sound.has_focus);
+        assert!(!edit.string_list.checkboxes && !edit.string_list.wrap_text && !edit.string_list.has_focus);
+        assert!(edit.string_list.document.is_none());
+        assert!(edit.rows.filter.is_none() && edit.rows.nav.is_none() && edit.rows.expand_all.is_none());
+        assert!(edit.rows.heights.is_none() && edit.rows.find_marks.is_none());
+        assert!(!edit.is_active_filter() && edit.field_visible("anything"));
         edit.out.tsv_paste_request = Some(TsvPasteRequest {
             block_path: "blocks".to_owned(),
             block_label: "block".to_owned(),
             element_count: 2,
         });
+        edit.out.string_list_help_requested = true;
         drop(edit);
         assert_eq!(sinks.out.tsv_paste_request.map(|request| request.element_count), Some(2));
+        assert!(sinks.out.string_list_help_requested, "the String Editor's About asks into the outputs");
     }
 
     /// The drawn-path ancestor test agrees with stripping both paths and
@@ -1933,10 +1968,10 @@ mod tests {
             // Nothing asked for: the caller's own default stands.
             assert_eq!(edit.resolve_open("some/block", true), None);
 
-            edit.expand_all = Some(true);
+            edit.rows.expand_all = Some(true);
             assert_eq!(edit.resolve_open("some/block", false), Some(true));
 
-            edit.expand_all = Some(false);
+            edit.rows.expand_all = Some(false);
             assert_eq!(edit.resolve_open("some/block", true), Some(false));
         });
     }
@@ -1947,17 +1982,17 @@ mod tests {
     #[test]
     fn nested_default_overrides_only_the_schema_default() {
         with_test_edit_context(|edit| {
-            edit.nested_default = NestedDefault::Schema;
+            edit.rows.nested_default = NestedDefault::Schema;
             assert!(edit.default_open(true));
             assert!(!edit.default_open(false));
 
-            edit.nested_default = NestedDefault::Collapsed;
+            edit.rows.nested_default = NestedDefault::Collapsed;
             assert!(
                 !edit.default_open(true),
                 "collapsed must close a section the schema opens"
             );
 
-            edit.nested_default = NestedDefault::Expanded;
+            edit.rows.nested_default = NestedDefault::Expanded;
             assert!(
                 edit.default_open(false),
                 "expanded must open a section the schema closes"

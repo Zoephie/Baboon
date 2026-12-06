@@ -131,7 +131,7 @@ impl LoadedKit {
         app.install_loaded_source(LoadedSourceData {
             // Taken: a tree is not `Clone`, and each kit installs once.
             tree: std::mem::take(&mut self.tree),
-            reverse_dependencies: Some(self.index.clone()),
+            reverse_dependencies: Some(std::sync::Arc::new(self.index.clone())),
             complete_scan: true,
             ..LoadedSourceData::for_entries(format!("{game:?}"), loose_source(&self.root, game), Some(game), self.names.clone(), entries)
         });
@@ -315,10 +315,12 @@ fn io_timings_reach() {
     loaded.install(&mut h.app, GameId::HaloReach, Vec::new());
     h.idle(3);
 
-    // WP04a-14: `RenameReferences::new` runs inside the dialog's first draw
-    // (and again on every (generation, building_references) change). The
-    // frame that builds it, less the next frame (the same dialog with the list
-    // held), is its cost on the UI thread.
+    // WP04a-14: the referrer list used to be built inside the dialog's first
+    // draw (and again on every (generation, building_references) change); it
+    // is built on a worker now, so the first frame, less the next, is what
+    // the dialog still does once on the UI thread (the script check's list of
+    // renamed tags; on the session's first dialog, egui's first layout of its
+    // text too).
     let biped = loaded.entry("objects/characters/spartans/spartans.biped").key.clone();
     let selections: [(&str, Vec<String>); 3] = [
         ("objects/characters/spartans/spartans.biped", vec![biped]),
@@ -335,7 +337,7 @@ fn io_timings_reach() {
         );
         let building = h.frame(Vec::new()).total();
         let held = h.frame(Vec::new()).total();
-        rows.add("BulkRenameDialog first frame (RenameReferences::new; WP04a-14)", label, input, building, None);
+        rows.add("BulkRenameDialog first frame (referrer list on a worker; WP04a-14)", label, input, building, None);
         rows.add("  less the next frame (list held)", label, input, building.saturating_sub(held), None);
         h.app.dialogs.close::<crate::app::browser::bulk_rename::BulkRenameDialog>();
         h.idle(3);

@@ -1261,7 +1261,7 @@ mod tests {
 
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            reverse_dependencies: Some(ReverseDependencyIndex::default()),
+            reverse_dependencies: Some(std::sync::Arc::new(ReverseDependencyIndex::default())),
             ..loose_source(&root, Some(game), names.clone(), entries)
         });
         crate::core::document::apply::apply_field_edit(&mut tag, "render model", "mode:objects/crate")
@@ -1374,11 +1374,7 @@ mod tests {
             group_name: None,
             location: TagEntryLocation::LooseFile(path.to_path_buf()),
         };
-        let refresh = EntryIndexRefresh {
-            added: 2,
-            touched: vec![entry(&good), entry(&bad)],
-            ..EntryIndexRefresh::changed(Vec::new())
-        };
+        let refresh = EntryIndexRefresh { added: 2, ..EntryIndexRefresh::all_touched(vec![entry(&good), entry(&bad)]) };
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: None,

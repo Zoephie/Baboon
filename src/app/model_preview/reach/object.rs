@@ -28,13 +28,6 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
     // but world orientation` effect part is laid out by (WP19-a-S4-03).
     let nodes = preview.nodes.clone();
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame_on(marker, &nodes);
-    let cx = crate::app::model_preview::load::LoadCx {
-        reader,
-        object: model_tag,
-        owner: 0,
-        markers: &markers,
-        frame: &frame,
-        name: None,
-    };
+    let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     super::attached::read_reach_attached_features(&cx, center, preview);
 }

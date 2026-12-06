@@ -274,15 +274,15 @@ fn draw_diff_side(
     };
     let filter_action = FieldFilterAction::Apply(filter.clone());
     let mut edit = FieldEditContext::read_only(&mut sinks, scope, scope);
-    edit.expand_all = Some(true);
-    edit.nested_default = NestedDefault::Expanded;
+    edit.rows.expand_all = Some(true);
+    edit.rows.nested_default = NestedDefault::Expanded;
     edit.group_tag = group_tag;
     edit.root = Some(root);
     edit.game = game;
     edit.definitions_root = definitions_root;
     edit.names = Some(names);
     edit.expert_mode = expert_mode;
-    edit.field_filter = Some(&filter_action);
+    edit.rows.filter = Some(&filter_action);
     draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { depth: 0, path_prefix: path }, &mut edit);
 }
 

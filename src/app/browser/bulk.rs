@@ -399,7 +399,8 @@ impl Baboon {
                     destination.as_deref(),
                     request,
                     previous,
-                    index,
+                    // Copied here, on the worker, the first time it changes.
+                    index.map(std::sync::Arc::unwrap_or_clone),
                     covered.filter(|_| copying),
                 )
                 .map(Box::new),

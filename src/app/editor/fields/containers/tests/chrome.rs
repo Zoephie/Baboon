@@ -173,3 +173,109 @@ fn a_wrapped_header_keeps_its_height() {
     assert_eq!(heights[heights.len() - 2], settled, "{heights:?}");
     assert!(settled < 200.0, "{heights:?}");
 }
+
+/// A sidebar card's header keeps its Reset at the right end of the title
+/// row; header controls (a picker and actions) follow the title where they fit and
+/// take a row of their own under it where they do not, inside the card at
+/// every width, down to the narrowest the model preview's setup sidebar
+/// goes.
+#[test]
+fn setup_card_header_wraps_its_controls_under_the_title_when_narrow() {
+    use crate::app::model_preview::state::MIN_MODEL_SETUP_WIDTH;
+    use crate::app::ui_kit::button_icons::{ButtonIcon, icon_text_button, icon_text_dropdown_button};
+    use crate::app::ui_kit::style::{BUTTON_HEIGHT, foundation_fonts, foundation_style};
+    use egui::Vec2;
+    let mut wrapped_at = Vec::new();
+    for width in [MIN_MODEL_SETUP_WIDTH, 300.0, 360.0, 520.0, 900.0] {
+        let context = egui::Context::default();
+        context.set_fonts(foundation_fonts());
+        context.set_global_style(foundation_style());
+        let (mut card, mut controls, mut reset) = (
+            egui::Rect::NOTHING,
+            egui::Rect::NOTHING,
+            egui::Rect::NOTHING,
+        );
+        // The header sizes its rows from the widths its controls drew at
+        // the frame before.
+        for _ in 0..3 {
+            let _ = crate::app::run_ui_test(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(width, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |context| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(context, |ui| {
+                            let top = ui.cursor().top();
+                            draw_foundation_box(ui, "Permutations", "card", |ui, part| {
+                                match part {
+                                    BoxPart::Controls => {
+                                        // A picker between arrows, as a
+                                        // header's controls might be.
+                                        ui.add_sized(
+                                            Vec2::new(24.0, BUTTON_HEIGHT),
+                                            egui::Button::new("<"),
+                                        );
+                                        ui.add_sized(
+                                            Vec2::new(150.0, BUTTON_HEIGHT),
+                                            egui::Button::new("0. default"),
+                                        );
+                                        ui.add_sized(
+                                            Vec2::new(24.0, BUTTON_HEIGHT),
+                                            egui::Button::new(">"),
+                                        );
+                                        icon_text_dropdown_button(
+                                            ui,
+                                            ButtonIcon::Save,
+                                            "Save",
+                                            |_| {},
+                                        );
+                                        icon_text_button(ui, ButtonIcon::Garbage, "Delete", true);
+                                        controls = ui.min_rect();
+                                    }
+                                    BoxPart::Trailing => {
+                                        reset = ui.button("R").rect;
+                                    }
+                                    BoxPart::Body => {}
+                                }
+                            });
+                            card = egui::Rect::from_min_max(
+                                egui::pos2(0.0, top),
+                                egui::pos2(width, ui.min_rect().bottom()),
+                            );
+                        });
+                },
+            );
+        }
+        let title_row = reset.center().y;
+        assert!(
+            reset.right() <= card.right() - 7.0,
+            "width {width}: Reset {reset:?} in {card:?}"
+        );
+        assert!(
+            controls.right() <= card.right() + 1.0,
+            "width {width}: controls {controls:?} overflow {card:?}"
+        );
+        assert!(
+            controls.right() <= reset.left() || controls.top() > reset.bottom(),
+            "width {width}: controls {controls:?} under Reset {reset:?}"
+        );
+        if controls.center().y > title_row + 8.0 {
+            wrapped_at.push(width);
+        } else {
+            assert!(
+                (controls.center().y - title_row).abs() < 2.0,
+                "width {width}: {controls:?}"
+            );
+        }
+    }
+    assert!(
+        wrapped_at.contains(&MIN_MODEL_SETUP_WIDTH) && !wrapped_at.contains(&900.0),
+        "wrapped at {wrapped_at:?}"
+    );
+}

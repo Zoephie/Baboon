@@ -130,7 +130,8 @@ impl Baboon {
                         names: &names,
                         game,
                         all_entries: existing_all_entries,
-                        reverse_dependencies: existing_reverse_dependencies,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: existing_reverse_dependencies.map(Arc::unwrap_or_clone),
                     },
                     FolderMove {
                         rel_path: &rel_path,
@@ -547,7 +548,8 @@ impl Baboon {
                         names: &names,
                         game,
                         all_entries,
-                        reverse_dependencies,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: reverse_dependencies.map(Arc::unwrap_or_clone),
                     },
                     &context,
                     &entry,
@@ -808,7 +810,7 @@ pub(in crate::app) fn prepare_refactor_index(
         .map_err(|error| format!("Could not verify the tag index: {error}"))?;
         changes
             .touched
-            .extend(refresh.touched.iter().map(|entry| entry.key.clone()));
+            .extend(refresh.touched_entries().map(|entry| entry.key.clone()));
         changes.removed = refresh.removed_keys;
         refresh.entries
     } else {
@@ -2005,7 +2007,7 @@ impl Baboon {
             source.all_entries = done.all_entries.into();
             source.tree = done.tree;
             source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
-            source.reverse_dependencies = done.reverse_dependencies;
+            source.reverse_dependencies = done.reverse_dependencies.map(Arc::new);
             // The worker already persisted changed rows. Saving full indexes
             // here would repeat O(all tags) work while blocking the UI.
         }
@@ -2524,9 +2526,8 @@ mod tests {
                 result: Ok(EntryIndexRefresh {
                     added: 1,
                     removed: 1,
-                    touched: done.all_entries.clone(),
                     removed_keys: vec![old_key.clone()],
-                    ..EntryIndexRefresh::changed(done.all_entries.clone())
+                    ..EntryIndexRefresh::all_touched(done.all_entries.clone())
                 }),
             },
             &ctx(),

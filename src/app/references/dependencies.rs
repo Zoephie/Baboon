@@ -170,7 +170,7 @@ impl Baboon {
             // Scanned, and there is nothing in it: an empty graph, not a
             // reason to scan again (which is what an empty folder did, forever).
             if let Some(source) = self.model.kits[kit_index].source.as_mut() {
-                source.reverse_dependencies = Some(ReverseDependencyIndex::default());
+                source.reverse_dependencies = Some(std::sync::Arc::new(ReverseDependencyIndex::default()));
             }
             return;
         }

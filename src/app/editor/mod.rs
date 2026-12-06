@@ -383,7 +383,7 @@ fn draw_tag_fields_scroll(
         }
         return;
     }
-    let marks = edit.find_marks;
+    let marks = edit.rows.find_marks;
     let previous_scroll = ui.spacing().scroll;
     if marks.is_some() {
         show_find_scroll_bar(ui);
@@ -393,7 +393,7 @@ fn draw_tag_fields_scroll(
         .max_height(scroll_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(heights) = edit.row_heights.as_deref_mut() {
+            if let Some(heights) = edit.rows.heights.as_deref_mut() {
                 heights.set_origin(ui.max_rect().top());
             }
             scroll_during_drag(ui);
@@ -405,7 +405,7 @@ fn draw_tag_fields_scroll(
             }
         });
     ui.spacing_mut().scroll = previous_scroll;
-    if let (Some(marks), Some(heights)) = (marks, edit.row_heights.as_deref_mut()) {
+    if let (Some(marks), Some(heights)) = (marks, edit.rows.heights.as_deref_mut()) {
         paint_find_scroll_marks(ui, &output, marks, edit.tag_key, heights);
     }
 }
