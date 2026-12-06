@@ -165,7 +165,7 @@ fn normalization_faces_hold_their_own_direction() {
 /// `PassAnimation` and `PassVisibility`, and its drawing through `Dx9Game`,
 /// which the renderer's game table picks.
 #[test]
-fn dx9_names_no_halo_ce() {
+fn dx9_names_no_game_of_its_own() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/model_preview/dx9");
     let mut files = vec![root.clone()];
     let mut naming = Vec::new();
