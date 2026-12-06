@@ -15,7 +15,7 @@ use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::common::lazy::Tried;
 use crate::app::model_preview::materials::{decode_image, read_glow};
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
-use super::effect_part::H2EffectPart;
+use super::effect_part::{H2EffectPart, H2PartPlacement};
 use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
@@ -328,7 +328,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let placed = part_markers(markers, &part.marker, part.effect.once);
         for marker in placed.into_iter().take(if own_light { 1 } else { usize::MAX }) {
             let (place, node) = frame(&marker);
-            let (place, node, _) = part.placed(place, node);
+            let (place, node) = H2PartPlacement::Drawn.placed(place, node);
             found.push(H2LightVolume {
                 object: owner,
                 only_under: marker.only_under,

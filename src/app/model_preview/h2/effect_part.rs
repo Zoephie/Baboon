@@ -1,6 +1,8 @@
 //! The effect parts Halo 2's lights and light volumes share: their timing and the lights they bring.
 
-use crate::app::model_preview::effects::EffectTimes;
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::effects::{EffectPart, EffectTimes, NO_NODE};
 use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::h2::lights::{H2Light, attachment_value};
 use blam_tags::tag_function::h2::transition_evaluate;
@@ -142,6 +144,68 @@ impl H2EffectPart {
     }
 }
 
+/// `global_down3d` forward, `global_forward3d` up: the axes `sub_515FC0`
+/// gives a part that asks to face down.
+const FACE_DOWN_AXES: [[f32; 3]; 3] = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+
+/// Where an event's part stands on its location's marker. Halo 2's effect has
+/// no `use parent position but world orientation`, and every path takes the
+/// location's node and its node-local frame (`sub_1197F0` in the 2003 xbe
+/// stores both), so what is drawn rides the posed marker, never the node's
+/// origin alone as Reach's `effect_get_part_to_world` lays it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) enum H2PartPlacement {
+    /// A `lens_flare` or `light_volume`, which `sub_515280` draws each frame
+    /// at node matrix times the location's node-local point and axes; it
+    /// reads none of the part's flags, so `never attached to object` leaves
+    /// it on the node.
+    Drawn,
+    /// A `light`, which `effect_generate_part` (`sub_515730`, from
+    /// `sub_515FC0`) makes once.
+    Light {
+        /// `never attached to object` or `offset origin away from geometry
+        /// (lights)`: either makes `sub_515FC0` pass it unattached, at the
+        /// posed marker then, so it does not follow the node.
+        unattached: bool,
+        /// `face down regardless of location (decals)`: `sub_515FC0` turns
+        /// the axes to [`FACE_DOWN_AXES`]. An attached light takes the
+        /// location's node-local frame instead, so the flag reaches only an
+        /// unattached one.
+        face_down: bool,
+    },
+}
+
+impl H2PartPlacement {
+    /// How `part`, a `light` when `light`, is placed.
+    pub(in crate::app::model_preview) fn of(part: &EffectPart<'_>, light: bool) -> Self {
+        if !light {
+            return Self::Drawn;
+        }
+        let flag = |option| has_flag(part.part, "flags", option);
+        Self::Light {
+            unattached: flag("never attached to object") || flag("offset origin away from geometry (lights)"),
+            face_down: flag("face down regardless of location (decals)"),
+        }
+    }
+
+    /// The frame and node a part on the marker at `place`, on `node`, takes.
+    pub(in crate::app::model_preview) fn placed(self, place: MarkerFrame, node: usize) -> (MarkerFrame, usize) {
+        match self {
+            Self::Drawn
+            | Self::Light {
+                unattached: false, ..
+            } => (place, node),
+            Self::Light {
+                unattached: true,
+                face_down,
+            } => {
+                let axes = if face_down { FACE_DOWN_AXES } else { place.axes };
+                (MarkerFrame { axes, ..place }, NO_NODE)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +261,29 @@ mod tests {
             None,
             "its effect is off"
         );
+    }
+
+    /// `sub_515280` draws a flare or light volume on its node whatever its
+    /// flags say, and `sub_515FC0` leaves an unattached light where it began,
+    /// facing down when asked, while an attached light rides its node with
+    /// the marker's own axes, face down or not.
+    #[test]
+    fn an_h2_part_rides_its_posed_marker_unless_a_light_is_made_unattached() {
+        let place = MarkerFrame {
+            axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            position: [1.0, 2.0, 3.0],
+            ..MarkerFrame::ORIGIN
+        };
+        assert_eq!(H2PartPlacement::Drawn.placed(place, 4), (place, 4));
+        let light = |unattached, face_down| H2PartPlacement::Light {
+            unattached,
+            face_down,
+        };
+        assert_eq!(light(false, true).placed(place, 4), (place, 4));
+        assert_eq!(light(true, false).placed(place, 4), (place, NO_NODE));
+        let (down, node) = light(true, true).placed(place, 4);
+        assert_eq!(node, NO_NODE);
+        assert_eq!(down.position, place.position);
+        assert_eq!(down.axes, FACE_DOWN_AXES);
     }
 }

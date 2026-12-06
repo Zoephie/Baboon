@@ -2,6 +2,7 @@
 
 use crate::app::model_preview::h2::attachments::{LENS_FLARE_MARKERS, LIGHT_MARKERS, h2_attachments, h2_markers};
 use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::app::model_preview::h2::effect_part::H2PartPlacement;
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
 use super::light::{H2GelLight, H2Light, H2PointLight, ReadLight, read_h2_light};
 use super::{
@@ -222,7 +223,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             let change_color = part.effect.change_color;
             for marker in part_markers(markers, &part.marker, part.effect.once) {
                 let (place, node) = frame(&marker);
-                let (place, node, _) = part.placed(place, node);
+                let (place, node) = H2PartPlacement::Drawn.placed(place, node);
                 found.flares.push(H2FlareAt {
                     object: owner,
                     node,
@@ -243,6 +244,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             return;
         }
         // `sub_8EBD10` takes the location's node, or none if not attached.
+        let placement = H2PartPlacement::of(&part, true);
         let Some(marker) = part_markers(markers, &part.marker, part.effect.once)
             .into_iter()
             .next()
@@ -250,7 +252,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             return;
         };
         let (place, node) = frame(&marker);
-        let (place, node, _) = part.placed(place, node);
+        let (place, node) = placement.placed(place, node);
         let at = H2LightPlace {
             place,
             node,

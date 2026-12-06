@@ -10,7 +10,7 @@ use blam_tags::TagStruct;
 pub(super) const WORLD_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Past any pose, so what holds it stays at rest.
-pub(super) const NO_NODE: usize = usize::MAX / 8;
+pub(in crate::app::model_preview) const NO_NODE: usize = usize::MAX / 8;
 
 pub(super) const WORLD_ORIENTATION: &str = "use parent position but world orientation";
 
