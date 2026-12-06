@@ -645,6 +645,27 @@ impl Gen3ScreenEffectAt {
         })
     }
 
+    /// The definitions of the `area_screen_effect` at `path` that blur, on
+    /// no node at `position` in object 0's space, its one event begun at 0
+    /// and running on: the harness's blur scene (`frame_cost_blur_space`),
+    /// which no object of the kits plays at rest.
+    #[cfg(test)]
+    pub(crate) fn blurring_at(reader: &TagReader, path: &str, position: [f32; 3]) -> Option<Self> {
+        let tag = reader.load(path, "area_screen_effect", *b"sefc").ok()?;
+        let mut definitions = read_definitions(reader, tag.root());
+        definitions.retain(|definition| definition.settings.blur.iter().any(|blur| *blur > 0.0));
+        (!definitions.is_empty()).then(|| Self {
+            object: 0,
+            node: 0,
+            position,
+            follow: PartFollow::Turned,
+            scale_by: String::new(),
+            times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [1000.0; 2])], reader.rules().gen3.screen_effect_terms)),
+            event: 0,
+            definitions: Arc::new(definitions),
+        })
+    }
+
     /// The object functions its object falloffs read.
     pub(crate) fn object_inputs(&self) -> impl Iterator<Item = &str> {
         let falloffs = self

@@ -59,9 +59,12 @@ thread_local! {
 /// (`accum_LDR`, `accum_HDR` and their `post_` copies) `R8G8B8A8_UNORM`
 /// with sRGB views; ODST MCC's (`atlas_tag_test.exe` 0x1419503E0, by
 /// 0x1409168D0) makes `display` and `accum_LDR` the same, and `accum_HDR`
-/// a gamma-2 `R10G10B10A2_UNORM`; Reach's (Ares
-/// `g_surface_group_descriptions`) makes `display` and `accum_LDR`
-/// `R8G8B8A8_UNORM_SRGB`. `scene_ldr_texture` samples `accum_LDR` or
+/// a gamma-2 `R10G10B10A2_UNORM`. Reach's `display` is not sRGB: it is the
+/// swap chain's buffer with views of no format of their own, and its entry
+/// in `haloreach.dll`'s table (0x180BB9230) has no sRGB flag, so it holds
+/// the encoded picture, as Reach's screen blur reads it
+/// ([`Gen3BlurSpace::Encoded`](super::Gen3BlurSpace::Encoded)). (Ares's `g_surface_group_descriptions`,
+/// once cited for Reach here, is Halo 3's.) `scene_ldr_texture` samples `accum_LDR` or
 /// `post_LDR`, so what a screen shader reads decodes to linear light,
 /// clamped to [0, 1] and quantised to 8 bits, as it does here; a float
 /// format would keep light the game's surfaces drop (WP16-a-S4-02).
