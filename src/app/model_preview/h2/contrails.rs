@@ -905,7 +905,11 @@ mod tests {
         field.advance(&contrails, |_| None, None, 0.5, 0);
         let count = field.running[0].points.len();
         assert!(count < 10, "{count} points held; about half a second's should be");
-        assert!(field.running[0].points.iter().all(|point| !point.done));
+        // `contrail_update_points` keeps one done point as the tail's anchor
+        // until the point before it is done too (WP15-a-S7-01): only the
+        // tail may be done.
+        let points = &field.running[0].points;
+        assert!(points.iter().take(count - 1).all(|point| !point.done));
     }
 
     /// A ribbon is a quad between each two points, none for a render type
@@ -1033,9 +1037,10 @@ mod tests {
         let (across, normal) = ribbon_axes(ContrailShape::Vertical, &points, 1, eye);
         assert_eq!(across, [0.0, 0.0, 1.0]);
         assert_eq!(normal, [0.0, 1.0, 0.0]);
-        // cross((0, 10, 0), (1, 0, 0)) = (0, 0, -10).
+        // to_eye = eye - head = (0, -10, 0); cross((0, -10, 0), (1, 0, 0))
+        // = (0, 0, 10), CE's `render_contrail` sign.
         let (across, _) = ribbon_axes(ContrailShape::ViewerFacing, &points, 0, eye);
-        assert_eq!(across, [0.0, 0.0, -1.0]);
+        assert_eq!(across, [0.0, 0.0, 1.0]);
         let mut at = contrail(0, "");
         Arc::make_mut(&mut at.def).shape = Some(ContrailShape::Horizontal);
         let field = two_points([0.0; 3], [1.0, 0.0, 0.0]);
@@ -1212,13 +1217,14 @@ mod tests {
 
     /// WP15-a-S7-03: a frame's points spread from the head to the marker:
     /// 120 a second at 60 a second on a marker moving a unit a frame lands
-    /// them half a unit apart.
+    /// them half a unit apart. Each lives a second, so the pre-roll leaves
+    /// the 256-point pool room for the frame's new ones.
     #[test]
     fn a_frames_points_spread_toward_the_marker() {
         let mut at = contrail(0, "");
         let def = Arc::make_mut(&mut at.def);
         def.rate = 120.0;
-        def.states = vec![state(100.0, 0.0), state(0.0, 0.0)];
+        def.states = vec![state(1.0, 0.0), state(0.0, 0.0)];
         def.speed = [0.0, 0.0];
         let mut field = H2ContrailField::default();
         let step = 1.0 / 60.0;
