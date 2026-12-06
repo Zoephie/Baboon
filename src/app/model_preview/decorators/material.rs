@@ -8,18 +8,18 @@
 //! `hlsl_include` tags, Halo 4's from the source its `material_shader`
 //! carries.
 
-use super::super::common::fields::elements;
-use super::super::dx9::passes::Dx9Layer;
-use super::super::functions::FunctionValues;
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::gen3::shaders::{
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3MaterialExtension, Gen3Pass, Gen3Sources,
     Gen3Texture, pass_of,
 };
-use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass_feeding};
-use super::super::load::TagReader;
-use super::super::materials::{SlotBitmap, cached_bitmap};
-use super::super::{MaterialTextures, ResolveCaches, TextureSlot};
+use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass_feeding};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
+use crate::app::model_preview::materials::{MaterialTextures, ResolveCaches, TextureSlot};
 use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
 use crate::core::shader_translate::SamplerKind;

@@ -3,7 +3,7 @@
 //! Each is `#[ignore]`d, so a plain run reports it as ignored: run one with
 //! `cargo test --release <name> -- --ignored` and its variable set.
 
-use super::super::*;
+use crate::app::model_preview::renderer::ModelGlRenderer;
 use super::gl::headless_gl;
 use super::shot::*;
 use crate::core::game::GameId;
@@ -31,7 +31,7 @@ fn h3_kit_game(root: &str) -> GameId {
 #[test]
 #[ignore = "manual: set H3_PASS and BLAM_TEST_H3EK"]
 fn h3_pass_inputs() {
-    use super::super::gen3::shaders::{Gen3Sources, VERTEX_SKINNED, read_h3_definition};
+    use crate::app::model_preview::gen3::shaders::{Gen3Sources, VERTEX_SKINNED, read_h3_definition};
     let Ok(spec) = std::env::var("H3_PASS") else {
         return;
     };
@@ -80,7 +80,7 @@ fn h3_pass_inputs() {
 #[test]
 #[ignore = "manual: set H3_SWEEP and BLAM_TEST_H3EK"]
 fn h3_sweep() {
-    use super::super::gen3::shaders::{
+    use crate::app::model_preview::gen3::shaders::{
         Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition,
     };
     let Ok(limit) = std::env::var("H3_SWEEP") else {
@@ -139,7 +139,7 @@ fn h3_sweep() {
                             (glow::VERTEX_SHADER, pass.vertex.as_str()),
                             (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
                         ];
-                        let built = unsafe { super::super::gl::link::link(&gl, &stages, &[]) };
+                        let built = unsafe { crate::app::model_preview::gl::link::link(&gl, &stages, &[]) };
                         let failed = built.is_err();
                         match built {
                             Ok(program) => unsafe { gl.delete_program(program) },
@@ -202,7 +202,7 @@ fn h3_sweep() {
 #[test]
 #[ignore = "manual: set H4_SWEEP and BLAM_TEST_H4EK"]
 fn h4_sweep() {
-    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
     let Ok(limit) = std::env::var("H4_SWEEP") else {
         return;
@@ -311,7 +311,7 @@ fn h4_sweep() {
                 }
                 let paired = stages.len() == 2;
                 // SAFETY: the headless context is current on this thread.
-                let built = unsafe { super::super::gl::link::link(&gl, &stages, &[]) };
+                let built = unsafe { crate::app::model_preview::gl::link::link(&gl, &stages, &[]) };
                 match built {
                     Ok(linked) => {
                         // SAFETY: as above; `linked` was made in it.
@@ -363,7 +363,7 @@ fn h4_sweep() {
 #[test]
 #[ignore = "manual: set H4_PASS and BLAM_TEST_H4EK"]
 fn h4_pass_inputs() {
-    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
     let Ok(spec) = std::env::var("H4_PASS") else {
         return;
@@ -517,7 +517,7 @@ fn h4_kit_sweep() {
 }
 
 /// Every text patch `pass_of` makes still finds its anchor: each of
-/// [`PATCH_ANCHORS`](super::super::gen3::shaders::PATCH_ANCHORS) occurs in
+/// [`PATCH_ANCHORS`](crate::app::model_preview::gen3::shaders::PATCH_ANCHORS) occurs in
 /// some kit pass as translated, before the patches (WP16b-03; a miss is
 /// silent in the preview). Set `ANCHOR_SWEEP=<templates per family>` and the
 /// Halo 3, Reach and Halo 4 kits (`BLAM_TEST_H3EK`, `BLAM_TEST_HREK`,
@@ -528,10 +528,10 @@ fn h4_kit_sweep() {
 #[test]
 #[ignore = "manual: set ANCHOR_SWEEP and the Halo 3, Reach and Halo 4 kits"]
 fn every_pass_patch_anchor_occurs_in_a_kit_pass() {
-    use super::super::gen3::shaders::{
+    use crate::app::model_preview::gen3::shaders::{
         Gen3Sources, PATCH_ANCHORS, VERTEX_RIGID, VERTEX_SKINNED, anchors_in, read_h3_definition,
     };
-    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use super::kit::{kit_root, kit_source_at, tags_under};
     use crate::core::hlsl::emit::Stage;
     let Ok(limit) = std::env::var("ANCHOR_SWEEP") else {

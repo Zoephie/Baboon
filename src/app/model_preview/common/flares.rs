@@ -6,7 +6,7 @@ use super::math::{cross, dot};
 use super::view::ViewFrame;
 use super::fields::elements;
 use super::named_function::tag_function_at;
-use super::super::functions::{FunctionValues, object_value};
+use crate::app::model_preview::functions::{FunctionValues, object_value};
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
 
@@ -229,7 +229,7 @@ impl FlareImages {
     /// asking; none when it won't decode (asked again next time).
     pub(in crate::app::model_preview) fn slot(
         &mut self,
-        reader: &crate::app::model_preview::TagReader,
+        reader: &crate::app::model_preview::load::TagReader,
         bitmap: &str,
         index: usize,
     ) -> Option<usize> {

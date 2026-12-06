@@ -19,7 +19,7 @@
 //! about forward and its angle off the plane square to left; a limited
 //! hinge's turn about up, measured from left.
 
-use super::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 use super::common::fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;
@@ -1412,7 +1412,7 @@ mod tests {
     /// reads them; none without the game's kit. With the kit set, a physics
     /// model that will not load fails the test rather than skipping it.
     fn stock_limits(game: GameId, path: &str) -> Option<(Vec<RenderModelPreviewNode>, Vec<Matrix4>, Vec<ResolvedLimit>)> {
-        use crate::app::model_preview::{ModelPreviewState, pose_beneath};
+        use crate::app::model_preview::{state::ModelPreviewState, animation::pose_beneath};
         let (data, limits) = stock_rig(game, path)?;
         let base = pose_beneath(&data, &ModelPreviewState::default());
         Some((data.preview.nodes.clone(), base, limits))
@@ -1420,7 +1420,7 @@ mod tests {
 
     /// The kit's render model at `path` as the panel loads it, and its
     /// physics model's limits resolved on its nodes; `None` without the kit.
-    fn stock_rig(game: GameId, path: &str) -> Option<(crate::app::model_preview::ModelPreviewData, Vec<ResolvedLimit>)> {
+    fn stock_rig(game: GameId, path: &str) -> Option<(crate::app::model_preview::data::ModelPreviewData, Vec<ResolvedLimit>)> {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
         let (root, source) = (kit_root(game)?, kit_source(game)?);
@@ -1770,7 +1770,7 @@ mod tests {
     fn a_dragged_arm_keeps_every_bone_and_skins_the_mesh() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
         use crate::app::model_preview::{
-            ModelPreviewState, animation_skinning_rows, armature_node_matrices,
+            state::ModelPreviewState, animation::{animation_skinning_rows, armature_node_matrices},
         };
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else {
@@ -1925,7 +1925,9 @@ mod tests {
     #[test]
     fn the_chiefs_hand_reaches_with_its_arm() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else {
             return;
@@ -2056,7 +2058,9 @@ mod tests {
     fn the_chiefs_elbow_keeps_to_its_hinge() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
         else {
@@ -2234,7 +2238,9 @@ mod tests {
     /// pelvis: his feet stay put, his knees bend within their hinges.
     #[test]
     fn the_chief_crouches_on_pinned_feet() {
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
@@ -2323,7 +2329,9 @@ mod tests {
     /// rising as high as his arm and its limits let it.
     #[test]
     fn a_hand_held_to_an_axis_stays_on_it_past_its_reach() {
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
@@ -2369,7 +2377,9 @@ mod tests {
     /// where it stood. Ragdolls are built so the legs splay but don't cross.
     #[test]
     fn a_leg_splays_outward_but_does_not_cross() {
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {

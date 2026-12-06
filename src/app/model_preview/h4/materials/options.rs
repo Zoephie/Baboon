@@ -1,6 +1,6 @@
 //! A Halo 4 shader's entry points, blend and sampler options, as read off the tag.
 
-use super::super::super::{ResolveCaches, TagReader};
+use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use super::{
     Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Sampler, Stage, elements,
     translate_pass,
@@ -150,7 +150,7 @@ impl H4Shader {
                     }
                     Err(_) => return None,
                 };
-                Some(Arc::new(super::super::super::gen3::shaders::pass_of(
+                Some(Arc::new(crate::app::model_preview::gen3::shaders::pass_of(
                     vertex, pixel,
                 )))
             })

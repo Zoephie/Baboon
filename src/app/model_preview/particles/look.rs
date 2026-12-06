@@ -1,6 +1,6 @@
 //! A particle's look: billboard, albedo and lighting, its frames and mesh, and how it is read.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::emitter::ParticleTrigger;
 use super::property::ParticleProperty;
 use super::rules::{MOST_FRAMES, ParticleRules, still_particles_move};

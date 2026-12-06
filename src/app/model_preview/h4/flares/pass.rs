@@ -3,21 +3,21 @@
 //! each flare's occlusion patch counted against the depth, then its
 //! reflections added through explicit shader 46.
 
-use super::super::super::gen3::state::Gen3State;
-use super::super::render::{FlareGeometry, H4Game};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::h4::render::{FlareGeometry, H4Game};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext};
 
-use super::super::super::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
 
-use super::super::super::common::camera::{ModelGpuCamera, clip_position};
-use super::super::super::common::sprite_gl::link_sprite_gl;
-use super::super::super::common::view::camera_view_frame;
-use super::super::super::frame::ModelGpuFrame;
-use super::super::super::gl::buffer::slice_bytes;
-use super::super::super::renderer::RenderCore;
-use super::super::flares::{H4FlareDraw, H4FlareView};
+use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
+use crate::app::model_preview::common::sprite_gl::link_sprite_gl;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::buffer::slice_bytes;
+use crate::app::model_preview::renderer::RenderCore;
+use crate::app::model_preview::h4::flares::{H4FlareDraw, H4FlareView};
 use crate::app::model_preview::common::image::Sampler;
 
 /// The camera as the flares read it: a point's normalized device position,
@@ -127,7 +127,7 @@ impl H4Game {
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
             let shown = |index: usize| {
                 frame.shown.is(
-                    super::super::super::common::features::paths::H4_FLARES,
+                    crate::app::model_preview::common::features::paths::H4_FLARES,
                     index,
                 )
             };
@@ -144,7 +144,7 @@ impl H4Game {
             gl.color_mask(false, false, false, false);
             let mut drawn: Vec<(usize, Vec<H4FlareDraw>)> = Vec::new();
             let occlusion = &mut core.slots[slot].flare_occlusion;
-            let mut backend = super::super::super::gl::occlusion::GlQueries::new(gl);
+            let mut backend = crate::app::model_preview::gl::occlusion::GlQueries::new(gl);
             occlusion.begin_frame(&mut backend);
             for (index, at) in frame.preview.h4.flares.iter().enumerate() {
                 if !shown(index) {
@@ -274,11 +274,11 @@ impl H4Game {
                                 // `c_surface::get_alpha_multiplier`: 1 here.
                                 "ps_scale" => floats([1.0; 4]),
                                 other => {
-                                    super::super::lighting::h4_frame_values(frame, other, size, 0.0)
+                                    crate::app::model_preview::h4::lighting::h4_frame_values(frame, other, size, 0.0)
                                 }
                             };
                             if let Some(value) = value {
-                                super::super::super::gen3::pipeline::set_value(
+                                crate::app::model_preview::gen3::pipeline::set_value(
                                     gl,
                                     location.as_ref(),
                                     ty,

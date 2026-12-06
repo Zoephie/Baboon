@@ -3,9 +3,10 @@
 //! object has something for it.
 
 use crate::app::editor::fields::{BoxPart, draw_resettable_box};
-use super::super::{
-    ModelPreviewData, ModelPreviewState, ModelRegionSelection, compute_variant_selection,
-    default_permutation, frame, is_model_physics_overlay_region, reset_model_preview_selection,
+use crate::app::model_preview::{
+    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
+    selection::{compute_variant_selection, default_permutation, is_model_physics_overlay_region, reset_model_preview_selection},
+    frame,
 };
 use super::rows::CardRows;
 use super::setup::draw_scenario_setup;
@@ -24,7 +25,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     materials: bool,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) {
-    let own = super::super::load::rules(data.preview.game).object_controls;
+    let own = crate::app::model_preview::load::rules(data.preview.game).object_controls;
     if !data.scenario_bsps.is_empty() {
         let changed = !state.scenario_bsp_selection.is_empty();
         if setup_section(ui, "Structure BSPs", changed, |ui, part| {
@@ -76,16 +77,16 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     let (events, sliders) = data
         .object_functions
         .as_ref()
-        .map(|functions| super::super::functions::function_names(functions, &shader_inputs))
+        .map(|functions| crate::app::model_preview::functions::function_names(functions, &shader_inputs))
         .unwrap_or_default();
     let key = data.geometry_id;
-    super::super::functions::settle_event_effects(&events, key, &mut state.function_inputs);
+    crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
     if !events.is_empty() || (own.effects.has)(data) {
         let changed = held_inputs(state, key, &events) || (own.effects.changed)(data, state);
         if setup_section(ui, "Effects", changed, |ui, part| {
             if part == BoxPart::Body {
                 let mut rows = CardRows::default();
-                super::super::functions::draw_event_effects(
+                crate::app::model_preview::functions::draw_event_effects(
                     ui,
                     &mut rows,
                     &events,
@@ -116,7 +117,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 // draws however long the session has run.
                 let time = frame::preview_clock(ui);
                 let values = frame::object_function_values(data, &state.function_inputs, time);
-                super::super::functions::draw_function_controls(
+                crate::app::model_preview::functions::draw_function_controls(
                     ui,
                     functions,
                     &sliders,
@@ -150,7 +151,7 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
         return;
     }
     let mut slot = None;
-    let open = super::super::super::editor::fields::draw_foundation_box_opened(
+    let open = crate::app::editor::fields::draw_foundation_box_opened(
         ui,
         "Materials",
         ("model_setup_section", "Materials"),
@@ -161,10 +162,10 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
                 // before it has drawn.
                 let height = state
                     .material_content_height
-                    .unwrap_or(super::super::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
+                    .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
                 let size = eframe::egui::vec2(ui.available_width(), height);
                 let (rect, _) = ui.allocate_exact_size(size, eframe::egui::Sense::hover());
-                slot = Some(super::super::material_editor::MaterialSlot {
+                slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
                     rect,
                     clip: ui.clip_rect(),
                     layer: ui.layer_id(),

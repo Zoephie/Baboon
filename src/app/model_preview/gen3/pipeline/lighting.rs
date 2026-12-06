@@ -1,7 +1,9 @@
 //! The probe, the dominant light and the static and dynamic lighting passes.
 use super::FrameSlot;
 
-use super::super::super::{ModelGpuFrame, RenderCore, camera_light};
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, common::camera::camera_light,
+};
 use super::blend::{gen3_lit_pass, gen3_set_cull};
 use super::stages::Gen3Frame;
 use super::{Gen3Batch, Gen3Blend, Gen3Cx, Gen3Game, Gen3State, second_order_rotation};

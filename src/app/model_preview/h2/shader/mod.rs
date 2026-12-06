@@ -8,10 +8,10 @@
 //! 0 and lightmap passes with `H2_OBJECT_LIGHTMAP_IMPLEMENTATION`, as the game
 //! chooses them for something with no lightmap of its own.
 
-use super::super::common::image::Image;
-use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-use super::super::functions::object_input;
-use super::super::materials::TextureImage;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use crate::app::model_preview::functions::object_input;
+use crate::app::model_preview::materials::TextureImage;
 use crate::app::model_preview::common::fields::has_flag;
 use crate::core::shader_translate::h2::{ConstantBinding, PixelShaderOptions, translate};
 use crate::core::shader_translate::{AlphaCompare, AlphaTest, SamplerBinding, SamplerKind};

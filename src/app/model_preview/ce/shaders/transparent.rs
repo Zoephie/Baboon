@@ -1,6 +1,6 @@
 //! The transparent generic and chicago shaders' passes, with their stages, fades and maps.
 
-use super::super::super::dx9::passes::PassVisibility;
+use crate::app::model_preview::dx9::passes::PassVisibility;
 use super::animation::{
     CeColorAnimation, CeMapAnimation, CeModelAnimation, color_channel, function_source,
     identity_map_rows, nonzero, read_map_animation,

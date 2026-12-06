@@ -1,8 +1,8 @@
 //! The main model program: its GLSL for each dialect, the vertex layout and the linker that binds its attributes.
 
-use super::super::gl::glsl::fill;
-use super::super::gl::link::link;
-use super::super::{RenderModelPreviewVertex, SLOT_COUNT};
+use crate::app::model_preview::gl::glsl::fill;
+use crate::app::model_preview::gl::link::link;
+use crate::app::model_preview::{data::RenderModelPreviewVertex, materials::SLOT_COUNT};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
@@ -199,7 +199,7 @@ pub(in crate::app::model_preview) unsafe fn link_pass_program(
                 attributes.push((location, translated));
             }
         }
-        attributes.extend(super::super::decorators::DECORATOR_STREAM_ATTRIBUTES);
+        attributes.extend(crate::app::model_preview::decorators::DECORATOR_STREAM_ATTRIBUTES);
         let stages = [
             (glow::VERTEX_SHADER, vertex_source),
             (glow::FRAGMENT_SHADER, fragment_source),
@@ -218,14 +218,14 @@ pub(super) fn pass_context_supported(major: u32, minor: u32, embedded: bool) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::RenderModelPreviewVertex;
+    use crate::app::model_preview::data::RenderModelPreviewVertex;
     use super::*;
 
     /// A pass binds the decorator and PRT streams to fixed locations beside
     /// the main program's, so none may share one with a main attribute.
     #[test]
     fn the_main_attributes_sit_below_every_pass_stream() {
-        let passes = super::super::super::decorators::DECORATOR_STREAM_ATTRIBUTES
+        let passes = crate::app::model_preview::decorators::DECORATOR_STREAM_ATTRIBUTES
             .iter()
             .map(|&(location, _)| location)
             .chain([PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE]);

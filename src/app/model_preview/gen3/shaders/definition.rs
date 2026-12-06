@@ -1,6 +1,6 @@
 //! A render method definition: its categories, options, vertex types and shared stages, as read off the tag.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::dialect::RenderMethodDialect;
 use super::pass::Gen3Blend;
 use super::{Stage, elements, has_flag, has_flag_labelled};
@@ -317,7 +317,7 @@ pub(super) fn entry_functions(dialect: RenderMethodDialect, entry: &str) -> (Str
 
 #[cfg(test)]
 mod stage_option_tests {
-    use super::super::*;
+    use crate::app::model_preview::gen3::shaders::*;
 
     fn category(name: &str, options: &[&str]) -> Gen3Category {
         let option = |name: &&str| Gen3Option {

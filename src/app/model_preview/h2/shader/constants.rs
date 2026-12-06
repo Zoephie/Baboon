@@ -1,6 +1,6 @@
 //! Preparing a pass for draw: its externs, masks, and the pixel and vertex constants it uploads.
 
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_DIRECT_VECTOR, DEFAULT_INDIRECT_COLOR,
     DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
     Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,

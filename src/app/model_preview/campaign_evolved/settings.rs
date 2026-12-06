@@ -1,7 +1,7 @@
 //! What the panel sets of a Campaign Evolved preview, and what a load reads.
 
-use super::super::ModelPreviewState;
-use super::super::load::OwnViewSettings;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::load::OwnViewSettings;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 
 /// The panel's Campaign Evolved settings, and what the cached preview was
@@ -68,7 +68,7 @@ fn draw_view_settings(ui: &mut eframe::egui::Ui, state: &mut ModelPreviewState) 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::ModelPreviewState;
+    use crate::app::model_preview::state::ModelPreviewState;
 
     #[test]
     fn campaign_evolved_preview_defaults_to_full_detail() {

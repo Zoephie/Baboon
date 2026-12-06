@@ -1,6 +1,6 @@
 //! Playing an animation: its entry, playback state and the frames it samples.
 
-use super::super::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use super::pose::PreviewAnimationPose;
 
 /// One row of the preview's animation list.

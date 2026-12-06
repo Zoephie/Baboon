@@ -1,18 +1,20 @@
 //! The preview and overlay workers: the requests the UI starts and the handlers for what they send back.
 
 use crate::app::Baboon;
-use super::super::{
-    KitStamp, ModelPreviewData, ModelPreviewState, ModelTagPanelTab, NEXT_MODEL_GEOMETRY_ID,
-    PreviewAnimationPlayback, RenderModelPreview, TagEntry, TagFile, TagSource, WorkerMessage,
-    compute_variant_selection, default_variant_index, egui, is_object_family_group, read_entry,
-    reset_model_preview_selection, spawn_worker,
+use crate::app::{
+    kits::KitStamp,
+    model_preview::{data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID, RenderModelPreview}, state::{ModelPreviewState, ModelTagPanelTab}, animation::PreviewAnimationPlayback, selection::{compute_variant_selection, default_variant_index, reset_model_preview_selection}},
+    TagEntry, TagSource, shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
+    read_entry,
 };
+use blam_tags::TagFile;
+use eframe::egui;
 use super::load_model_preview;
 use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
-use super::super::{MaterialTextures, resolve_model_textures};
+use crate::app::model_preview::materials::{MaterialTextures, resolve_model_textures};
 use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -101,7 +103,7 @@ impl Baboon {
             return false;
         };
         // Read as the base load reads it, unsaved edits and all.
-        let edits = super::super::load::opened_tag(kit.parsed_tags.get(key));
+        let edits = crate::app::model_preview::load::opened_tag(kit.parsed_tags.get(key));
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -122,14 +124,14 @@ impl Baboon {
         // A model that will not read again (changed since the base load) is
         // a note, not silently no overlays.
         let build = move || -> Result<Option<(Overlay, Overlay)>, String> {
-            let model = super::super::load::read_opened_tag(&source, &entry, edits)
+            let model = crate::app::model_preview::load::read_opened_tag(&source, &entry, edits)
                 .map_err(|error| format!("the collision and physics overlays: {error}"))?;
             // The overlays are a load of their own.
-            let reader = super::super::load::TagReader::new(&source);
+            let reader = crate::app::model_preview::load::TagReader::new(&source);
             if let Some(overlays) = super::games::own_object_overlays(&model, &reader) {
                 return Ok(Some(overlays));
             }
-            let model = super::super::load::preview_model_tag(&source, &model)
+            let model = crate::app::model_preview::load::preview_model_tag(&source, &model)
                 .map_err(|error| format!("the collision and physics overlays: {error}"))?
                 .map_or(model, Arc::new);
             // Classic models only: a Campaign Evolved hlmt previews
@@ -435,16 +437,16 @@ impl Baboon {
 #[derive(Clone)]
 pub(in crate::app::model_preview) struct PreviewLoadSettings {
     pub(in crate::app::model_preview) campaign_evolved:
-        super::super::campaign_evolved::CampaignEvolvedLoad,
+        crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad,
     pub(in crate::app::model_preview) scenario_selection: std::collections::BTreeSet<usize>,
     /// The weapon a unit holds, by path.
     pub(in crate::app::model_preview) weapon: Option<String>,
     /// Halo CE's.
-    pub(in crate::app::model_preview) ce: super::super::ce::weapons::CeLoadSettings,
+    pub(in crate::app::model_preview) ce: crate::app::model_preview::ce::weapons::CeLoadSettings,
     /// Halo 2 and later units: what the left hand holds, by path.
     pub(in crate::app::model_preview) secondary_weapon: Option<String>,
     /// Halo 2 and later units: their weapons, when an earlier load found them.
-    pub(in crate::app::model_preview) equippable: Option<Vec<super::super::weapons::Equippable>>,
+    pub(in crate::app::model_preview) equippable: Option<Vec<crate::app::model_preview::weapons::Equippable>>,
     /// What the load reads for: [`super::TagReader::game_shaders`].
     pub(in crate::app::model_preview) game_shaders: bool,
     /// The editing kit's root folder, as the kit names it: where Halo CE's
@@ -455,7 +457,7 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     /// highest.
     pub(in crate::app::model_preview) detail_level: Option<usize>,
     /// A decorator set's patch (`model_preview::decorators`).
-    pub(in crate::app::model_preview) decorator_layout: super::super::decorators::Layout,
+    pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
 }
 
 /// A load of everything, Game Shaders' share too, as a test reads it.
@@ -482,12 +484,12 @@ impl PreviewLoadSettings {
         // kit, so a reload a change to one of those caused lists them again:
         // the picker asks afresh, and the listing's files are watched anew.
         let relist = state.reads_changed;
-        let mut ce = super::super::ce::weapons::CeLoadSettings::of(state.data.as_ref(), &state.region_selections);
+        let mut ce = crate::app::model_preview::ce::weapons::CeLoadSettings::of(state.data.as_ref(), &state.region_selections);
         if relist {
             ce.equippable = None;
         }
         Self {
-            campaign_evolved: super::super::campaign_evolved::CampaignEvolvedLoad::of(
+            campaign_evolved: crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad::of(
                 state.campaign_evolved,
             ),
             scenario_selection: state.scenario_bsp_selection.clone(),
@@ -621,7 +623,7 @@ impl Baboon {
         state.edits_checked = None;
         state.remember_selection();
         let previous = match state.data.take() {
-            Some(Ok(data)) if same_model => Some(super::super::state::ReloadingPreview {
+            Some(Ok(data)) if same_model => Some(crate::app::model_preview::state::ReloadingPreview {
                 data,
                 animation: state.animation.display_copy(),
             }),
@@ -710,7 +712,7 @@ impl Baboon {
         let page = state.reloading.take();
         state.settling = page
             .filter(|_| result.is_ok())
-            .map(|page| super::super::state::SettlingPreview { page, since: None });
+            .map(|page| crate::app::model_preview::state::SettlingPreview { page, since: None });
         if let Ok(data) = &result {
             // The LOD Model swap only holds while there is one to swap in.
             if !data
@@ -815,7 +817,7 @@ impl Baboon {
                     stamp,
                     key,
                     geometry_id,
-                    listed: Some(super::super::weapons::list_weapons(&source, &entry, edits)),
+                    listed: Some(crate::app::model_preview::weapons::list_weapons(&source, &entry, edits)),
                 }
             },
             // The picker stops waiting, and lists nothing.
@@ -836,7 +838,7 @@ impl Baboon {
         stamp: KitStamp,
         key: &str,
         geometry_id: u64,
-        listed: Option<super::super::weapons::ListedWeapons>,
+        listed: Option<crate::app::model_preview::weapons::ListedWeapons>,
     ) {
         // Answered even for a stale result, so the picker can ask again.
         let Some(data) = self.landed_preview_result(stamp, key, |state| state.weapons_pending = false) else {
@@ -846,7 +848,7 @@ impl Baboon {
         if data.geometry_id != geometry_id {
             return;
         }
-        use super::super::weapons::ListedWeapons;
+        use crate::app::model_preview::weapons::ListedWeapons;
         match listed {
             Some(ListedWeapons::Unit(listed)) => {
                 if let Some(weapons) = data.weapons.as_mut() {
@@ -1086,7 +1088,7 @@ pub(in crate::app::model_preview) fn read_opened_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::{ModelPreviewLayer, RenderModelPreviewBatch};
+    use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreviewBatch};
 
     /// A weapon list is carried into a reload a setting caused, and listed
     /// again for one a changed file caused: the files it was read from.
@@ -1214,7 +1216,7 @@ mod tests {
             ..Default::default()
         };
         let data =
-            super::super::super::model_preview_data(key.clone(), key.clone(), preview, Vec::new());
+            crate::app::model_preview::data::model_preview_data(key.clone(), key.clone(), preview, Vec::new());
         let (geometry_id, textures_id) = (data.geometry_id, data.textures_id);
         let shown = Arc::clone(&data.preview);
         let state = app.views[app.model.kits[0].id]
@@ -1269,7 +1271,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let stamp = app.model.kit_stamp();
         let key = "file:a.biped".to_owned();
-        let mut data = super::super::super::model_preview_data(
+        let mut data = crate::app::model_preview::data::model_preview_data(
             key.clone(),
             key.clone(),
             RenderModelPreview::default(),

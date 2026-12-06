@@ -2,15 +2,16 @@
 //! textures the preview draws.
 
 use super::decorator_stage::{DecoratorSlot, decorator_vertex_source, is_decorator_vertex_shader};
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::common::fields::has_flag;
-use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
-use super::super::super::materials::{
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
+use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
     SlotBitmap, cached_bitmap, decode_image,
 };
-use super::super::super::{TagFile, TagReader, TagStruct, tag_path};
-use super::super::shader::{
+use blam_tags::{TagFile, TagStruct};
+use crate::app::{model_preview::load::TagReader, tag_path};
+use crate::app::model_preview::h2::shader::{
     h2_pass_needs_frame_texture, prepare_draw_pass, resolve_h2_layer_passes,
 };
 use super::template::Dx9ParameterValue;

@@ -8,8 +8,9 @@
 //! run against installed kits and self-skip without them.
 
 use crate::app::TagSource;
-use super::super::{
-    RenderModelPreviewMaterial, load_referenced_tag_from_source, texture_resolve_note,
+use crate::app::{
+    model_preview::{data::RenderModelPreviewMaterial, panel::texture_resolve_note},
+    export::load_referenced_tag_from_source,
 };
 use super::*;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};

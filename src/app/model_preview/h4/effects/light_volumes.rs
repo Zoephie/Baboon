@@ -2,16 +2,16 @@
 //! profile's packed state: `light_volume_update.fx`'s outputs worked out
 //! over the shared layout a frame at a time.
 
-use super::super::super::common::view::ViewFrame;
-use super::super::super::functions::FunctionValues;
-use super::super::super::gen3::effects::light_volumes::{
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::effects::light_volumes::{
     Gen3LightVolumeAt, Gen3VolumeInput, VolumeLayout, percentile,
 };
-use super::super::super::gen3::effects::light_volumes::{
+use crate::app::model_preview::gen3::effects::light_volumes::{
     Gen3VolumeDefinition, read_material_definition,
 };
-use super::super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
+use crate::app::model_preview::load::TagReader;
 use super::particles::{f32_to_f16, pack_argb8};
 use blam_tags::TagStruct;
 
@@ -187,7 +187,7 @@ mod tests {
         at, definition, fixed, has_no_reach_parts, own_row, reading, view,
     };
     use crate::app::model_preview::harness::kit::{kit_source, tags_under};
-    use crate::app::model_preview::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use crate::core::game::GameId;
 
     /// Halo 4's frame: profiles placed along the direction from the offset a

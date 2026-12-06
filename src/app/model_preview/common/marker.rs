@@ -1,7 +1,9 @@
 //! A marker as a rigid frame, and how a point or direction of one object
 //! lands on another's marker.
 
-use super::super::{RenderModelPreview, RenderModelPreviewMarker, RenderModelPreviewNode};
+use crate::app::model_preview::data::{
+    RenderModelPreview, RenderModelPreviewMarker, RenderModelPreviewNode,
+};
 
 /// A marker as a rigid transform: its three axes, then its position.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,7 +182,7 @@ pub(in crate::app::model_preview) fn own_marker_frame_on(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{RenderModelPreview, RenderModelPreviewMarker};
+    use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
     use super::{MarkerFrame, attach_point, attach_vector, own_marker_frame_on};
 
     #[test]
@@ -225,7 +227,7 @@ mod tests {
     /// what follows the node.
     #[test]
     fn an_own_marker_is_unturned_about_its_node_origin() {
-        let node = crate::app::model_preview::RenderModelPreviewNode {
+        let node = crate::app::model_preview::data::RenderModelPreviewNode {
             inverse_bind: [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]],
             ..Default::default()
         };

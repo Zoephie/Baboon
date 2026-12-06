@@ -1,6 +1,6 @@
 //! An effect's parts: which run, for whom, and what each makes.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::events::{NO_NODE, WORLD_AXES};
 use super::object::{ObjectEffect, object_effects};
 use super::times::{

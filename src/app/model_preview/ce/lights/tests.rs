@@ -1,5 +1,5 @@
 use super::*;
-use super::super::functions::mark_outputs_read;
+use crate::app::model_preview::ce::functions::mark_outputs_read;
 use crate::app::model_preview::ce::options::{PeriodicFunction, TransitionFunction};
 use std::sync::Arc;
 
@@ -358,7 +358,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         .iter()
         .find(|weapon| weapon.object == 1)
         .expect("the hidden gun's triggers are read");
-    let mut shots = super::super::firing::CeShots::new();
+    let mut shots = crate::app::model_preview::ce::firing::CeShots::new();
     let shot = shots
         .entry((data.geometry_id, 1))
         .or_default()

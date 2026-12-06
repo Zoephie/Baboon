@@ -6,14 +6,15 @@
 //! `static_prt_ambient`, linear and quadratic are "no longer supported" and
 //! light by `static_sh`. The client (`sub_1404019F0`) clamps the gray to 0..1.
 
-use super::super::RenderModelPreview;
-use super::super::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
 use blam_tags::{TagFile, TagStruct};
 use eframe::glow;
 
-use super::super::common::fields::elements;
-use super::super::common::math::rows_product;
-use super::super::{RenderModel, preview_mesh_order};
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::math::rows_product;
+use blam_tags::RenderModel;
+use crate::app::model_preview::load::preview_mesh_order;
 use blam_tags::render_model::RenderMesh;
 
 /// The most any vertex carries: quadratic's nine.

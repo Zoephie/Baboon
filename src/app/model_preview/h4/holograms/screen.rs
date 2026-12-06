@@ -1,6 +1,6 @@
 //! A hologram's targets and its screen: bounds, sphere and picture.
 
-use super::super::super::ModelGpuFrame;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use super::{Gen3Material, H4HologramPost, Made, Sampling, Texels};
 use eframe::glow;
 use eframe::glow::HasContext as _;

@@ -8,23 +8,25 @@ use std::sync::Arc;
 
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::fields::{
+use crate::app::model_preview::common::fields::{
     function_slot_of, has_flag, has_flag_labelled,
 };
-use super::super::common::view::posed_on;
-use super::super::effects::{
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::effects::{
     EffectTimes, for_each_attached_part, marker_name, part_frame, read_part_placement,
 };
-use super::super::functions::FunctionValues;
+use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::common::marker::MarkerFrame;
 
-use super::super::common::image::Image;
-use super::super::common::named_function::NamedFunction;
-use super::super::gen3::effects::flares::{
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::named_function::NamedFunction;
+use crate::app::model_preview::gen3::effects::flares::{
     FlareLight, FlareLightAt, Gen3EffectScale, Gen3Flare, Gen3FlareAt, light_flare, read_h3_flare,
 };
-use super::super::gen3::lights::SHADOWS_AND_GELS;
-use super::super::{RenderModelPreviewMarker, TagReader, decode_image};
+use crate::app::model_preview::gen3::lights::SHADOWS_AND_GELS;
+use crate::app::model_preview::{
+    data::RenderModelPreviewMarker, load::TagReader, materials::decode_image,
+};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_unless_under_micro};
 use crate::core::shader_translate::SamplerKind;

@@ -4,9 +4,9 @@
 //! material's `tracer` pass with `SetMaterialState`'s overall state (X360
 //! 0x829E14B0) and a strip of rows in order.
 
-use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
-use super::super::tracers::H4TracerDraw;
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
+use crate::app::model_preview::h4::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
+use crate::app::model_preview::h4::tracers::H4TracerDraw;
 
 /// `vs_tracerOverallState.inputs[n].value`, spelled once rather than
 /// formatted per tracer per frame. `inputs[18]`, the invalid state, is past
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn the_strip_puts_each_profile_at_its_own_state() {
-        let rows = super::super::gl::strip_rows();
+        let rows = crate::app::model_preview::h4::effects::gl::strip_rows();
         for profile in [0usize, 15, 16, 127] {
             assert_eq!(rows[profile / 16] as usize * 16 + profile % 16, profile);
         }

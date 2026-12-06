@@ -5,20 +5,20 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::pipeline::stops_exposure;
-use super::super::gen3::pipeline::{set_value, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::screen_lights::screen_to_relative_world;
-use super::super::gen3::state::Gen3State;
+use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::pipeline::{set_value, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
+use crate::app::model_preview::gen3::state::Gen3State;
 use super::lighting::reach_frame_value;
 use super::lights::{CHEAP_ALBEDO_BLEND, ReachLightMethod, ReachLitLight};
 use super::render::ReachGame;
 use crate::app::model_preview::common::camera::eye_position;
 
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use std::sync::Arc;
 
-use super::super::gen3::shaders::{
+use crate::app::model_preview::gen3::shaders::{
     Gen3Pass, Gen3Sources, SCREEN_VERTEX, VERTEX_SKINNED, base_defines, pass_of,
 };
 use crate::core::hlsl::emit::{Stage, Translated};
@@ -99,7 +99,7 @@ impl ReachGame {
         let mut lit = Vec::new();
         for (index, light) in frame.preview.reach.cheap_lights.iter().enumerate() {
             if !frame.shown.is(
-                super::super::common::features::paths::REACH_CHEAP_LIGHTS,
+                crate::app::model_preview::common::features::paths::REACH_CHEAP_LIGHTS,
                 index,
             ) {
                 continue;
@@ -111,7 +111,7 @@ impl ReachGame {
         for (index, light) in frame.preview.reach.lights.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::REACH_LIGHTS, index)
+                .is(crate::app::model_preview::common::features::paths::REACH_LIGHTS, index)
             {
                 continue;
             }

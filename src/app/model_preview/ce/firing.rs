@@ -16,7 +16,7 @@
 
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::fields::{elements, has_flag, object_block};
+use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
 use super::effects::CeEffectAt;
 use super::random::CeRandom;
 use crate::app::model_preview::ce::ticks::STEP;

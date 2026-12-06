@@ -1,10 +1,10 @@
 //! A classic Halo CE object's own features, read when it opens.
 
-use super::super::load::{build_render_preview_at, feature, feature_into};
-use super::super::object_reference;
-use super::super::{
-    ModelPreviewData, ModelRegionSelection, PreviewLoadSettings, RenderModelPreview,
-    RenderModelPreviewMaterial, TagEntry, TagReader, model_preview_data, read_change_colors,
+use crate::app::model_preview::load::{build_render_preview_at, feature, feature_into};
+use crate::app::editor::object_reference;
+use crate::app::{
+    model_preview::{data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewMaterial, model_preview_data}, state::ModelRegionSelection, load::{PreviewLoadSettings, TagReader}, functions::read_change_colors},
+    TagEntry,
 };
 use super::markers::{CeMarker, CeObjectMarkers};
 use blam_tags::TagFile;
@@ -29,7 +29,7 @@ pub(in crate::app) struct CeObjectData {
     pub(in crate::app) effect_labels: super::panel::CeEffectLabels,
 }
 
-impl super::super::ModelPreviewData {
+impl crate::app::model_preview::data::ModelPreviewData {
     /// The clips the unit's own held weapon hides, where its game picks them
     /// itself: Halo CE's, by the graph's weapon labels.
     pub(in crate::app::model_preview) fn own_hidden_clips(
@@ -238,7 +238,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
     });
     // The permutations its markers are found under: the panel's, once a load
     // gave it some, else those it starts in.
-    let mut picks = super::super::selection::base_selection(&preview);
+    let mut picks = crate::app::model_preview::selection::base_selection(&preview);
     if let Some(chosen) = &settings.ce.picks {
         for (region, selection) in chosen {
             if let Some(kept) = picks.get_mut(region) {

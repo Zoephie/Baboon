@@ -3,7 +3,7 @@
 use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::variants::{draw_region_rows, weapon_region};
-use super::super::{ModelPreviewData, ModelPreviewState};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState};
 use crate::app::ui_kit::picker::{PickerButton, PickerSearch, picker_searchable_when};
 use eframe::egui;
 use eframe::egui::{RichText, Ui};
@@ -13,7 +13,7 @@ pub(in crate::app::model_preview) const WEAPON_PICKER_HEIGHT: f32 = 300.0;
 /// Whether the weapon list overflows its popup: `None`, a heading per class,
 /// and a row per weapon.
 pub(in crate::app::model_preview) fn weapon_picker_scrolls(
-    weapons: &[&super::super::weapons::WeaponOption],
+    weapons: &[&crate::app::model_preview::weapons::WeaponOption],
     row_height: f32,
 ) -> bool {
     let classes = weapons.chunk_by(|a, b| a.class == b.class).count();
@@ -22,7 +22,7 @@ pub(in crate::app::model_preview) fn weapon_picker_scrolls(
 
 /// A weapon's row survives a search by its own name or its class's.
 pub(in crate::app::model_preview) fn weapon_matches(
-    weapon: &super::super::weapons::WeaponOption,
+    weapon: &crate::app::model_preview::weapons::WeaponOption,
     query: &str,
 ) -> bool {
     weapon.name.to_lowercase().contains(query) || weapon.class.to_lowercase().contains(query)
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
     label: &str,
     label_width: f32,
     salt: (&str, &str),
-    weapons: Option<&[&super::super::weapons::WeaponOption]>,
+    weapons: Option<&[&crate::app::model_preview::weapons::WeaponOption]>,
     held: Option<&str>,
 ) -> WeaponPick {
     let mut pick = WeaponPick { chosen: None, opened: false };

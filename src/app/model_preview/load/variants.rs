@@ -1,7 +1,9 @@
 //! Reading a model's variants and instance groups off its tags.
 
-use super::super::common::fields::read_named_string_exact;
-use super::super::{HashMap, ModelVariantPreview, TagFile, TagStruct};
+use crate::app::model_preview::common::fields::read_named_string_exact;
+use std::collections::HashMap;
+use crate::app::model_preview::data::ModelVariantPreview;
+use blam_tags::{TagFile, TagStruct};
 
 /// One permutation a variant's region may take. `None` names nothing, which
 /// leaves the region undrawn.
@@ -283,13 +285,13 @@ pub(in crate::app::model_preview) fn read_variant_instances(
         return Vec::new();
     };
     let groups: Vec<InstanceGroup> =
-        super::super::common::fields::elements(root, "instance groups")
+        crate::app::model_preview::common::fields::elements(root, "instance groups")
             .iter()
             .map(|group| InstanceGroup {
                 choose_all: group
                     .field("choice")
                     .is_some_and(|choice| choice.enum_is("choose all members")),
-                members: super::super::common::fields::elements(*group, "member list")
+                members: crate::app::model_preview::common::fields::elements(*group, "member list")
                     .iter()
                     .map(|member| InstanceGroupMember {
                         subgroup: usize::try_from(member.read_int_any("subgroup").unwrap_or(-1))

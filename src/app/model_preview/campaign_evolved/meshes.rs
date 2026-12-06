@@ -1,7 +1,7 @@
 //! A model's meshes: skeletal and static meshes, their regions, materials and parts.
 
 use crate::app::{TagEntry, TagEntryLocation};
-use super::super::{ModelVariantPreview, TagReader, read_model_variants};
+use crate::app::model_preview::{data::ModelVariantPreview, load::{TagReader, read_model_variants}};
 use super::MountedContainer;
 use super::index::{
     CEV_CLASSES, cev_find_character_root, cev_mesh_sync_index, is_first_person_model,

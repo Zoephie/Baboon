@@ -1,7 +1,7 @@
 //! The program Halo CE's effect sprites draw with.
 
-use super::super::super::gl::buffer::FloatStream;
-use super::super::super::renderer::link_pass_program;
+use crate::app::model_preview::gl::buffer::FloatStream;
+use crate::app::model_preview::renderer::link_pass_program;
 use eframe::glow::{self, HasContext as _};
 
 /// `fx/eff_common.h`: what Halo CE's particles, contrails and light volumes

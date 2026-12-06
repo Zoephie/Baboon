@@ -1,7 +1,7 @@
 //! Reading cloth tags and the cloth on an object.
 
 use crate::app::model_preview::common::marker::markers_named;
-use super::super::{
+use crate::app::model_preview::data::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
@@ -217,12 +217,12 @@ pub(super) fn cloth_region_name(path: &str, game: ClothGame) -> String {
 pub(in crate::app::model_preview) fn read_cloth<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
-    cx: &super::super::load::LoadCx<'_, F>,
+    cx: &crate::app::model_preview::load::LoadCx<'_, F>,
     preview: &mut RenderModelPreview,
     game: ClothGame,
     center: [f32; 3],
 ) {
-    let super::super::load::LoadCx {
+    let crate::app::model_preview::load::LoadCx {
         reader,
         object,
         owner,
@@ -293,7 +293,7 @@ pub(in crate::app::model_preview) fn read_cloth<
             sort_position: None,
         });
         // The games' per-vertex streams stay parallel to the vertices.
-        super::super::load::pad_vertex_streams(preview, cloth.places.len() * 2);
+        crate::app::model_preview::load::pad_vertex_streams(preview, cloth.places.len() * 2);
         preview.cloth.push(cloth);
     }
 }

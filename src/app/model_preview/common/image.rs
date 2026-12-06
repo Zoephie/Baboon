@@ -1,7 +1,7 @@
 //! A decoded map of any shape a pass samples, what its texels mean to the
 //! card, and how it is sampled: shared by every game's drawing.
 
-use super::super::materials::TextureImage;
+use crate::app::model_preview::materials::TextureImage;
 use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
@@ -25,7 +25,7 @@ pub(crate) enum Image {
 impl Image {
     /// Whether its pixels fill its size, which is how much GL reads.
     pub(crate) fn whole(&self) -> bool {
-        use super::super::materials::rgba_fills;
+        use crate::app::model_preview::materials::rgba_fills;
         match self {
             Self::Flat(image) => image.whole(),
             Self::Cube { size, faces } => {

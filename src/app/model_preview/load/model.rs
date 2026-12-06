@@ -1,10 +1,10 @@
 //! Model tags: the render model a `.model` names, its variants and instance groups, and its overlay shaders.
 
-use super::super::{
-    ModelPreviewData, RenderModelPreview, TagEntry, TagEntryLocation, TagFile, TagNameIndex,
-    file_entry_key, group_tag_to_extension, model_preview_data, read_entry,
-    resolve_tag_path,
+use crate::app::{
+    model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data}, TagEntry,
+    TagEntryLocation, TagNameIndex, file_entry_key, read_entry,
 };
+use blam_tags::{TagFile, paths::{group_tag_to_extension, resolve_tag_path}};
 use super::render_model::build_render_preview_at;
 use super::variants::{read_model_variants, read_variant_instances};
 use super::{TagReader, add_overlay_shaders, feature_into};
@@ -50,7 +50,7 @@ pub(super) fn load_model(
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
-            super::super::weapons::variants::attach_variant_objects(
+            crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model_tag, variants, preview,
             )
         };

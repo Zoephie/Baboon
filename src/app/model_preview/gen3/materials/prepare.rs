@@ -1,6 +1,6 @@
 //! A material prepared for draw: its passes compiled, their values, textures and animations bound.
 
-use super::super::super::{ResolveCaches, TagReader, Values};
+use crate::app::model_preview::{materials::{ResolveCaches, Values}, load::TagReader};
 use super::bitmap::read_gen3_bitmap;
 use super::parameters::{
     gen3_extern_bitmap, gen3_extern_change_color, gen3_parameter_value, gen3_xform,

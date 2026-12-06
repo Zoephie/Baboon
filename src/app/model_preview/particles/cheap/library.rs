@@ -1,6 +1,6 @@
 //! The global cheap particle library: its types, render textures and turbulence, read once per game.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::{COLLISION, COLOR0, FADE, PHYSICS, RENDER, elements};
 use blam_tags::{TagFieldData, TagStruct};
 use std::collections::HashMap;
@@ -107,7 +107,7 @@ impl CheapRenderTexture {
                 let mut rgba = Vec::new();
                 for layer in 0..layers {
                     let bytes =
-                        super::super::super::materials::array_layer_bytes(&image, layer, level)?;
+                        crate::app::model_preview::materials::array_layer_bytes(&image, layer, level)?;
                     let decoded = blam_tags::bitmap::decode::decode_to_rgba8(
                         format,
                         across,

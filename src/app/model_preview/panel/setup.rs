@@ -1,7 +1,10 @@
 //! The Permutations card's variant actions and the scenario BSP list.
 
 use crate::app::ui_kit::style::subtle_dark;
-use super::super::{FieldEditContext, ModelPreviewData, ModelPreviewState, bsp_display_name};
+use crate::app::{
+    editor::FieldEditContext,
+    model_preview::{data::ModelPreviewData, state::ModelPreviewState, load::bsp_display_name},
+};
 use super::layout::{PreviewPanel, SetupRequests};
 use super::variants::draw_variant_header_actions;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;

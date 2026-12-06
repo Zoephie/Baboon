@@ -1,7 +1,7 @@
-use super::super::super::super::gen3::pipeline::{stops_alt_exposure, stops_exposure};
-use super::super::super::super::{TagSource, load_referenced_tag_from_source};
-use super::super::super::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
-use super::super::super::shaders::Gen3Blend;
+use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::{TagSource, export::load_referenced_tag_from_source};
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;
 use super::*;
@@ -487,7 +487,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         *b"beam",
         "beams",
     );
-    use super::super::super::super::particles::ParticleAlbedo;
+    use crate::app::model_preview::particles::ParticleAlbedo;
     assert_eq!(beams[1].shader.albedo, ParticleAlbedo::Palette2dPlasma);
     assert_eq!(beams[2].shader.albedo, ParticleAlbedo::PalettePlasma);
     for plasma in &beams[1..3] {
@@ -574,7 +574,7 @@ fn profiles_age_out() {
 /// still lands, on the object's origin, as a start's does.
 #[test]
 fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
-    use crate::app::model_preview::RenderModelPreviewMarker;
+    use crate::app::model_preview::data::RenderModelPreviewMarker;
     let marker = |name: &str, x: f32, under: Option<(&str, &str)>| RenderModelPreviewMarker {
         name: name.to_owned(),
         node_index: 0,

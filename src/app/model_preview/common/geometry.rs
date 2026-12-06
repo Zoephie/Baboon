@@ -1,7 +1,7 @@
 //! Appending geometry to a preview: where an append's indices count from, and
 //! what each append does once the vertices no longer fit a 32-bit index.
 
-use super::super::{RenderModelPreview, RenderModelPreviewVertex};
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewVertex};
 
 /// What an append does when the preview's vertices, with its own, outgrow a
 /// `u32` index.

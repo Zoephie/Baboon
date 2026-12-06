@@ -5,14 +5,14 @@
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::{set_value, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::screen_lights::screen_to_relative_world;
-use super::super::gen3::shaders::Gen3Pass;
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gen3::state::Gen3State;
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::{set_value, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use super::lights::{H4LightBlend, H4LitLight};
 use super::pass_hooks::set_h4_matrix;
 use super::render::H4Game;
@@ -34,7 +34,7 @@ impl H4Game {
         for (index, light) in frame.preview.h4.lights.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::H4_LIGHTS, index)
+                .is(crate::app::model_preview::common::features::paths::H4_LIGHTS, index)
             {
                 continue;
             }
@@ -44,7 +44,7 @@ impl H4Game {
         }
         for (index, light) in frame.preview.h4.cheap_lights.iter().enumerate() {
             if !frame.shown.is(
-                super::super::common::features::paths::H4_CHEAP_LIGHTS,
+                crate::app::model_preview::common::features::paths::H4_CHEAP_LIGHTS,
                 index,
             ) {
                 continue;
@@ -234,7 +234,7 @@ pub(crate) fn h4_light_pass(
     )?;
     Ok(Gen3Pass {
         fullscreen: true,
-        vertex: super::super::h4::materials::h4_screen_vertex().to_owned(),
+        vertex: crate::app::model_preview::h4::materials::h4_screen_vertex().to_owned(),
         pixel: pixel.source,
         uniforms: pixel.uniforms,
         textures: pixel.textures,

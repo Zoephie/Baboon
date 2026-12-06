@@ -7,7 +7,7 @@
 //! pass. GL cannot write a stencil value from a shader without an extension,
 //! so this draws one pass a value, each keeping only that value's pixels.
 
-use super::super::gl::link::link;
+use crate::app::model_preview::gl::link::link;
 use super::Stipple;
 use eframe::glow::{self, HasContext as _};
 

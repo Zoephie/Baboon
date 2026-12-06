@@ -1,14 +1,14 @@
 //! Render models and particle models as preview geometry.
 
-use super::super::{
-    BatchSortPosition, HashMap, ModelPreviewData, ModelPreviewLayer, RenderModel, RenderModelPreview,
-    RenderModelPreviewBatch, RenderModelPreviewMarker, RenderModelPreviewMaterial,
-    RenderModelPreviewNode, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry, TagFile,
-    TagSource, common, is_object_family_group, load_referenced_tag_from_source, model_preview_data,
-    object_reference, tag_path,
+use crate::app::{
+    model_preview::{data::{BatchSortPosition, ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker, RenderModelPreviewMaterial, RenderModelPreviewNode, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data}, common},
+    TagEntry, TagSource, editor::{is_object_family_group, object_reference},
+    export::load_referenced_tag_from_source, tag_path,
 };
+use std::collections::HashMap;
+use blam_tags::{RenderModel, TagFile};
 use super::errors::append_model_errors;
-use super::super::common::geometry::{Overflow, empty_preview, push_vertices};
+use crate::app::model_preview::common::geometry::{Overflow, empty_preview, push_vertices};
 use crate::core::game::GameId;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
@@ -867,7 +867,7 @@ pub(in crate::app::model_preview) fn vector3_to_array(v: RealVector3d) -> [f32; 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::RenderModel;
+    use blam_tags::RenderModel;
     use super::*;
     use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
     use blam_tags::render_model::RenderMesh;

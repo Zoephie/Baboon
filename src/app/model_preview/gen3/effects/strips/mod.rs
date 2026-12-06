@@ -2,13 +2,13 @@
 //! is worked out whole each frame; a contrail leaves profiles behind as its
 //! location moves, so one on a still object draws nothing, as in the game.
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{ViewFrame, posed_on};
-use super::super::super::effects::{
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
-use super::super::super::functions::FunctionValues;
-use super::super::super::particles::{
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::particles::{
     ParticleCorner, SpriteShader, lightmap_tint, particle_exposure, read_sprite_shader,
 };
 use crate::app::model_preview::common::attached::attached;

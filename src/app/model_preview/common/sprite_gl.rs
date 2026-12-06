@@ -3,9 +3,11 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::gl::buffer::{FloatStream, slice_bytes, stream_objects};
-use super::super::gl::glsl::{VIEW_DEPTH, fill};
-use super::super::{ModelGpuCamera, clip_position, link_pass_program};
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes, stream_objects};
+use crate::app::model_preview::gl::glsl::{VIEW_DEPTH, fill};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position}, renderer::link_pass_program,
+};
 use crate::app::model_preview::common;
 
 /// The vertex stream of Halo CE's lens flares: clip position, then texcoord.
@@ -149,7 +151,7 @@ pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
     let mut samples = [0.0; 2];
     unsafe {
         draw_occlusion_patch(gl, camera, view, patch, flares.queries, |index, query| {
-            samples[index] = super::super::gl::query::samples_passed(gl, query) as f32;
+            samples[index] = crate::app::model_preview::gl::query::samples_passed(gl, query) as f32;
         });
     }
     (samples[1] > 0.0).then(|| samples[0] / samples[1])
@@ -166,14 +168,14 @@ pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
 /// and no buffer bound to `GL_QUERY_BUFFER`.
 pub(in crate::app::model_preview) unsafe fn sprite_occlusion_late(
     gl: &glow::Context,
-    queries: &mut super::super::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
+    queries: &mut crate::app::model_preview::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
     key: usize,
     camera: &ModelGpuCamera,
     view: &common::view::ViewFrame,
     patch: &crate::app::model_preview::common::flares::FlareSprite,
 ) -> Option<f32> {
     unsafe {
-        let mut backend = super::super::gl::occlusion::GlQueries::new(gl);
+        let mut backend = crate::app::model_preview::gl::occlusion::GlQueries::new(gl);
         let counts = queries.sample(&mut backend, key, 2, |made| {
             draw_occlusion_patch(gl, camera, view, patch, [made[0], made[1]], |_, _| {});
         });

@@ -1,6 +1,6 @@
 //! What Halo CE's gbxmodels add to a render model as it is built.
 
-use super::super::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreview;
 use blam_tags::TagFile;
 
 /// A gbxmodel's `shaders` run parallel to its materials.

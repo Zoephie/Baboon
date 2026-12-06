@@ -1,6 +1,6 @@
 //! The lens flare pass, compiled from the kit's shader.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 
 /// `rasterizer_globals`' explicit shader 46, `lens_flare`, whose one
 /// technique's `screen` pass draws every reflection.
@@ -8,8 +8,8 @@ const LENS_FLARE: usize = 46;
 
 pub(crate) fn h4_flare_pass(
     reader: &TagReader,
-) -> Result<super::super::super::gen3::shaders::Gen3Pass, String> {
-    use super::super::materials::shaders::{
+) -> Result<crate::app::model_preview::gen3::shaders::Gen3Pass, String> {
+    use crate::app::model_preview::h4::materials::shaders::{
         ExplicitStage, h4_explicit_path, h4_program, translate_technique,
     };
     use crate::core::hlsl::emit::Stage;
@@ -20,5 +20,5 @@ pub(crate) fn h4_flare_pass(
     // Both stages are usually the one effect, parsed once a load either way.
     let pixel_program = h4_program(reader, &pixel_path)?;
     let pixel = translate_technique(&pixel_program, 0, "screen", Stage::Pixel)?;
-    Ok(super::super::super::gen3::shaders::pass_of(vertex, pixel))
+    Ok(crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel))
 }

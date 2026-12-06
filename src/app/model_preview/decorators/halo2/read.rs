@@ -1,8 +1,8 @@
 //! Reading a Halo 2 decorator set, its shaders' sprite plates too.
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::load::TagReader;
-use super::super::read::unsigned_short;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::decorators::read::unsigned_short;
 use super::{Class, ClassKind, Halo2Set, Permutation, Plate, RawVertex, Sprite};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFieldData, TagFile, TagStruct};

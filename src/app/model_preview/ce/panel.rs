@@ -1,12 +1,12 @@
 //! The panel's controls for a Halo CE object's functions and effects.
 
-use super::super::load::{ObjectControls, SectionControls};
-use super::super::panel::{
+use crate::app::model_preview::load::{ObjectControls, SectionControls};
+use crate::app::model_preview::panel::{
     CardRows, carry_through_reload, draw_held_regions, name_cell, name_column_width, play_row,
     value_slider, weapon_dropdown, HandPick,
 };
 use crate::app::ui_kit::button_icons::ButtonIcon;
-use super::super::{ModelPreviewData, ModelPreviewState, frame};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState, frame};
 use crate::app::model_preview::ce::functions::{
     CeEventCounts, CeFunctionInputs, CeObjectFunctions, CeObjectKey, OUTPUTS, object_time,
 };

@@ -1,6 +1,6 @@
 //! Halo CE's load rules.
 
-use super::super::load::GameRules;
+use crate::app::model_preview::load::GameRules;
 
 /// A Halo CE object names its gbxmodel and attaches nothing by the later
 /// games' readers. Default Lights, PRT and Self Shadow change nothing a

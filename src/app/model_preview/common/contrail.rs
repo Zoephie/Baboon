@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use blam_tags::TagStruct;
 
-use super::super::TagReader;
-use super::super::ce::options::{FadeMode, TransitionFunction};
-use super::super::ce::transition::transition_evaluate;
-use super::super::materials::decode_image;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::options::{FadeMode, TransitionFunction};
+use crate::app::model_preview::ce::transition::transition_evaluate;
+use crate::app::model_preview::materials::decode_image;
 use super::fields::{elements, has_flag};
 use super::image::Image;
 use super::math::dot;
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn contrail_frames(
     let Ok(bitmap) = reader.load(&path, "bitmap", *b"bitm") else {
         return (Vec::new(), Vec::new());
     };
-    let sequences = super::super::ce::contrails::sequence_ranges(&bitmap);
+    let sequences = crate::app::model_preview::ce::contrails::sequence_ranges(&bitmap);
     let count = elements(bitmap.root(), "bitmaps").len();
     let images = (0..count)
         .map(|index| decode_image(reader, &path, SamplerKind::Texture2D, index).map(Arc::new))

@@ -1,7 +1,7 @@
 //! Per-game passes that only a GL driver can check: they translate and link.
 
-use super::super::gl::link::link;
-use super::super::*;
+use crate::app::model_preview::gl::link::link;
+use crate::app::export::load_referenced_tag_from_source;
 use super::gl::headless_gl;
 use crate::core::game::GameId;
 use eframe::glow::{self, HasContext as _};
@@ -13,7 +13,7 @@ fn reach_shadow_apply_links() {
     let program = unsafe {
         crate::app::model_preview::gl::screen::screen_program(
             &gl,
-            super::super::reach::shadow_pass::APPLY_FRAGMENT,
+            crate::app::model_preview::reach::shadow_pass::APPLY_FRAGMENT,
         )
     }
     .expect("the apply compiles and links");
@@ -47,7 +47,7 @@ fn reach_shield_passes_link() {
         *b"hlmt",
     )
     .unwrap();
-    let shield = super::super::reach::shield::read_reach_shield(
+    let shield = crate::app::model_preview::reach::shield::read_reach_shield(
         &crate::app::model_preview::load::TagReader::new(&source),
         &model,
     )
@@ -58,7 +58,7 @@ fn reach_shield_passes_link() {
     for pass in passes {
         assert!(
             pass.pixel
-                .contains(super::super::gen3::shield::DEPTH_DECODE),
+                .contains(crate::app::model_preview::gen3::shield::DEPTH_DECODE),
             "the depth read is the preview's"
         );
         assert!(
@@ -93,7 +93,7 @@ fn reach_light_passes_link() {
         return;
     };
     let gl = headless_gl();
-    let mut sources = super::super::gen3::shaders::Gen3Sources::new(&source);
+    let mut sources = crate::app::model_preview::gen3::shaders::Gen3Sources::new(&source);
     for file in [
         "light_apply",
         "light_apply_frustum",
@@ -128,13 +128,13 @@ fn h4_light_passes_link() {
     };
     let gl = headless_gl();
     for physical in [false, true] {
-        let program = super::super::h4::light_pass::h4_light_program(
+        let program = crate::app::model_preview::h4::light_pass::h4_light_program(
             &crate::app::model_preview::load::TagReader::new(&source),
             physical,
         )
         .expect("the light shader");
         for technique in 0..16 {
-            let pass = super::super::h4::light_pass::h4_light_pass(&program, technique)
+            let pass = crate::app::model_preview::h4::light_pass::h4_light_pass(&program, technique)
                 .unwrap_or_else(|error| panic!("{physical} {technique}: {error}"));
             unsafe {
                 let stages = [
@@ -156,7 +156,7 @@ fn h4_flare_pass_links() {
         return;
     };
     let gl = headless_gl();
-    let pass = super::super::h4::flares::h4_flare_pass(
+    let pass = crate::app::model_preview::h4::flares::h4_flare_pass(
         &crate::app::model_preview::load::TagReader::new(&source),
     )
     .expect("the flare pass");
@@ -181,7 +181,7 @@ fn h4_flare_pass_links() {
 /// pixel shader; `BLAM_TEST_H4EK` to the tags folder.
 #[test]
 fn h4_effect_passes_link() {
-    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
     let Some(root) = super::kit::kit_root(GameId::Halo4) else {
         return;
@@ -228,12 +228,12 @@ fn h4_effect_passes_link() {
             .filter(|(pass, _)| &**pass != "_default")
         {
             let vertex = translate_pass(&program, "_default", pass, Stage::Vertex).unwrap();
-            let both = super::super::gen3::shaders::pass_of(vertex, pixel.clone());
+            let both = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel.clone());
             let stages = [
                 (glow::VERTEX_SHADER, both.vertex.as_str()),
                 (glow::FRAGMENT_SHADER, both.pixel.as_str()),
             ];
-            match unsafe { super::super::gl::link::link(&gl, &stages, &[]) } {
+            match unsafe { crate::app::model_preview::gl::link::link(&gl, &stages, &[]) } {
                 Ok(program) => {
                     linked += 1;
                     unsafe { gl.delete_program(program) };

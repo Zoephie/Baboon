@@ -1,14 +1,14 @@
 //! Halo CE's hooks into the dx9 pipeline, and its state for each slot.
 
 use crate::app::model_preview::dx9::draw::Dx9Batches;
-use super::super::common::slots::GameSlots;
-use super::super::common::view::ViewFrame;
-use super::super::dx9::binds::Dx9Binds;
-use super::super::dx9::passes::Dx9Layer;
-use super::super::dx9::pipeline::Dx9Game;
-use super::super::dx9::sprites::Dx9Sprites;
-use super::super::renderer::FrameCx;
-use super::super::{ModelGpuFrame, RenderCore};
+use crate::app::model_preview::common::slots::GameSlots;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::dx9::pipeline::Dx9Game;
+use crate::app::model_preview::dx9::sprites::Dx9Sprites;
+use crate::app::model_preview::renderer::FrameCx;
+use crate::app::model_preview::{frame::ModelGpuFrame, renderer::RenderCore};
 use super::draw::{
     CeEffectGl, advance_ce_effects, ce_groups, ce_has_groups,
     ce_sorts_transparents, draw_ce_group, draw_ce_transparents,

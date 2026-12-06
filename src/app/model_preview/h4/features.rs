@@ -1,7 +1,7 @@
 //! Which of the preview's features are Halo 4's own, by the path the load gate names, and how each
 //! moves and what it reads.
 
-use super::super::common::features::{attached_feature, features};
+use crate::app::model_preview::common::features::{attached_feature, features};
 
 features!(super::H4Features {
     lights => "h4.lights",

@@ -1,15 +1,16 @@
 //! A decorator set opened on its own: its types stood on a patch of ground
 //! (`model_preview::decorators`).
 
-use super::super::decorators::{
+use crate::app::model_preview::decorators::{
     DecoratorSet, DecoratorType, Layout, bake_halo_2, bake_halo_ce, bake_placements,
     halo_2_type_name, read_decorator_set, read_halo_2_set, read_halo_ce_collection, scatter,
     scatter_halo_2, scatter_halo_ce,
 };
-use super::super::{
-    ModelPreviewData, RenderModelPreviewMaterial, TagEntry, TagFile, TagNameIndex,
-    model_preview_data,
+use crate::app::{
+    model_preview::data::{ModelPreviewData, RenderModelPreviewMaterial, model_preview_data},
+    TagEntry, TagNameIndex,
 };
+use blam_tags::TagFile;
 use super::TagReader;
 use std::sync::Arc;
 

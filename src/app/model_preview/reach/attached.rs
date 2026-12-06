@@ -1,11 +1,11 @@
 //! What hangs on a Reach object attached to another.
 
-use super::super::cloth::ClothGame;
-use super::super::gen3::attached::{
+use crate::app::model_preview::cloth::ClothGame;
+use crate::app::model_preview::gen3::attached::{
     cloth_alone, read_gen3_particles_and_strips, read_gen3_screen_effects,
 };
-use super::super::load::LoadCx;
-use super::super::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
 use crate::app::model_preview::common::attached::named;
 use crate::app::model_preview::common::marker::MarkerFrame;
 
@@ -34,17 +34,17 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
         return;
     }
     let flares =
-        super::super::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
+        crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
     preview.gen3.flares.extend(named(flares, name));
     let (lights, cheap) =
         super::lights::read_reach_lights(reader, object, owner, markers, frame);
     preview.reach.lights.extend(named(lights, name));
     preview.reach.cheap_lights.extend(named(cheap, name));
-    let volumes = super::super::gen3::effects::light_volumes::read_h3_light_volumes(
+    let volumes = crate::app::model_preview::gen3::effects::light_volumes::read_h3_light_volumes(
         reader, object, owner, markers, frame,
     );
     preview.gen3.light_volumes.extend(named(volumes, name));
-    let cheap = super::super::particles::cheap::read_reach_cheap_emitters(
+    let cheap = crate::app::model_preview::particles::cheap::read_reach_cheap_emitters(
         reader, object, owner, markers, frame,
     );
     preview.gen3.cheap_emitters.extend(named(cheap, name));
@@ -68,6 +68,6 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
         .extend(super::antennas::read_reach_antennas(
             reader, object, markers, frame, name,
         ));
-    super::super::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
     super::light_pass::read_reach_light_passes(reader, preview);
 }

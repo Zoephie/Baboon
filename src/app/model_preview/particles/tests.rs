@@ -1,4 +1,4 @@
-use super::super::load_referenced_tag_from_source;
+use crate::app::export::load_referenced_tag_from_source;
 use super::*;
 use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
@@ -898,7 +898,7 @@ fn reachs_volumes_fill_their_boxes_and_a_plane_heads_along_x() {
 /// WP13a-03 removed the copy of the map, this removes the repeated read).
 #[test]
 fn a_system_step_reads_the_frames_values_once_per_system() {
-    use super::super::frame_steps;
+    use crate::app::model_preview::common::clock::frame_steps;
     use super::rules::PRE_ROLL;
     use std::cell::Cell;
 

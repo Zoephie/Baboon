@@ -1,10 +1,13 @@
 //! The particle program H2 and the gen3 games draw their particles with: its GLSL, vertex floats and sprite maps.
 
-use super::super::gen3::pipeline::probe_particle_light;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::gl::buffer::{FloatStream, slice_bytes};
-use super::super::gl::glsl::{VIEW_DEPTH, fill};
-use super::super::{ModelGpuCamera, clip_position, gen3, link_pass_program, scene_depth_terms};
+use crate::app::model_preview::gen3::pipeline::probe_particle_light;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes};
+use crate::app::model_preview::gl::glsl::{VIEW_DEPTH, fill};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position, scene_depth_terms}, gen3,
+    renderer::link_pass_program,
+};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
 

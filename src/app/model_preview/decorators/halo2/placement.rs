@@ -8,8 +8,8 @@
 //! - `compressed position`: the place within its 8-unit cell, 10 bits across
 //!   each way and 12 up.
 
-use super::super::super::common::random::Random;
-use super::super::Layout;
+use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::decorators::Layout;
 use super::Halo2Set;
 
 /// One placement, as its record's bits.

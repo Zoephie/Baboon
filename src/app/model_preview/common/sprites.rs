@@ -6,24 +6,24 @@
 pub(in crate::app::model_preview) use blam_tags::render_method::GlobalSortLayer;
 use eframe::glow::{self, HasContext as _};
 
-use super::super::particles::{
+use crate::app::model_preview::particles::{
     ParticleDraw, ParticleGl, ParticleLight, ParticleMaps, SimFrame, gen3_particle_gl, particle_floats,
 };
 
-use super::super::gl::buffer::slice_bytes;
+use crate::app::model_preview::gl::buffer::slice_bytes;
 
-use super::super::gl::target::copy_frame;
+use crate::app::model_preview::gl::target::copy_frame;
 
-use super::super::common::lazy::Tried;
-use super::super::common::sprite_gl::{SpriteGl, link_sprite_gl};
+use crate::app::model_preview::common::lazy::Tried;
+use crate::app::model_preview::common::sprite_gl::{SpriteGl, link_sprite_gl};
 
-use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::{
-    ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, antennas, clip_position, gen3, gl,
-    particles,
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position}, frame::ModelGpuFrame,
+    renderer::{ModelGpuSlot, RenderCore}, antennas, gen3, gl, particles,
 };
 use super::view::ViewFrame;
-use super::super::renderer::SlotSimulations;
+use crate::app::model_preview::renderer::SlotSimulations;
 use crate::app::model_preview::common;
 
 impl RenderCore {
@@ -51,7 +51,7 @@ impl RenderCore {
             if frame.preview.any_feature(|list| list.draws_particles())
                 && let Err(why) = particle_gl.get_or_explain(|| gen3_particle_gl(gl, program))
             {
-                super::super::renderer::note_once(notes, why);
+                crate::app::model_preview::renderer::note_once(notes, why);
             }
             uploaded.sync_sprite_textures(gl, frame);
             Self::sprite_state(sprite_gl, gen3, gl)

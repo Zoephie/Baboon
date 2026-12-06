@@ -1,7 +1,7 @@
 //! Which of the preview's features are Halo 3's and ODST's own, by the path the load gate names,
 //! and how each moves and what it reads.
 
-use super::super::common::features::{Feature, attached_feature, features};
+use crate::app::model_preview::common::features::{Feature, attached_feature, features};
 
 features!(super::H3Features {
     lights => "h3.lights",

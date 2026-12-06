@@ -3,9 +3,9 @@
 //! its marker, once a game tick, under its point physics. The near end is the
 //! marker itself; [`super::Antenna`] draws the curve between.
 
-use super::super::common::time::TICKS_PER_SECOND;
-use super::super::{SimClock, resume_point};
-use super::super::common::view::posed_on;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::common::clock::{SimClock, resume_point};
+use crate::app::model_preview::common::view::posed_on;
 use super::Antenna;
 use crate::app::model_preview::common::math::{length, minus, plus, scaled};
 use crate::app::model_preview::common::point_physics::PointPhysics;
@@ -163,7 +163,7 @@ pub(in crate::app::model_preview) fn posed_marker(
     let (place, forward) = posed_on(node, position, forward, bones);
     (
         place,
-        super::super::common::math::unit_by_reciprocal_or_unchanged(forward),
+        crate::app::model_preview::common::math::unit_by_reciprocal_or_unchanged(forward),
     )
 }
 

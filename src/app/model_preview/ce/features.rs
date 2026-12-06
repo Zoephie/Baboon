@@ -1,7 +1,7 @@
 //! Which of the preview's features are Halo CE's own, by the path the load gate names, and how each
 //! moves and what it reads.
 
-use super::super::common::features::{Feature, features};
+use crate::app::model_preview::common::features::{Feature, features};
 
 features!(super::CeFeatures {
     lights => "ce.lights",

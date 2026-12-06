@@ -9,17 +9,17 @@ use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::super::super::common::image::Image;
-use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
-use super::super::super::gl::buffer::slice_bytes;
-use super::super::super::gl::texture::{
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
+use crate::app::model_preview::gl::buffer::slice_bytes;
+use crate::app::model_preview::gl::texture::{
     SamplerFallbacks, bind_sampler, gl_format, signed_bytes, upload_solid,
 };
-use super::super::super::gl::program::Linked;
-use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::super::h4::materials::submit::blend_constant;
+use crate::app::model_preview::gl::program::Linked;
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
+use crate::app::model_preview::h4::materials::submit::blend_constant;
 use blam_tags::material::MaterialAlphaBlendMode;
-use super::super::super::{ModelGpuFrame, TextureImage};
+use crate::app::model_preview::{frame::ModelGpuFrame, materials::TextureImage};
 use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
 
 /// What a Halo 4 effect pass (a tracer, a light volume, a particle system)
@@ -180,7 +180,7 @@ impl H4EffectGl {
             (glow::VERTEX_SHADER, pass.vertex.as_str()),
             (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
         ];
-        let linked = match unsafe { super::super::super::gl::link::link(gl, &stages, &[]) } {
+        let linked = match unsafe { crate::app::model_preview::gl::link::link(gl, &stages, &[]) } {
             Ok(linked) => Some(linked),
             Err(error) => {
                 let note = format!("a Halo 4 effect pass did not link: {error}");
@@ -409,7 +409,7 @@ impl H4EffectGl {
         let pass = &*material.pass;
         unsafe {
             let location = self.location(gl, pass, name);
-            if super::super::pass_hooks::set_h4_matrix(gl, location.as_ref(), frame, name) {
+            if crate::app::model_preview::h4::pass_hooks::set_h4_matrix(gl, location.as_ref(), frame, name) {
                 return true;
             }
             let Some(value) = shared_value(frame, material, functions, name, size) else {
@@ -420,7 +420,7 @@ impl H4EffectGl {
                 (ty, &value),
                 (Type::Vector(Scalar::Uint, _), Gen3Value::Floats(_))
             ) {
-                super::super::super::gen3::pipeline::set_value(gl, location.as_ref(), ty, &value);
+                crate::app::model_preview::gen3::pipeline::set_value(gl, location.as_ref(), ty, &value);
             }
             true
         }
@@ -545,7 +545,7 @@ pub(in crate::app::model_preview) fn material_functions(
     material: &H4EffectMaterial,
     object: u8,
 ) -> Gen3Values {
-    let drawn = super::super::materials::submit::DrawnObject {
+    let drawn = crate::app::model_preview::h4::materials::submit::DrawnObject {
         values: frame.function_values_of_object(object),
         time: frame.time,
         owner: object,
@@ -556,7 +556,7 @@ pub(in crate::app::model_preview) fn material_functions(
         [0.0, 0.0, 1.0, 0.0],
     ];
     material.submit.draw_values(
-        super::super::materials::submit::H4Draw::Lit,
+        crate::app::model_preview::h4::materials::submit::H4Draw::Lit,
         &drawn,
         identity,
     )
@@ -586,23 +586,23 @@ fn shared_value(
         // `SetAlphaBlendShaderConstants` (X360 0x82BC8728, the effect build's
         // copy) sets the same z and w as the materials'.
         "vs_material_blend_constant" => floats(blend_constant(mode)),
-        "vs_bungie_exposure" => super::super::lighting::h4_frame_value("ps_view_exposure"),
+        "vs_bungie_exposure" => crate::app::model_preview::h4::lighting::h4_frame_value("ps_view_exposure"),
         "vs_bungie_additive_scale_and_exposure" => {
-            super::super::lighting::h4_frame_value("ps_view_self_illum_exposure")
+            crate::app::model_preview::h4::lighting::h4_frame_value("ps_view_self_illum_exposure")
         }
         // The option's index, which `BLEND_MODE_<mode>` defines.
         "vs_alpha_blend_mode" | "ps_alpha_blend_mode" => floats([f32::from(mode as u8), 0.0, 0.0, 0.0]),
         "ps_tiling_vpos_offset" => floats([0.0; 4]),
         // `ComputeDepthFade(fragpos · z)`: whole pixels.
         "psDepthConstants" => floats([0.0, 0.0, 1.0, 0.0]),
-        super::super::shield::DEPTH_DECODE => floats([
+        crate::app::model_preview::h4::shield::DEPTH_DECODE => floats([
             camera.depth_scale * camera.depth_map[0],
             camera.depth_map[1],
             camera.perspective,
             eye,
         ]),
-        super::super::shield::WORLD_SCALE => floats([camera.scale; 4]),
-        other => super::super::lighting::h4_frame_values(frame, other, size, 0.0)
+        crate::app::model_preview::h4::shield::WORLD_SCALE => floats([camera.scale; 4]),
+        other => crate::app::model_preview::h4::lighting::h4_frame_values(frame, other, size, 0.0)
             .or_else(|| functions.get(other).cloned())
             .or_else(|| material.values.get(other).cloned()),
     }

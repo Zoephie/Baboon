@@ -1,15 +1,15 @@
 //! Halo 4's end of the frame: its colour grading, final composite, full camo
 //! drawn after it, and shield.
 
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shield::ShieldDraw;
-use super::super::gen3::state::Gen3State;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::shield::ShieldDraw;
+use crate::app::model_preview::gen3::state::Gen3State;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
-use super::super::common::image::Image;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::{HALF_LENS, SHIELD_DAMAGE};
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::{HALF_LENS, SHIELD_DAMAGE};
+use crate::app::model_preview::renderer::RenderCore;
 use super::render::H4Game;
 use crate::app::model_preview::common::image::{ImageTexels, Sampler};
 use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
@@ -46,7 +46,7 @@ impl H4Game {
         if !shield.settings.showing(damage) {
             return;
         }
-        let parts = super::super::gen3::shield::shield_parts(core, frame);
+        let parts = crate::app::model_preview::gen3::shield::shield_parts(core, frame);
         if parts.is_empty() {
             return;
         }
@@ -124,7 +124,7 @@ impl H4Game {
         accumulation: glow::NativeTexture,
         bloom: Option<glow::NativeTexture>,
         depth: Option<glow::NativeTexture>,
-        screen: super::super::gen3::effects::screen::Gen3ScreenSettings,
+        screen: crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings,
     ) {
         use super::lighting::H4_DARK_MULTIPLIER;
         let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);

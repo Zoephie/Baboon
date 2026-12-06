@@ -51,7 +51,7 @@ pub(super) const ALPHA_REFERENCE: f32 = 0.5;
 /// What a map defaults to, as `rasterizer_set_texture_for_effect`'s usage has
 /// it: the shape of `global_rasterizer_data`'s default bitmaps.
 pub(super) fn flat(value: u8) -> Arc<Image> {
-    Arc::new(Image::Flat(super::super::super::materials::TextureImage {
+    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
         rgba: vec![value, value, value, value].into(),
         width: 1,
         height: 1,
@@ -208,7 +208,7 @@ pub(super) fn normalization(slot: u32) -> Dx9DrawTexture {
 
 /// A flat normal, as the default vector bitmap has it.
 pub(super) fn flat_normal() -> Arc<Image> {
-    Arc::new(Image::Flat(super::super::super::materials::TextureImage {
+    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
         rgba: vec![128, 128, 255, 255].into(),
         width: 1,
         height: 1,

@@ -1,6 +1,7 @@
 //! Linking a pass's program, with the vertex attributes it binds, and the program cache.
 
-use super::super::super::{Rc, RenderCore};
+use std::rc::Rc;
+use crate::app::model_preview::renderer::RenderCore;
 use super::{Gen3Pass, Gen3State, Linked};
 use eframe::glow;
 use eframe::glow::HasContext as _;
@@ -194,7 +195,7 @@ unsafe fn link_pass(
     core: &RenderCore,
     gl: &glow::Context,
     pass: &Gen3Pass,
-) -> super::super::state::LinkedPass {
+) -> crate::app::model_preview::gen3::state::LinkedPass {
     unsafe {
         let stages = [
             (glow::VERTEX_SHADER, pass.vertex.as_str()),
@@ -208,7 +209,7 @@ unsafe fn link_pass(
         }
         attributes.extend(PRT_ATTRIBUTES.into_iter().zip(PRT_NAMES));
         attributes.extend(crate::app::model_preview::decorators::INSTANCE_ATTRIBUTES);
-        match super::super::super::gl::link::link(gl, &stages, &attributes) {
+        match crate::app::model_preview::gl::link::link(gl, &stages, &attributes) {
             Ok(program) => Ok(Rc::new(Gen3Program {
                 linked: Linked::new(program),
             })),

@@ -10,15 +10,15 @@ use std::sync::Arc;
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::contrail::{
+use crate::app::model_preview::common::contrail::{
     ContrailScales, ContrailSequence, contrail_fade, contrail_frames, points_due, spread_point,
     trim_done_tail,
 };
 
-use super::super::common::fields::{elements, function_slot_of, has_flag};
-use super::super::common::image::Image;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::{SimClock, TagReader, frame_steps};
+use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::{common::clock::{SimClock, frame_steps}, load::TagReader};
 use super::markers::CeObjectMarkers;
 use super::random::CeRandom;
 use super::ticks::PRE_ROLL;
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn a_contrail_hangs_on_the_shown_permutations_markers() {
         use crate::app::model_preview::harness::kit::{kit_preview_with, kit_root};
-        use crate::app::model_preview::{ModelRegionSelection, PreviewLoadSettings};
+        use crate::app::model_preview::{state::ModelRegionSelection, load::PreviewLoadSettings};
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::HaloCe) else {
             return;

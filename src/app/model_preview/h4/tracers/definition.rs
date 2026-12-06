@@ -1,6 +1,6 @@
 //! A tracer definition: its shape, level of detail and path, as read off the tag.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::properties::{
     ANGLE_FADED, EDGE_FADED, ORIGIN_FADED, PROPERTY_NAMES, RADIANS, SORT_BIAS_STEP, TracerProperty,
     UPLOADED_STATES, read_appearance_flags,

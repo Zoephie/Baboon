@@ -8,7 +8,7 @@ use blam_tags::TagFile;
 use blam_tags::animation::AnimationGroup;
 use blam_tags::math::{Matrix4, RealPoint3d};
 
-use crate::app::model_preview::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 use crate::app::model_preview::common::math::{axis_of, matrix_of, place_of, rigid_inverse};
 use crate::app::model_preview::common::math::{
     cross, dot, minus, plus, scaled, unit_by_reciprocal,
@@ -66,7 +66,7 @@ pub(crate) struct IkMarker {
 /// takes the first, moved by `place` into the unit's bind space onto `node`
 /// (none: the marker's own node).
 pub(crate) fn ik_markers(
-    model: &super::super::super::RenderModelPreview,
+    model: &crate::app::model_preview::data::RenderModelPreview,
     holder: IkHolder,
     place: impl Fn(&crate::app::model_preview::common::marker::MarkerFrame) -> ([[f32; 3]; 3], [f32; 3]),
     node: Option<usize>,

@@ -10,7 +10,7 @@ use crate::core::format::TagNameIndexExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::ModelPreviewData;
+use crate::app::model_preview::data::ModelPreviewData;
 use crate::app::model_preview::load::{PreviewLoadSettings, load_model_preview};
 use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;

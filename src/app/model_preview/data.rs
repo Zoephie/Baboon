@@ -2,9 +2,9 @@
 //! materials, markers and nodes, and the resolved variants beside it.
 
 use crate::app::GameId;
-use super::{
-    ChangeColors, MaterialTextures, PreviewAnimationEntry, antennas, ce, cloth, gen3, h2, h3, h4,
-    particles, reach,
+use crate::app::model_preview::{
+    functions::ChangeColors, materials::MaterialTextures, animation::PreviewAnimationEntry,
+    antennas, ce, cloth, gen3, h2, h3, h4, particles, reach,
 };
 use std::collections::HashMap;
 use std::sync::Arc;

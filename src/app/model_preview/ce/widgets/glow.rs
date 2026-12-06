@@ -1,7 +1,7 @@
 //! Glow widgets: their markers, particles and field.
 
-use super::super::super::{SimClock, TagReader};
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::{common::clock::SimClock, load::TagReader};
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::lightning::CeLightningQuad;
 use super::{
     CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, function_slot,
@@ -12,7 +12,7 @@ use blam_tags::{TagFile, TagStruct};
 use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use std::sync::Arc;
 
-impl super::super::functions::ReadsOutputs for CeGlow {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeGlow {
     fn object(&self) -> u8 {
         self.object
     }

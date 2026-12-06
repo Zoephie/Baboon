@@ -1,6 +1,7 @@
 //! The collision and physics overlays a model or object names.
 
-use super::super::{RenderModelPreview, TagFile, model_skeleton, tag_ref_path};
+use crate::app::{model_preview::data::RenderModelPreview, export::model_skeleton};
+use blam_tags::{TagFile, paths::tag_ref_path};
 use super::{TagReader, build_collision_preview, build_physics_preview};
 use crate::app::export::geometry::ModelSkeleton;
 
@@ -57,7 +58,7 @@ pub(in crate::app::model_preview) fn hlmt_physics_overlay(
     let built = build_physics_preview(&physics, skeleton.as_ref().map(|s| s.nodes()));
     built
         .map(|mut preview| {
-            preview.joint_limits = super::super::pose::read_joint_limits(&physics, reader.source.game());
+            preview.joint_limits = crate::app::model_preview::pose::read_joint_limits(&physics, reader.source.game());
             Some(preview)
         })
         .map_err(|error| format!("{reference}.physics_model: {error}"))

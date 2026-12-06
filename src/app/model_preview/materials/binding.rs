@@ -1,6 +1,9 @@
 //! Binding a slot to its bitmap: parameters, values and the bitmap cache.
 
-use super::super::{ResolveCaches, TagReader, TextureImage, decode_thumbnail};
+use crate::app::{
+    model_preview::{materials::{ResolveCaches, TextureImage}, load::TagReader},
+    browser::decode_thumbnail,
+};
 use super::gen3_xform;
 use super::slots::MAX_TEXTURE_EDGE;
 use blam_tags::render_method::{

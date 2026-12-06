@@ -3,8 +3,8 @@
 //! lighting. The shared binder calls each where the game's own used to sit,
 //! so the uniforms go in the order they did.
 
-use super::super::ModelGpuFrame;
-use super::super::gl::program::Linked;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::program::Linked;
 use super::passes::{Dx9DrawPass, Dx9Light};
 use eframe::glow;
 

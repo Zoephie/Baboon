@@ -1,9 +1,9 @@
 //! G-load: each object of [`LOAD_SET`] loads to what it did before.
 
 use super::*;
-use super::super::harness::kit::try_kit_preview_with;
+use crate::app::model_preview::harness::kit::try_kit_preview_with;
 
-/// A game, whose kit [`kit_root`](super::super::harness::kit::kit_root)
+/// A game, whose kit [`kit_root`](crate::app::model_preview::harness::kit::kit_root)
 /// finds, and its objects by path, group and tag.
 pub(in crate::app::model_preview) type LoadGate = (GameId, &'static [(&'static str, &'static str, &'static [u8; 4])]);
 
@@ -145,7 +145,7 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
 /// A line per field of the preview, and for each game's group of fields a line
 /// per field in it, named `preview.group.field`, as though the group's fields
 /// were the preview's own (as they were before they were grouped).
-fn preview_lines(out: &mut String, preview: &super::super::RenderModelPreview) {
+fn preview_lines(out: &mut String, preview: &crate::app::model_preview::data::RenderModelPreview) {
     const GROUPS: [&str; 6] = ["h2", "gen3", "h3", "reach", "h4", "ce"];
     field_lines_grouped(out, "preview", preview, &GROUPS);
 }
@@ -202,7 +202,7 @@ fn gate_load() {
     };
     let mut failures = Vec::new();
     for (game, objects) in LOAD_SET {
-        let Some(root) = super::super::harness::kit::kit_root(*game) else {
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
             continue;
         };
         let mut snapshot = String::new();
@@ -212,7 +212,7 @@ fn gate_load() {
         for (path, extension, group) in *objects {
             eprintln!("{game:?} {path}.{extension}: loading");
             let started = std::time::Instant::now();
-            let settings = super::super::load::PreviewLoadSettings::default();
+            let settings = crate::app::model_preview::load::PreviewLoadSettings::default();
             let data = match try_kit_preview_with(&root, *game, path, extension, **group, &settings) {
                 Ok(data) => data,
                 Err(error) => {
@@ -263,12 +263,12 @@ const FLAG_ONLY_SET: &[LoadGate] = &[(
 /// without an error, which the option gate's own table cannot see.
 #[test]
 fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
-    use super::super::common::fields::name_reads;
+    use crate::app::model_preview::common::fields::name_reads;
     let mut resolved = std::collections::BTreeSet::new();
     let mut unresolved = std::collections::BTreeMap::new();
     let mut loaded = 0;
     for (game, objects) in LOAD_SET.iter().chain(FLAG_ONLY_SET) {
-        let Some(root) = super::super::harness::kit::kit_root(*game) else {
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
             continue;
         };
         for (path, extension, group) in *objects {

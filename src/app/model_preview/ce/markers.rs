@@ -2,9 +2,11 @@
 //! only those of the permutations its regions show, the lowest region, then
 //! permutation, then node first, and its origin when a name finds none.
 
-use super::super::common::marker::MarkerFrame;
-use super::super::frame::marker_active;
-use super::super::{ModelRegionSelection, RenderModelPreviewMarker, RenderModelPreviewRegion};
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::frame::marker_active;
+use crate::app::model_preview::{
+    state::ModelRegionSelection, data::{RenderModelPreviewMarker, RenderModelPreviewRegion},
+};
 use std::collections::HashMap;
 
 /// One marker where it sits in the preview.

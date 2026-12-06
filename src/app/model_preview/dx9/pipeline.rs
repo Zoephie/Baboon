@@ -4,7 +4,7 @@
 //! where its own differs.
 
 use crate::app::model_preview::dx9::draw::Dx9Batches;
-use super::super::{FrameCx, ModelGpuFrame, RenderCore};
+use crate::app::model_preview::{renderer::{FrameCx, RenderCore}, frame::ModelGpuFrame};
 use super::binds::{Dx9Binds, NoOwnBinds};
 use super::draw::draw_order;
 use super::passes::{DEFAULT_LIGHTS, Dx9Layer, SHADOWED_LIGHT};

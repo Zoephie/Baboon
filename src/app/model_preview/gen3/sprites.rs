@@ -9,20 +9,20 @@ use eframe::glow::{self, HasContext as _};
 
 use crate::app::effects::EffectOnsets;
 use super::effects::flares::Gen3FlareFrame;
-use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
-use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion_late};
-use super::super::common::sprites::{
+use crate::app::model_preview::particles::{ParticleDraw, ParticleLight, ParticleMaps};
+use crate::app::model_preview::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion_late};
+use crate::app::model_preview::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
     draw_sprite_quad,
 };
-use super::super::common::view::ViewFrame;
-use super::super::common::view::camera_view_frame;
-use super::super::gl::pass_state::PassState;
-use super::super::particles::ParticleField;
-use super::super::particles::{CheapGl, ParticleGl, link_cheap_gl, particle_floats};
-use super::super::{
-    ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, clip_position, scene_depth_terms,
-    sprite_pixels,
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::particles::ParticleField;
+use crate::app::model_preview::particles::{CheapGl, ParticleGl, link_cheap_gl, particle_floats};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position, scene_depth_terms, sprite_pixels},
+    frame::ModelGpuFrame, renderer::{ModelGpuSlot, RenderCore},
 };
 use super::pipeline::{gen3_lighting_constants, gen3_set_blend};
 use super::render::Gen3Game;
@@ -375,7 +375,7 @@ impl SpritePass<'_> {
         &self,
         game: &mut dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        distortion_copy: &mut Option<super::super::gl::target::ColorTarget>,
+        distortion_copy: &mut Option<crate::app::model_preview::gl::target::ColorTarget>,
         sprite: SortedSprite,
     ) {
         unsafe {
@@ -407,7 +407,7 @@ impl SpritePass<'_> {
         let (gl, frame, flares, camera) = (self.gl, self.frame, self.flares, self.camera);
         let at = &frame.preview.gen3.light_volumes[index];
         if !frame.shown.is(
-            super::super::common::features::paths::GEN3_LIGHT_VOLUMES,
+            crate::app::model_preview::common::features::paths::GEN3_LIGHT_VOLUMES,
             index,
         ) {
             return;
@@ -469,13 +469,13 @@ impl SpritePass<'_> {
         &self,
         game: &mut dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        distortion_copy: &mut Option<super::super::gl::target::ColorTarget>,
+        distortion_copy: &mut Option<crate::app::model_preview::gl::target::ColorTarget>,
         index: usize,
     ) {
         if !self
             .frame
             .shown
-            .is(super::super::common::features::paths::PARTICLES, index)
+            .is(crate::app::model_preview::common::features::paths::PARTICLES, index)
         {
             return;
         }
@@ -508,7 +508,7 @@ impl SpritePass<'_> {
         let strip = &frame.preview.gen3.strips[index];
         if !frame
             .shown
-            .is(super::super::common::features::paths::GEN3_STRIPS, index)
+            .is(crate::app::model_preview::common::features::paths::GEN3_STRIPS, index)
         {
             return;
         }
@@ -631,11 +631,11 @@ impl SpritePass<'_> {
         // SAFETY: the context is current, and nothing binds a query buffer.
         uploaded
             .flare_occlusion
-            .begin_frame(&mut unsafe { super::super::gl::occlusion::GlQueries::new(gl) });
+            .begin_frame(&mut unsafe { crate::app::model_preview::gl::occlusion::GlQueries::new(gl) });
         for (index, at) in frame.preview.gen3.flares.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::GEN3_FLARES, index)
+                .is(crate::app::model_preview::common::features::paths::GEN3_FLARES, index)
             {
                 continue;
             }

@@ -3,8 +3,10 @@
 
 use crate::app::editor::fields::BoxPart;
 use crate::app::ui_kit::style::subtle_dark;
-use super::super::decorators::{DecoratorSet, Layout};
-use super::super::{ModelPreviewData, ModelPreviewState, ModelRegionSelection};
+use crate::app::model_preview::decorators::{DecoratorSet, Layout};
+use crate::app::model_preview::{
+    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
+};
 use super::functions::setup_section;
 use super::rows::{CardRows, name_cell, name_column_width, row_font};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
@@ -135,7 +137,7 @@ fn draw_level_rows(
     ui: &mut Ui,
     rows: &mut CardRows,
     set: &DecoratorSet,
-    detail: &super::super::decorators::DetailLevels,
+    detail: &crate::app::model_preview::decorators::DetailLevels,
     layout: &mut Layout,
 ) {
     let name = |model: usize| {
@@ -208,7 +210,7 @@ fn draw_wind_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
 }
 
 fn type_region(set: &DecoratorSet, index: usize) -> String {
-    super::super::decorators::type_name(index, &set.types[index].mesh_name)
+    crate::app::model_preview::decorators::type_name(index, &set.types[index].mesh_name)
 }
 
 /// A row per type: whether it shows, its name, and how many the patch
@@ -232,7 +234,7 @@ fn draw_type_rows(ui: &mut Ui, set: &DecoratorSet, state: &mut ModelPreviewState
         let drawn = set.draws_type(index);
         let fresh = || ModelRegionSelection {
             enabled: true,
-            permutation: super::super::decorators::PERMUTATION.to_owned(),
+            permutation: crate::app::model_preview::decorators::PERMUTATION.to_owned(),
         };
         let mut scratch;
         let selection = if live {

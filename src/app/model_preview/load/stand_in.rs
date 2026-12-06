@@ -2,7 +2,10 @@
 //! Halo 3's and ODST's `lod_render_model`. It is drawn in the render model's
 //! place, on its own layer, while the Other menu's LOD Model is ticked.
 
-use super::super::{ModelErrorPoint, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, TagFile};
+use crate::app::model_preview::data::{
+    ModelErrorPoint, ModelErrorShape, ModelPreviewLayer, RenderModelPreview,
+};
+use blam_tags::TagFile;
 use super::render_model::build_render_preview;
 use super::{TagReader, merge_preview_append};
 
@@ -120,13 +123,13 @@ pub(super) fn append_stand_in(
 
 #[cfg(test)]
 mod tests {
-    use crate::app::model_preview::ModelPreviewLayer;
+    use crate::app::model_preview::data::ModelPreviewLayer;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
 
     #[test]
     fn a_stand_ins_error_points_bind_to_the_models_nodes_by_name() {
-        use crate::app::model_preview::{
+        use crate::app::model_preview::data::{
             ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelPreview,
             RenderModelPreviewNode,
         };
@@ -163,8 +166,8 @@ mod tests {
     #[test]
     fn a_stand_ins_instances_draw_by_the_models_instance_mask() {
         use crate::app::model_preview::{
-            ModelPreviewState, ModelRegionSelection, RenderModelPreview, RenderModelPreviewBatch,
-            RenderModelPreviewVertex,
+            state::{ModelPreviewState, ModelRegionSelection},
+            data::{RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex},
         };
         let batch = |region: &str| RenderModelPreviewBatch {
             region_name: region.to_owned(),

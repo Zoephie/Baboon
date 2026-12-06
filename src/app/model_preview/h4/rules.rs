@@ -1,10 +1,10 @@
 //! Halo 4's load rules.
 
-use super::super::common::image::ImageTexels;
-use super::super::gen3::rules::Gen3Rules;
-use super::super::load::GameRules;
-use super::super::particles::ParticleRules;
-use super::super::reach::rules::SIMULATION;
+use crate::app::model_preview::common::image::ImageTexels;
+use crate::app::model_preview::gen3::rules::Gen3Rules;
+use crate::app::model_preview::load::GameRules;
+use crate::app::model_preview::particles::ParticleRules;
+use crate::app::model_preview::reach::rules::SIMULATION;
 
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,

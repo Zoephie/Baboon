@@ -4,11 +4,11 @@
 //! objects' change colors. Halo 2's templates are read into it in
 //! `h2::shader`; Halo CE's shaders in `ce::shaders`.
 
-use super::super::common::named_function::tag_function_at;
+use crate::app::model_preview::common::named_function::tag_function_at;
 
-use super::super::functions::FunctionValues;
+use crate::app::model_preview::functions::FunctionValues;
 
-use super::super::common::image::Image;
+use crate::app::model_preview::common::image::Image;
 use super::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::core::shader_translate::SamplerKind;
 

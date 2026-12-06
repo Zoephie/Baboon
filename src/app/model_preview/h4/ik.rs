@@ -11,9 +11,9 @@ use blam_tags::animation::AnimationGroup;
 use blam_tags::math::Matrix4;
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::RenderModelPreviewNode;
-use super::super::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
-use super::super::common::fields::{elements, has_flag};
+use crate::app::model_preview::data::RenderModelPreviewNode;
+use crate::app::model_preview::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
+use crate::app::model_preview::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::fields::holder_of;
 use crate::app::model_preview::common::math::rigid_inverse;
 
@@ -210,6 +210,11 @@ mod tests {
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::app::model_preview::reach::ik::ReachIkChains;
     use crate::app::model_preview::*;
+    use crate::app::export::load_referenced_tag_from_source;
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use crate::app::model_preview::load::load_model_preview;
+    use crate::app::model_preview::selection::default_variant_index;
+    use crate::app::model_preview::selection::reset_model_preview_selection;
     use crate::core::format::TagNameIndex;
     use crate::core::game::GameId;
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};

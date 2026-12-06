@@ -11,14 +11,14 @@
 //! past the tenth as in the game), which [`halo_ce_vertex_constants`]
 //! fills from the collection.
 
-use super::super::super::ModelGpuFrame;
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
     Dx9DrawTexture,
 };
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::load::TagReader;
-use super::super::super::materials::decode_image;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::decode_image;
 use super::{DetailType, HaloCeCollection};
 use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
@@ -188,8 +188,8 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     // Whether the Distance card's fade is on.
     fade: bool,
 ) -> Vec<[f32; 4]> {
-    use super::super::super::gen3::pipeline::view_projection;
-    use super::super::super::{eye_position, unrotate_view_vector};
+    use crate::app::model_preview::gen3::pipeline::view_projection;
+    use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
     let sprites = || collection.plate.sequences.iter().flatten();
     let length = (FRAME_DATA + sprites().count()).max(TYPE_DATA + collection.types.len());
     let mut constants = vec![[0.0; 4]; length];
@@ -398,7 +398,8 @@ mod tests {
     #[test]
     fn every_type_is_laid_out_from_c19_as_the_game_uploads_them() {
         use crate::app::model_preview::{
-            ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+            state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
+            frame::build_frame,
         };
         let data = model_preview_data(
             String::new(),

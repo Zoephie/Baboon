@@ -52,7 +52,7 @@ pub(in crate::app::model_preview) struct PassLight {
 /// A pass's program as [`Gen3State::programs`] keeps it: linked, or why it
 /// did not link.
 pub(in crate::app::model_preview) type LinkedPass =
-    Result<Rc<super::super::gen3::pipeline::Gen3Program>, String>;
+    Result<Rc<crate::app::model_preview::gen3::pipeline::Gen3Program>, String>;
 
 /// What the gen3 pipeline keeps between and within frames. `Gen3Pipeline`
 /// owns it, and the pipeline's stages are its methods, each handed the core.
@@ -61,7 +61,7 @@ pub(in crate::app::model_preview) struct Gen3State {
     pub(in crate::app::model_preview) frame_values: super::pipeline::FrameValues,
     /// The frame's targets: albedo and normals, the lit scene, what lies
     /// behind camo, the depth copy and the distortion.
-    pub(in crate::app::model_preview) targets: Option<super::super::gen3::pipeline::Gen3Targets>,
+    pub(in crate::app::model_preview) targets: Option<crate::app::model_preview::gen3::pipeline::Gen3Targets>,
     /// Each pass drawn, by its address, with its program: each holds its pass,
     /// so no other pass can come to have its address. A pass nothing else
     /// holds any more goes when another arrives.
@@ -70,7 +70,7 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// anew, so a model opened again, or another with the same shaders,
     /// links none again.
     pub(in crate::app::model_preview) linked:
-        super::pipeline::LinkedCache<super::super::gen3::pipeline::Gen3Program>,
+        super::pipeline::LinkedCache<crate::app::model_preview::gen3::pipeline::Gen3Program>,
     /// The light drawing now, which a game's dynamic lights set for each.
     pub(in crate::app::model_preview) light: Option<PassLight>,
     /// Whether this frame's particles drew any distortion to apply.

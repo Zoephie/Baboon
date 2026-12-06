@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::{elements, has_flag, object_block};
-use super::super::common::image::Image;
-use super::super::common::named_function::function_of;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::effects::marker_name;
-use super::super::functions::FunctionValues;
-use super::super::materials::read_glow;
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::named_function::function_of;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::effects::marker_name;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::materials::read_glow;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::light_volumes::read_h2_bitmap;
 use super::lights::attachment_value;
 use crate::app::model_preview::common::attached::attached;

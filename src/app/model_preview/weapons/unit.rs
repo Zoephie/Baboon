@@ -1,7 +1,7 @@
 //! A unit's weapons, as the panel offers them.
 
 use crate::app::tag_path;
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::graph::{
     AIM_OVERLAY, ANY, ARM_OFFSETS, Arm, CAN_BE_DUAL, DUAL, Equippable, GRIP, GraphEntry, GraphIk,
     IK_OVERLAYS, NO_IK_ACTIONS, ONLY_DUAL, PoseLayer, UNARMED, accepts, clips_without_ik,

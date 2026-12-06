@@ -3,9 +3,9 @@
 
 use super::*;
 use super::field_lines::fnv1a;
-use super::super::harness::shot::save_shot_png;
+use crate::app::model_preview::harness::shot::save_shot_png;
 
-/// A game, whose kit [`kit_source`](super::super::harness::kit::kit_source)
+/// A game, whose kit [`kit_source`](crate::app::model_preview::harness::kit::kit_source)
 /// finds, and its objects by path and look.
 type PixelGate = (GameId, &'static [(&'static str, &'static str)]);
 
@@ -96,7 +96,7 @@ const PIXEL_SET: &[PixelGate] = &[
 ];
 
 /// Each way G-px shoots an object, from a plain shot in the dark theme at rest.
-type Look = fn(&mut super::super::harness::shot::ShotOptions);
+type Look = fn(&mut crate::app::model_preview::harness::shot::ShotOptions);
 
 const LOOKS: &[(&str, Look)] = &[
     ("plain", |_| {}),
@@ -151,7 +151,7 @@ const LOOKS: &[(&str, Look)] = &[
 /// that differs is saved under `changed/` to set against it.
 #[test]
 fn gate_pixels() {
-    use super::super::harness::shot::{Shot, ShotOptions, shoot};
+    use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shoot};
     let Some(dir) = gate_dir() else {
         eprintln!("skipping: BABOON_GATE_DIR is not set");
         return;
@@ -165,7 +165,7 @@ fn gate_pixels() {
     let bless = super::blessing();
     let mut failures = Vec::new();
     for (game, objects) in PIXEL_SET {
-        let Some(source) = super::super::harness::kit::kit_source(*game) else {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(*game) else {
             continue;
         };
         let mut names = Vec::new();
@@ -264,7 +264,7 @@ fn gate_pixels() {
         // order. A shot that differs keeps its whole log under `changed/`, to
         // set against the one blessing keeps beside the hashes.
         let save_log =
-            |folder: &std::path::Path, name: &str, shown: &super::super::harness::shot::Shown| {
+            |folder: &std::path::Path, name: &str, shown: &crate::app::model_preview::harness::shot::Shown| {
                 let path = folder.join(format!("{game:?}")).join(format!("{name}.log"));
                 // As save_png: a log that cannot be written says so rather
                 // than leaving a bless without it.

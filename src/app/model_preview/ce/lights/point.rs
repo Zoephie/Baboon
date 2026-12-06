@@ -1,18 +1,18 @@
 //! Point lights, baked to the register rows the shader passes read.
 
-use super::super::super::ModelGpuFrame;
-use super::super::super::TagReader;
-use super::super::super::dx9::binds::Dx9Binds;
-use super::super::super::dx9::passes::Dx9DrawPass;
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::gl::program::Linked;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::program::Linked;
 use super::flare::read_flare;
 use super::light::CeLight;
 use super::{UNSET, argb, dot, has_flag, RgbInterpolation};
 use eframe::glow::{self, HasContext as _};
 use std::sync::Arc;
 
-pub(crate) use super::super::super::dx9::stage::CE_POINT_LIGHT_ROWS;
+pub(crate) use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 
 /// `lights_prepare_for_object_dynamic` for one object: the two lights strongest
 /// at `center`, within `reach` of their radius.

@@ -9,11 +9,11 @@ use crate::app::ui_kit::dock::{
 };
 use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
 use crate::app::{GameId, TagEntry, TagNameIndex};
-use super::super::{
-    FieldEditContext, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewData,
-    ModelPreviewState, PreviewAnimationPlayback, is_previewable_geometry_group_for_game,
+use crate::app::{
+    editor::{FieldEditContext, is_previewable_geometry_group_for_game},
+    model_preview::{state::{MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState}, data::ModelPreviewData, animation::PreviewAnimationPlayback},
 };
-use super::super::state::ReloadingPreview;
+use crate::app::model_preview::state::ReloadingPreview;
 use super::animation::{animation_card_height, draw_animation_player};
 use super::functions::draw_setup_body;
 use super::section::{
@@ -41,7 +41,7 @@ pub(in crate::app::model_preview) const MIN_MODEL_PREVIEW_PANEL_HEIGHT: f32 = 36
 /// Whether the preview resolves `game`'s materials to textures, by its
 /// rules.
 pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Option<GameId>) -> bool {
-    super::super::load::rules(game).textures
+    crate::app::model_preview::load::rules(game).textures
 }
 
 /// The tag a model preview panel shows, and what reads it.
@@ -85,7 +85,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     let (page, _) = ui.allocate_exact_size(size, Sense::hover());
     let rects = panel_rects(page, setup_width_for(state, *model_setup_width));
 
-    let own_view = super::super::load::own_view_settings(tag);
+    let own_view = crate::app::model_preview::load::own_view_settings(tag);
     if state.needs_preview_load(&entry.key) {
         // The same model with new settings (Game Shaders, a weapon) keeps its
         // page: drawn from the model as it was, held aside once the load is
@@ -216,10 +216,10 @@ pub(in crate::app) fn draw_model_preview_panel(
 /// radius, both of which a new patch moves, so the focus takes up the move
 /// and the zoom the change of radius.
 fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState) {
-    use super::super::common::camera::preview_center_radius;
+    use crate::app::model_preview::common::camera::preview_center_radius;
     let mesh = data.mesh_id;
     let (center, radius) = preview_center_radius(&data.preview);
-    super::super::decorators::relayout(data, state.decorator_layout);
+    crate::app::model_preview::decorators::relayout(data, state.decorator_layout);
     if data.mesh_id == mesh {
         return;
     }
@@ -376,7 +376,7 @@ pub(in crate::app::model_preview) struct PreviewPanel<'a> {
     pub(in crate::app::model_preview) source_game: Option<GameId>,
     pub(in crate::app::model_preview) supports_textures: bool,
     /// The view menu's own settings for the tag's model, if its game has any.
-    pub(in crate::app::model_preview) own_view: Option<super::super::load::OwnViewSettings>,
+    pub(in crate::app::model_preview) own_view: Option<crate::app::model_preview::load::OwnViewSettings>,
     pub(in crate::app::model_preview) data: &'a ModelPreviewData,
     /// Drawn from the model as it was while another loads: the viewport
     /// waits. Said here, not asked of the state, whose data the page holds

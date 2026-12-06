@@ -1,6 +1,6 @@
 //! Running cloth and its field, stepped a tick at a time.
 
-use super::super::SimClock;
+use crate::app::model_preview::common::clock::SimClock;
 use super::links::{ClothPin, rough_sqrt};
 use super::read::{ClothAt, forward_binormal};
 use super::rules::{

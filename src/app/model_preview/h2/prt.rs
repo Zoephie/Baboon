@@ -3,22 +3,22 @@
 //! into per-vertex data and per-cluster constants at load; see
 //! `prt_project_cluster_basis` and `prt_setup_draw`.
 
-use super::super::RenderModelPreview;
-use super::super::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
-use super::super::renderer::{PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
+use crate::app::model_preview::renderer::{PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE};
 use std::collections::HashMap;
 
 use blam_tags::{RenderMesh, RenderModel, TagFile, TagStruct};
 
-use super::super::ModelGpuFrame;
-use super::super::dx9::binds::Dx9Binds;
-use super::super::dx9::passes::{
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_INDIRECT_COLOR, DEFAULT_INDIRECT_VECTOR,
     DEFAULT_LIGHTS, Dx9DrawPass, Dx9Light, light_direction,
 };
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::gl::program::Linked;
-use super::super::load::preview_mesh_order;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::program::Linked;
+use crate::app::model_preview::load::preview_mesh_order;
 use eframe::glow::{self, HasContext as _};
 
 /// `info->m_sh_order` is asserted to be 3 in the game.

@@ -1,6 +1,6 @@
 //! Particle systems: their parts, the strips they carry, and reading them off an effect.
 
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::emitter::{Emitter, ParticleTrigger, read_emitter};
 use super::look::{ParticleLook, read_look};
 use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};

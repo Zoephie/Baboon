@@ -4,15 +4,15 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::view::camera_view_frame;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::{PictureCopies, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::state::Gen3State;
-use super::super::gl::pass_state::PassState;
-use super::super::gl::screen::screen_program;
-use super::super::gl::texture::upload_image_linear;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::{PictureCopies, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::screen::screen_program;
+use crate::app::model_preview::gl::texture::upload_image_linear;
 use super::render::H3Game;
 use super::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3VisionConstants, inverted};
 
@@ -226,11 +226,12 @@ impl H3Game {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::gen3::render::Gen3Game;
-    use super::super::super::reach::render::ReachGame;
+    use crate::app::model_preview::gen3::render::Gen3Game;
+    use crate::app::model_preview::reach::render::ReachGame;
     use super::*;
     use crate::app::model_preview::{
-        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+        state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
+        frame::build_frame,
     };
 
     fn frame_with(motion_blur: Option<H3MotionBlur>) -> ModelGpuFrame {

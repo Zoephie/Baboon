@@ -1,17 +1,19 @@
 use crate::core::format::TagNameIndexExt as _;
-use super::super::{
-    KitStamp, ModelPreviewData, RenderModel, RenderModelPreviewRegion, read_entry, tag_path,
+use crate::app::{
+    kits::KitStamp, model_preview::data::{ModelPreviewData, RenderModelPreviewRegion}, read_entry,
+    tag_path,
 };
+use blam_tags::RenderModel;
 use super::*;
 use crate::app::editor::{
     is_model_group, is_previewable_geometry_group, is_previewable_geometry_group_for_game,
 };
-use crate::app::model_preview::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::load::build_particle_model_preview;
 use crate::app::model_preview::state::ModelTagPanelTab;
-use crate::app::{Baboon, LoadedSourceData, ModelPreviewState, TagDocument};
+use crate::app::{Baboon, LoadedSourceData, model_preview::state::ModelPreviewState, TagDocument};
 use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;
 use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
@@ -308,18 +310,18 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
         let tag = TagFile::read(tags.join(path)).unwrap();
         let model = RenderModel::from_tag(&tag).unwrap();
         let meshes = RenderModel::derive_render_meshes(&tag).unwrap();
-        super::super::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
+        crate::app::model_preview::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
     };
     // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
     let quadratic = read(QUADRATIC);
     assert!(
         (0..quadratic.vertices.len() as u32)
-            .all(|vertex| quadratic.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::None)
+            .all(|vertex| quadratic.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::None)
     );
     let ambient = read(AMBIENT);
     assert!(
         (0..ambient.vertices.len() as u32)
-            .any(|vertex| ambient.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::Ambient)
+            .any(|vertex| ambient.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient)
     );
     // The client's clamp to 0..1 is kept, but no object in the kit has an
     // ambient value outside it (all 1,549 render models scanned), so
@@ -796,7 +798,7 @@ fn overlays_landing_keep_the_variant_chosen() {
     fixture.state_mut().selected_variant = chosen;
     let state = fixture.state_mut();
     if let Some(Ok(data)) = &state.data {
-        state.region_selections = super::super::selection::compute_variant_selection(data, chosen);
+        state.region_selections = crate::app::model_preview::selection::compute_variant_selection(data, chosen);
     }
     // Its first permutation is not the one a variant gives it.
     let collision = RenderModelPreview {
@@ -823,8 +825,8 @@ fn overlays_landing_keep_the_variant_chosen() {
         panic!("still loaded")
     };
     assert_eq!(
-        super::super::selection::detect_active_variant(data, state),
-        super::super::selection::ActiveVariant::of(chosen)
+        crate::app::model_preview::selection::detect_active_variant(data, state),
+        crate::app::model_preview::selection::ActiveVariant::of(chosen)
     );
 }
 

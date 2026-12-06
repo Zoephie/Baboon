@@ -3,9 +3,9 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::HALF_LENS;
-use super::super::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::HALF_LENS;
+use crate::app::model_preview::gen3::render::Gen3Cx;
 use super::render::H3Game;
 use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};

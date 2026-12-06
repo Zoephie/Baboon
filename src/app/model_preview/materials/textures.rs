@@ -1,6 +1,6 @@
 //! A material's decoded textures and detail composition.
 
-use super::super::{SLOT_COUNT, TextureSlot};
+use crate::app::model_preview::materials::{SLOT_COUNT, TextureSlot};
 use super::{DX9_LAYER_COUNT, Dx9DrawPass, Gen3Material};
 use std::sync::Arc;
 
@@ -141,7 +141,7 @@ impl MaterialTextures {
         group: Option<u32>,
         decorators_two_sided: bool,
     ) -> bool {
-        use super::super::dx9::passes::Dx9Cull;
+        use crate::app::model_preview::dx9::passes::Dx9Cull;
         if !game_shaders {
             return false;
         }

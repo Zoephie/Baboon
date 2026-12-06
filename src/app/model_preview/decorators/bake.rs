@@ -2,9 +2,9 @@
 //! draw, which have no instancing (their program falls back as far as GLSL
 //! 1.20). Game Shaders draws the placements instanced instead.
 
-use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID};
-use super::super::{
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use crate::app::model_preview::data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID};
+use crate::app::model_preview::data::{
     RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
@@ -227,8 +227,8 @@ fn finish_relayout(data: &mut ModelPreviewData, set: DecoratorSet, mut preview: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::model_preview_data;
-    use super::super::{DecoratorType, Placement};
+    use crate::app::model_preview::data::model_preview_data;
+    use crate::app::model_preview::decorators::{DecoratorType, Placement};
     use super::*;
 
     /// A Game Shaders set of one type, with one placement and its material.

@@ -4,16 +4,16 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::sprite_gl::SpriteGl;
-use super::super::common::sprites::{
+use crate::app::model_preview::common::sprite_gl::SpriteGl;
+use crate::app::model_preview::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
 };
-use super::super::common::view::ViewFrame;
-use super::super::common::view::camera_view_frame;
-use super::super::effects::EffectOnsets;
-use super::super::frame::ModelGpuFrame;
-use super::super::gl::pass_state::PassState;
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::effects::EffectOnsets;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::renderer::RenderCore;
 use super::pipeline::Dx9Game;
 use crate::app::model_preview::common::sprites::layered_distance;
 
@@ -121,7 +121,7 @@ impl RenderCore {
             for (_, index) in sorted {
                 if !frame
                     .shown
-                    .is(super::super::common::features::paths::PARTICLES, index)
+                    .is(crate::app::model_preview::common::features::paths::PARTICLES, index)
                 {
                     continue;
                 }

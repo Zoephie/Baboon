@@ -4,18 +4,18 @@
 //! `rasterizer_globals`' explicit shader 187 `gobo_specular` (artistic) or
 //! 204 `pointphysicallycorrect`, added into the light.
 
-use super::super::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::has_flag;
-use super::super::common::named_function::{NamedFunction, tag_function_at};
-use super::super::common::view::posed_on;
-use super::super::functions::FunctionValues;
-use super::super::functions::object_value;
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::common::named_function::{NamedFunction, tag_function_at};
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::functions::object_value;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{
     AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,

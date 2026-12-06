@@ -2,8 +2,8 @@
 //! JMA export would, with the rest pose from its gbxmodel.
 
 use crate::app::TagSource;
-use super::super::animation::{DecodedAnimationPose, PreviewAnimationEntry};
-use super::super::{load_referenced_tag_from_source, object_reference};
+use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
+use crate::app::{export::load_referenced_tag_from_source, editor::object_reference};
 use blam_tags::animation::classic::{CeAnimation, CeAnimations};
 use blam_tags::{JmaKind, NodeTransform, Skeleton, TagFile};
 use std::collections::HashMap;
@@ -197,7 +197,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
 #[cfg(test)]
 mod tests {
 
-    use super::super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::{decode_ce_animation, load_object_animations};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;

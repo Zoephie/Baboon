@@ -567,7 +567,7 @@ mod gl_tests {
         };
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let mut made = Made::current(super::super::current::CurrentGl::assume_current(&gl));
+            let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl));
             made.color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();
             made.depth(
@@ -581,7 +581,7 @@ mod gl_tests {
             assert_eq!(held(&gl), 5);
             drop(made);
             assert_eq!(held(&gl), 0, "a set never kept is gone");
-            let mut made = Made::current(super::super::current::CurrentGl::assume_current(&gl));
+            let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl));
             let target = made
                 .color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();
@@ -602,9 +602,9 @@ mod gl_tests {
         let gl = headless_gl();
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let float = ColorTarget::new(super::super::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
+            let float = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
                 .expect("a half-float target");
-            let bytes = ColorTarget::new(super::super::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
+            let bytes = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
                 .expect("a byte target");
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(bytes.framebuffer));
             assert_eq!(framebuffer_texels(&gl, Some(float.framebuffer)), Texels::RGBA16F);

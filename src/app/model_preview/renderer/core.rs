@@ -1,20 +1,20 @@
 //! The GPU core every game draws through: the slots, the main program and the shared frame steps.
 
-use super::super::common::lazy::Tried;
-use super::super::common::sprite_gl::SpriteGl;
-use super::super::dx9::draw::Dx9Gl;
-use super::super::gl::buffer::model_draw_range;
-use super::super::gl::link::link;
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::ColorTarget;
-use super::super::gl::target::SceneTarget;
-use super::super::gl::texture::{
+use crate::app::model_preview::common::lazy::Tried;
+use crate::app::model_preview::common::sprite_gl::SpriteGl;
+use crate::app::model_preview::dx9::draw::Dx9Gl;
+use crate::app::model_preview::gl::buffer::model_draw_range;
+use crate::app::model_preview::gl::link::link;
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::ColorTarget;
+use crate::app::model_preview::gl::target::SceneTarget;
+use crate::app::model_preview::gl::texture::{
     upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid,
 };
-use super::super::particles::{CheapGl, ParticleGl};
-use super::super::{
-    ALL_SLOTS, BatchOutline, DetailFunction, ModelGpuFrame, ModelGpuSlot, ModelPreviewLayer,
-    SLOT_COUNT, effects, material_color,
+use crate::app::model_preview::particles::{CheapGl, ParticleGl};
+use crate::app::model_preview::{
+    materials::{ALL_SLOTS, DetailFunction, SLOT_COUNT}, data::{BatchOutline, ModelPreviewLayer},
+    frame::ModelGpuFrame, renderer::ModelGpuSlot, effects, common::palette::material_color,
 };
 use super::grid::{background_is_dark, grid_line_color};
 use super::program::{
@@ -37,7 +37,7 @@ pub(in crate::app::model_preview) struct RenderCore {
     /// set that fits its frame and handing it back, so a session that
     /// previews several gen3 games keeps one set per size, not one each, and
     /// split tiles of different sizes do not rebuild them every frame.
-    pub(in crate::app::model_preview) gen3_targets: Vec<super::super::gen3::pipeline::Gen3Targets>,
+    pub(in crate::app::model_preview) gen3_targets: Vec<crate::app::model_preview::gen3::pipeline::Gen3Targets>,
     /// What a gen3 array sampler reads with nothing of its own.
     pub(in crate::app::model_preview) black_array: Option<glow::NativeTexture>,
     /// As `Dx9Gl::shadow_map`.

@@ -14,7 +14,7 @@ use crate::app::model_preview::animation::ik::solve::{
 use crate::app::model_preview::common::fields::{elements, has_flag};
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
 
-use crate::app::model_preview::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 
 /// `apply_ik_chains` solves ranks 0 to 3.
 const MOST_RANKS: usize = 4;

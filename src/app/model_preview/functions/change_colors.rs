@@ -1,7 +1,7 @@
 //! Change colours: an object's four channels of permutations, chosen by
 //! variant.
 
-use super::super::common::fields::{object_block, path_elements, rgb};
+use crate::app::model_preview::common::fields::{object_block, path_elements, rgb};
 use blam_tags::TagFile;
 
 /// One initial permutation of a change color channel.

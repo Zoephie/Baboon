@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::image::Image;
-use super::super::common::slots::GameSlot;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::slots::GameSlot;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gl::texture::upload_image;
 
 /// A map per image, per sheet, per particle system.
@@ -244,7 +244,7 @@ impl CeSlot {
     /// of `preview`, the slot's uploaded mesh, worked out on first ask.
     pub(in crate::app::model_preview) fn ground(
         &mut self,
-        preview: &crate::app::model_preview::RenderModelPreview,
+        preview: &crate::app::model_preview::data::RenderModelPreview,
     ) -> f32 {
         *self
             .ground

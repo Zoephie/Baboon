@@ -1,4 +1,4 @@
-use super::super::super::TagSource;
+use crate::app::TagSource;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;

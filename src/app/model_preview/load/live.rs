@@ -9,9 +9,10 @@
 //! changed (`TexturePool`).
 
 use crate::app::Baboon;
-use super::super::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
-use super::super::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
-use super::super::{KitStamp, WorkerMessage, egui, spawn_worker};
+use crate::app::model_preview::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
+use crate::app::model_preview::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
+use crate::app::{kits::KitStamp, shell::{WorkerMessage, spawn_worker}};
+use eframe::egui;
 use std::sync::{Arc, Mutex};
 
 impl Baboon {
@@ -295,7 +296,7 @@ fn edited_shader(
 
 /// What the editor's caches belong to: the load the drawn textures came
 /// from. A new load starts them over.
-fn data_basis(state: &super::super::ModelPreviewState) -> u64 {
+fn data_basis(state: &crate::app::model_preview::state::ModelPreviewState) -> u64 {
     match &state.data {
         Some(Ok(data)) => data.geometry_id,
         _ => 0,

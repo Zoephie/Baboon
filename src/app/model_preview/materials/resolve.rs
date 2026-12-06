@@ -2,11 +2,11 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use crate::app::{TagNameIndex, TagSource};
-use super::super::common::fields::elements;
-use super::super::{
-    MaterialTextures, RenderModelPreviewMaterial, ResolveCaches, TagReader, TextureImage,
-    Values, cached_render_method_definition, cached_render_method_option,
-    decode_thumbnail,
+use crate::app::model_preview::common::fields::elements;
+use crate::app::{
+    model_preview::{materials::{MaterialTextures, ResolveCaches, TextureImage, Values}, data::RenderModelPreviewMaterial, load::TagReader},
+    editor::{cached_render_method_definition, cached_render_method_option},
+    browser::decode_thumbnail,
 };
 use super::binding::{cached_bitmap, slot_binding};
 use super::slots::{MAX_TEXTURE_EDGE, SLOT_PARAMETERS};
@@ -98,10 +98,10 @@ fn finish_materials(materials: &[RenderModelPreviewMaterial], textures: &mut [Ma
     for texture in textures.iter_mut() {
         texture.own_dx9_layers = texture.dx9_layers.clone();
     }
-    super::super::dx9::resolved::finish_dx9_layers(
+    crate::app::model_preview::dx9::resolved::finish_dx9_layers(
         &materials[..textures.len().min(materials.len())],
         textures,
-        &super::super::load::shadow_passes(),
+        &crate::app::model_preview::load::shadow_passes(),
     );
 }
 
@@ -192,7 +192,7 @@ fn resolve_one_material(
         Err(error) => return MaterialTextures::failed(error.to_string()),
     };
     if let Some(textures) =
-        super::super::load::resolve_own_shader(reader, &shader, group, material, caches)
+        crate::app::model_preview::load::resolve_own_shader(reader, &shader, group, material, caches)
     {
         return textures;
     }
@@ -247,7 +247,7 @@ fn resolve_one_material(
         sort_layer: shader
             .root()
             .descend("render_method")
-            .map_or(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, super::super::particles::gen3_sort_layer),
+            .map_or(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, crate::app::model_preview::particles::gen3_sort_layer),
     };
     let mut textures = MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),

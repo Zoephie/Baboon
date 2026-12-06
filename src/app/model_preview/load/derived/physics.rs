@@ -1,11 +1,12 @@
 //! Physics models as preview geometry: each shape tessellated and placed by its parent bone.
 
 use crate::app::model_preview::common::math::{cross, length, minus};
-use super::super::super::{
-    BatchOutline, MAX_PREVIEW_BONES, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewMaterial, RenderModelPreviewVertex, TagFile, physics_jms_for_game,
+use crate::app::{
+    model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, renderer::MAX_PREVIEW_BONES},
+    export::physics_jms_for_game,
 };
-use super::super::errors::append_model_errors;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
     Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview, ensure_preview_region,
     face_normal, finish_preview, place, point, rotate, to_world,

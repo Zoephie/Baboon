@@ -43,7 +43,7 @@ fn read_vector(holder: blam_tags::TagStruct<'_>, name: &str) -> Option<[f32; 2]>
 
 impl H4Camo {
     pub(crate) fn read(reader: &TagReader) -> Option<Self> {
-        super::super::reach::camo::read_active_camo(reader, |camo, curve| {
+        crate::app::model_preview::reach::camo::read_active_camo(reader, |camo, curve| {
             Some(Self {
                 distortion: curve("camo value to distortion")?,
                 transparency: curve("camo value to transparency")?,

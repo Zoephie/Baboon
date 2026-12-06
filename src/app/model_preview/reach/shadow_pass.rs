@@ -4,14 +4,14 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::render::Gen3Batch;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shadow::{ShadowDepthMap, shadow_casters};
-use super::super::gen3::state::Gen3State;
-use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
-use super::super::renderer::RenderCore;
-use super::super::unrotate_view_vector;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::render::Gen3Batch;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::shadow::{ShadowDepthMap, shadow_casters};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
+use crate::app::model_preview::renderer::RenderCore;
+use crate::app::model_preview::common::camera::unrotate_view_vector;
 use super::render::ReachGame;
 use super::shadow::{ReachShadowCamera, ReachShadowFilter, hull_planes};
 use crate::app::model_preview::gl::screen::screen_program;

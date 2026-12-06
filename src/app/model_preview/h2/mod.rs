@@ -35,7 +35,7 @@ pub(crate) struct H2MaterialLook {
     pub decorator: Option<shader::decorator_stage::DecoratorSlot>,
 }
 
-impl super::RenderModelPreviewMaterial {
+impl crate::app::model_preview::data::RenderModelPreviewMaterial {
     /// The shield layer a model's damage or hologram shader draws in, from
     /// no batch of its own: Halo 2's.
     pub(in crate::app::model_preview) fn shield_layer(

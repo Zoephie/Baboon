@@ -3,9 +3,9 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::slots::GameSlot;
-use super::super::frame::ModelGpuFrame;
-use super::super::particles::sprite_maps;
+use crate::app::model_preview::common::slots::GameSlot;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::particles::sprite_maps;
 
 /// Halo 3's and ODST's state for one of the renderer's slots.
 #[derive(Default)]

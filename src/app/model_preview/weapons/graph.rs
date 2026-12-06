@@ -1,6 +1,6 @@
 //! What a unit's animation graph says about the weapons it holds: modes, overlays, IK and arms.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::unit::WeaponOption;
 use super::{elements, has_flag, holder_of};
 use blam_tags::{TagFile, TagStruct};

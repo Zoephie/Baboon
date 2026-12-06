@@ -3,21 +3,21 @@
 //! makes them, and `unit_ready_desired_weapon` hangs the first on a marker
 //! the unit's animation graph names.
 
-use super::super::common::fields::{elements, object_block};
+use crate::app::model_preview::common::fields::{elements, object_block};
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::animation::ik::weapon::{attached_marker_frame, weapon_ik};
-use super::super::common::attached::rename_region;
-use super::super::common::marker::MarkerFrame;
-use super::super::functions::{ChangeColors, read_change_colors};
-use super::super::load::build_render_preview;
-use super::super::load::merge_attached;
-use super::super::{
-    ModelRegionSelection, PreviewAnimationEntry, RenderModelPreview, RenderModelPreviewMarker,
-    TagReader, loose_weapon_paths, object_reference, tag_path,
+use crate::app::model_preview::animation::ik::weapon::{attached_marker_frame, weapon_ik};
+use crate::app::model_preview::common::attached::rename_region;
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::functions::{ChangeColors, read_change_colors};
+use crate::app::model_preview::load::build_render_preview;
+use crate::app::model_preview::load::merge_attached;
+use crate::app::{
+    model_preview::{state::ModelRegionSelection, animation::PreviewAnimationEntry, data::{RenderModelPreview, RenderModelPreviewMarker}, load::{TagReader, loose_weapon_paths}},
+    editor::object_reference, tag_path,
 };
 use super::functions::{CeObjectFunctions, read_ce_forced_permutation, read_ce_object_functions};
-use super::super::weapons::WeaponOption;
+use crate::app::model_preview::weapons::WeaponOption;
 use std::collections::HashMap;
 
 /// The stance a unit nobody is driving stands in.
@@ -145,7 +145,7 @@ pub(in crate::app::model_preview) struct CeLoadSettings {
 
 impl CeLoadSettings {
     pub(in crate::app::model_preview) fn of(
-        data: Option<&Result<crate::app::model_preview::ModelPreviewData, String>>,
+        data: Option<&Result<crate::app::model_preview::data::ModelPreviewData, String>>,
         picks: &HashMap<String, ModelRegionSelection>,
     ) -> Self {
         Self {
@@ -510,7 +510,9 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{PreviewAnimationEntry, load_referenced_tag_from_source};
+    use crate::app::{
+        model_preview::animation::PreviewAnimationEntry, export::load_referenced_tag_from_source,
+    };
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;

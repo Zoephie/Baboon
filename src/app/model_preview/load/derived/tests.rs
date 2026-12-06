@@ -1,11 +1,10 @@
-use super::super::super::{
-    MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape,
-    ModelPreviewLayer, ModelPreviewState, RenderModelPreview, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, TagSource, TextureSlot, resolve_model_textures,
+use crate::app::{
+    model_preview::{data::{MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial, RenderModelPreviewRegion}, state::ModelPreviewState, materials::{TextureSlot, resolve_model_textures}},
+    TagSource,
 };
-use super::super::merge::merge_preview_append;
-use super::super::overlays::hlmt_collision_overlay;
-use super::super::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
+use crate::app::model_preview::load::merge::merge_preview_append;
+use crate::app::model_preview::load::overlays::hlmt_collision_overlay;
+use crate::app::model_preview::load::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
 use super::ass::ass_to_preview;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;
@@ -794,9 +793,9 @@ fn merging_an_overlay_offsets_every_reference() {
 fn two_material_triangle() -> RenderModelPreview {
     let mut src = empty_preview();
     src.materials = vec![RenderModelPreviewMaterial::default(); 2];
-    src.vertices = vec![super::super::super::RenderModelPreviewVertex::default(); 3];
+    src.vertices = vec![crate::app::model_preview::data::RenderModelPreviewVertex::default(); 3];
     src.indices = vec![0, 1, 2];
-    src.batches = vec![super::super::super::RenderModelPreviewBatch {
+    src.batches = vec![crate::app::model_preview::data::RenderModelPreviewBatch {
         index_count: 3,
         material_index: 1,
         ..Default::default()
@@ -817,7 +816,7 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
     assert!(dst.batches.is_empty(), "no batch points at a clamped material");
 
     let mut dst = full();
-    super::super::merge::merge_attached(
+    crate::app::model_preview::load::merge::merge_attached(
         &mut dst,
         two_material_triangle(),
         crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
@@ -836,8 +835,10 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
 /// used to keep no placement key and an empty region, so none drew.
 #[test]
 fn an_attached_objects_chosen_instances_draw_with_it() {
-    use super::super::super::{ModelRegionSelection, ModelVariantPreview, RenderModelPreviewBatch};
-    use super::super::merge::{AttachedVariant, merge_attached};
+    use crate::app::model_preview::{
+        state::ModelRegionSelection, data::{ModelVariantPreview, RenderModelPreviewBatch},
+    };
+    use crate::app::model_preview::load::merge::{AttachedVariant, merge_attached};
     // Each batch draws its own triangle: batch `at` the indices from 3 * at.
     let batch = |at: u32, region: &str| RenderModelPreviewBatch {
         region_name: region.to_owned(),
@@ -847,7 +848,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
         ..Default::default()
     };
     let mut other = empty_preview();
-    other.vertices = vec![super::super::super::RenderModelPreviewVertex::default(); 3];
+    other.vertices = vec![crate::app::model_preview::data::RenderModelPreviewVertex::default(); 3];
     other.indices = [0, 1, 2].repeat(4);
     other.materials = vec![RenderModelPreviewMaterial::default()];
     other.regions = vec![RenderModelPreviewRegion {

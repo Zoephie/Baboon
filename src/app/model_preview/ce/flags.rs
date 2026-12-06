@@ -8,11 +8,11 @@
 use crate::app::model_preview::common::math::{cross, length};
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::fields::{elements, object_block};
-use super::super::common::view::posed_on;
-use super::super::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex, SimClock, TagReader, frame_steps,
+use crate::app::model_preview::common::fields::{elements, object_block};
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::{
+    data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex},
+    common::clock::{SimClock, frame_steps}, load::TagReader,
 };
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::point_physics::PointPhysics;
@@ -435,7 +435,7 @@ impl RunningFlag {
                         let neighbour = self.points[nx as usize * height + ny as usize].place;
                         let mut away: [f32; 3] =
                             std::array::from_fn(|axis| place[axis] - neighbour[axis]);
-                        let distance = super::super::common::math::length(away);
+                        let distance = crate::app::model_preview::common::math::length(away);
                         if distance.abs() >= 0.0001 {
                             away = away.map(|axis| axis / distance);
                         }

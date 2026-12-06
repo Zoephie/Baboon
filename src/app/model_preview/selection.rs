@@ -2,9 +2,9 @@
 //! permutations a preview starts in, and which regions it draws.
 
 use crate::app::ModelVariantRegionChoice;
-use super::{
-    ModelPreviewData, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
-    ModelVariantPreview, PHYSICS_REGION, RenderModelPreview, RenderModelPreviewRegion,
+use crate::app::model_preview::{
+    data::{ModelPreviewData, ModelPreviewLayer, ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion},
+    state::{ModelPreviewState, ModelRegionSelection}, load::PHYSICS_REGION,
 };
 use std::collections::HashMap;
 
@@ -275,7 +275,7 @@ pub(super) fn normalized_new_variant_name(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
+    use crate::app::model_preview::data::{
         ModelVariantPreview, RenderModelPreview, RenderModelPreviewRegion, model_preview_data,
     };
     use super::*;

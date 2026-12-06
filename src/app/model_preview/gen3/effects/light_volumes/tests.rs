@@ -1,4 +1,4 @@
-use super::super::super::super::load_referenced_tag_from_source;
+use crate::app::export::load_referenced_tag_from_source;
 use super::lod::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
 use super::*;
 use crate::app::model_preview::harness::kit::kit_source;

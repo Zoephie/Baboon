@@ -25,7 +25,14 @@
 //! replaces them (`game` one of `h2`, `h3`, `odst`, `reach`, `h4`).
 //! `BABOON_FRAME_COST_FRAMES` sets how many frames each runs (300).
 
-use super::super::*;
+use crate::app::model_preview::*;
+use crate::app::model_preview::data::RenderModelPreviewNode;
+use crate::app::model_preview::animation::armature_node_matrices;
+use crate::app::model_preview::animation::armature_node_positions;
+use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::load::PreviewLoadSettings;
+use crate::app::model_preview::selection::default_variant_index;
+use crate::app::model_preview::selection::reset_model_preview_selection;
 use super::counters;
 use super::kit::{kit_root, tags_under, try_kit_preview_with};
 use crate::app::model_preview::common::features::FeatureShown;
@@ -510,7 +517,7 @@ fn channel_delta(a: &[u8], b: &[u8]) -> (u8, f64, usize) {
 #[test]
 #[ignore = "manual: set H3_PICTURE_FORMAT_SHOT and BLAM_TEST_ODSTEK"]
 fn frame_cost_picture_format() {
-    use super::super::gen3::pipeline::PICTURE_FORMAT;
+    use crate::app::model_preview::gen3::pipeline::PICTURE_FORMAT;
     use super::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, render, save_shot_png, shot_frame};
     use eframe::glow;
     let Some(folder) = std::env::var_os("H3_PICTURE_FORMAT_SHOT").map(std::path::PathBuf::from) else {

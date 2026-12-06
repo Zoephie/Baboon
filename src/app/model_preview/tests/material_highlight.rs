@@ -1,9 +1,9 @@
 //! The Material Editor's hover, drawn: a real model of each game through the
 //! real renderer, headless, with and without its first material lit.
 
-use super::super::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png, shoot};
+use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png, shoot};
 use crate::core::game::GameId;
-use super::super::harness::kit::kit_source;
+use crate::app::model_preview::harness::kit::kit_source;
 
 /// An object of each game whose kit is set, its kind, and the material lit
 /// (by the end of its shader's path; empty for the first shown). The Reach
@@ -76,7 +76,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                     // backdrop (an additive light adds little), where Solid
                     // colours every pixel it covers.
                     if alone.is_some() {
-                        options.mode = Some(crate::app::ModelRenderMode::Solid);
+                        options.mode = Some(crate::app::model_preview::state::ModelRenderMode::Solid);
                     }
                     options
                 };

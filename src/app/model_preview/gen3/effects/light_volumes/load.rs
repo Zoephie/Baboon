@@ -1,6 +1,6 @@
 //! Reading a light volume definition, and the volumes on an object's markers.
 
-use super::super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::lod::{DistanceVolumeLod, max_profile_count, precompiles};
 use super::property::{Gen3VolumeProperty, Gen3VolumeState, SEEDS, VolumeProperties, volume_seeds};
 use super::{
@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn read_definition(
         // The resolved method first: it also holds a map the shader leaves
         // at its option's default, which its own parameters don't list.
         let baked = resolved.as_ref().and_then(|resolved| {
-            super::super::super::super::gen3::materials::read_resolved_map(
+            crate::app::model_preview::gen3::materials::read_resolved_map(
                 reader, resolved, "base_map",
             )
         });
@@ -228,7 +228,7 @@ pub(in crate::app::model_preview) fn read_definition(
         blend,
         sampler,
         bitmap,
-        sort_layer: super::super::super::super::particles::gen3_sort_layer(shader),
+        sort_layer: crate::app::model_preview::particles::gen3_sort_layer(shader),
         own_terms,
         circular,
         depth_fade,

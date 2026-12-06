@@ -1,9 +1,9 @@
 //! Reading a Halo CE particle system (`pctl`): its particle types, states and physics, and where it hangs.
 
 use crate::app::model_preview::common::attached::attachments_of;
-use super::super::super::TagReader;
-use super::super::effects::CeEffectCache;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::effects::CeEffectCache;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::sim::{CeParticleState, MOST_MARKERS, TypeState};
 use super::{
     CeSpriteSheet, FramebufferBlend, PointPhysics, elements, function_slot_of, has_flag,
@@ -169,7 +169,7 @@ pub(crate) struct CeParticleSystemAt {
     pub(super) change_color: Option<usize>,
 }
 
-impl super::super::functions::ReadsOutputs for CeParticleSystemAt {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeParticleSystemAt {
     fn object(&self) -> u8 {
         self.object
     }

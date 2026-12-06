@@ -12,11 +12,11 @@
 //! in one.
 
 use super::random::CeRandom;
-use super::super::common::color::{rgb_colors_interpolate, RgbInterpolation};
-use super::super::common::fields::{elements, function_slot_of, has_flag};
-use super::super::common::image::Image;
-use super::super::common::point_physics::PointPhysics;
-use super::super::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::point_physics::PointPhysics;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 use super::lights::{CeEffectLightDef, CeLight, read_effect_light};
 use super::particle_systems::{
     CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, UnattachedStart, new_unattached,

@@ -1,6 +1,6 @@
 //! Finding a character's meshes: the mesh-sync and path indexes over the game's packages.
 
-use super::super::spawn_background;
+use crate::app::shell::spawn_background;
 use super::MountedContainer;
 use blam_tags::iostore::IoStoreArchive;
 use blam_tags::iostore::package::ue_types::FPackageObjectIndex;

@@ -4,14 +4,14 @@
 //! `rasterizer_globals`' explicit shader 46 `lens_flare` (`lens_flare_render_internal`,
 //! X360 0x83AE8330, MCC 0x1408CF390). See `docs/h4-preview-research/lights.md` §4.
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::common::named_function::tag_function_at;
-use super::super::common::view::posed_on;
-use super::super::functions::FunctionValues;
-use super::super::functions::object_value;
-use super::super::gen3::effects::flares::rotation_function;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::functions::object_value;
+use crate::app::model_preview::gen3::effects::flares::rotation_function;
 use crate::app::model_preview::common::flares::OcclusionOffset;
-use super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
 use crate::app::model_preview::common::marker::MarkerFrame;

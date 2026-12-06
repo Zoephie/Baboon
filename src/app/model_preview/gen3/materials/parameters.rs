@@ -1,6 +1,6 @@
 //! A render method's parameters: transforms, values, and the externs it binds.
 
-use super::super::super::{Values, parameter_named};
+use crate::app::model_preview::materials::{Values, parameter_named};
 use super::Gen3Value;
 use blam_tags::render_method::{ParameterSource, RenderMethodAnimatedParameterType, ResolvedValue};
 

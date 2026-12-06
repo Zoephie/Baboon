@@ -1,7 +1,7 @@
 //! The effect parts Halo 2's lights and light volumes share: their timing and the lights they bring.
 
-use super::super::effects::EffectTimes;
-use super::super::functions::FunctionValues;
+use crate::app::model_preview::effects::EffectTimes;
+use crate::app::model_preview::functions::FunctionValues;
 use crate::app::model_preview::h2::lights::{H2Light, attachment_value};
 use blam_tags::tag_function::h2::transition_evaluate;
 use std::sync::Arc;
@@ -89,7 +89,7 @@ impl H2EffectPart {
         self.times.moves()
     }
 
-    pub(in crate::app::model_preview) fn new(part: &super::super::effects::EffectPart<'_>) -> Self {
+    pub(in crate::app::model_preview) fn new(part: &crate::app::model_preview::effects::EffectPart<'_>) -> Self {
         Self {
             times: Arc::clone(&part.times),
             event: part.event,

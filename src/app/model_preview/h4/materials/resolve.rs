@@ -1,11 +1,12 @@
 //! A Halo 4 material resolved for draw, with the screen and hologram materials.
 
-use super::super::super::common::fields::has_flag;
-use super::super::super::gen3::materials::read_gen3_bitmap;
-use super::super::super::materials::{SlotBitmap, cached_bitmap};
-use super::super::super::{
-    MaterialTextures, ResolveCaches, TagFile, TagReader, TextureImage, TextureSlot,
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
+use crate::app::model_preview::{
+    materials::{MaterialTextures, ResolveCaches, TextureImage, TextureSlot}, load::TagReader,
 };
+use blam_tags::TagFile;
 use super::options::{
     ENTRY_ALBEDO, ENTRY_DEFAULT, ENTRY_SINGLE_PASS_SINGLE_PROBE, ENTRY_STATIC_PROBE, H4Shader,
     bitmap_kind, h4_blend, h4_sampler, read_shader,
@@ -463,7 +464,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 .h4
                 .camo_texture
                 .get_or_try(|| {
-                    super::super::super::h4::camo::H4Camo::read(reader)
+                    crate::app::model_preview::h4::camo::H4Camo::read(reader)
                         .and_then(|camo| camo.texture)
                 })
                 .cloned();

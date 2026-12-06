@@ -3,8 +3,8 @@
 //! Read from the Xbox 360 build's symbols; what tool's postprocess
 //! (`sub_5251C0`) fills in for the game is filled in here.
 
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::{
     AntennaQuad, Image, SamplerKind, ViewFrame, argb, decode_image, dot, elements,
     function_slot_of, has_flag, posed_on, rgb_colors_interpolate,
@@ -107,7 +107,7 @@ fn read_light_volume(
             let index = sequence_first_image(&bitmap, sequence);
             Arc::new(decode_image(reader, &map, SamplerKind::Texture2D, index)?)
         }
-        None => super::super::super::materials::read_glow(reader)?,
+        None => crate::app::model_preview::materials::read_glow(reader)?,
     };
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let mut brightness = [
@@ -149,7 +149,7 @@ pub(in crate::app::model_preview) fn read_ce_light_volumes(
         .collect()
 }
 
-impl super::super::functions::ReadsOutputs for CeLightVolume {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLightVolume {
     fn object(&self) -> u8 {
         self.object
     }

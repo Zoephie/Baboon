@@ -1,6 +1,6 @@
 //! Emitters: their shapes, custom points, triggers and axes, and how an emitter is read.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::look::{ParticleLook, unallocated_properties, used_states_of};
 use super::movement::{
     ParticleCollider, ParticleFlock, ParticlePhysics, ParticleTurbulence, read_collider,

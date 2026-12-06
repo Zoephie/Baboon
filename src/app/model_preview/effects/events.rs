@@ -1,6 +1,6 @@
 //! Event functions and the effects nested inside events.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::elements;
 use super::object::ObjectEffect;
 use super::times::EffectTimes;

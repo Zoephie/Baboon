@@ -9,7 +9,7 @@ use blam_tags::material::{
 
 use std::sync::Arc;
 
-use super::super::super::gen3::shaders::{
+use crate::app::model_preview::gen3::shaders::{
     Gen3Material, Gen3MaterialExtension, Gen3Pass, Gen3Texture, Gen3Value, Gen3Values,
 };
 
@@ -143,7 +143,7 @@ pub(crate) struct H4HologramPost {
 
 /// The drawn object, as a material's functions read it.
 pub(crate) struct DrawnObject<'a> {
-    pub(crate) values: Option<&'a super::super::super::functions::FunctionValues>,
+    pub(crate) values: Option<&'a crate::app::model_preview::functions::FunctionValues>,
     pub(crate) time: f32,
     pub(crate) owner: u8,
 }
@@ -153,7 +153,7 @@ impl FunctionContext for DrawnObject<'_> {
     /// do not know reads as an idle object's.
     fn object_function(&self, name: &str) -> f32 {
         let known = self.values.and_then(|values| values.get(name)).copied();
-        known.unwrap_or_else(|| super::super::super::functions::object_input(name))
+        known.unwrap_or_else(|| crate::app::model_preview::functions::object_input(name))
     }
 
     fn time(&self) -> f32 {
@@ -225,7 +225,7 @@ impl H4Submit {
     /// passes 1 to 3, or none for an opaque one, which `handle_object_part`
     /// leaves out of them; the scene's blend is forced opaque for every
     /// hologram, as passes 0 and 2 set their own states.
-    pub(crate) fn hologram_blend(&self) -> Option<super::super::super::gen3::shaders::Gen3Blend> {
+    pub(crate) fn hologram_blend(&self) -> Option<crate::app::model_preview::gen3::shaders::Gen3Blend> {
         (self.alpha_blend_mode != MaterialAlphaBlendMode::Opaque)
             .then(|| super::options::h4_blend(self.alpha_blend_mode))
     }
@@ -472,7 +472,7 @@ impl Gen3MaterialExtension for H4Submit {
     fn frame(
         &self,
         uniform: &str,
-        values: Option<&super::super::super::functions::FunctionValues>,
+        values: Option<&crate::app::model_preview::functions::FunctionValues>,
         time: f32,
         owner: u8,
     ) -> Option<usize> {
@@ -629,7 +629,7 @@ mod tests {
         let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
         let biped = read("objects/characters/storm_cortana/storm_cortana.biped");
         let functions =
-            super::super::super::super::functions::read_object_functions(&biped, None).unwrap();
+            crate::app::model_preview::functions::read_object_functions(&biped, None).unwrap();
         let baked = bake_kit_material(
             root,
             "objects/characters/storm_cortana/materials/storm_cortana_default/storm_cortana_default_body.material",
@@ -742,7 +742,7 @@ mod tests {
         let function = texture.frame_index_function.unwrap();
         let bitmap = read(&format!("{}.bitmap", texture.bitmap.replace('\\', "/")));
         let count =
-            super::super::super::super::common::fields::elements(bitmap.root(), "bitmaps*").len();
+            crate::app::model_preview::common::fields::elements(bitmap.root(), "bitmaps*").len();
         assert!(count > 1, "{count}");
         let mut submit = H4Submit::new(baked, 1, 8, None);
         submit.add_frames("selfillum_mapTexture".to_owned(), function, count);

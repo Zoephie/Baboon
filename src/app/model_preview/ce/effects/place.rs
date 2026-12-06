@@ -1,8 +1,8 @@
 //! Where Halo CE effects hang on an object: its attachments' effects and those its events name.
 
 use crate::app::model_preview::common::attached::attachments_of;
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::read::{CeEffectCache, CeEffectDef};
 use super::function_slot_of;
 use blam_tags::TagFile;
@@ -30,7 +30,7 @@ impl CeSpawn {
     /// Its velocity per second, as what it makes moves: one place for the
     /// conversion, so its particles and its systems inherit the same.
     pub(super) fn velocity_per_second(&self) -> [f32; 3] {
-        self.velocity.map(|axis| axis / super::super::ticks::STEP)
+        self.velocity.map(|axis| axis / crate::app::model_preview::ce::ticks::STEP)
     }
 }
 
@@ -61,7 +61,7 @@ pub(crate) struct CeEventEffect {
     pub(crate) path: String,
 }
 
-impl super::super::functions::ReadsOutputs for CeEffectAt {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeEffectAt {
     fn object(&self) -> u8 {
         self.object
     }
@@ -140,11 +140,11 @@ pub(in crate::app::model_preview) fn read_ce_event_effects(
     cache: &mut CeEffectCache,
 ) -> Vec<CeEffectAt> {
     let mut named = Vec::new();
-    super::super::super::effects::collect_event_effects(object.root(), &mut named);
+    crate::app::model_preview::effects::collect_event_effects(object.root(), &mut named);
     let mut seen = std::collections::HashSet::new();
     let mut effects = Vec::new();
     // Halo CE's events name no marker beside their effects.
-    for super::super::super::effects::EventEffectRef { field, path, .. } in named {
+    for crate::app::model_preview::effects::EventEffectRef { field, path, .. } in named {
         if !seen.insert(path.clone()) {
             continue;
         }
@@ -159,7 +159,7 @@ pub(in crate::app::model_preview) fn read_ce_event_effects(
             def,
             spawn: None,
             event: Some(CeEventEffect {
-                name: super::super::super::effects::event_function_name(&field, &path),
+                name: crate::app::model_preview::effects::event_function_name(&field, &path),
                 path: path.clone(),
             }),
             primary: None,

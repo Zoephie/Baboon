@@ -4,8 +4,8 @@
 
 use crate::app::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
 use crate::app::ui_kit::style::{subtle_dark, text_dark};
-use super::super::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
-use super::super::ModelPreviewState;
+use crate::app::model_preview::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
+use crate::app::model_preview::state::ModelPreviewState;
 use eframe::egui::{self, RichText, Ui};
 
 /// The slider's reach; the number box takes any scale above 0.
@@ -157,7 +157,7 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
         }
     });
     let mut notes = Vec::new();
-    if super::super::renderer::snapshot_size_limit().is_some_and(|limit| width.max(height) > limit) {
+    if crate::app::model_preview::renderer::snapshot_size_limit().is_some_and(|limit| width.max(height) > limit) {
         notes.push("drawn in tiles".to_owned());
     }
     let bytes = snapshot_bytes([width, height]);

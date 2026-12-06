@@ -6,11 +6,11 @@
 //! Halo 3, the definition's own `location` in Reach. The sources live in
 //! `.hlsl_include` tags, read from the user's kit.
 
-use super::super::common::image::{ImageTexels, Sampler};
+use crate::app::model_preview::common::image::{ImageTexels, Sampler};
 
-use super::super::common::fields::{elements, has_flag, has_flag_labelled};
-use super::super::common::image::Image;
-use super::super::functions::FunctionValues;
+use crate::app::model_preview::common::fields::{elements, has_flag, has_flag_labelled};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::functions::FunctionValues;
 use crate::core::hlsl::emit::{Stage, Translated};
 use crate::core::hlsl::parse::{TextureKind, Type, parse};
 use crate::core::hlsl::pre::Preprocessor;

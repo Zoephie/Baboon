@@ -1,4 +1,4 @@
-use super::super::super::load_referenced_tag_from_source;
+use crate::app::export::load_referenced_tag_from_source;
 use super::properties::{
     INVALID, MOST_PROFILES, ORIGIN_FADED, PROFILE_RANDOM, TRACER_RANDOM, TRACER_SEED_1,
     TRACER_SEED_2, TracerInput, TracerProperty, TracerState, state_named,

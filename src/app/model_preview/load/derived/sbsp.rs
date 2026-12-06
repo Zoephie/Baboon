@@ -1,10 +1,11 @@
 //! Structure BSPs as preview geometry: the native decode or the JMS/ASS scene, its portals and collision.
 
-use super::super::super::{
+use crate::app::model_preview::data::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewVertex, TagFieldData, TagFile, TagStruct,
+    RenderModelPreviewVertex,
 };
-use super::super::errors::append_model_errors;
+use blam_tags::{TagFieldData, TagFile, TagStruct};
+use crate::app::model_preview::load::errors::append_model_errors;
 use super::ass::ass_to_preview;
 use super::{
     Overflow, PORTAL_COLOR, append_jms_collision_by_material, append_jms_triangles, empty_preview,

@@ -3,13 +3,14 @@
 use super::{
     CeNumeric, ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
 };
-use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer, Dx9TextureSource};
-use super::super::super::materials::{
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, Dx9TextureSource};
+use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_image,
 };
-use super::super::super::common::image::Image;
-use super::super::super::{TagFile, TagReader};
+use crate::app::model_preview::common::image::Image;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
 use crate::app::model_preview::common::fields::scale_or_one;
 use super::options::{CeDetailFunction, CeDetailMask};
@@ -311,8 +312,8 @@ impl SosoScales {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::dx9::passes::{Dx9Compare, Dx9Depth};
-    use super::super::super::super::dx9::stage::Dx9VertexStage;
+    use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Depth};
+    use crate::app::model_preview::dx9::stage::Dx9VertexStage;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;

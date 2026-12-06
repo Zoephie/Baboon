@@ -1,4 +1,4 @@
-use super::super::super::functions;
+use crate::app::model_preview::functions;
 use super::*;
 
 #[test]
@@ -54,7 +54,7 @@ fn the_shield_reads_as_the_bytes_the_game_keeps() {
 /// any unit.
 #[test]
 fn a_halo_3_shield_shows_by_its_own_objects_type_and_model() {
-    use super::super::super::gen3::shaders::Gen3ObjectShield;
+    use crate::app::model_preview::gen3::shaders::Gen3ObjectShield;
     let values =
         |name: &str, value: f32| functions::FunctionValues::from([(name.to_owned(), value)]);
     let damaged = values(SHIELD_DAMAGE, 0.5);
@@ -141,8 +141,9 @@ fn a_turn_moves_the_bright_side_and_keeps_the_sky_and_the_energy() {
 /// the ten lighting constants is left unset rather than panicking.
 #[test]
 fn a_lighting_constant_past_the_tenth_row_is_unset() {
-    use super::super::super::{
-        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+    use crate::app::model_preview::{
+        state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
+        frame::build_frame,
     };
     let preview = RenderModelPreview {
         game: Some(crate::core::game::GameId::Halo3),
@@ -166,12 +167,12 @@ fn a_lighting_constant_past_the_tenth_row_is_unset() {
 /// being an animation to read it.
 #[test]
 fn a_screen_shader_overlays_its_alpha_once_a_pass() {
-    use super::super::super::{
-        frame::build_frame, functions::copied_function_values, functions::function_value_copies,
-        functions::FunctionValues, model_preview_data, ModelGpuFrame, ModelPreviewState,
-        RenderModelPreview,
+    use crate::app::model_preview::{
+        frame::{build_frame, ModelGpuFrame},
+        functions::{copied_function_values, function_value_copies, FunctionValues},
+        data::{model_preview_data, RenderModelPreview}, state::ModelPreviewState,
     };
-    use super::super::shaders::Gen3Clock;
+    use crate::app::model_preview::gen3::shaders::Gen3Clock;
 
     let preview = RenderModelPreview {
         game: Some(crate::core::game::GameId::Halo3),
@@ -305,7 +306,7 @@ fn a_failed_make_is_not_retried_until_its_key_changes() {
 /// parent's.
 #[test]
 fn each_object_bounds_its_shield_with_its_own_sphere() {
-    use super::super::shaders::Gen3BoundSphere;
+    use crate::app::model_preview::gen3::shaders::Gen3BoundSphere;
     let object = |object: u8, center: [f32; 3], node: usize, radius: f32| Gen3ObjectShield {
         bound: Some(Gen3BoundSphere { center, node, radius }),
         ..Gen3ObjectShield::read(object, *b"bipd", None, None, None)

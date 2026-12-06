@@ -1,6 +1,6 @@
 //! The kit's shader sources and their includes.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::defines::{base_defines, option_defines};
 use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3_definition};
 use super::dialect::RenderMethodDialect;

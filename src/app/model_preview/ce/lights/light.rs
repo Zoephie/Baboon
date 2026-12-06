@@ -1,8 +1,9 @@
 //! A Halo CE object's lights: their reflections, coronas and colours, read off the object and what it holds.
 
 use crate::app::model_preview::common::attached::attachments_of;
-use super::super::super::{TagFile, TagReader};
-use super::super::markers::{CeFound, CeMarker, CeObjectMarkers};
+use blam_tags::TagFile;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::{CeFound, CeMarker, CeObjectMarkers};
 use super::flare::{BrightnessScale, CeFlare, CoronaRotation};
 use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use super::point::read_light_tag;
@@ -359,7 +360,7 @@ impl CeReflection {
 }
 
 /// The output a light takes its value from.
-impl super::super::functions::ReadsOutputs for CeLight {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLight {
     fn object(&self) -> u8 {
         self.object
     }
@@ -423,7 +424,7 @@ fn light_placements(found: &CeFound, dynamic: bool, flare: bool) -> Vec<(CeMarke
 }
 #[cfg(test)]
 mod placement_tests {
-    use super::super::super::super::{ModelRegionSelection, RenderModelPreviewMarker};
+    use crate::app::model_preview::{state::ModelRegionSelection, data::RenderModelPreviewMarker};
     use super::*;
     use std::collections::HashMap;
 

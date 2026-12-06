@@ -1,6 +1,6 @@
 //! Halo 2's sphere and frustum (gel) lights: read, and lit for a frame.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::flares::{H2Flare, H2FlareAt, read_h2_flare};
 use super::place::{
     BRIGHTEST, FIELD_OF_VIEW, NEAR_EDGE_BIAS, NEAR_EDGE_DIVISOR, light_value, scale_function,

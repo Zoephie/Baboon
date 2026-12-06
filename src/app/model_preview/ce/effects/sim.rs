@@ -1,6 +1,6 @@
 //! The running effects and their particle field: spawning parts and systems, generating particles, a tick at a time.
 
-use super::super::super::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
 use super::draw::{CeParticleQuad, sprite_basis};
 use crate::app::model_preview::ce::options::{FadeMode, ParticleOrientation};
 use super::events::{CeEventPlays, integral, set_event, update_effect};

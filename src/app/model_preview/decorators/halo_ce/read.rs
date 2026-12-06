@@ -1,7 +1,7 @@
 //! Reading a Halo CE detail object collection and its sprite plate.
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::load::TagReader;
 use super::{DetailType, HaloCeCollection, Plate, Sprite};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFieldData, TagFile, TagStruct};

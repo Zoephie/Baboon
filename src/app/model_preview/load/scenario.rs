@@ -1,10 +1,11 @@
 //! Scenarios and structure BSPs: the BSP list, each BSP rebranded as one toggle, and their labels.
 
-use super::super::{
-    ModelPreviewData, RenderModelPreview, RenderModelPreviewRegion, TagEntry, TagFile,
-    model_preview_data, tag_path, tag_ref_path,
+use crate::app::{
+    model_preview::data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewRegion, model_preview_data},
+    TagEntry, tag_path,
 };
-use super::super::common::geometry::zero_unreached_bounds;
+use blam_tags::{TagFile, paths::tag_ref_path};
+use crate::app::model_preview::common::geometry::zero_unreached_bounds;
 use super::jobs::PreviewLoadSettings;
 use super::merge::merge_preview_append;
 use super::{TagReader, build_sbsp_preview, feature};

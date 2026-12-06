@@ -1,7 +1,7 @@
 //! Reading a Halo 2 shader template's passes: their externs, parameter levels, blend, depth and alpha test.
 
-use super::super::super::common::fields::{path_elements, rgb};
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::{path_elements, rgb};
+use crate::app::model_preview::dx9::passes::{
     Dx9Animation, Dx9AnimationKind, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare,
     Dx9Depth, animation_function,
 };

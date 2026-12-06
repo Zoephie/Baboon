@@ -3,7 +3,7 @@
 //! and kept parallel to the vertices as overlays, cloth and attached objects
 //! add to them. The games' streams are listed in `load::games`.
 
-use super::super::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreview;
 use eframe::glow;
 
 /// Which stream: what a pipeline asks for when it draws by one.
@@ -60,7 +60,7 @@ pub(in crate::app::model_preview) trait VertexStream: Sync {
 ///
 /// `gl` must be current on this thread, `buffer` made in it and alive, and
 /// the vertex array the attributes belong to bound.
-pub(in crate::app::model_preview) unsafe fn upload_float_stream<T: super::super::gl::buffer::GpuBytes>(
+pub(in crate::app::model_preview) unsafe fn upload_float_stream<T: crate::app::model_preview::gl::buffer::GpuBytes>(
     gl: &glow::Context,
     buffer: glow::NativeBuffer,
     data: Option<&[T]>,
@@ -74,7 +74,7 @@ pub(in crate::app::model_preview) unsafe fn upload_float_stream<T: super::super:
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
                 gl.buffer_data_u8_slice(
                     glow::ARRAY_BUFFER,
-                    super::super::gl::buffer::slice_bytes(data),
+                    crate::app::model_preview::gl::buffer::slice_bytes(data),
                     glow::STATIC_DRAW,
                 );
                 for &(attribute, size, offset) in attributes {

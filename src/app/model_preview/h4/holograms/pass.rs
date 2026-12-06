@@ -1,8 +1,10 @@
 //! The hologram pass: the screen maps uploaded and the hologram drawn.
 
-use super::super::super::gen3::render::Gen3Cx;
-use super::super::super::{ModelGpuFrame, RenderCore, clip_position};
-use super::super::lighting::h4_frame_values;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, common::camera::clip_position,
+};
+use crate::app::model_preview::h4::lighting::h4_frame_values;
 use super::screen::{
     H4Holograms, HologramCamera, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
     set_alpha_blend_max,
@@ -194,7 +196,7 @@ impl H4Game {
             gl.depth_func(glow::LEQUAL);
             gl.depth_mask(true);
             gen3_set_cull(gl, frame);
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
                 Some(H4Draw::HologramOpaque);
             for (batch, material) in holograms
                 .iter()
@@ -202,7 +204,7 @@ impl H4Game {
             {
                 state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             // Mode 1 (`g_disableHologramOrderIndependentTransparency`, the
             // default) then draws pass 2, "hologram blend": blended holograms
             // whose own blend is not opaque, tested but not written, through
@@ -210,7 +212,7 @@ impl H4Game {
             gl.enable(glow::BLEND);
             set_alpha_blend_max(gl);
             gl.depth_mask(false);
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
                 Some(H4Draw::HologramBlend);
             for (batch, material) in holograms.iter().filter(|(_, material)| {
                 !post_bloom(material)
@@ -220,7 +222,7 @@ impl H4Game {
             }) {
                 state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.blend_equation(glow::FUNC_ADD);
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
@@ -234,7 +236,7 @@ impl H4Game {
             } else {
                 if self.pane.hologram_bloom.is_none() {
                     self.pane.hologram_bloom =
-                        super::super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
+                        crate::app::model_preview::h4::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
                 }
                 let settings = H4BloomSettings::hologram(screen.bloom_scale);
                 let Some(hologram_bloom) = self.pane.hologram_bloom.as_mut() else {
@@ -272,16 +274,16 @@ impl H4Game {
             gl.depth_mask(false);
             gen3_set_cull(gl, frame);
             gl.enable(glow::BLEND);
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
                 Some(H4Draw::HologramPostBloom);
             for (batch, material) in holograms.iter().filter(|(_, material)| post_bloom(material)) {
                 let Some(blend) = material.h4().and_then(|submit| submit.hologram_blend()) else {
                     continue;
                 };
-                super::super::super::gen3::pipeline::gen3_set_blend(gl, blend);
+                crate::app::model_preview::gen3::pipeline::gen3_set_blend(gl, blend);
                 state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.disable(glow::BLEND);
             gl.color_mask(true, true, true, true);
             // `postprocess_final_composite(22)` into `_surface_hologram_temp`.
@@ -358,7 +360,7 @@ impl H4Game {
             return;
         };
         unsafe {
-            use super::super::lighting::{H4_FILMIC_CURVE, h4_filmic_params};
+            use crate::app::model_preview::h4::lighting::{H4_FILMIC_CURVE, h4_filmic_params};
             let view_inverse = h4_filmic_params(H4_FILMIC_CURVE, true);
             let [x0, y0, x1, y1] = picture.screen.crop;
             gl.enable(glow::SCISSOR_TEST);

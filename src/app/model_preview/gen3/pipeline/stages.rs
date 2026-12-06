@@ -1,8 +1,9 @@
 //! The pipeline's stages: the frame begun, the albedo and transparent passes, camo and the shield.
 use super::FrameSlot;
 
-use super::super::super::{
-    DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, functions,
+use crate::app::model_preview::{
+    common::camera::DEPTH_UNITS, frame::ModelGpuFrame, renderer::RenderCore,
+    data::RenderModelPreviewBatch, functions,
 };
 use super::blend::{
     DECAL_DEPTH_BIAS, DECAL_SLOPE_BIAS, after_camo_state, after_transparents_state,
@@ -150,7 +151,7 @@ pub(in crate::app::model_preview) fn gen3_bound_sphere(
 ) -> Option<[f32; 4]> {
     let posed = |shield: &Gen3ObjectShield| {
         let bound = shield.bound?;
-        let center = super::super::super::common::view::posed_on(
+        let center = crate::app::model_preview::common::view::posed_on(
             bound.node,
             bound.center,
             [1.0, 0.0, 0.0],

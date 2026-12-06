@@ -11,7 +11,7 @@
 //! depth rewrite through an engine constant (`c[10]`) the preview's clip
 //! position has no need of.
 
-use super::super::super::load::TagReader;
+use crate::app::model_preview::load::TagReader;
 use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::Preprocessor;
