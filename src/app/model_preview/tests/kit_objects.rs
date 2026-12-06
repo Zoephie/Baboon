@@ -598,14 +598,49 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
 }
 
 fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
-    let data = kit_preview(
-        ce,
-        GameId::HaloCe,
-        "characters\\cyborg\\cyborg",
-        "biped",
-        *b"bipd",
-    );
+    let cyborg = "characters\\cyborg\\cyborg";
+    let data = kit_preview(ce, GameId::HaloCe, cyborg, "biped", *b"bipd");
     let preview = &data.preview;
+    // The oracle reads the gbxmodel itself, as tool's postprocess weighs a
+    // part (haloce_mcc_tool 0x4A10C0): each of the part's `uncompressed
+    // vertices` once, used by a triangle or not, by its raw stored
+    // `node0`/`node1 index` (no local node table), and a strict `>` so a tie
+    // goes to the lower node. Each part's centroid and the node that gives.
+    let read = crate::app::model_preview::harness::kit::kit_read(GameId::HaloCe)
+        .expect("a CE kit root, as the preview loaded");
+    let model = read(cyborg, "gbxmodel", b"mod2").expect("the cyborg's gbxmodel");
+    let root = model.root();
+    let geometries = root.field("geometries").and_then(|f| f.as_block()).expect("geometries");
+    let mut expected: Vec<([f32; 3], usize)> = Vec::new();
+    for g in 0..geometries.len() {
+        let geometry = geometries.element(g).unwrap();
+        let parts = geometry.field("parts").and_then(|f| f.as_block()).expect("parts");
+        for p in 0..parts.len() {
+            let part = parts.element(p).unwrap();
+            let mut totals = vec![0.0f32; 64];
+            let vertices = part
+                .field("uncompressed vertices")
+                .and_then(|f| f.as_block())
+                .expect("uncompressed vertices");
+            for v in 0..vertices.len() {
+                let vertex = vertices.element(v).unwrap();
+                for (index, weight) in [("node0 index", "node0 weight"), ("node1 index", "node1 weight")] {
+                    let node = vertex.read_int_any(index).and_then(|node| usize::try_from(node).ok());
+                    if let Some(total) = node.and_then(|node| totals.get_mut(node)) {
+                        *total += vertex.read_real(weight).unwrap_or(0.0);
+                    }
+                }
+            }
+            let mut heaviest = 0;
+            for (node, total) in totals.iter().enumerate() {
+                if *total > totals[heaviest] {
+                    heaviest = node;
+                }
+            }
+            let centroid = part.read_point3d("centroid");
+            expected.push(([centroid.x, centroid.y, centroid.z], heaviest));
+        }
+    }
     let mut off_the_root = 0;
     for batch in preview
         .batches
@@ -616,26 +651,17 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
             .sort_position
             .expect("every CE part knows where it sorts");
         assert_eq!(farther, 0.0, "Halo CE takes no region offset");
-        let start = batch.index_start as usize;
-        let indices = &preview.indices[start..start + batch.index_count as usize];
-        // As the postprocess weighs a part: each of its vertices once (its
-        // whole run, whether a triangle uses it or not), not once per
-        // triangle that shares it, and the first node of a tie.
-        let first = *indices.iter().min().expect("a part has triangles") as usize;
-        let last = *indices.iter().max().expect("a part has triangles") as usize;
-        let mut weights = vec![0.0f32; preview.nodes.len()];
-        for vertex in &preview.vertices[first..=last] {
-            for (node, weight) in vertex.node_indices.iter().zip(vertex.node_weights) {
-                weights[*node as usize] += weight;
-            }
-        }
-        let mut heaviest = 0;
-        for (node, weight) in weights.iter().enumerate() {
-            if *weight > weights[heaviest] {
-                heaviest = node;
-            }
-        }
-        assert_eq!(node, heaviest, "a part's sort node is its heaviest");
+        // A batch is known by its part's centroid, which it carries as is.
+        let nodes: Vec<usize> = expected
+            .iter()
+            .filter(|(centroid, _)| *centroid == point)
+            .map(|(_, node)| *node)
+            .collect();
+        assert!(!nodes.is_empty(), "the batch's point is a part's centroid: {point:?}");
+        assert!(
+            nodes.contains(&node),
+            "a part's sort node is its heaviest by stored index: {node} not in {nodes:?}"
+        );
         off_the_root += usize::from(node != 0);
         assert!(point.iter().all(|axis| axis.is_finite()));
     }
