@@ -770,22 +770,24 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
 fn an_attached_objects_chosen_instances_draw_with_it() {
     use super::super::super::{ModelRegionSelection, ModelVariantPreview, RenderModelPreviewBatch};
     use super::super::merge::{AttachedVariant, merge_attached};
-    let batch = |region: &str| RenderModelPreviewBatch {
+    // Each batch draws its own triangle: batch `at` the indices from 3 * at.
+    let batch = |at: u32, region: &str| RenderModelPreviewBatch {
         region_name: region.to_owned(),
         permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },
+        index_start: 3 * at,
         index_count: 3,
         ..Default::default()
     };
     let mut other = empty_preview();
     other.vertices = vec![super::super::super::RenderModelPreviewVertex::default(); 3];
-    other.indices = vec![0, 1, 2];
+    other.indices = [0, 1, 2].repeat(4);
     other.materials = vec![RenderModelPreviewMaterial::default()];
     other.regions = vec![RenderModelPreviewRegion {
         name: "hull".to_owned(),
         permutations: vec!["base".to_owned(), "alt".to_owned()],
     }];
     // The hull, then one batch for each of placements 0, 1 and 2.
-    other.batches = vec![batch("hull"), batch(""), batch(""), batch("")];
+    other.batches = vec![batch(0, "hull"), batch(1, ""), batch(2, ""), batch(3, "")];
     for placement in 0..3 {
         other.instances.batches.insert(placement + 1, placement);
     }
@@ -813,7 +815,7 @@ fn an_attached_objects_chosen_instances_draw_with_it() {
         .map(|batch| (batch.region_name.as_str(), batch.permutation_name.as_str()))
         .collect();
     assert_eq!(drawn, [("gun: hull", "base"), ("gun: hull", "base")]);
-    assert_eq!(dst.batches[1].index_start, 3, "placement 1's own triangles");
+    assert_eq!(dst.batches[1].index_start, 6, "placement 1's own triangles");
     assert!(dst.instances.batches.is_empty(), "the parent's mask never chooses them");
 
     let mut state = ModelPreviewState::default();
