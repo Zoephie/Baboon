@@ -189,14 +189,10 @@ const SQUARE_AREA: f32 = 40.0;
 
 impl PoseGizmo {
     /// Whether the plane square to axis `normal` faces the eye enough to show.
+    /// Its area on screen is the shoelace formula's, halved.
     fn shown(&self, normal: usize) -> bool {
-        area(&self.squares[normal]) >= SQUARE_AREA
+        polygon_area_twice(&self.squares[normal]).abs() * 0.5 >= SQUARE_AREA
     }
-}
-
-/// The area of the quad `corners` on screen (the shoelace formula).
-fn area(corners: &[Pos2; 4]) -> f32 {
-    polygon_area_twice(corners).abs() * 0.5
 }
 
 /// A rotate ring's radius on screen, in points, whatever the zoom.
@@ -353,9 +349,9 @@ impl PoseScale {
 /// Whether `point` lies in the convex quad `corners`, either winding.
 fn inside(corners: &[Pos2; 4], point: Pos2) -> bool {
     let side = |a: Pos2, b: Pos2| (b - a).x * (point - a).y - (b - a).y * (point - a).x;
-    let sides: Vec<f32> = (0..4)
-        .map(|index| side(corners[index], corners[(index + 1) % 4]))
-        .collect();
+    // Not `screen::point_in_polygon`: its even-odd rule differs on the
+    // edges, where this takes the point.
+    let sides: [f32; 4] = std::array::from_fn(|index| side(corners[index], corners[(index + 1) % 4]));
     sides.iter().all(|&value| value >= 0.0) || sides.iter().all(|&value| value <= 0.0)
 }
 
