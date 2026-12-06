@@ -89,34 +89,101 @@ fn looks_like_a_window(ty: &str) -> bool {
             .any(|suffix| leaf.ends_with(suffix))
 }
 
-/// Whether `code` calls `egui::Window::new`, however it is imported, and not
-/// merely a constructor whose name ends in `Window`, like `HelpWindow::new`.
-fn opens_a_window(code: &str) -> bool {
-    code.match_indices("Window::new(").any(|(at, _)| {
-        !code[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
+/// The text of the call whose argument list opens at `code[0]` (a `(`),
+/// split at its top-level commas. String literals and line comments are
+/// skipped, so a bracket or comma inside one splits nothing.
+fn call_arguments(code: &str) -> Vec<&str> {
+    let mut arguments = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 1;
+    let mut in_string = false;
+    let mut in_comment = false;
+    let mut escaped = false;
+    let mut chars = code.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if in_comment {
+            in_comment = c != '\n';
+            continue;
+        }
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.peek().is_some_and(|(_, next)| *next == '/') => in_comment = true,
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    arguments.push(&code[start..at]);
+                    return arguments;
+                }
+            }
+            ',' if depth == 1 => {
+                arguments.push(&code[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    arguments.push(&code[start..]);
+    arguments
 }
 
-/// Where in `code` each `egui::Window::new` is built without an explicit
-/// `.id(..)` before its `.show(`, as line numbers.
-fn windows_without_an_id(code: &str) -> Vec<usize> {
-    code.match_indices("Window::new(")
+/// Every egui window `code` builds, as its line and whether it is given an
+/// explicit `.id(..)`:
+///
+/// - an `egui::Window::new`, however it is imported (and not merely a
+///   constructor whose name ends in `Window`, like `HelpWindow::new`), named
+///   by an `.id(` before its `.show(`. The one `WindowHeader::show` builds
+///   is handed to its caller's set-up closure, so it is checked at each
+///   caller instead;
+/// - a `WindowHeader::new` whose chain ends in `.show(` (a `.draw(` draws only
+///   a header, into a window built some other way), named by an `.id(` in the
+///   set-up closure, its second argument.
+fn windows_built(code: &str) -> Vec<(usize, bool)> {
+    let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+    let plain = code
+        .match_indices("Window::new(")
         .filter(|(at, _)| {
-            !code[..*at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            let before = &code[..*at];
+            !before.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !before.ends_with("window(egui::")
         })
-        .filter(|(at, _)| {
-            let chain = &code[*at..];
+        .map(|(at, _)| {
+            let chain = &code[at..];
             let end = chain.find(".show(").unwrap_or(chain.len());
-            !chain[..end].contains(".id(")
-        })
-        .map(|(at, _)| code[..at].matches('\n').count() + 1)
-        .collect()
+            (line_of(at), chain[..end].contains(".id("))
+        });
+    let headed = code.match_indices("WindowHeader::new(").filter_map(|(at, _)| {
+        let chain = &code[at..];
+        let show = chain.find(".show(")?;
+        if chain.find(".draw(").is_some_and(|draw| draw < show) {
+            return None;
+        }
+        let arguments = call_arguments(&chain[show + ".show".len()..]);
+        Some((line_of(at), arguments.get(1).is_some_and(|setup| setup.contains(".id("))))
+    });
+    let mut windows: Vec<(usize, bool)> = plain.chain(headed).collect();
+    windows.sort_unstable();
+    windows
+}
+
+/// Whether `code` builds an egui window (see [`windows_built`]).
+fn opens_a_window(code: &str) -> bool {
+    !windows_built(code).is_empty()
+}
+
+/// Where in `code` each egui window is built without an explicit `.id(..)`
+/// (see [`windows_built`]), as line numbers.
+fn windows_without_an_id(code: &str) -> Vec<usize> {
+    windows_built(code).into_iter().filter(|(_, id)| !id).map(|(line, _)| line).collect()
 }
 
 /// Every egui window in product code names its own id. Without one its id
@@ -131,6 +198,24 @@ fn every_egui_window_names_its_own_id() {
         "a window built without .id( is found"
     );
     assert!(windows_without_an_id("egui::Window::new(\"A\").id(id).show(ctx, |ui| {});").is_empty());
+    assert_eq!(
+        windows_without_an_id(
+            "WindowHeader::new(\"A\").close(&mut open).show(ctx, |window| window.resizable(false), |ui| ui.label(\"id(\"));"
+        ),
+        [1],
+        "a header window whose set-up closure gives no .id( is found, an .id( in its body notwithstanding"
+    );
+    assert!(
+        windows_without_an_id(
+            "WindowHeader::new(\"A\").show(ctx, |window| window\n    // one id, then a comma\n    .id(id), |ui| {});"
+        )
+        .is_empty(),
+        "a comment's comma ends no argument"
+    );
+    assert!(
+        windows_built("WindowHeader::new(\"A\").draw(ui);\negui::Modal::new(id).show(ctx, |ui| {});").is_empty(),
+        "a header drawn into a window built some other way builds none"
+    );
     let missing: Vec<String> = crate::app::source_scan::app_product_sources()
         .into_iter()
         .flat_map(|(file, text)| {
