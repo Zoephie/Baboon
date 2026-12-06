@@ -1,6 +1,7 @@
 //! Document-aware clipboard commands and linked history for cross-tag moves.
 use super::*;
 use std::fmt::Write as _;
+use crate::app::documents::undo::{LinkedStep, LinkedStepped, linked_stack, resolve_linked};
 
 #[derive(Clone)]
 pub(in crate::app) struct RowCommand {
@@ -66,9 +67,7 @@ impl Dialog for LanguageWarning {
 
 impl RowDocument {
     fn resolve(&self, model: &Model) -> Option<usize> {
-        let index = model.kit_index(self.kit)?;
-        model.kits[index].parsed_tags.get(&self.key).filter(|doc| doc.id == self.id)?;
-        Some(index)
+        resolve_linked(model, self.kit, &self.key, self.id)
     }
 }
 
@@ -76,13 +75,12 @@ impl RowDocument {
 /// least one still holds its step. A link that neither side can step again is
 /// dead weight; one side still holding its step keeps the link, since that is
 /// what stops it undoing or redoing only half of the move.
-fn link_is_live(link: &LinkedMove, model: &Model) -> bool {
+fn link_is_live(link: &LinkedStep, model: &Model) -> bool {
     let mut holds = false;
-    for (document, step) in link.documents.iter().zip(link.steps) {
-        let Some(index) = document.resolve(model) else { return false; };
-        let Some(doc) = model.kits[index].parsed_tags.get(&document.key) else { return false; };
-        let (undo, redo) = doc.journal.stacks();
-        holds |= if link.redo { redo } else { undo }.iter().any(|snapshot| snapshot.id == step);
+    for ((kit, key, id), &step) in link.documents.iter().zip(&link.steps) {
+        let Some(index) = resolve_linked(model, *kit, key, *id) else { return false; };
+        let doc = &model.kits[index].parsed_tags[key];
+        holds |= linked_stack(&doc.journal, link.redo).iter().any(|snapshot| snapshot.id == step);
     }
     holds
 }
@@ -219,9 +217,9 @@ impl Baboon {
                     // so drop the dead ones here before adding another.
                     let model = &self.model;
                     self.editor.string_row_links.retain(|link| link_is_live(link, model));
-                    self.editor.string_row_links.push(LinkedMove {
-                        documents: [linked[0].0.clone(), linked[1].0.clone()],
-                        steps: [linked[0].1, linked[1].1],
+                    self.editor.string_row_links.push(LinkedStep {
+                        documents: linked.iter().map(|(document, _)| (document.kit, document.key.clone(), document.id)).collect(),
+                        steps: linked.iter().map(|(_, step)| *step).collect(),
                         redo: false,
                     });
                 }
@@ -254,10 +252,6 @@ impl Baboon {
     }
 
     /// The tag one document's part of a linked move restores.
-    fn row_step_tag(&self, index: usize, key: &str, state: &crate::core::document::journal::StepState) -> Result<std::sync::Arc<TagFile>, String> {
-        self.restore_step(index, key, state).map_err(|error| error.to_string())
-    }
-
     fn row_candidate(&self, index: usize, key: &str, list: &StringList, rows: Vec<StringEntry>, game: Option<GameId>) -> Result<TagFile, String> {
         if list.storage == Storage::HudMessages { self.check_hud_rows(index, key, &list.entries, &rows)?; }
         let mut candidate = self.model.kits[index].parsed_tags[key].tag().clone();
@@ -276,57 +270,55 @@ impl Baboon {
     /// before the selected tab), so a linked move only steps when it is the
     /// tag the user is stepping.
     pub(in crate::app) fn step_linked_string_rows(&mut self, key: &str, redo: bool) -> bool {
-        let Some((kit, id, step)) = self.linked_step_top(key, redo) else { return false; };
-        let address = RowDocument { kit, key: key.to_owned(), id };
-        let Some(link_index) = self.editor.string_row_links.iter().position(|link| link.redo == redo && (0..2).any(|i| link.documents[i] == address && link.steps[i] == step)) else { return false; };
-        let link = self.editor.string_row_links[link_index].clone();
-        let Some(indices) = link.documents.iter().map(|doc| doc.resolve(&self.model)).collect::<Option<Vec<_>>>() else {
-            self.editor.string_row_links.remove(link_index);
-            return false;
-        };
-        let mut tags = Vec::new();
-        for i in 0..2 {
-            let doc = &self.model.kits[indices[i]].parsed_tags[&link.documents[i].key];
-            let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
-            if !stack.iter().any(|snapshot| snapshot.id == link.steps[i]) {
-                self.model.error("The other tag's history changed. This linked move cannot be stepped while both tags are open.");
-                return true;
-            }
-            if stack.last().is_none_or(|snapshot| snapshot.id != link.steps[i]) {
-                self.model.warning(if redo {
-                    "Redo the earlier steps in the other tag before redoing this linked move."
-                } else {
-                    "Undo the newer edits in the other tag before undoing this linked move."
-                }.to_owned());
-                return true;
-            }
-            if self.model.editing_kit_is_read_only(indices[i]) { self.model.warning("Both tags must be writable to undo this linked move."); return true; }
-            // The step replaces both documents and forgets their drafts:
-            // refuse while either holds an unfinished edit, which would be
-            // lost, or is being read again, whose fresh read would be dropped.
-            let key = &link.documents[i].key;
-            if self.views[link.documents[i].kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
-                self.model.warning("Finish or cancel the current edit in both tags before stepping this linked move.");
-                return true;
-            }
-            if self.model.kits[indices[i]].loading_tags.contains(key) {
-                self.model.warning("One of the tags is reloading; try again in a moment.");
-                return true;
-            }
-            match self.row_step_tag(indices[i], &link.documents[i].key, &stack.last().unwrap().state) {
-                Ok(tag) => tags.push(tag),
-                Err(error) => { self.model.error(format!("Could not restore the linked move: {error}")); return true; }
+        let stepped = self.step_linked(
+            string_row_links,
+            key,
+            redo,
+            |app, link: &LinkedStep, place, index, stack| {
+                let (_, key, _) = &link.documents[place];
+                let step = link.steps[place];
+                if !stack.iter().any(|snapshot| snapshot.id == step) {
+                    return Err(Status::error("The other tag's history changed. This linked move cannot be stepped while both tags are open."));
+                }
+                if stack.last().is_none_or(|snapshot| snapshot.id != step) {
+                    return Err(Status::warning(if redo {
+                        "Redo the earlier steps in the other tag before redoing this linked move."
+                    } else {
+                        "Undo the newer edits in the other tag before undoing this linked move."
+                    }));
+                }
+                if app.model.editing_kit_is_read_only(index) {
+                    return Err(Status::warning("Both tags must be writable to undo this linked move."));
+                }
+                // The step replaces both documents and forgets their drafts:
+                // refuse while either holds an unfinished edit, which would be
+                // lost, or is being read again, whose fresh read would be dropped.
+                if app.views[link.documents[place].0].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+                    return Err(Status::warning("Finish or cancel the current edit in both tags before stepping this linked move."));
+                }
+                if app.model.kits[index].loading_tags.contains(key) {
+                    return Err(Status::warning("One of the tags is reloading; try again in a moment."));
+                }
+                Ok(())
+            },
+            "Could not restore the linked move",
+            |_, _| (),
+            |_, _, _, _, _| {},
+        );
+        match stepped {
+            LinkedStepped::Alone => false,
+            LinkedStepped::Stopped => true,
+            LinkedStepped::Stepped { .. } => {
+                self.model.info(if redo { "Redid linked string-row move." } else { "Undid linked string-row move." }.to_owned());
+                true
             }
         }
-        let mut steps = [0; 2];
-        for (i, tag) in tags.into_iter().enumerate() {
-            steps[i] = self.install_linked_step(indices[i], &link.documents[i].key, tag, redo).0;
-        }
-        self.editor.string_row_links[link_index].steps = steps;
-        self.editor.string_row_links[link_index].redo = !redo;
-        self.model.info(if redo { "Redid linked string-row move." } else { "Undid linked string-row move." }.to_owned());
-        true
     }
+}
+
+/// Where the linked string-row moves live, for [`Baboon::step_linked`].
+fn string_row_links(app: &mut Baboon) -> &mut Vec<LinkedStep> {
+    &mut app.editor.string_row_links
 }
 
 /// The status after pasting string rows: what languages did not carry over,

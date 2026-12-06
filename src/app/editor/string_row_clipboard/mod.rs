@@ -116,13 +116,6 @@ pub(in crate::app) struct RowRequest {
     pub scope: String,
 }
 
-#[derive(Clone)]
-pub(in crate::app) struct LinkedMove {
-    pub documents: [RowDocument; 2],
-    pub steps: [u64; 2],
-    pub redo: bool,
-}
-
 pub(in crate::app) fn active(ctx: &egui::Context) -> Option<Arc<ActiveRows>> {
     ctx.data(|data| data.get_temp(egui::Id::unique(ROW_MODE_ID)))
 }

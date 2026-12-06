@@ -792,7 +792,7 @@ pub(in crate::app) use dialogs::{LivePreviewTarget,
 /// popups, the reference picker, TSV paste and block confirmation — are
 /// dialogs in the host.
 pub(in crate::app) struct EditorFeature {
-    pub(in crate::app) string_row_links: Vec<string_row_clipboard::LinkedMove>,
+    pub(in crate::app) string_row_links: Vec<crate::app::documents::undo::LinkedStep>,
     /// Clipboard for copy/paste of a block element between identical tags.
     pub(in crate::app) block_clipboard: Option<BlockClipboard>,
     /// Pending play/extract of a `.sound` a container-source tag only refers

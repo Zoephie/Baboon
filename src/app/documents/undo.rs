@@ -3,6 +3,7 @@
 
 use super::*;
 use anyhow::Context as _;
+use crate::core::document::journal::Snapshot;
 
 /// Why an edit is refused on a tag whose read from disk has not landed.
 pub(in crate::app) const RELOADING_REFUSAL: &str = "This tag is reloading; try again in a moment";
@@ -129,13 +130,83 @@ impl Baboon {
         Some((kit.id, doc.id, step))
     }
 
+    /// Undo (`redo` false) or Redo a linked step from `key` in the active
+    /// kit: find the link in `links` whose part in that document is on top
+    /// of its stack, check every document with `guard` and stage its
+    /// restored tag before any journal moves (so a refusal or a failed parse
+    /// leaves every document as it was), then take each document's part,
+    /// calling `after_document` with the document's layout stamp from
+    /// before. The stored link then steps the other way.
+    ///
+    /// A link with a document closed or reloaded meanwhile is dissolved:
+    /// each survivor keeps its own history and steps alone. `guard` gets the
+    /// link, the document's place in it, its kit index and the stack it
+    /// steps from, and must refuse unless the link's step is on top.
+    /// `prepare` runs once every document is staged, before any is stepped.
+    #[allow(clippy::too_many_arguments, reason = "each caller supplies its own guard, message and hooks around one shared walk")]
+    pub(in crate::app) fn step_linked<L: HasLinkedStep, P>(
+        &mut self,
+        links: fn(&mut Self) -> &mut Vec<L>,
+        key: &str,
+        redo: bool,
+        guard: impl Fn(&Self, &L, usize, usize, &[Snapshot]) -> Result<(), Status>,
+        restore_failed: &str,
+        prepare: impl FnOnce(&Self, &L) -> P,
+        mut after_document: impl FnMut(&mut Self, &L, KitId, &str, crate::core::document::LayoutStamp),
+    ) -> LinkedStepped<L, P> {
+        let Some((kit, id, step)) = self.linked_step_top(key, redo) else {
+            return LinkedStepped::Alone;
+        };
+        let Some(link_index) = links(self).iter().position(|link| link.linked().holds(kit, key, id, step, redo)) else {
+            return LinkedStepped::Alone;
+        };
+        let link = links(self)[link_index].clone();
+        let Some(indices) = link
+            .linked()
+            .documents
+            .iter()
+            .map(|(kit, key, id)| resolve_linked(&self.model, *kit, key, *id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            links(self).remove(link_index);
+            return LinkedStepped::Alone;
+        };
+        let mut staged = Vec::with_capacity(indices.len());
+        for (place, (&index, (_, key, _))) in indices.iter().zip(&link.linked().documents).enumerate() {
+            let stack = linked_stack(&self.model.kits[index].parsed_tags[key].journal, redo);
+            if let Err(status) = guard(self, &link, place, index, stack) {
+                self.model.set_status(status);
+                return LinkedStepped::Stopped;
+            }
+            let state = &stack.last().expect("a linked step's guard refuses unless its step is on top").state;
+            match self.restore_step(index, key, state) {
+                Ok(tag) => staged.push(tag),
+                Err(error) => {
+                    self.model.error(format!("{restore_failed}: {error}"));
+                    return LinkedStepped::Stopped;
+                }
+            }
+        }
+        let prepared = prepare(self, &link);
+        let mut steps = Vec::with_capacity(staged.len());
+        for ((&index, (kit, key, _)), tag) in indices.iter().zip(&link.linked().documents).zip(staged) {
+            let (opposite, previous_layout) = self.install_linked_step(index, key, tag, redo);
+            steps.push(opposite);
+            after_document(self, &link, *kit, key, previous_layout);
+        }
+        let stored = links(self)[link_index].linked_mut();
+        stored.steps = steps;
+        stored.redo = !redo;
+        LinkedStepped::Stepped { link, prepared }
+    }
+
     /// Take one document's part of a linked step: step `key`'s journal in kit
     /// `index`, install `tag` (taken from the step before any document of
     /// the link moved, so a failed parse cannot leave it half-stepped),
     /// settle the document, end the Strings Editor's selection, forget its
     /// drafts and drop what was derived from it. Returns the id of the step
     /// now on the opposite stack, and the document's layout stamp from before.
-    pub(in crate::app) fn install_linked_step(
+    fn install_linked_step(
         &mut self,
         index: usize,
         key: &str,
@@ -252,8 +323,69 @@ fn claimed_history_target(ctx: &egui::Context) -> Option<(KitId, String)> {
         .map(|(kit, key, _)| (kit, key))
 }
 
+/// A history step taken across several documents at once: a cross-tag
+/// string-row move, or a Replace over several tags. Each document is named
+/// by its kit, its key there and its id, beside the id of its part on the
+/// stack the link steps from next: Undo's while `redo` is false, Redo's
+/// once it has been undone.
+#[derive(Clone, Debug, Default)]
+pub(in crate::app) struct LinkedStep {
+    pub documents: Vec<(KitId, String, u64)>,
+    pub steps: Vec<u64>,
+    pub redo: bool,
+}
+
+impl LinkedStep {
+    /// Whether the link's part in document `id` at `key` in kit `kit` is
+    /// `step`, on the stack Undo (`redo` false) or Redo takes from.
+    fn holds(&self, kit: KitId, key: &str, id: u64, step: u64, redo: bool) -> bool {
+        self.redo == redo
+            && self.documents.iter().zip(&self.steps).any(|((document_kit, path, document), expected)| {
+                *document_kit == kit && path == key && *document == id && *expected == step
+            })
+    }
+}
+
+/// A link [`Baboon::step_linked`] steps: a [`LinkedStep`], with whatever
+/// its kind keeps beside it.
+pub(in crate::app) trait HasLinkedStep: Clone {
+    fn linked(&self) -> &LinkedStep;
+    fn linked_mut(&mut self) -> &mut LinkedStep;
+}
+
+impl HasLinkedStep for LinkedStep {
+    fn linked(&self) -> &LinkedStep {
+        self
+    }
+
+    fn linked_mut(&mut self) -> &mut LinkedStep {
+        self
+    }
+}
+
+/// What [`Baboon::step_linked`] did.
+pub(in crate::app) enum LinkedStepped<L, P> {
+    /// No link steps from the document, or its link was dissolved: it
+    /// steps alone.
+    Alone,
+    /// The link was refused or could not be restored; the status says why
+    /// and nothing moved.
+    Stopped,
+    /// Every document of `link` (as it was before) stepped; `prepared` is
+    /// what `prepare` returned.
+    Stepped { link: L, prepared: P },
+}
+
+/// The kit index of document `id` at `key` in kit `kit` while it is open
+/// as the same document: a linked step's, or the string-row clipboard's.
+pub(in crate::app) fn resolve_linked(model: &Model, kit: KitId, key: &str, id: u64) -> Option<usize> {
+    let index = model.kit_index(kit)?;
+    model.kits[index].parsed_tags.get(key).filter(|doc| doc.id == id)?;
+    Some(index)
+}
+
 /// The stack Undo (`redo` false) or Redo takes its step from.
-pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[crate::core::document::journal::Snapshot] {
+pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[Snapshot] {
     let (undo, redo_stack) = journal.stacks();
     if redo { redo_stack } else { undo }
 }
