@@ -26,16 +26,84 @@ fn as_before<'a>(renamed: &'a Renamed, piece: &'a str) -> &'a str {
     renamed.get(piece).map_or(piece, String::as_str)
 }
 
-/// `value`'s `Debug` text, with any renamed name written as before.
+/// The fields, by struct and field name, whose numbers come from a counter
+/// every load in the process shares rather than from what was loaded: a
+/// load's id (`SimClock::load`, a `ModelPreviewData::geometry_id`) and a
+/// Halo 4 effect material's (`H4EffectMaterial::id`). What one stands at
+/// depends on what loaded before it, in this gate, an earlier gate or a
+/// test running beside it, so a snapshot writes [`CountedIds`]' order for
+/// it instead.
+const COUNTED: [(&str, &str); 2] = [("SimClock", "load"), ("H4EffectMaterial", "id")];
+
+/// Each [`COUNTED`] number in one value's `Debug`, written as the order it
+/// was first seen in, from 0: which of them are the same stays checked, not
+/// where the counter stood. Read by the pieces a derived compact `Debug`
+/// writes (a struct's name, ` { `, a field's name, `: `, its digits).
+#[derive(Default)]
+struct CountedIds {
+    /// For each struct open around the piece, innermost last, its place in
+    /// [`COUNTED`] if it has one.
+    structs: Vec<Option<usize>>,
+    /// The piece before this one, kept only while it could be a struct's
+    /// name or a field's place.
+    previous: String,
+    /// The innermost struct's counted field was just named, and then its `: `.
+    named: bool,
+    colon: bool,
+    /// Each number seen, and its order.
+    seen: std::collections::HashMap<u64, usize>,
+}
+
+impl CountedIds {
+    /// `piece`, a counted field's number written as its order.
+    fn piece<'a>(&mut self, piece: &'a str) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        let (named, colon) = (self.named, self.colon);
+        self.named = false;
+        self.colon = false;
+        let mut out = Cow::Borrowed(piece);
+        match piece {
+            " { " => {
+                let counted = COUNTED.iter().position(|(name, _)| *name == self.previous);
+                self.structs.push(counted);
+            }
+            " }" => {
+                self.structs.pop();
+            }
+            ": " => self.colon = named,
+            _ if colon && !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit()) => {
+                if let Ok(id) = piece.parse::<u64>() {
+                    let next = self.seen.len();
+                    out = Cow::Owned(self.seen.entry(id).or_insert(next).to_string());
+                }
+            }
+            _ => {
+                let field = self.structs.last().copied().flatten().map(|at| COUNTED[at].1);
+                self.named = field == Some(piece) && matches!(self.previous.as_str(), " { " | ", ");
+            }
+        }
+        self.previous.clear();
+        // A name or a field's place is all that is read back, so only those
+        // are kept: a long piece (a string's text) never is.
+        if piece.len() <= 64 {
+            self.previous.push_str(piece);
+        }
+        out
+    }
+}
+
+/// `value`'s `Debug` text, with any renamed name written as before and each
+/// counted id as its order ([`CountedIds`]).
 pub(super) fn debug_text(value: &dyn std::fmt::Debug) -> String {
-    struct Text<'a>(String, &'a Renamed);
+    struct Text<'a>(String, &'a Renamed, CountedIds);
     impl std::fmt::Write for Text<'_> {
         fn write_str(&mut self, piece: &str) -> std::fmt::Result {
-            self.0.push_str(as_before(self.1, piece));
+            let piece = self.2.piece(piece);
+            self.0.push_str(as_before(self.1, &piece));
             Ok(())
         }
     }
-    let mut text = Text(String::new(), renamed_from_env());
+    let mut text = Text(String::new(), renamed_from_env(), CountedIds::default());
     let _ = write!(text, "{value:?}");
     text.0
 }
@@ -71,6 +139,8 @@ struct FieldLines<'a> {
     out: String,
     /// The names to write as they were.
     renamed: &'a Renamed,
+    /// The counted ids to write as their order.
+    counted: CountedIds,
     prefix: String,
     /// The fields whose own fields are lined up as though they were this
     /// struct's ([`field_lines_grouped`]), and the one being streamed.
@@ -203,7 +273,8 @@ impl FieldLines<'_> {
 
 impl std::fmt::Write for FieldLines<'_> {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        as_before(self.renamed, text)
+        let piece = self.counted.piece(text);
+        as_before(self.renamed, &piece)
             .bytes()
             .for_each(|byte| self.step(byte));
         Ok(())
@@ -215,6 +286,7 @@ impl<'a> FieldLines<'a> {
         FieldLines {
             out: String::new(),
             renamed,
+            counted: CountedIds::default(),
             prefix,
             groups,
             group: None,
@@ -422,5 +494,65 @@ mod tests {
         let last = LastHolder { a: 1, g: Group { x: 2, y: 3 } };
         field_lines_grouped(&mut out, "p", &last, &["g"]);
         assert_eq!(out, expected(&[("p.a", "1,"), ("p.g.x", "2,"), ("p.g.y", "3 }")]));
+    }
+
+    /// A counted id is written as the order it was first seen in, so a
+    /// snapshot does not move with what loaded before it; which ids are the
+    /// same still counts, and an id field of any other struct is kept.
+    #[test]
+    fn counted_ids_are_written_as_their_order() {
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct H4EffectMaterial {
+            id: u64,
+            blend: u8,
+        }
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct SimClock {
+            last: Option<f32>,
+            load: u64,
+        }
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct Particle {
+            id: u64,
+        }
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct Held {
+            materials: Vec<H4EffectMaterial>,
+            clock: SimClock,
+            particle: Particle,
+        }
+        let held = |ids: [u64; 3], load, particle| Held {
+            materials: ids.map(|id| H4EffectMaterial { id, blend: 1 }).into(),
+            clock: SimClock { last: Some(0.5), load },
+            particle: Particle { id: particle },
+        };
+        let lines = |value: &Held| {
+            let mut out = String::new();
+            field_lines(&mut out, "p", value);
+            (out, debug_text(value))
+        };
+        assert_eq!(
+            lines(&held([40, 41, 40], 7, 3)),
+            lines(&held([90, 95, 90], 1234, 3)),
+            "the same ids, the counter elsewhere"
+        );
+        assert_ne!(
+            lines(&held([40, 41, 40], 7, 3)),
+            lines(&held([40, 41, 41], 7, 3)),
+            "two materials that shared an id no longer do"
+        );
+        assert_ne!(
+            lines(&held([40, 41, 40], 7, 3)),
+            lines(&held([40, 41, 40], 7, 4)),
+            "another struct's id is what it says"
+        );
+        assert!(
+            debug_text(&held([40, 41, 40], 7, 3)).contains("SimClock { last: Some(0.5), load: 2 }"),
+            "the load is the third id seen"
+        );
     }
 }
