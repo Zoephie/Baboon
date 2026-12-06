@@ -126,6 +126,46 @@ fn extraction_without_fmod_banks_is_cancelled_before_writing() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Process `audio` until the FMOD open its play started on a worker has
+/// landed and the play that waited on it has run.
+fn process_until_fmod_opened(audio: &mut AudioState) {
+    let ctx = egui::Context::default();
+    audio.process(&ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while audio.fmod_loading.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the FMOD open never answered");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        audio.process(&ctx);
+    }
+}
+
+/// A play whose FMOD banks are not open yet opens them on a worker and
+/// waits, saying so; the play goes on once they land (here, to say why
+/// they could not be opened).
+#[test]
+fn a_play_opens_its_fmod_banks_on_a_worker_and_waits_for_them() {
+    let (root, request, _) = missing_bank_fixture("fmod-open-worker");
+    let tags = request.tags_root.unwrap();
+    let mut audio = AudioState {
+        pending: queued([SoundAction::Play {
+            id: Some(123),
+            key: "test".to_owned(),
+            label: "test".to_owned(),
+            tags_root: Some(tags),
+        }]),
+        ..Default::default()
+    };
+    let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
+    audio.process(&egui::Context::default());
+    assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "the open went to a worker");
+    assert!(audio.fmod_deferred.is_some(), "the play waits for its banks");
+    assert_eq!(audio.status_text().as_deref(), Some("loading sound banks\u{2026}"));
+    process_until_fmod_opened(&mut audio);
+    assert!(audio.fmod_deferred.is_none());
+    assert!(audio.status_text().is_some_and(|status| status.starts_with("FMOD audio unavailable:")), "{:?}", audio.status);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn player_reports_the_missing_fmod_bank_location() {
     let (root, request, _) = missing_bank_fixture("missing-player-bank");
@@ -140,7 +180,7 @@ fn player_reports_the_missing_fmod_bank_location() {
         ..Default::default()
     };
 
-    audio.process(&egui::Context::default());
+    process_until_fmod_opened(&mut audio);
 
     let status = audio.status_text().expect("visible player error");
     assert!(status.starts_with("FMOD audio unavailable:"));
@@ -168,7 +208,7 @@ fn player_uses_the_tags_own_kit_instead_of_the_active_kit() {
         ..Default::default()
     };
 
-    audio.process(&egui::Context::default());
+    process_until_fmod_opened(&mut audio);
 
     let status = audio.status_text().expect("visible player error");
     let expected = root.join("fmod").join("pc").display().to_string();
@@ -209,7 +249,7 @@ fn language_fallback_does_not_overwrite_the_play_request() {
     assert_eq!(audio.language, None);
     assert_eq!(audio.pending.len(), 1, "Play was lost behind SetLanguage");
 
-    audio.process(&egui::Context::default());
+    process_until_fmod_opened(&mut audio);
     assert!(
         audio
             .status_text()
@@ -234,14 +274,14 @@ fn player_retries_a_failed_fmod_open_without_a_restart() {
         pending: queued([play()]),
         ..Default::default()
     };
-    audio.process(&egui::Context::default());
+    process_until_fmod_opened(&mut audio);
     let first = audio.status.clone().expect("first bank error");
 
     let bank_dir = root.join("fmod").join("pc");
     std::fs::create_dir_all(&bank_dir).unwrap();
     std::fs::write(bank_dir.join("sfx.fsb"), b"new but invalid").unwrap();
     audio.pending.push_back(play().into());
-    audio.process(&egui::Context::default());
+    process_until_fmod_opened(&mut audio);
     let second = audio.status.clone().expect("retried bank error");
 
     assert_ne!(first, second, "the original missing-bank result was cached");
