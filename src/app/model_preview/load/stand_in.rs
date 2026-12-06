@@ -63,7 +63,7 @@ fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<RenderModelPr
     let tag = reader
         .load(path, "render_model", *b"mode")
         .map_err(|error| format!("Could not load {path}.render_model: {error}"))?;
-    let stand_in = build_render_preview(&tag)?;
+    let stand_in = build_render_preview(&tag, reader.source.game())?;
     if stand_in.batches.is_empty() {
         return Err(format!("{path}.render_model has no previewable draw batches."));
     }

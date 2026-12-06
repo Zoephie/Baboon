@@ -1746,3 +1746,149 @@ fn a_same_length_swap_starts_the_field_afresh() {
     field.advance(&still, |_| None, &mut onsets, frame(0.5 + 1.0 / 60.0), -1.0);
     assert_eq!(in_flight(&field, 0), 0, "the old system's particles ran on");
 }
+
+/// With `BLAM_TEST_HREK`: a particle whose model will not read still draws,
+/// as quads, and says why in the load's notes (WP19b-12).
+#[test]
+fn kit_a_particle_whose_model_is_missing_draws_as_quads_and_notes_why() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let path = "fx\\particles\\models\\debris\\blowing_paper\\blowing_paper";
+    let kit = crate::app::model_preview::load::TagReader::new(&source);
+    let read = kit.load(path, "particle", *b"prt3").unwrap();
+    drop(kit);
+    let mut tag = Arc::try_unwrap(read).ok().expect("the particle is held only here");
+    assert!(
+        tag.root().read_tag_ref_path("Model").is_some_and(|model| !model.is_empty()),
+        "the kit particle has a model"
+    );
+    tag.root_mut()
+        .field_path_mut("Model")
+        .unwrap()
+        .set(blam_tags::TagFieldData::TagReference(blam_tags::TagReferenceData {
+            group_tag_and_name: Some((
+                u32::from_be_bytes(*b"pmdf"),
+                "fx\\particles\\models\\missing\\missing".to_owned(),
+            )),
+        }))
+        .unwrap();
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    reader.seed(path, "particle", *b"prt3", Arc::new(tag));
+    let look = read_look(&reader, path).expect("the particle was dropped");
+    assert!(look.model.is_none(), "a missing model drew as a model");
+    let notes = reader.take_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("fx\\particles\\models\\missing\\missing") && note.contains("quads")),
+        "no note says the model was not read: {notes:?}"
+    );
+}
+
+/// A system that draws: whole alpha, one frame, its near fade open from
+/// where [`side_view`] stands, and `material` its own when given.
+fn drawing_system(material: Option<Arc<dyn ParticleMaterial>>) -> ParticleSystem {
+    let emitter = Emitter {
+        rate: ParticleProperty::fixed(60.0).unwrap(),
+        lifespan: ParticleProperty::fixed(2.0).unwrap(),
+        alpha: ParticleProperty::fixed(1.0).unwrap(),
+        size: ParticleProperty::fixed(1.0).unwrap(),
+        scale: ParticleProperty::fixed(1.0).unwrap(),
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    let look = ParticleLook {
+        frames: vec![[0.0, 0.0, 1.0, 1.0]],
+        material,
+        ..ParticleLook::for_test()
+    };
+    let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(emitter)]);
+    system.look = Arc::new(look);
+    system.near_range = 1.0;
+    system
+}
+
+/// Ten units back from the origin, looking at it.
+fn side_view() -> ViewFrame {
+    ViewFrame {
+        eye: [0.0, -10.0, 0.0],
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    }
+}
+
+/// A field run half a second on `system`.
+fn advanced(system: &Arc<ParticleSystem>) -> ParticleField {
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    field.advance(
+        std::slice::from_ref(system),
+        |_| None,
+        &mut onsets,
+        SimFrame { bones: None, eye: [0.0, -10.0, 0.0], time: 0.5, load: 0 },
+        -1.0,
+    );
+    field
+}
+
+/// WP19b-14: `vertices_at` lays two triangles, six corners, for each live
+/// particle, and none for a wholly transparent one or a system with a
+/// material of its own.
+#[test]
+fn each_live_particle_draws_six_corners() {
+    let system = Arc::new(drawing_system(None));
+    let field = advanced(&system);
+    let live = in_flight(&field, 0);
+    assert!(live > 0, "the system emits");
+    let lighting = [[0.0; 4]; 10];
+    let view = side_view();
+    let draw = ParticleDraw {
+        values: None,
+        bones: None,
+        view: &view,
+        lighting: &lighting,
+        time: 0.5,
+        onset: 0.0,
+        stops: 0.0,
+    };
+    assert_eq!(field.vertices(0, &system, draw).len(), 6 * live);
+    let mut clear = drawing_system(None);
+    clear.look = Arc::new(ParticleLook {
+        alpha: ParticleProperty::fixed(0.0).unwrap(),
+        frames: vec![[0.0, 0.0, 1.0, 1.0]],
+        ..ParticleLook::for_test()
+    });
+    assert!(field.vertices(0, &clear, draw).is_empty(), "a transparent particle drew");
+    let own = drawing_system(Some(Arc::new(TestMaterial)));
+    assert!(field.vertices(0, &own, draw).is_empty(), "a material's system drew quads");
+}
+
+/// A material of no game's, for a system that draws through its own.
+#[derive(Debug)]
+struct TestMaterial;
+
+impl ParticleMaterial for TestMaterial {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// WP19b-14: `live_emitters` hands a system with its own material every
+/// live particle, in one emitter at its location, its colour's alpha
+/// whole; a system without one gets none (its quads draw instead).
+#[test]
+fn a_material_system_hands_over_every_live_particle() {
+    let system = Arc::new(drawing_system(Some(Arc::new(TestMaterial))));
+    let field = advanced(&system);
+    let live = in_flight(&field, 0);
+    assert!(live > 0, "the system emits");
+    let view = side_view();
+    let frame = LiveFrame { values: None, bones: None, view: &view, time: 0.5, onset: 0.0 };
+    let emitters = field.live_emitters(0, &system, frame);
+    assert_eq!(emitters.len(), 1, "one emitter at one location");
+    assert_eq!(emitters[0].particles.len(), live);
+    assert!(emitters[0].particles.iter().all(|particle| particle.color[3] == 1.0));
+    assert_eq!(emitters[0].to_world[3], [0.0; 3], "at the system's own place");
+    assert!(field.live_emitters(0, &drawing_system(None), frame).is_empty());
+}

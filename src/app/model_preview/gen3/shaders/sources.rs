@@ -240,6 +240,19 @@ impl Gen3Sources {
         Ok(pass_of(vertex, pixel))
     }
 
+    /// [`Self::translate_entry`]'s two stages as translated, before
+    /// [`pass_of`] patches them: what the patch-anchor sweep reads.
+    #[cfg(test)]
+    pub(crate) fn translate_entry_unpatched(
+        &mut self,
+        definition: &Gen3Definition,
+        options: &[usize],
+        entry: &str,
+        vertex_type: usize,
+    ) -> Result<(Translated, Translated), String> {
+        self.stages(definition, options, entry, vertex_type, false)
+    }
+
     fn stages(
         &mut self,
         definition: &Gen3Definition,

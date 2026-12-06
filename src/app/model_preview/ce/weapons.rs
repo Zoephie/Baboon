@@ -465,7 +465,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         return Some(attached_object(Vec::new(), held.into(), true));
     };
     let render = reader.load(&model, "gbxmodel", *b"mod2").ok()?;
-    let mut attached = build_render_preview(&render).ok()?;
+    let mut attached = build_render_preview(&render, reader.source.game()).ok()?;
     let forced = read_ce_forced_permutation(&weapon);
     if forced != 0 {
         attached
@@ -510,22 +510,10 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::animation::ik::weapon::{
-        LONGEST_REACH, WeaponIk, clip_runs_weapon_ik, reach_with_arm,
-    };
-    use super::super::super::common::marker::{attach_point, attach_vector};
-    use super::super::super::common::math::{IDENTITY, axis_of, minus, place_of};
-    use super::super::super::common::math::{matrix_of, rigid_inverse};
-    use super::super::super::{
-        PreviewAnimationEntry, RenderModelPreview, RenderModelPreviewBatch,
-        RenderModelPreviewMarker, RenderModelPreviewMaterial, RenderModelPreviewRegion,
-        RenderModelPreviewVertex, load_referenced_tag_from_source,
-    };
+    use super::super::super::{PreviewAnimationEntry, load_referenced_tag_from_source};
     use super::*;
-    use crate::app::model_preview::common::math::{dot, unit_by_reciprocal};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use blam_tags::math::Matrix4;
 
     struct CeAnimationsForTest(Vec<String>);
 
@@ -543,120 +531,6 @@ mod tests {
         fn name(&self, index: usize) -> &str {
             &self.0[index]
         }
-    }
-
-    fn turned() -> MarkerFrame {
-        // A quarter turn about up, set off along x.
-        MarkerFrame {
-            axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
-            position: [2.0, 0.0, 0.0],
-            node: 3,
-        }
-    }
-
-    #[test]
-    fn a_grip_lands_on_the_hand_with_its_axes() {
-        let child = MarkerFrame {
-            position: [0.0, 0.0, 1.0],
-            ..MarkerFrame::ORIGIN
-        };
-        assert_eq!(
-            attach_point(&turned(), &child, [0.0, 0.0, 1.0]),
-            [2.0, 0.0, 0.0]
-        );
-        assert_eq!(
-            attach_point(&turned(), &child, [1.0, 0.0, 1.0]),
-            [2.0, 1.0, 0.0]
-        );
-        assert_eq!(
-            attach_vector(&turned(), &child, [1.0, 0.0, 0.0]),
-            [0.0, 1.0, 0.0]
-        );
-    }
-
-    fn at(x: f32, y: f32, z: f32) -> Matrix4 {
-        matrix_of(MarkerFrame::ORIGIN.axes, [x, y, z])
-    }
-
-    fn distance(a: &Matrix4, b: &Matrix4) -> f32 {
-        let gap = minus(place_of(a), place_of(b));
-        dot(gap, gap).sqrt()
-    }
-
-    #[test]
-    fn an_arm_reaches_keeping_its_length_and_its_side() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
-        reach_with_arm(at(1.2, 0.2, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        assert!(distance(&hand, &at(1.2, 0.2, 0.0)) < 1e-5);
-        assert!((distance(&elbow, &shoulder) - 1.0).abs() < 1e-5);
-        assert!((distance(&hand, &elbow) - 1.0).abs() < 1e-5);
-        // The elbow started below the line to the goal, and stays there.
-        assert!(place_of(&elbow)[1] < place_of(&elbow)[0]);
-        // Each bone's first axis still runs down it.
-        let down = unit_by_reciprocal(minus(place_of(&elbow), place_of(&shoulder)));
-        assert!(dot(axis_of(&shoulder, 0), down) > 0.999);
-    }
-
-    #[test]
-    fn a_goal_out_of_reach_leaves_the_arm_just_short_of_straight() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
-        reach_with_arm(at(5.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        assert!((distance(&hand, &shoulder) - 2.0 * LONGEST_REACH).abs() < 1e-5);
-    }
-
-    /// Bad data gives an arm whose joints sit together: it stays as it was.
-    #[test]
-    fn an_arm_with_no_length_is_left_alone() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0));
-        reach_with_arm(at(3.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        let all = [shoulder, elbow, hand]
-            .map(|matrix| matrix.m.into_iter().flatten().all(f32::is_finite));
-        assert_eq!(all, [true; 3]);
-        assert_eq!(distance(&hand, &at(1.0, 0.0, 0.0)), 0.0);
-    }
-
-    #[test]
-    fn the_inverse_of_a_rigid_transform_undoes_it() {
-        let matrix = matrix_of(turned().axes, [1.0, 2.0, 3.0]);
-        let round = matrix * rigid_inverse(&matrix);
-        assert!(distance(&round, &IDENTITY) < 1e-6);
-        assert!((axis_of(&round, 0)[0] - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn ik_runs_through_idle_and_stops_for_actions() {
-        assert!(clip_runs_weapon_ik("stand rifle idle"));
-        assert!(clip_runs_weapon_ik("stand rifle move-front"));
-        assert!(!clip_runs_weapon_ik("stand rifle ar melee"));
-        assert!(!clip_runs_weapon_ik("stand rifle ar reload-1"));
-        assert!(!clip_runs_weapon_ik("stand rifle throw-grenade"));
-        assert!(!clip_runs_weapon_ik("stand rifle s-ping gut"));
-        assert!(!clip_runs_weapon_ik("stand rifle h-kill l-hand%1"));
-        assert!(clip_runs_weapon_ik("stand rifle move-front%0"));
-        assert!(!clip_runs_weapon_ik("stand rifle evade-left"));
-        // An overlay leaves the state alone, so it keeps the hand on.
-        assert!(clip_runs_weapon_ik("stand rifle ar fire-1"));
-        assert!(clip_runs_weapon_ik("stand rifle ar chamber-1"));
-    }
-
-    #[test]
-    fn ik_belongs_to_the_held_weapons_clips() {
-        let ik = WeaponIk {
-            scope: "rifle".to_owned(),
-            hand: 2,
-            elbow: 1,
-            shoulder: 0,
-            hand_from_marker: IDENTITY,
-            weapon_node: 3,
-            grip: IDENTITY,
-            carried: Vec::new(),
-        };
-        assert!(ik.runs_through("stand rifle idle"));
-        assert!(!ik.runs_through("stand unarmed idle"));
-        assert!(!ik.runs_through("stand rifle ar melee"));
     }
 
     #[test]
@@ -696,56 +570,6 @@ mod tests {
             clip_after_weapon_change(&clips, &none, "stand rifle idle", "pistol"),
             Some(0)
         );
-    }
-
-    #[test]
-    fn no_marker_name_is_the_origin() {
-        let mut preview = RenderModelPreview::default();
-        preview.markers.push(RenderModelPreviewMarker {
-            name: "Gun".to_owned(),
-            node_index: 2,
-            position: [1.0, 2.0, 3.0],
-            scale: 1.0,
-            axes: MarkerFrame::ORIGIN.axes,
-            only_under: None,
-        });
-        assert_eq!(MarkerFrame::find(&preview, ""), MarkerFrame::ORIGIN);
-        assert_eq!(MarkerFrame::find(&preview, "missing"), MarkerFrame::ORIGIN);
-        assert_eq!(MarkerFrame::find(&preview, "gun").node, 2);
-    }
-
-    #[test]
-    fn a_merged_model_keeps_its_own_indices_materials_and_owner() {
-        let mut preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
-            indices: vec![0, 1, 2],
-            materials: vec![RenderModelPreviewMaterial::default()],
-            ..Default::default()
-        };
-        let other = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
-            indices: vec![0, 2, 1],
-            materials: vec![RenderModelPreviewMaterial::default()],
-            regions: vec![RenderModelPreviewRegion {
-                name: "body".to_owned(),
-                permutations: Vec::new(),
-            }],
-            batches: vec![RenderModelPreviewBatch {
-                region_name: "body".to_owned(),
-                index_count: 3,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        merge_attached(&mut preview, other, turned(), MarkerFrame::ORIGIN, 1, "gun", None);
-        assert_eq!(preview.indices, [0, 1, 2, 3, 5, 4]);
-        let batch = &preview.batches[0];
-        assert_eq!((batch.index_start, batch.material_index), (3, 1));
-        assert_eq!(batch.region_name, "gun: body");
-        assert_eq!(preview.regions[0].name, "gun: body");
-        assert_eq!(preview.materials[1].object, 1);
-        assert_eq!(preview.vertices[3].node_indices[0], 3.0);
-        assert_eq!(preview.vertices[3].node_weights, [1.0, 0.0, 0.0, 0.0]);
     }
 
     /// With `BLAM_TEST_HCEEK`: the kit's markers, by the Chief's rifle and the

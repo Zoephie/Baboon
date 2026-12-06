@@ -534,7 +534,8 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
 /// gives it, the one its vertices weigh most: tags on disk say node 0 for
 /// every part. Halo 3's render model parts sort from their positioning
 /// point on their region's first node, a tenth farther per region
-/// (WP16a-S2-04); Reach's carry no sort position.
+/// (WP16a-S2-04), and so do Reach's (the kit's game tells Reach's tags from
+/// Halo 4's); Halo 4's carry no sort position.
 #[test]
 fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     // Each game's half runs with its own kit, so one kit set still tests it.
@@ -571,12 +572,27 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     if let Some(reach) = kit_root(GameId::HaloReach) {
         let warthog = "objects\\vehicles\\human\\warthog\\warthog";
         let data = kit_preview(&reach, GameId::HaloReach, warthog, "vehicle", *b"vehi");
+        let render: Vec<_> = data
+            .preview
+            .batches
+            .iter()
+            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .collect();
+        assert!(!render.is_empty());
+        assert!(
+            render.iter().all(|batch| batch.sort_position.is_some()),
+            "Reach sorts as Halo 3 does: every render part knows where it sorts"
+        );
+    }
+    if let Some(h4) = kit_root(GameId::Halo4) {
+        let warthog = "objects\\vehicles\\human\\warthog\\warthog";
+        let data = kit_preview(&h4, GameId::Halo4, warthog, "vehicle", *b"vehi");
         assert!(
             data.preview
                 .batches
                 .iter()
                 .all(|batch| batch.sort_position.is_none()),
-            "Reach's own rule is not carried"
+            "Halo 4's own rule is not carried"
         );
     }
 }

@@ -514,7 +514,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
         *b"mod2",
     )
     .unwrap();
-    let mut preview = build_render_preview(&render).unwrap();
+    let mut preview = build_render_preview(&render, None).unwrap();
     let collision = super::super::ce::overlays::halo1_object_collision_overlay(
         &object,
         &crate::app::model_preview::load::TagReader::new(&source),

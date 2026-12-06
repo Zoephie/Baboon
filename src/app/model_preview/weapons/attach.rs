@@ -27,7 +27,7 @@ pub(in crate::app::model_preview) fn attach_weapon(
     let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let render = model.root().read_tag_ref_path("render model")?;
     let render = reader.load(&render, "render_model", *b"mode").ok()?;
-    let attached = build_render_preview(&render).ok()?;
+    let attached = build_render_preview(&render, reader.source.game()).ok()?;
     let rules = reader.rules();
     let own_hand = rules
         .weapon_hand_marker

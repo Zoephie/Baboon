@@ -186,7 +186,7 @@ impl H4Game {
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             // `handle_object_part`: what sorts after the bloom (layer 3)
             // waits for it.
-            let post_bloom = |material: &Gen3Material| material.sort_layer == 3;
+            let post_bloom = |material: &Gen3Material| material.sort_layer == crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass;
             // Pass 0, "hologram opaque": depth written, back faces culled,
             // no blending.
             gl.disable(glow::BLEND);

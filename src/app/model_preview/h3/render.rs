@@ -98,7 +98,10 @@ impl Gen3Game for H3Game {
         leaves
             .map(|(at, leaves)| {
                 (
-                    layered_distance(2, eye_distance(leaves.origin())),
+                    layered_distance(
+                        crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
+                        eye_distance(leaves.origin()),
+                    ),
                     Gen3Sprite::Leaves(at),
                 )
             })

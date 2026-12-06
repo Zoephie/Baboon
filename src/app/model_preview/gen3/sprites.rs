@@ -72,6 +72,7 @@ impl Gen3State {
             let Some(flares) = RenderCore::begin_sprites(
                 &mut core.sprite_gl,
                 &mut core.particle_gl,
+                &mut core.notes,
                 uploaded,
                 core.program,
                 gen3,
@@ -133,7 +134,13 @@ impl Gen3State {
                 }
             }
             if matches!(stage, SpriteStage::Rest) {
-                pass.draw_cheap_particles(&*game, uploaded, &mut core.cheap_gl, core.program);
+                pass.draw_cheap_particles(
+                    &*game,
+                    uploaded,
+                    &mut core.cheap_gl,
+                    &mut core.notes,
+                    core.program,
+                );
             }
             if matches!(
                 stage,
@@ -569,6 +576,7 @@ impl SpritePass<'_> {
         game: &dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
         cheap_gl: &mut Tried<CheapGl>,
+        notes: &mut Vec<String>,
         program: glow::NativeProgram,
     ) {
         let (gl, frame, camera) = (self.gl, self.frame, self.camera);
@@ -579,8 +587,12 @@ impl SpritePass<'_> {
             return;
         };
         unsafe {
-            let Some(cheap) = cheap_gl.get_or_try(|| link_cheap_gl(gl, program)) else {
-                return;
+            let cheap = match cheap_gl.get_or_explain(|| link_cheap_gl(gl, program)) {
+                Ok(cheap) => cheap,
+                Err(why) => {
+                    crate::app::model_preview::renderer::note_once(notes, why);
+                    return;
+                }
             };
             let mut stream = std::mem::take(&mut cheap.stream);
             stream.clear();

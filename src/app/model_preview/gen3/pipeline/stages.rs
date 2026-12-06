@@ -31,10 +31,10 @@ use std::sync::Arc;
 
 const CAMO_BLOOM_FRAGMENT: &str = include_str!("shaders/camo_bloom.frag");
 
-/// `_transparent_sort_layer_normal`, as `gen3_sort_layer` numbers it: the
+/// `_transparent_sort_layer_normal`, as `gen3_sort_layer` reads it: the
 /// layer `submit_object_hierarchy_for_special_traits_recursive` (halo3.dll
 /// 0x1806E2DA0; Ares `render/render_objects.cpp` 842) adds camo at.
-const CAMO_SORT_LAYER: i32 = 2;
+const CAMO_SORT_LAYER: crate::app::model_preview::common::sprites::GlobalSortLayer = crate::app::model_preview::common::sprites::GlobalSortLayer::Normal;
 
 /// Where the camo element sorts along the view: at the object's origin,
 /// the `parent_origin` it hands `c_transparency_renderer::add_element`. The

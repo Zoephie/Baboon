@@ -210,7 +210,7 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
 pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
-) -> Result<crate::core::hlsl::parse::Program, String> {
+) -> Result<Arc<crate::core::hlsl::parse::Program>, String> {
     use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
     let index = if physical {
         POINT_PHYSICALLY_CORRECT

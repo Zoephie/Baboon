@@ -27,6 +27,10 @@ pub(crate) struct ReachIkTrack {
     pub(crate) rank: usize,
     /// The effector node, by name.
     pub(crate) effector: String,
+    /// Where the graph's skeleton has it: where the posed nodes have it too
+    /// whenever their order is the skeleton's, which saves a search by name
+    /// each frame ([`effector_index`]).
+    pub(crate) effector_node: Option<usize>,
     pub(crate) holder: IkHolder,
     pub(crate) marker: String,
     /// The effector, in the marker's space.
@@ -149,10 +153,8 @@ pub(crate) fn read_reach_ik_tracks(
             &skeleton,
             event.read_int_any("chain start node").unwrap_or(-1),
         );
-        let effector = node_name(
-            &skeleton,
-            event.read_int_any("chain effector node").unwrap_or(-1),
-        );
+        let effector_node = event.read_int_any("chain effector node").unwrap_or(-1);
+        let effector = node_name(&skeleton, effector_node);
         // An event naming no chain of the graph is deleted at load.
         let Some(chain) = chains.iter().find(|chain| {
             chain.name == name
@@ -216,6 +218,7 @@ pub(crate) fn read_reach_ik_tracks(
         tracks.push(ReachIkTrack {
             rank: chain.rank,
             effector: chain.effector.clone(),
+            effector_node: usize::try_from(effector_node).ok(),
             holder,
             marker: event.read_string_id("proxy marker").unwrap_or_default(),
             effector_frames,
@@ -275,7 +278,7 @@ pub(crate) fn apply_reach_ik(
             z: offset[2],
         };
         let desired = unscaled(&on) * Matrix4::from_loc_rot_scale(point, qa.nlerp(qb, blend), 1.0);
-        let Some(effector) = nodes.iter().position(|node| node.name == track.effector) else {
+        let Some(effector) = effector_index(nodes, track) else {
             continue;
         };
         if solved.contains(&effector) {
@@ -293,6 +296,15 @@ pub(crate) fn apply_reach_ik(
             });
         two_bone_ik(nodes, worlds, effector, desired, weight, pole);
     }
+}
+
+/// Where `nodes` has `track`'s effector: at the graph skeleton's index when
+/// the node there has its name, else wherever the name is, else nowhere.
+fn effector_index(nodes: &[RenderModelPreviewNode], track: &ReachIkTrack) -> Option<usize> {
+    track
+        .effector_node
+        .filter(|at| nodes.get(*at).is_some_and(|node| node.name == track.effector))
+        .or_else(|| nodes.iter().position(|node| node.name == track.effector))
 }
 
 /// A clip's IK chains, solved after its IK set.
@@ -348,6 +360,29 @@ impl PoseSolver for ReachIkChains {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The skeleton's index finds the effector when the posed nodes keep the
+    /// skeleton's order; when they do not, the name still does (WP17b-13).
+    #[test]
+    fn an_effector_is_found_at_its_skeleton_index_else_by_name() {
+        let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
+        let nodes = [node("pelvis"), node("l_hand"), node("r_hand")];
+        let track = |at: Option<usize>| ReachIkTrack {
+            rank: 0,
+            effector: "r_hand".to_owned(),
+            effector_node: at,
+            holder: IkHolder::Unit,
+            marker: String::new(),
+            effector_frames: Vec::new(),
+            weights: Vec::new(),
+            poles: None,
+        };
+        assert_eq!(effector_index(&nodes, &track(Some(2))), Some(2));
+        assert_eq!(effector_index(&nodes, &track(Some(1))), Some(2), "another node at the index");
+        assert_eq!(effector_index(&nodes, &track(Some(9))), Some(2), "an index past the nodes");
+        assert_eq!(effector_index(&nodes, &track(None)), Some(2));
+        assert_eq!(effector_index(&nodes[..2], &track(Some(2))), None);
+    }
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::core::game::GameId;
 

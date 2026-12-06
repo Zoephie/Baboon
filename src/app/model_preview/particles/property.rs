@@ -178,8 +178,8 @@ impl PropertyInput for ParticleInput {
 }
 
 /// `c_editable_property_base` over inputs `I`, with what `interpolate` runs
-/// between: one reader and evaluator for the particles' properties and the
-/// beams' and contrails'.
+/// between: one reader and evaluator for the particles' properties, the
+/// beams' and contrails', the light volumes' and Halo 4's tracers'.
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview) struct EditableProperty<I> {
     pub(in crate::app::model_preview) input: I,
@@ -263,16 +263,45 @@ impl<I: PropertyInput> EditableProperty<I> {
         slerped(self.ends, self.scalar(state))
     }
 
+    /// The function at 17 points across its input, at both ends of its
+    /// range.
+    fn samples(&self) -> impl Iterator<Item = f32> + '_ {
+        (0..=16).flat_map(|at| {
+            let t = at as f32 / 16.0;
+            [self.function.evaluate(t, 0.0), self.function.evaluate(t, 1.0)]
+        })
+    }
+
     /// `c_editable_property_base::get_max`, sampled.
     pub(in crate::app::model_preview) fn most(&self) -> f32 {
-        let sample = |at: usize| {
-            let t = at as f32 / 16.0;
-            [
-                self.function.evaluate(t, 0.0),
-                self.function.evaluate(t, 1.0),
-            ]
+        self.samples().fold(f32::MIN, f32::max)
+    }
+
+    /// `get_max` as tool works it out (0x140E65CE0, the light volumes' and
+    /// tracers' postprocess): the larger end of the function's range, its
+    /// low end alone for a constant.
+    pub(in crate::app::model_preview) fn range_most(&self) -> f32 {
+        let (low, high) = match &*self.function {
+            TagFunction::Blob(blob) => {
+                (blob.header().clamp_range_min(), blob.header().clamp_range_max())
+            }
+            TagFunction::H2(h2) => (h2.clamp_range_min(), h2.clamp_range_max()),
         };
-        (0..=16).flat_map(sample).fold(f32::MIN, f32::max)
+        low.max(if self.function.is_constant() { low } else { high })
+    }
+
+    /// `get_max` over the mean of `get_min` and it, sampled. 1, no peak,
+    /// for a function whose mean is nothing (0 everywhere, say), whose ratio
+    /// would otherwise be NaN and carry into every profile's alpha.
+    pub(in crate::app::model_preview) fn peak_over_mean(&self) -> f32 {
+        let (least, most) = self
+            .samples()
+            .fold((f32::MAX, f32::MIN), |(least, most), value| (least.min(value), most.max(value)));
+        let mean = (least + most) * 0.5;
+        if mean.abs() < f32::EPSILON {
+            return 1.0;
+        }
+        most / mean
     }
 }
 

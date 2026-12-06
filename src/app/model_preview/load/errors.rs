@@ -520,7 +520,7 @@ mod tests {
             eprintln!("skipping: no shipped H2 render model at {}", path.display());
             return;
         }
-        let preview = build_render_preview(&read_h2_tag(&path, "render_model.json"))
+        let preview = build_render_preview(&read_h2_tag(&path, "render_model.json"), None)
             .expect("build Halo 2 render preview");
         assert!(preview.errors.iter().any(|error| {
             error.label.eq_ignore_ascii_case("duplicate triangle")
@@ -631,7 +631,7 @@ mod tests {
             return;
         }
         let preview =
-            build_render_preview(&read_h2r_tag(&path, *b"mode")).expect("build H2R render preview");
+            build_render_preview(&read_h2r_tag(&path, *b"mode"), None).expect("build H2R render preview");
         assert!(!preview.errors.is_empty());
         assert!(preview.errors.iter().all(|error| error.non_critical));
     }
@@ -672,7 +672,7 @@ mod tests {
             return;
         }
         let preview =
-            build_render_preview(&read_h2r_tag(&path, *b"mode")).expect("build H2R render preview");
+            build_render_preview(&read_h2r_tag(&path, *b"mode"), None).expect("build H2R render preview");
         assert!(preview.errors.iter().any(|error| {
             error.label.eq_ignore_ascii_case("duplicate triangle")
                 && error.color == [255, 0, 0, 255]

@@ -528,3 +528,97 @@ fn h4_kit_sweep() {
         failed.len()
     );
 }
+
+/// Every text patch `pass_of` makes still finds its anchor: each of
+/// [`PATCH_ANCHORS`](super::super::gen3::shaders::PATCH_ANCHORS) occurs in
+/// some kit pass as translated, before the patches (WP16b-03; a miss is
+/// silent in the preview). Set `ANCHOR_SWEEP=<templates per family>` and the
+/// Halo 3, Reach and Halo 4 kits (`BLAM_TEST_H3EK`, `BLAM_TEST_HREK`,
+/// `BLAM_TEST_H4EK`): each family's templates are translated through every
+/// entry point, rigid and skinned, and Halo 4's material shaders through
+/// their default techniques. With every kit set it asserts each anchor was
+/// found; with fewer it only reports.
+#[test]
+#[ignore = "manual: set ANCHOR_SWEEP and the Halo 3, Reach and Halo 4 kits"]
+fn every_pass_patch_anchor_occurs_in_a_kit_pass() {
+    use super::super::gen3::shaders::{
+        Gen3Sources, PATCH_ANCHORS, VERTEX_RIGID, VERTEX_SKINNED, anchors_in, read_h3_definition,
+    };
+    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use super::kit::{kit_root, kit_source_at, tags_under};
+    use crate::core::hlsl::emit::Stage;
+    let Ok(limit) = std::env::var("ANCHOR_SWEEP") else {
+        return;
+    };
+    let limit: usize = limit.parse().unwrap();
+    let mut found = [false; PATCH_ANCHORS.len()];
+    let mut kits = 0;
+    for game in [GameId::Halo3, GameId::HaloReach] {
+        let Some(root) = kit_root(game) else {
+            continue;
+        };
+        kits += 1;
+        let source = kit_source_at(&root, game);
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let mut sources = Gen3Sources::new(&source);
+        for family in tags_under(&root, &root.join("shaders"), "render_method_definition") {
+            let Some(definition) = read_h3_definition(&reader, &family) else {
+                continue;
+            };
+            let folder = root.join(format!("{}_templates", family.replace('\\', "/")));
+            if !folder.is_dir() {
+                continue;
+            }
+            for template in tags_under(&root, &folder, "render_method_template").iter().take(limit) {
+                let name = template.rsplit('\\').next().unwrap_or(template);
+                let options: Vec<usize> = name.split('_').filter_map(|digit| digit.parse().ok()).collect();
+                for entry in &definition.entry_points {
+                    for vertex_type in [VERTEX_RIGID, VERTEX_SKINNED] {
+                        if let Ok((vertex, pixel)) =
+                            sources.translate_entry_unpatched(&definition, &options, entry, vertex_type)
+                        {
+                            for index in anchors_in(&vertex.source, &pixel.source) {
+                                found[index] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(root) = kit_root(GameId::Halo4) {
+        kits += 1;
+        let source = kit_source_at(&root, GameId::Halo4);
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let tags = tags_under(&root, &root.join("shaders/material_shaders"), "material_shader");
+        for tag in tags.iter().take(limit) {
+            let Ok(program) = H4ShaderSource::read(&reader, tag).and_then(|shader| shader.program(&H4_DEFINES))
+            else {
+                continue;
+            };
+            for technique in ["albedo", "static_probe", "single_pass_single_probe"] {
+                let Ok(pixel) = translate_pass(&program, technique, "_default", Stage::Pixel) else {
+                    continue;
+                };
+                for pass in ["rigid", "skinned", "rigid_boned"] {
+                    let vertex = translate_pass(&program, technique, pass, Stage::Vertex)
+                        .map(|vertex| vertex.source)
+                        .unwrap_or_default();
+                    for index in anchors_in(&vertex, &pixel.source) {
+                        found[index] = true;
+                    }
+                }
+            }
+        }
+    }
+    let missing: Vec<&str> = PATCH_ANCHORS
+        .iter()
+        .zip(found)
+        .filter(|(_, found)| !found)
+        .map(|((_, anchor), _)| *anchor)
+        .collect();
+    eprintln!("NOTE ANCHORS {kits} kits; not found: {missing:?}");
+    if kits == 3 {
+        assert!(missing.is_empty(), "patches whose anchor no kit pass has: {missing:?}");
+    }
+}

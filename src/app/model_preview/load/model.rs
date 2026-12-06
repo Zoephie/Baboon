@@ -20,7 +20,8 @@ pub(super) fn load_model(
     detail_level: Option<usize>,
 ) -> Result<ModelPreviewData, String> {
     let (render_entry, normalized, render_tag) = read_model_render(model_tag, names, reader)?;
-    let mut preview = build_render_preview_at(&render_tag, detail_level)?;
+    let game = reader.and_then(|reader| reader.source.game());
+    let mut preview = build_render_preview_at(&render_tag, game, detail_level)?;
     if preview.batches.is_empty() {
         return Err("Referenced render_model has no previewable draw batches.".to_owned());
     }

@@ -11,6 +11,9 @@ use crate::app::model_preview::common;
 /// The vertex stream of Halo CE's lens flares: clip position, then texcoord.
 const SPRITE_ATTRIBUTES: [i32; 2] = [4, 2];
 
+/// [`SPRITE_ATTRIBUTES`] with a colour at each corner after them.
+const COLORED_SPRITE_ATTRIBUTES: [i32; 3] = [4, 2, 4];
+
 pub(in crate::app::model_preview) const SPRITE_VERTEX: &str = include_str!("shaders/flare.vert");
 
 pub(in crate::app::model_preview) fn sprite_fragment() -> String {
@@ -35,6 +38,12 @@ pub(in crate::app::model_preview) struct SpriteGl {
     pub(in crate::app::model_preview) fade: Option<glow::NativeUniformLocation>,
     pub(in crate::app::model_preview) depth: Option<glow::NativeUniformLocation>,
     pub(in crate::app::model_preview) scene_depth: Option<glow::NativeUniformLocation>,
+    /// The same buffer laid out with a colour at each corner
+    /// ([`COLORED_SPRITE_ATTRIBUTES`]), for quads whose colour runs across
+    /// them; none if the driver would not make it.
+    pub(in crate::app::model_preview) colored_vertex_array: Option<glow::NativeVertexArray>,
+    /// `u_vertex_color`: whether the quad's corners carry their colours.
+    pub(in crate::app::model_preview) vertex_color: Option<glow::NativeUniformLocation>,
     /// A patch's samples past the depth buffer, and in all.
     pub(in crate::app::model_preview) queries: [glow::NativeQuery; 2],
 }
@@ -235,6 +244,10 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
             }
         };
         FloatStream::lay_out(gl, vertex_array, buffer, &SPRITE_ATTRIBUTES);
+        let colored_vertex_array = gl.create_vertex_array().ok();
+        if let Some(colored) = colored_vertex_array {
+            FloatStream::lay_out(gl, colored, buffer, &COLORED_SPRITE_ATTRIBUTES);
+        }
         Some(SpriteGl {
             program,
             vertex_array,
@@ -247,6 +260,8 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
             fade: gl.get_uniform_location(program, "u_fade"),
             depth: gl.get_uniform_location(program, "u_depth"),
             scene_depth: gl.get_uniform_location(program, "u_scene_depth"),
+            colored_vertex_array,
+            vertex_color: gl.get_uniform_location(program, "u_vertex_color"),
             queries,
         })
     }

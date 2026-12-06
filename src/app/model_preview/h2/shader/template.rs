@@ -147,7 +147,7 @@ pub(in crate::app) struct Dx9PassTexture {
     pub(in crate::app) mode: String,
     pub(in crate::app) value: Dx9ParameterValue,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::app) struct Dx9Pass {
     pub(in crate::app) path: String,
     pub(in crate::app) implementation: usize,

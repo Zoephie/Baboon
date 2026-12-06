@@ -162,7 +162,7 @@ fn game_material(
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: 0,
+        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,

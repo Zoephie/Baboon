@@ -43,11 +43,11 @@ impl<const N: usize> SurfaceSet<N> {
         frame: [i32; 2],
         sizes: [[i32; 2]; N],
     ) -> Option<Self> {
-        let mut made = Made::new(gl);
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { super::current::CurrentGl::assume_current(gl) });
         let mut targets = Vec::with_capacity(N);
         for size in sizes {
-            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            targets.push(unsafe { made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED) }?);
+            targets.push(made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)?);
         }
         let targets = targets.try_into().ok()?;
         made.keep();

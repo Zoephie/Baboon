@@ -52,18 +52,41 @@ fn next_material_id() -> u64 {
 }
 
 /// Bake `material` and translate its `_default` technique's `vertex_pass`
-/// with its `_default` pixel shader.
+/// with its `_default` pixel shader, through the load's caches
+/// ([`TagReader::with_resolve_caches`]): a shader every particle, tracer or
+/// light volume of the load names is read and parsed once.
 pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     reader: &TagReader,
     material: &Material,
     vertex_pass: &str,
 ) -> Result<H4EffectMaterial, String> {
-    let mut caches = ResolveCaches::default();
-    let caches = &mut caches;
     if material.shader.is_empty() {
         return Err("the material names no material shader".to_owned());
     }
-    let shader = read_shader(reader, &material.shader)?;
+    reader.with_resolve_caches(|caches| {
+        // Taken out while it is borrowed alongside the caches and put back
+        // either way, a failure too, as a model's materials do.
+        let shader = match caches.h4.shaders.remove(&material.shader) {
+            Some(known) => known,
+            None => read_shader(reader, &material.shader).map_err(Arc::<str>::from),
+        };
+        let resolved = match &shader {
+            Ok(shader) => resolve_with_shader(reader, material, vertex_pass, shader, caches),
+            Err(error) => Err(error.to_string()),
+        };
+        caches.h4.shaders.insert(material.shader.clone(), shader);
+        resolved
+    })
+}
+
+/// [`resolve_h4_effect_material`] once its shader is read.
+fn resolve_with_shader(
+    reader: &TagReader,
+    material: &Material,
+    vertex_pass: &str,
+    shader: &super::H4Shader,
+    caches: &mut ResolveCaches,
+) -> Result<H4EffectMaterial, String> {
     let vertex = translate_pass(&shader.program, "_default", vertex_pass, Stage::Vertex)?;
     let pixel = translate_pass(&shader.program, "_default", "_default", Stage::Pixel)?;
     let mut pass = super::super::super::gen3::shaders::pass_of(vertex, pixel);

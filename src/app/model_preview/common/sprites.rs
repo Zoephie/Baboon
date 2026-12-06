@@ -3,6 +3,7 @@
 //! antennas, a particle system through the particle program, and the state
 //! put back after.
 
+pub(in crate::app::model_preview) use blam_tags::render_method::GlobalSortLayer;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::particles::{
@@ -31,10 +32,13 @@ impl RenderCore {
     /// [`RenderCore::gen3_draws`]). The sprite program, or `None` with none.
     ///
     /// Borrows only the fields it sets up, so the caller keeps the program
-    /// while it draws through the slot and the rest of the core.
+    /// while it draws through the slot and the rest of the core. Particles
+    /// that could not be set up say why in `notes` ([`RenderCore::notes`])
+    /// each frame they are missing.
     pub(in crate::app::model_preview) unsafe fn begin_sprites<'core>(
         sprite_gl: &'core mut Tried<SpriteGl>,
         particle_gl: &mut Tried<ParticleGl>,
+        notes: &mut Vec<String>,
         uploaded: &mut ModelGpuSlot,
         program: glow::NativeProgram,
         gen3: bool,
@@ -44,7 +48,9 @@ impl RenderCore {
         unsafe {
             sprite_gl.get_or_try(|| link_sprite_gl(gl, program))?;
             if frame.preview.any_feature(|list| list.draws_particles()) {
-                particle_gl.get_or_try(|| gen3_particle_gl(gl, program));
+                if let Err(why) = particle_gl.get_or_explain(|| gen3_particle_gl(gl, program)) {
+                    super::super::renderer::note_once(notes, why);
+                }
             }
             uploaded.sync_sprite_textures(gl, frame);
             Self::sprite_state(sprite_gl, gen3, gl)
@@ -190,6 +196,61 @@ pub(in crate::app::model_preview) unsafe fn draw_sprite_quad(
         );
         gl.uniform_4_f32(flares.color.as_ref(), red, green, blue, alpha);
         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+/// The mean of a quad's four corner colours: what it draws in where the
+/// driver gave no per-corner vertex array.
+pub(in crate::app::model_preview) fn mean_color(colors: &[[f32; 4]; 4]) -> [f32; 4] {
+    std::array::from_fn(|channel| colors.iter().map(|color| color[channel]).sum::<f32>() * 0.25)
+}
+
+/// A quad's corners, each a place and a map coordinate, taken to clip space
+/// by `clip`, each with its own colour: the per-corner sprite stream.
+fn colored_vertices(
+    corners: [[f32; 5]; 4],
+    colors: [[f32; 4]; 4],
+    clip: impl Fn([f32; 3]) -> [f32; 4],
+) -> [[f32; 10]; 4] {
+    std::array::from_fn(|at| {
+        let [x, y, z, u, v] = corners[at];
+        let [a, b, c, d] = clip([x, y, z]);
+        let [red, green, blue, alpha] = colors[at];
+        [a, b, c, d, u, v, red, green, blue, alpha]
+    })
+}
+
+/// [`draw_sprite_quad`] with a colour at each corner, which the quad blends
+/// between: Halo 2's contrails, whose vertex builder writes one per vertex.
+/// The sprite program's other draws keep their one colour; it is put back
+/// to them after.
+///
+/// # Safety
+///
+/// The context must be current on this thread, the sprite program in use
+/// with its buffer bound, as for [`draw_sprite_quad`].
+pub(in crate::app::model_preview) unsafe fn draw_sprite_quad_colored(
+    gl: &glow::Context,
+    flares: &SpriteGl,
+    camera: &ModelGpuCamera,
+    corners: [[f32; 5]; 4],
+    colors: [[f32; 4]; 4],
+) {
+    let Some(colored) = flares.colored_vertex_array else {
+        // SAFETY: as this fn's contract.
+        unsafe { draw_sprite_quad(gl, flares, camera, corners, mean_color(&colors)) };
+        return;
+    };
+    let vertices = colored_vertices(corners, colors, |place| clip_position(camera, place));
+    // SAFETY: as this fn's contract.
+    unsafe {
+        gl.bind_vertex_array(Some(colored));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_bytes(&vertices), glow::STREAM_DRAW);
+        gl.uniform_4_f32(flares.color.as_ref(), 1.0, 1.0, 1.0, 1.0);
+        gl.uniform_1_i32(flares.vertex_color.as_ref(), 1);
+        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        gl.uniform_1_i32(flares.vertex_color.as_ref(), 0);
+        gl.bind_vertex_array(Some(flares.vertex_array));
     }
 }
 
@@ -451,9 +512,32 @@ pub(in crate::app::model_preview) fn facing_quad(
     }
 }
 
-/// A distance to sort by, far first, that puts `sort layer` before it.
-pub(in crate::app::model_preview) fn layered_distance(layer: i32, distance: f32) -> f32 {
-    distance - layer as f32 * SORT_LAYER_SPAN
+/// A distance to sort by, far first, that puts `sort layer` before it:
+/// each layer past `invalid` (what an opaque material carries) a span
+/// nearer, so a later layer draws after however far it lies.
+pub(in crate::app::model_preview) fn layered_distance(layer: GlobalSortLayer, distance: f32) -> f32 {
+    distance - f32::from(layer as i8) * SORT_LAYER_SPAN
+}
+
+/// The sort layer a baked material's number names
+/// (`global_sort_layer_enum_defintion`, by the engine's typed enum); a
+/// number past the enum is `normal`, as an unset layer is.
+pub(in crate::app::model_preview) fn numbered_sort_layer(number: u8) -> GlobalSortLayer {
+    [
+        GlobalSortLayer::Invalid,
+        GlobalSortLayer::PrePass,
+        GlobalSortLayer::Normal,
+        GlobalSortLayer::PostPass,
+    ]
+    .into_iter()
+    .find(|layer| *layer as i8 as u8 == number)
+        .unwrap_or(GlobalSortLayer::Normal)
+}
+
+/// A baked material's sort layer as Halo 4's tracers and light volumes
+/// take it: held within pre-pass to post-pass.
+pub(in crate::app::model_preview) fn numbered_sort_layer_clamped(number: u8) -> GlobalSortLayer {
+    numbered_sort_layer(number).clamp(GlobalSortLayer::PrePass, GlobalSortLayer::PostPass)
 }
 
 /// More than any preview is deep.
@@ -493,13 +577,46 @@ pub(in crate::app::model_preview) fn antenna_quads(
 
 #[cfg(test)]
 mod layer_tests {
-    use super::layered_distance;
+    use super::{GlobalSortLayer, layered_distance, numbered_sort_layer, numbered_sort_layer_clamped};
 
     #[test]
     fn a_later_layer_draws_after_however_far_it_lies() {
-        let far_post = layered_distance(3, 500.0);
-        let near_normal = layered_distance(2, 1.0);
+        let far_post = layered_distance(GlobalSortLayer::PostPass, 500.0);
+        let near_normal = layered_distance(GlobalSortLayer::Normal, 1.0);
         assert!(far_post < near_normal);
-        assert!(layered_distance(2, 5.0) > layered_distance(2, 1.0));
+        assert!(
+            layered_distance(GlobalSortLayer::Normal, 5.0) > layered_distance(GlobalSortLayer::Normal, 1.0)
+        );
+        assert_eq!(layered_distance(GlobalSortLayer::Invalid, 5.0), 5.0, "an opaque material sits at its distance");
+    }
+
+    /// A baked layer's number names the engine's option of that number;
+    /// Halo 4's tracers and volumes hold it within pre-pass to post-pass
+    /// (WP19b-18: the layer typed, not carried as 1, 2, 3).
+    /// Each corner of a per-corner quad carries its own colour after its
+    /// clip place and map coordinate, in the corners' order (WP15-a-S5-01).
+    #[test]
+    fn each_corner_carries_its_own_colour() {
+        use super::colored_vertices;
+        let corners = [[0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0, 1.0]];
+        let colors = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0]];
+        let vertices = colored_vertices(corners, colors, |[x, y, z]| [x, y, z, 1.0]);
+        for at in 0..4 {
+            assert_eq!(vertices[at][..4], [corners[at][0], corners[at][1], 0.0, 1.0]);
+            assert_eq!(vertices[at][4..6], corners[at][3..]);
+            assert_eq!(vertices[at][6..], colors[at]);
+        }
+        assert_eq!(super::mean_color(&colors), [0.5, 0.5, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn a_baked_layer_number_names_its_option() {
+        assert_eq!(numbered_sort_layer(0), GlobalSortLayer::Invalid);
+        assert_eq!(numbered_sort_layer(1), GlobalSortLayer::PrePass);
+        assert_eq!(numbered_sort_layer(2), GlobalSortLayer::Normal);
+        assert_eq!(numbered_sort_layer(3), GlobalSortLayer::PostPass);
+        assert_eq!(numbered_sort_layer(9), GlobalSortLayer::Normal);
+        assert_eq!(numbered_sort_layer_clamped(0), GlobalSortLayer::PrePass);
+        assert_eq!(numbered_sort_layer_clamped(3), GlobalSortLayer::PostPass);
     }
 }

@@ -28,6 +28,9 @@ use std::sync::Arc;
 pub(in crate::app::model_preview) struct H4ResolveCaches {
     /// The material shaders by path, read and parsed once.
     pub(in crate::app::model_preview) shaders: HashMap<String, Result<super::H4Shader, Arc<str>>>,
+    /// The explicit shaders' parsed effects by path ([`super::shaders::h4_program`]).
+    pub(in crate::app::model_preview) programs:
+        HashMap<String, Result<Arc<crate::core::hlsl::parse::Program>, Arc<str>>>,
     /// Bitmaps by path: whether each exists, and is a cube.
     pub(in crate::app::model_preview) bitmap_kinds: HashMap<String, Option<bool>>,
     /// `rasterizer_globals`' two hologram screen materials, read once, or
@@ -422,7 +425,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 decal,
                 decal_modulates_specular: false,
                 after_lighting: decal && has_flag(tag.root(), "flags", "decal post lighting"),
-                sort_layer: i32::from(baked.sort_layer),
+                sort_layer: crate::app::model_preview::common::sprites::numbered_sort_layer(baked.sort_layer),
                 prt: [None, None, None],
                 camo: shader.pass("active_camo"),
                 shadow_generate: shader.pass("shadow_generate").filter(|_| opaque),

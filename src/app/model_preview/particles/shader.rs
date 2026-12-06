@@ -71,7 +71,7 @@ pub(crate) struct SpriteShader {
     /// Whether the pixel is lit, as `per_pixel_ravi_order_3` is.
     pub(crate) lit_pixels: bool,
     /// `sort layer`: `transparent_layer_and_z_sort_proc` goes by this first.
-    pub(crate) sort_layer: i32,
+    pub(crate) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
     /// `distortion_scale`, for what bends the scene instead of covering it.
     pub(crate) distortion: Option<f32>,
     pub(in crate::app::model_preview) lighting: ParticleLighting,
@@ -126,7 +126,7 @@ impl SpriteShader {
             unit_particle_alpha: false,
             alpha_test: false,
             lit_pixels: false,
-            sort_layer: 2,
+            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
             distortion: None,
             lighting: ParticleLighting::None,
             uv_scale: [1.0; 2],
@@ -164,11 +164,11 @@ impl SpriteShader {
 }
 
 /// `sort layer`, by option name: what is unset is `normal`.
-pub(in crate::app::model_preview) fn gen3_sort_layer(shader: TagStruct<'_>) -> i32 {
+pub(in crate::app::model_preview) fn gen3_sort_layer(shader: TagStruct<'_>) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
     match shader.read_enum_option("sort layer").as_deref() {
-        Some("pre-pass") => 1,
-        Some("post-pass") => 3,
-        _ => 2,
+        Some("pre-pass") => crate::app::model_preview::common::sprites::GlobalSortLayer::PrePass,
+        Some("post-pass") => crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass,
+        _ => crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
     }
 }
 

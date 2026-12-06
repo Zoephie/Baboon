@@ -41,6 +41,9 @@ pub(in crate::app) struct TagReader {
     kit_root: Option<std::path::PathBuf>,
     /// See [`TagReader::note`].
     notes: RefCell<Vec<String>>,
+    /// See [`TagReader::with_resolve_caches`]; made on first use (a
+    /// `Gen3Sources` holds a reader of its own, and the caches hold one).
+    resolve_caches: RefCell<Option<Box<crate::app::model_preview::materials::ResolveCaches>>>,
 }
 
 impl TagReader {
@@ -64,6 +67,7 @@ impl TagReader {
             game_shaders,
             kit_root: None,
             notes: RefCell::new(Vec::new()),
+            resolve_caches: RefCell::new(None),
         }
     }
 
@@ -102,6 +106,21 @@ impl TagReader {
         let mut notes = self.notes.borrow_mut();
         if !notes.contains(&note) {
             notes.push(note);
+        }
+    }
+
+    /// `use_caches` over the caches this load's effect materials and
+    /// explicit shaders share ([`ResolveCaches`](crate::app::model_preview::materials::ResolveCaches)),
+    /// so a shader every particle, tracer or light volume names is read and
+    /// parsed once per load. A use inside another (which nothing does) gets
+    /// fresh caches rather than a borrow panic.
+    pub(in crate::app::model_preview) fn with_resolve_caches<R>(
+        &self,
+        use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,
+    ) -> R {
+        match self.resolve_caches.try_borrow_mut() {
+            Ok(mut caches) => use_caches(caches.get_or_insert_with(Default::default)),
+            Err(_) => use_caches(&mut Default::default()),
         }
     }
 
@@ -305,6 +324,22 @@ mod tests {
             ]
         );
         assert!(reader.take_notes().is_empty(), "a taken note came back");
+    }
+
+    /// What one use of the load's resolve caches keeps, the next sees; a use
+    /// inside another gets its own and leaves the outer one's alone
+    /// (WP17a-21).
+    #[test]
+    fn the_resolve_caches_last_the_load() {
+        let reader = reader();
+        reader.with_resolve_caches(|caches| {
+            caches.h4.bitmap_kinds.insert("a".to_owned(), Some(true));
+        });
+        reader.with_resolve_caches(|caches| {
+            assert_eq!(caches.h4.bitmap_kinds.get("a"), Some(&Some(true)), "the first use's entry went");
+            let inner = reader.with_resolve_caches(|inner| inner.h4.bitmap_kinds.len());
+            assert_eq!(inner, 0, "a nested use shares the outer borrow");
+        });
     }
 
     /// A one-shot read keeps nothing, but still reads a seeded copy.

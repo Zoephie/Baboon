@@ -67,7 +67,8 @@ pub(in crate::app) enum Dx9Cull {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The default tests nothing and writes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) struct Dx9Depth {
     /// `None` turns the depth test off.
     pub(in crate::app) compare: Option<Dx9Compare>,

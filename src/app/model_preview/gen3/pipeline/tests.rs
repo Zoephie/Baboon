@@ -365,11 +365,11 @@ fn camo_sorts_at_the_objects_origin_among_the_blended_parts() {
         right: [1.0, 0.0, 0.0],
         up: [0.0, 0.0, 1.0],
     };
-    assert_eq!(camo_sort_distance(&view), layered_distance(2, 5.0));
+    assert_eq!(camo_sort_distance(&view), layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, 5.0));
     let mut items = vec![
-        (layered_distance(2, 2.0), Transparent::Part("near")),
-        (layered_distance(1, 1.0), Transparent::Part("pre-pass")),
-        (layered_distance(2, 8.0), Transparent::Part("far")),
+        (layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, 2.0), Transparent::Part("near")),
+        (layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::PrePass, 1.0), Transparent::Part("pre-pass")),
+        (layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, 8.0), Transparent::Part("far")),
         (camo_sort_distance(&view), Transparent::Camo),
     ];
     far_to_near(&mut items);

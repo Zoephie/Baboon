@@ -6,7 +6,6 @@
 
 use super::super::super::common::extension::Extension;
 use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::named_function::tag_function_at;
 use super::super::super::common::view::{ViewFrame, posed_on};
 use super::super::super::effects::{
     EffectTimes, for_each_attached_part, part_frame, read_part_placement,
@@ -34,4 +33,4 @@ pub(in crate::app::model_preview) use load::*;
 mod eval;
 pub(in crate::app::model_preview) use eval::*;
 #[cfg(test)]
-mod tests;
+pub(in crate::app::model_preview) mod tests;

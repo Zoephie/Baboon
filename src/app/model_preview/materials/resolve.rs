@@ -247,7 +247,7 @@ fn resolve_one_material(
         sort_layer: shader
             .root()
             .descend("render_method")
-            .map_or(2, super::super::particles::gen3_sort_layer),
+            .map_or(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, super::super::particles::gen3_sort_layer),
     };
     let mut textures = MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),

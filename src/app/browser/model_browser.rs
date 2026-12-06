@@ -283,7 +283,7 @@ impl ThumbnailSource for Models {
     ) -> Result<ThumbnailImage, String> {
         crate::core::source::read_entry(source, entry)
             .map_err(|error| error.to_string())
-            .and_then(|tag| build_render_preview(&tag))
+            .and_then(|tag| build_render_preview(&tag, source.game()))
             .and_then(|preview| rasterize_model_thumbnail(&preview, max_edge))
     }
 
@@ -611,7 +611,7 @@ mod tests {
             let Ok(tag) = crate::core::source::read_tag_at_path(path, None, None, group) else {
                 continue;
             };
-            let Ok(preview) = build_render_preview(&tag) else {
+            let Ok(preview) = build_render_preview(&tag, None) else {
                 continue;
             };
             let Ok(image) = rasterize_model_thumbnail(&preview, CELL) else {

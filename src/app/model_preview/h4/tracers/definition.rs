@@ -49,7 +49,7 @@ pub(crate) struct TracerDefinition {
 pub(crate) struct H4TracerDefinition {
     pub(super) tracer: TracerDefinition,
     pub(crate) material: H4EffectMaterial,
-    pub(super) sort_layer: i32,
+    pub(super) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
 }
 
 /// `tracerProfileShapeEnum`, by option name.
@@ -149,7 +149,7 @@ pub(super) fn read_tracer(
     };
     // `uv tiling` of 0 is 1, each way.
     let uv_tiling = vector("uv tiling").map(|tiling| if tiling == 0.0 { 1.0 } else { tiling });
-    let most_profiles = (length.most() * density.most()) as i32;
+    let most_profiles = (length.range_most() * density.range_most()) as i32;
     let tracer = TracerDefinition {
         shape: TracerShape::named(
             &element
@@ -189,7 +189,9 @@ pub(super) fn read_tracer(
     };
     Some(H4TracerDefinition {
         tracer,
-        sort_layer: i32::from(material.sort_layer).clamp(1, 3),
+        sort_layer: crate::app::model_preview::common::sprites::numbered_sort_layer_clamped(
+            material.sort_layer,
+        ),
         material: resolved,
     })
 }
