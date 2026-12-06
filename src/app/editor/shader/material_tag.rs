@@ -85,13 +85,17 @@ pub(in crate::app) fn build_material_tag_editor_model(
     }
     let root = tag.root();
     let mut shader_path = root.read_tag_ref_path("material shader").unwrap_or_default();
-    // A Halo 5 tag names what it references by tag id, which reads as a
-    // placeholder: id 0 is none, any other is a tag no path can be found
-    // for here.
-    let unresolved = shader_path.starts_with("<unresolved tag");
-    if shader_path == "<unresolved tag 0x00000000>" {
-        shader_path.clear();
-    }
+    // A Halo 5 tag names what it references by tag id, which the engine
+    // reads as a placeholder when no path can be found for it here: id 0 is
+    // none, any other is a tag this source can't open.
+    let unresolved = match blam_tags::halo5::unresolved_reference_id(&shader_path) {
+        Some(0) => {
+            shader_path.clear();
+            false
+        }
+        Some(_) => true,
+        None => false,
+    };
     let shader_tag = (!shader_path.is_empty() && !unresolved)
         .then(|| source.and_then(|source| templates.get_tag(source, &shader_path, "material_shader", *b"mats")))
         .flatten();
