@@ -1,4 +1,4 @@
-//! Game display names and embedded banner/emblem asset mappings.
+//! Game display names and embedded banner asset mappings.
 
 use crate::core::game::{GameFacts, GameId};
 
@@ -20,23 +20,6 @@ pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u
             include_root_bytes!("assets/Game Icons/campaignevolved.png")
         }
         GameId::Halo5 => include_root_bytes!("assets/Game Icons/ce.png"),
-    }
-}
-
-/// Compact engine emblems used by editing-kit links on the welcome screen.
-/// These intentionally remain separate from the larger game banner artwork.
-/// Halo 5 has no editing kit to link, and no emblem: it takes Halo CE's.
-pub(in crate::app) fn get_game_emblem_bytes(game: GameId) -> &'static [u8] {
-    match game {
-        GameId::HaloCe => include_root_bytes!("assets/Game Icons/emblems/h1.png"),
-        GameId::Halo2 => include_root_bytes!("assets/Game Icons/emblems/h2.png"),
-        GameId::Halo2Amp => include_root_bytes!("assets/Game Icons/emblems/h2a.png"),
-        GameId::Halo3 => include_root_bytes!("assets/Game Icons/emblems/h3.png"),
-        GameId::Halo3Odst => include_root_bytes!("assets/Game Icons/emblems/h3odst.png"),
-        GameId::HaloReach => include_root_bytes!("assets/Game Icons/emblems/hreach.png"),
-        GameId::Halo4 => include_root_bytes!("assets/Game Icons/emblems/h4.png"),
-        GameId::CampaignEvolved => include_root_bytes!("assets/Game Icons/emblems/campaignevolved.png"),
-        GameId::Halo5 => include_root_bytes!("assets/Game Icons/emblems/h1.png"),
     }
 }
 
@@ -103,15 +86,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_emblems_are_separate_from_game_banners() {
-        // Every game has an emblem, distinct from its banner and from the others.
-        let emblems: std::collections::HashSet<_> =
-            GameId::ALL.iter().map(|game| get_game_emblem_bytes(*game)).collect();
-        assert_eq!(emblems.len(), GameId::ALL.len());
-        assert_ne!(
-            get_game_emblem_bytes(GameId::HaloCe),
-            get_game_banner_bytes(Some(GameId::HaloCe))
-        );
+    fn game_banners_fall_back_to_halo_ces() {
         assert_ne!(
             get_game_banner_bytes(Some(GameId::CampaignEvolved)),
             get_game_banner_bytes(Some(GameId::HaloCe))

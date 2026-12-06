@@ -439,7 +439,6 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .and_then(Value::as_str)
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from),
-        editing_kit_paths: HashMap::new(),
         ek_folder_aliases: load_ek_folder_aliases(value),
         custom_editing_kit_profiles: load_unified_editing_kit_profiles(value),
         tool_commands_window_pos: load_pos2(value, "tool_commands_window_pos"),
@@ -1030,8 +1029,6 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
     let mut collapsed_tool_categories: Vec<&String> =
         prefs.tool_commands_collapsed_categories.iter().collect();
     collapsed_tool_categories.sort();
-    let mut profiles = prefs.custom_editing_kit_profiles.clone();
-    add_standard_editing_kit_profiles(&mut profiles, &prefs.editing_kit_paths);
     let mut value = json!({
         "browser_mode": browser_mode_str(prefs.browser_mode),
         "browser_sort": browser_sort_str(prefs.browser_sort),
@@ -1067,7 +1064,7 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
                 "game": alias.game,
             })
         }).chain(prefs.unusable_kit_entries.aliases.iter().cloned()).collect::<Vec<_>>(),
-        "editing_kit_profiles": stored_profile_values(prefs, &profiles),
+        "editing_kit_profiles": stored_profile_values(prefs, &prefs.custom_editing_kit_profiles),
         "tool_commands_window_pos": prefs.tool_commands_window_pos.map(|pos| vec![pos.x, pos.y]),
         "tool_commands_window_size": prefs.tool_commands_window_size.map(|size| vec![size.x, size.y]),
         "tool_commands_left_width": prefs.tool_commands_left_width,
@@ -2170,8 +2167,6 @@ mod tests {
             model_preview_unsaved_edits: _,
             bitmap_preview_view: _,
             blender_path: _,
-            // Retired: never written, only read from an older file.
-            editing_kit_paths: _,
             // custom_editing_kit_profiles_round_trip_in_creation_order and
             // the alias tests.
             ek_folder_aliases: _,
@@ -2494,7 +2489,6 @@ mod tests {
             }]
         });
         let prefs = prefs_from_value(&legacy);
-        assert!(prefs.editing_kit_paths.is_empty());
         assert_eq!(prefs.custom_editing_kit_profiles.len(), 3);
         assert_eq!(
             prefs.custom_editing_kit_profiles,
@@ -2509,6 +2503,11 @@ mod tests {
             prefs.custom_editing_kit_profiles,
             prefs_from_value(&saved).custom_editing_kit_profiles
         );
+        // The file the load rewrites has the profiles and not the old field.
+        let rewritten = editing_kit_migration(&legacy, &prefs).expect("the legacy file is upgraded");
+        assert!(rewritten.get("editing_kit_paths").is_none());
+        assert_eq!(prefs_from_value(&rewritten).custom_editing_kit_profiles, prefs.custom_editing_kit_profiles);
+        assert!(editing_kit_migration(&rewritten, &prefs_from_value(&rewritten)).is_none(), "once");
         let mut removed = saved;
         removed["editing_kit_profiles"] = json!([]);
         removed["editing_kit_paths"] = legacy["editing_kit_paths"].clone();

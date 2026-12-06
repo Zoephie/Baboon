@@ -1542,7 +1542,6 @@ mod tests {
         let kit = crate::app::loose_fixture::LooseKit::new("port-open-kit-detect", "halo3_mcc");
         let mut app = crate::app::loose_fixture::app();
         kit.install(&mut app);
-        app.model.prefs.editing_kit_paths.clear();
         app.model.prefs.custom_editing_kit_profiles.clear();
         let roots = detection_kit_roots(&app.model);
         let detected = detect_import_game(&kit.path("objects\\props"), &roots, None, None);

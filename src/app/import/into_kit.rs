@@ -17,8 +17,6 @@ pub(in crate::app) enum KitTarget {
     Open(KitId),
     /// A configured editing kit profile, by its id, that isn't open.
     Profile(String),
-    /// The built-in kit configured for a game, that isn't open.
-    Builtin(GameId),
 }
 
 /// One kit in Copy to Another Kit's list.
@@ -82,8 +80,7 @@ pub(in crate::app) fn port_source_kits(model: &Model, target: GameId) -> Vec<Oth
 }
 
 /// The kits of `game` for Port Tags' kit dropdowns, each once: those open
-/// in Baboon first, then those set up under Editing Kits and the game's own
-/// kit that aren't open. An open kit's target is [`KitTarget::Open`].
+/// in Baboon first, then those set up under Editing Kits that aren't open. An open kit's target is [`KitTarget::Open`].
 pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit> {
     fn push(kits: &mut Vec<OtherKit>, kit: OtherKit) {
         if !kits.iter().any(|seen| path_identity(&seen.tags) == path_identity(&kit.tags)) {
@@ -125,21 +122,6 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
             name: profile.name.clone(),
             refusal: profile.is_read_only_for(None, Some(&tags)).then(|| READ_ONLY.to_owned()),
             target: opened(&tags).unwrap_or_else(|| KitTarget::Profile(profile.id.clone())),
-            tags,
-        });
-    }
-    if let Some(root) = model.prefs.editing_kit_paths.get(&game) {
-        let tags = import_tags_root(root);
-        let read_only = model
-            .prefs
-            .custom_editing_kit_profiles
-            .iter()
-            .any(|profile| profile.is_read_only_for(None, Some(&tags)));
-        push(&mut kits, OtherKit {
-            game,
-            name: game.display_name().to_owned(),
-            refusal: read_only.then(|| READ_ONLY.to_owned()),
-            target: opened(&tags).unwrap_or(KitTarget::Builtin(game)),
             tags,
         });
     }
@@ -414,18 +396,6 @@ impl Baboon {
                     self.copy_once_loaded(pending, ctx);
                 }
             }
-            KitTarget::Builtin(game) => {
-                let Some(shortcut) = EDITING_KIT_SHORTCUTS
-                    .iter()
-                    .find(|shortcut| shortcut.game == game)
-                    .copied()
-                else {
-                    return;
-                };
-                if self.load_editing_kit_shortcut(shortcut, ctx.clone()) {
-                    self.copy_once_loaded(pending, ctx);
-                }
-            }
         }
     }
 
@@ -578,10 +548,7 @@ mod tests {
         other.install(&mut app);
         app.focus_kit(0);
         // The open destination is also the configured kit: listed once.
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(GameId::Halo3, destination.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &destination.root);
         let all = other_kits(&app.model, 0);
         // The Reach kit comes after this game's: Halo 3 tags convert into it.
         assert_eq!(all.last().map(|kit| kit.game), Some(GameId::HaloReach), "{all:?}");
@@ -594,13 +561,10 @@ mod tests {
         assert_eq!(kits[0].refusal, None);
         // Configured elsewhere: listed after the open kits, to be opened.
         let closed = LooseKit::new("into-kit-closed", "halo3_mcc");
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(GameId::Halo3, closed.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &closed.root);
         let kits = halo3(other_kits(&app.model, 0));
         assert_eq!(kits.len(), 2);
-        assert_eq!(kits[1].target, KitTarget::Builtin(GameId::Halo3));
+        assert!(matches!(kits[1].target, KitTarget::Profile(_)), "{kits:?}");
         assert!(path_identity(&kits[1].tags) == path_identity(&import_tags_root(&closed.root)));
         let (kit, rel) =
             kit_holding(&kits, &import_tags_root(&closed.root).join("objects").join("props")).unwrap();
@@ -609,7 +573,7 @@ mod tests {
         assert!(kit_holding(&kits, &source.root).is_none());
     }
 
-    /// A built-in kit that is not set up refuses to load. With another kit
+    /// A kit that is no longer set up refuses to load. With another kit
     /// focused (the copy window stays open while the user switches tabs), the
     /// old guess from the focused kit opened Port Tags in that unrelated kit.
     #[test]
@@ -617,11 +581,9 @@ mod tests {
         let (source, other) = (source_kit(), LooseKit::new("into-kit-unrelated", "halo3_mcc"));
         let mut app = two_kits(&source, &other);
         app.focus_kit(1);
-        app.model.prefs.editing_kit_paths.clear();
         app.model.prefs.custom_editing_kit_profiles.clear();
         let from = app.model.kits[0].id;
-        let game = GameId::Halo3;
-        app.copy_into_kit(from, KitTarget::Builtin(game), source.path("objects\\props"), None, &ctx());
+        app.copy_into_kit(from, KitTarget::Profile("not-set-up".to_owned()), source.path("objects\\props"), None, &ctx());
         assert!(
             app.dialogs.get::<TagImportDialog>().is_none(),
             "Port Tags opened in a kit nobody picked"
@@ -637,22 +599,16 @@ mod tests {
         let game = GameId::Halo3;
         // Both open kits, the one Port Tags is in included. The game's own
         // kit is the open destination, so it is listed once, through its tab.
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(GameId::Halo3, destination.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &destination.root);
         let kits = kits_of_game(&app.model, game);
         assert_eq!(kits.len(), 2, "{kits:?}");
         assert_eq!(kits[1].target, KitTarget::Open(app.model.kits[1].id));
         // A saved kit that isn't open follows the open ones.
         let closed = LooseKit::new("into-kit-closed", "halo3_mcc");
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(GameId::Halo3, closed.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &closed.root);
         let kits = kits_of_game(&app.model, game);
         assert_eq!(kits.len(), 3, "{kits:?}");
-        assert_eq!(kits[2].target, KitTarget::Builtin(game));
+        assert!(matches!(kits[2].target, KitTarget::Profile(_)), "{kits:?}");
     }
 
     #[test]

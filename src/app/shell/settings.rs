@@ -1206,27 +1206,55 @@ fn settings_toggle(ui: &mut Ui, title: &str, help: &str, value: &mut bool) -> bo
 }
 
 impl Baboon {
+    /// The first-run wizard's box for `shortcut`'s kit, as typed. It becomes
+    /// a profile only when the wizard finishes
+    /// ([`Baboon::commit_typed_editing_kit_paths`]).
     pub(in crate::app) fn set_editing_kit_path_input(
         &mut self,
         shortcut: EditingKitShortcut,
         input: String,
     ) {
-        let trimmed = input.trim().to_owned();
-        if trimmed.is_empty() {
-            self.model
-                .prefs
-                .editing_kit_paths
-                .remove(&shortcut.game);
-        } else {
-            self.model
-                .prefs
-                .editing_kit_paths
-                .insert(shortcut.game, PathBuf::from(&trimmed));
-        }
         self.kit_tools
             .editing_kit_path_inputs
             .insert(shortcut.game, input);
-        self.refresh_builtin_editing_kit_validation(shortcut);
+    }
+
+    /// Make each kit path typed (or browsed to) in the first-run wizard its
+    /// game's standard profile, as Finish saves the setup. A box that holds
+    /// what a profile of its game already points at is left alone (the boxes
+    /// are filled from the profiles); any other path must validate as that
+    /// game's kit, and the first that does not is the error, with nothing
+    /// changed. Returns the profiles as they were, for the caller to put back
+    /// if the save then fails.
+    pub(in crate::app) fn commit_typed_editing_kit_paths(
+        &mut self,
+    ) -> Result<Vec<CustomEditingKitProfile>, String> {
+        let previous = self.model.prefs.custom_editing_kit_profiles.clone();
+        let mut profiles = previous.clone();
+        for shortcut in EDITING_KIT_SHORTCUTS {
+            let Some(path) = self
+                .kit_tools
+                .editing_kit_path_inputs
+                .get(&shortcut.game)
+                .map(|input| PathBuf::from(input.trim()))
+                .filter(|path| !path.as_os_str().is_empty())
+            else {
+                continue;
+            };
+            if profiles
+                .iter()
+                .any(|profile| profile.game == shortcut.game && same_recent_path(&profile.root, &path))
+            {
+                continue;
+            }
+            let status = crate::app::kits::validate_builtin_editing_kit(shortcut, Some(&path));
+            if status.layout().is_none() {
+                return Err(format!("{}: {}", shortcut.label(), status.message()));
+            }
+            crate::app::kits::detect::set_standard_editing_kit_profile(&mut profiles, shortcut, &path);
+        }
+        self.model.prefs.custom_editing_kit_profiles = profiles;
+        Ok(previous)
     }
 
     fn commit_custom_editing_kit_draft(&mut self, draft: &mut CustomEditingKitDraft) -> bool {
@@ -2880,8 +2908,6 @@ fn ui_scale_from_percent(percent: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
-    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
     /// A draft holds the twenty-two fields the window edits, and its write-back says nothing
     /// about the rest: the shortcut layouts, the recents and favourites, the swatches, the
@@ -3712,12 +3738,6 @@ mod tests {
                 after: false,
             }
         ));
-        let validation = EditingKitValidationCache::new(&HashMap::new(), &profiles);
-        let entries = visible_editing_kit_menu_entries(&profiles, &validation);
-        assert_eq!(entries.len(), 3);
-        for (entry, profile) in entries.iter().zip(&profiles) {
-            assert!(matches!(entry, EditingKitMenuEntry::Custom(entry) if entry.id == profile.id));
-        }
     }
 
     #[test]

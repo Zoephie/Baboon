@@ -161,7 +161,6 @@ pub(in crate::app) enum AppAction {
     ToggleTerminal,
     CheckForUpdates,
     LoadEditingKit(CustomEditingKitProfile),
-    LoadBuiltInEditingKit(EditingKitShortcut),
     LaunchAppShortcut(usize),
     LaunchShortcutApp(crate::app::shell::shortcuts::AppShortcut),
     LaunchTagTest,
@@ -318,9 +317,6 @@ impl Baboon {
             AppAction::CheckForUpdates => self.begin_check_for_updates(&ctx.clone(), false),
             AppAction::LoadEditingKit(profile) => {
                 self.load_custom_editing_kit_profile(profile, ctx.clone());
-            }
-            AppAction::LoadBuiltInEditingKit(shortcut) => {
-                self.load_editing_kit_shortcut(shortcut, ctx.clone());
             }
             AppAction::LaunchAppShortcut(index) => {
                 if let Some(shortcut) = self.model.prefs.app_shortcuts.get(index).cloned() {

@@ -3,41 +3,6 @@
 
 use super::*;
 
-pub(in crate::app) fn editing_kit_menu_shortcuts() -> impl Iterator<Item = EditingKitShortcut> {
-    EDITING_KIT_SHORTCUTS.into_iter().rev()
-}
-
-pub(in crate::app) fn visible_builtin_editing_kit_shortcuts(
-    validation: &EditingKitValidationCache,
-) -> Vec<EditingKitShortcut> {
-    editing_kit_menu_shortcuts()
-        .filter(|shortcut| validation.builtin(*shortcut).layout().is_some())
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) enum EditingKitMenuEntry {
-    // Boxed: a profile is hundreds of bytes (more on Windows), a built-in a few.
-    Custom(Box<CustomEditingKitProfile>),
-    BuiltIn(EditingKitShortcut),
-}
-
-pub(in crate::app) fn visible_editing_kit_menu_entries(
-    profiles: &[CustomEditingKitProfile],
-    validation: &EditingKitValidationCache,
-) -> Vec<EditingKitMenuEntry> {
-    profiles
-        .iter()
-        .cloned()
-        .map(|profile| EditingKitMenuEntry::Custom(Box::new(profile)))
-        .chain(
-            visible_builtin_editing_kit_shortcuts(validation)
-                .into_iter()
-                .map(EditingKitMenuEntry::BuiltIn),
-        )
-        .collect()
-}
-
 pub(in crate::app) const EDITING_KIT_MENU_MIN_WIDTH: f32 = 240.0;
 const EDITING_KIT_MENU_ICON_SIZE: f32 = 24.0;
 const EDITING_KIT_MENU_HORIZONTAL_PADDING: f32 = 8.0;

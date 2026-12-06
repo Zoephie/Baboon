@@ -23,7 +23,6 @@ pub(in crate::app) enum EditingKitPathStatus {
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::app) struct EditingKitValidationCache {
-    built_ins: HashMap<GameId, EditingKitPathStatus>,
     custom_layouts: HashMap<String, Result<EditingKitLayout, String>>,
     custom_icon_errors: HashMap<String, Option<String>>,
     /// Moves on every refresh, so what a draw derives from the cache (Tag
@@ -36,32 +35,13 @@ impl EditingKitValidationCache {
         self.generation
     }
 
-    pub(in crate::app) fn new(
-        paths: &HashMap<GameId, PathBuf>,
-        profiles: &[CustomEditingKitProfile],
-    ) -> Self {
+    pub(in crate::app) fn new(profiles: &[CustomEditingKitProfile]) -> Self {
         let mut cache = Self::default();
-        cache.refresh(paths, profiles);
+        cache.refresh(profiles);
         cache
     }
 
-    pub(in crate::app) fn refresh(
-        &mut self,
-        paths: &HashMap<GameId, PathBuf>,
-        profiles: &[CustomEditingKitProfile],
-    ) {
-        self.built_ins = EDITING_KIT_SHORTCUTS
-            .into_iter()
-            .map(|shortcut| {
-                (
-                    shortcut.game,
-                    validate_builtin_editing_kit(
-                        shortcut,
-                        paths.get(&shortcut.game).map(PathBuf::as_path),
-                    ),
-                )
-            })
-            .collect();
+    pub(in crate::app) fn refresh(&mut self, profiles: &[CustomEditingKitProfile]) {
         self.custom_layouts = profiles
             .iter()
             .map(|profile| {
@@ -78,18 +58,6 @@ impl EditingKitValidationCache {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    pub(in crate::app) fn refresh_builtin(
-        &mut self,
-        shortcut: EditingKitShortcut,
-        configured: Option<&Path>,
-    ) -> EditingKitPathStatus {
-        let status = validate_builtin_editing_kit(shortcut, configured);
-        self.built_ins
-            .insert(shortcut.game, status.clone());
-        self.generation = self.generation.wrapping_add(1);
-        status
-    }
-
     pub(in crate::app) fn refresh_custom(
         &mut self,
         profile: &CustomEditingKitProfile,
@@ -101,13 +69,6 @@ impl EditingKitValidationCache {
             .insert(profile.id.clone(), custom_profile_icon_error(profile));
         self.generation = self.generation.wrapping_add(1);
         status
-    }
-
-    pub(in crate::app) fn builtin(&self, shortcut: EditingKitShortcut) -> EditingKitPathStatus {
-        self.built_ins
-            .get(&shortcut.game)
-            .cloned()
-            .unwrap_or(EditingKitPathStatus::Unconfigured)
     }
 
     /// The cached status of one profile, borrowed: what a kit list shows is whether the
@@ -147,24 +108,10 @@ impl EditingKitValidationCache {
 
 impl Baboon {
     pub(in crate::app) fn refresh_editing_kit_validation(&mut self) {
-        self.kit_tools.editing_kit_validation.refresh(
-            &self.model.prefs.editing_kit_paths,
-            &self.model.prefs.custom_editing_kit_profiles,
-        );
+        self.kit_tools
+            .editing_kit_validation
+            .refresh(&self.model.prefs.custom_editing_kit_profiles);
         self.shell.artwork.retry_custom_editing_kits();
-    }
-
-    pub(in crate::app) fn refresh_builtin_editing_kit_validation(
-        &mut self,
-        shortcut: EditingKitShortcut,
-    ) -> EditingKitPathStatus {
-        self.kit_tools.editing_kit_validation.refresh_builtin(
-            shortcut,
-            self.model.prefs
-                .editing_kit_paths
-                .get(&shortcut.game)
-                .map(PathBuf::as_path),
-        )
     }
 }
 
@@ -423,32 +370,13 @@ pub(in crate::app) fn validate_kit_layout(
     })
 }
 
-/// The tags folder that identifies a profile's kit: two profiles may share a
-/// root, but not a tags folder. A profile that doesn't validate is identified
-/// by where its tags folder would be.
-///
-/// **This touches the disk**: `is_dir`, `canonicalize` and a `read_dir`, and on a
-/// root with no `tags` folder a `WalkDir` to depth three. It is for the places that need the
-/// checked answer for one profile -- a command-line launch resolving which kit a path
-/// belongs to, the import of legacy preferences that have to be told apart by their
-/// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
-/// answer, from the validation the app already ran) or
-/// [`profile_tags_folder_unchecked`] (what the profile says, at no cost).
 /// Each game's configured editing-kit root, for whoever needs "the kit for
-/// this game": a path set in this session (the wizard stages them in
-/// `editing_kit_paths`) first, then the first profile of that game.
-///
-/// `editing_kit_paths` alone is empty after every restart: the stored paths
-/// are migrated into profiles on load. Read on its own, as import did, it
-/// meant no kit was configured at all once Baboon had been restarted.
+/// this game": the root of the first profile of that game. A path typed in
+/// the first-run wizard becomes a profile when the wizard finishes, and the
+/// legacy per-game `editing_kit_paths` setting became profiles on load.
 /// Sorted by game, so a caller that takes the first is stable.
 pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(GameId, PathBuf)> {
-    let mut roots: Vec<(GameId, PathBuf)> = prefs
-        .editing_kit_paths
-        .iter()
-        .filter(|(_, root)| !root.as_os_str().is_empty())
-        .map(|(game, root)| (*game, root.clone()))
-        .collect();
+    let mut roots: Vec<(GameId, PathBuf)> = Vec::new();
     for profile in &prefs.custom_editing_kit_profiles {
         if !roots.iter().any(|(game, _)| *game == profile.game) {
             roots.push((profile.game, profile.root.clone()));
@@ -461,19 +389,10 @@ pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(GameId, Pat
 
 /// Each game's configured **tags** folder, keyed by game id: what a
 /// conversion routed through another game reads that game's templates from.
-/// A path set this session first (a kit root or its `tags` folder), then the
-/// own tags folder of the first profile of that game, as
-/// [`configured_kit_roots`] orders them.
-///
-/// Read from the session map alone, as Port Tags and cache import did, a
-/// routed conversion found no kit for any game once Baboon had restarted.
+/// The own tags folder of the first profile of that game, as
+/// [`configured_kit_roots`] picks them.
 pub(in crate::app) fn configured_tags_roots(prefs: &GuiPrefs) -> HashMap<String, PathBuf> {
-    let mut roots: HashMap<String, PathBuf> = prefs
-        .editing_kit_paths
-        .iter()
-        .filter(|(_, root)| !root.as_os_str().is_empty())
-        .map(|(game, root)| (game.as_str().to_owned(), crate::app::import::tags::import_tags_root(root)))
-        .collect();
+    let mut roots: HashMap<String, PathBuf> = HashMap::new();
     for profile in &prefs.custom_editing_kit_profiles {
         roots
             .entry(profile.game.as_str().to_owned())
@@ -482,6 +401,17 @@ pub(in crate::app) fn configured_tags_roots(prefs: &GuiPrefs) -> HashMap<String,
     roots
 }
 
+/// The tags folder that identifies a profile's kit: two profiles may share a
+/// root, but not a tags folder. A profile that doesn't validate is identified
+/// by where its tags folder would be.
+///
+/// **This touches the disk**: `is_dir`, `canonicalize` and a `read_dir`, and on a
+/// root with no `tags` folder a `WalkDir` to depth three. It is for the places that need the
+/// checked answer for one profile -- a command-line launch resolving which kit a path
+/// belongs to, the import of legacy preferences that have to be told apart by their
+/// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
+/// answer, from the validation the app already ran) or
+/// [`profile_tags_folder_unchecked`] (what the profile says, at no cost).
 pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProfile) -> PathBuf {
     validate_profile_layout(profile)
         .map(|layout| layout.tags)
@@ -840,17 +770,18 @@ pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
 mod tests {
     use super::*;
 
-    /// After a restart the session map is empty and the kits live only in
-    /// profiles; they still count as configured.
+    /// The kits live only in profiles; the first of each game is the one
+    /// configured for it.
     #[test]
     fn configured_kit_roots_come_from_profiles_after_a_restart() {
-        let mut prefs = GuiPrefs::default();
-        prefs.editing_kit_paths.clear();
-        prefs.custom_editing_kit_profiles = vec![
-            profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None),
-            profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None),
-            profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
-        ];
+        let mut prefs = GuiPrefs {
+            custom_editing_kit_profiles: vec![
+                profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None),
+                profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None),
+                profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
+            ],
+            ..GuiPrefs::default()
+        };
         assert_eq!(
             configured_kit_roots(&prefs),
             [
@@ -858,19 +789,17 @@ mod tests {
                 (GameId::HaloReach, PathBuf::from("K/HREK")),
             ]
         );
-        // A path set this session wins over the profile for its game.
-        prefs.editing_kit_paths.insert(GameId::Halo3, PathBuf::from("K/Typed"));
-        assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/Typed"));
+        // Reordered, the other Halo 3 profile is the one taken.
+        prefs.custom_editing_kit_profiles.swap(1, 2);
+        assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/H3EK-2"));
     }
 
     /// A conversion's per-game tags folders come from the profiles after a
     /// restart, each its own tags folder, and the first profile of a game is
-    /// the one taken. A path typed this session, the disagreeing case, wins
-    /// for its game and is read as a kit root.
+    /// the one taken.
     #[test]
     fn configured_tags_roots_come_from_profiles_after_a_restart() {
         let mut prefs = GuiPrefs::default();
-        prefs.editing_kit_paths.clear();
         let reach = profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None);
         let h3 = profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None);
         prefs.custom_editing_kit_profiles = vec![
@@ -883,8 +812,9 @@ mod tests {
         assert_eq!(roots["haloreach_mcc"], profile_tags_folder_unchecked(&reach));
         assert_eq!(roots["halo3_mcc"], profile_tags_folder_unchecked(&h3));
 
-        prefs.editing_kit_paths.insert(GameId::Halo3, PathBuf::from("K/Typed"));
-        assert_eq!(configured_tags_roots(&prefs)["halo3_mcc"], PathBuf::from("K/Typed").join("tags"));
+        // One that names its own tags folder is read there, not under its root.
+        prefs.custom_editing_kit_profiles.push(profile("h2", "halo2_mcc", Path::new("K/H2EK"), Some("tags_mod"), None));
+        assert!(configured_tags_roots(&prefs)["halo2_mcc"].ends_with("tags_mod"));
     }
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -975,21 +905,14 @@ mod tests {
     fn validation_cache_changes_only_when_refreshed() {
         let root = temp_dir("cached");
         fs::create_dir_all(root.join("tags")).unwrap();
-        let shortcut = EDITING_KIT_SHORTCUTS
-            .into_iter()
-            .find(|shortcut| shortcut.game == GameId::Halo3)
-            .unwrap();
-        let paths = HashMap::from([(shortcut.game, root.clone())]);
-        let mut cache = EditingKitValidationCache::new(&paths, &[]);
-        assert!(cache.builtin(shortcut).layout().is_some());
+        let profiles = vec![profile("h3", "halo3_mcc", &root, None, None)];
+        let mut cache = EditingKitValidationCache::new(&profiles);
+        assert!(cache.custom_status("h3").0.is_some());
 
         fs::remove_dir_all(root.join("tags")).unwrap();
-        assert!(cache.builtin(shortcut).layout().is_some());
-        cache.refresh(&paths, &[]);
-        assert!(matches!(
-            cache.builtin(shortcut),
-            EditingKitPathStatus::Invalid(_)
-        ));
+        assert!(cache.custom_status("h3").0.is_some());
+        cache.refresh(&profiles);
+        assert!(cache.custom_status("h3").1.is_some());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1254,15 +1177,14 @@ mod tests {
         assert_eq!(default_tags.as_deref(), Some("tags"));
     }
 
-    /// A command-line launch into a kit configured as a profile leaves that
-    /// game's built-in kit as it was. It used to record the profile's root
-    /// as the built-in's status, so the menu listed a built-in kit with no
-    /// path configured, and drawing it panicked on the first frame.
+    /// A command-line launch into a kit configured as a profile lists that
+    /// profile in the kit menu, once, and nothing else. It used to record the
+    /// profile's root as a built-in kit's status, so the menu listed a
+    /// built-in kit with no path configured, and drawing it panicked on the
+    /// first frame. With no profile, the disagreeing case, nothing is listed
+    /// and the launch asks for the kit.
     #[test]
-    fn a_launch_into_a_profile_does_not_configure_the_built_in_kit() {
-        use crate::app::shell::frame::kit_banner::{
-            EditingKitMenuEntry, visible_editing_kit_menu_entries,
-        };
+    fn a_launch_into_a_profile_lists_only_that_profile() {
         use crate::app::shell::launch::CommandLineLaunch;
         let base = temp_dir("launch-into-profile");
         let root = base.join("HCEEK");
@@ -1274,15 +1196,9 @@ mod tests {
             kit_label: "HCEEK",
             tag_paths: vec![tag.clone()],
         };
-        let built_in_listed = |app: &Baboon| {
-            visible_editing_kit_menu_entries(
-                &app.model.prefs.custom_editing_kit_profiles,
-                &app.kit_tools.editing_kit_validation,
-            )
-            .iter()
-            .any(|entry| {
-                matches!(entry, EditingKitMenuEntry::BuiltIn(shortcut) if shortcut.game == GameId::HaloCe)
-            })
+        let listed = |app: &mut Baboon, ctx: &egui::Context| -> Vec<String> {
+            app.menu_state(ctx)
+                .editing_kit_ids()
         };
         let ctx = egui::Context::default();
         // The rows are only built while the menu is open; open it.
@@ -1294,19 +1210,15 @@ mod tests {
         let mut app = Baboon::for_test();
         app.model.prefs.custom_editing_kit_profiles =
             vec![profile("ce", "haloce_mcc", &root, None, None)];
+        app.refresh_editing_kit_validation();
         app.begin_command_line_launch(launch(), ctx.clone());
-        assert!(!built_in_listed(&app), "the profile's root became the built-in kit's");
-        app.menu_state(&ctx);
+        assert_eq!(listed(&mut app, &ctx), ["ce"]);
 
-        // A built-in kit whose path is configured is still checked and listed.
         let mut app = Baboon::for_test();
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(GameId::HaloCe, root);
+        app.model.prefs.custom_editing_kit_profiles.clear();
         app.begin_command_line_launch(launch(), ctx.clone());
-        assert!(built_in_listed(&app));
-        app.menu_state(&ctx);
+        assert!(listed(&mut app, &ctx).is_empty());
+        assert!(app.model.status.text().contains("HCEEK"), "{}", app.model.status);
 
         let _ = fs::remove_dir_all(base);
     }

@@ -11,53 +11,121 @@ pub(in crate::app) fn add_standard_editing_kit_profiles(
     paths: &HashMap<GameId, PathBuf>,
 ) -> usize {
     let mut added = 0;
-    for (index, shortcut) in EDITING_KIT_SHORTCUTS.into_iter().enumerate() {
+    for shortcut in EDITING_KIT_SHORTCUTS {
         let Some(path) = paths
             .get(&shortcut.game)
             .filter(|path| !path.as_os_str().is_empty())
         else {
             continue;
         };
-        let layout = validate_builtin_editing_kit(shortcut, Some(path));
-        let root = layout
-            .layout()
-            .map(|layout| layout.root.clone())
-            .unwrap_or_else(|| canonical_or_clean(path));
-        // Kits may share a root (a CE or H2 kit choosing another tags folder
-        // beside the stock one), so the stock kit is already there only when
-        // a profile uses its tags folder.
-        let tags = layout
-            .layout()
-            .map(|layout| layout.tags.clone())
-            .unwrap_or_else(|| root.join("tags"));
-        if profiles
-            .iter()
-            .any(|profile| same_recent_path(&profile_tags_folder_checked(profile), &tags))
-        {
+        let (root, tags) = standard_kit_folders(shortcut, path);
+        if kit_is_profiled(profiles, &tags) {
             continue;
         }
-        // Stable IDs prevent identity churn if legacy preferences are read again.
-        let mut id =
-            uuid::Uuid::from_u128(0xbab00000000040008000000000000000 + index as u128).to_string();
-        if profiles.iter().any(|profile| profile.id == id) {
-            id = uuid::Uuid::new_v4().to_string();
-        }
-        profiles.push(CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id,
-            name: shortcut.label().to_owned(),
-            game: shortcut.game,
-            root,
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        });
+        profiles.push(standard_profile(profiles, shortcut, root));
         added += 1;
     }
     crate::app::kits::recovery::assign_recovery_names(profiles);
     added
+}
+
+/// Make `path`, typed or browsed to in the first-run wizard, `shortcut`'s
+/// game's kit, as Finish saves it: a profile already on its tags folder
+/// leaves everything as it is, a standard profile of that game (the one an
+/// earlier typed path or the legacy setting made) is moved to it, and
+/// otherwise a standard profile is added. Returns whether `profiles`
+/// changed.
+///
+/// **Touches the disk** (the kit's layout is resolved), so it is for the
+/// moment the path is committed, not for a draw.
+pub(in crate::app) fn set_standard_editing_kit_profile(
+    profiles: &mut Vec<CustomEditingKitProfile>,
+    shortcut: EditingKitShortcut,
+    path: &Path,
+) -> bool {
+    let (root, tags) = standard_kit_folders(shortcut, path);
+    if kit_is_profiled(profiles, &tags) {
+        return false;
+    }
+    let id = standard_profile_id(shortcut);
+    if let Some(profile) = profiles.iter_mut().find(|profile| profile.id == id && profile.game == shortcut.game) {
+        profile.root = root;
+        profile.tags_folder = None;
+        profile.data_folder = None;
+    } else {
+        let profile = standard_profile(profiles, shortcut, root);
+        profiles.push(profile);
+    }
+    crate::app::kits::recovery::assign_recovery_names(profiles);
+    true
+}
+
+/// Configure `root` as `game`'s kit the way Finish in the first-run wizard
+/// does, for tests that used to set the retired per-game path.
+#[cfg(test)]
+pub(in crate::app) fn configure_standard_kit(prefs: &mut GuiPrefs, game: GameId, root: &Path) {
+    let shortcut = EDITING_KIT_SHORTCUTS
+        .into_iter()
+        .find(|shortcut| shortcut.game == game)
+        .expect("a game with an editing kit");
+    set_standard_editing_kit_profile(&mut prefs.custom_editing_kit_profiles, shortcut, root);
+}
+
+/// The root and tags folder of the standard kit at `path`: its validated
+/// layout's, or where they would be when it does not validate.
+fn standard_kit_folders(shortcut: EditingKitShortcut, path: &Path) -> (PathBuf, PathBuf) {
+    let layout = validate_builtin_editing_kit(shortcut, Some(path));
+    let root = layout
+        .layout()
+        .map(|layout| layout.root.clone())
+        .unwrap_or_else(|| canonical_or_clean(path));
+    let tags = layout
+        .layout()
+        .map(|layout| layout.tags.clone())
+        .unwrap_or_else(|| root.join("tags"));
+    (root, tags)
+}
+
+/// Kits may share a root (a CE or H2 kit choosing another tags folder
+/// beside the stock one), so a kit is already there only when a profile
+/// uses its tags folder.
+fn kit_is_profiled(profiles: &[CustomEditingKitProfile], tags: &Path) -> bool {
+    profiles
+        .iter()
+        .any(|profile| same_recent_path(&profile_tags_folder_checked(profile), tags))
+}
+
+/// The stable id of `shortcut`'s game's standard profile, so reading legacy
+/// preferences again never churns identities.
+fn standard_profile_id(shortcut: EditingKitShortcut) -> String {
+    let index = EDITING_KIT_SHORTCUTS
+        .iter()
+        .position(|candidate| candidate.game == shortcut.game)
+        .unwrap_or_default();
+    uuid::Uuid::from_u128(0xbab00000000040008000000000000000 + index as u128).to_string()
+}
+
+fn standard_profile(
+    profiles: &[CustomEditingKitProfile],
+    shortcut: EditingKitShortcut,
+    root: PathBuf,
+) -> CustomEditingKitProfile {
+    let mut id = standard_profile_id(shortcut);
+    if profiles.iter().any(|profile| profile.id == id) {
+        id = uuid::Uuid::new_v4().to_string();
+    }
+    CustomEditingKitProfile {
+        recovery: Default::default(),
+        read_only: false,
+        git_tracked: false,
+        id,
+        name: shortcut.label().to_owned(),
+        game: shortcut.game,
+        root,
+        icon: None,
+        tags_folder: None,
+        data_folder: None,
+    }
 }
 
 pub(in crate::app) fn detect_editing_kit_paths() -> HashMap<GameId, PathBuf> {
@@ -95,12 +163,10 @@ where
     detected
 }
 
-/// Fill every blank kit path box from the kits Baboon has configured: a path
-/// typed this session, or a saved or just-detected profile. A box the user
-/// has typed in is left alone, as the page's own text promises ("Detected
-/// paths fill only empty entries"). The boxes used to be seeded only from the
-/// session map, which is empty after load, so the page showed nothing even
-/// when kits had just been found.
+/// Fill every blank kit path box from the kits Baboon has configured: a
+/// saved or just-detected profile, the first of its game. A box the user has
+/// typed in is left alone, as the page's own text promises ("Detected paths
+/// fill only empty entries").
 pub(in crate::app) fn fill_blank_editing_kit_inputs(
     inputs: &mut HashMap<GameId, String>,
     prefs: &GuiPrefs,
@@ -259,6 +325,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(common);
     }
 
+    /// A typed kit path adds its game's standard profile; typed again
+    /// elsewhere it moves that profile rather than adding another, keeping
+    /// a name the user gave it; a path some profile already uses changes
+    /// nothing; and a custom profile of the game is never touched.
+    #[test]
+    fn a_typed_kit_path_adds_or_moves_the_standard_profile() {
+        let root = crate::core::test_kits::unique_temp_dir("standard-profile");
+        let (first, second) = (root.join("H3EK"), root.join("H3EK-2"));
+        for kit in [&first, &second] {
+            std::fs::create_dir_all(kit.join("tags")).unwrap();
+        }
+        let shortcut = EDITING_KIT_SHORTCUTS
+            .into_iter()
+            .find(|shortcut| shortcut.game == GameId::Halo3)
+            .unwrap();
+        let custom = CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "custom".to_owned(),
+            name: "My mod".to_owned(),
+            game: GameId::Halo3,
+            root: root.join("Mod"),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        let mut profiles = vec![custom.clone()];
+
+        assert!(set_standard_editing_kit_profile(&mut profiles, shortcut, &first));
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[1].name, shortcut.label());
+        assert!(same_recent_path(&profiles[1].root, &canonical_or_clean(&first)));
+        profiles[1].name = "Renamed".to_owned();
+
+        assert!(!set_standard_editing_kit_profile(&mut profiles, shortcut, &first), "already there");
+        assert!(set_standard_editing_kit_profile(&mut profiles, shortcut, &second));
+        assert_eq!(profiles.len(), 2, "moved, not added: {profiles:?}");
+        assert!(same_recent_path(&profiles[1].root, &canonical_or_clean(&second)));
+        assert_eq!(profiles[1].name, "Renamed");
+        assert_eq!(profiles[0].root, custom.root);
+        assert_eq!(profiles[0].name, custom.name);
+
+        // A path the custom profile uses is that kit, already set up.
+        assert!(!set_standard_editing_kit_profile(&mut profiles, shortcut, &custom.root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn detected_and_saved_kits_fill_only_the_blank_path_boxes() {
         let profile = |id: &str, game: &str, root: &str| CustomEditingKitProfile {
@@ -273,12 +387,13 @@ mod tests {
             tags_folder: None,
             data_folder: None,
         };
-        let mut prefs = GuiPrefs::default();
-        prefs.editing_kit_paths.clear();
-        prefs.custom_editing_kit_profiles = vec![
-            profile("h3", "halo3_mcc", "C:/Steam/H3EK"),
-            profile("h4", "halo4_mcc", "C:/Steam/H4EK"),
-        ];
+        let prefs = GuiPrefs {
+            custom_editing_kit_profiles: vec![
+                profile("h3", "halo3_mcc", "C:/Steam/H3EK"),
+                profile("h4", "halo4_mcc", "C:/Steam/H4EK"),
+            ],
+            ..GuiPrefs::default()
+        };
         let mut inputs = HashMap::from([
             (GameId::Halo3, "C:/Custom/H3EK".to_owned()),
             (GameId::Halo4, String::new()),

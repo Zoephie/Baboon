@@ -4,8 +4,6 @@
 use super::*;
 use super::recents::RecentAction;
 use crate::app::shell::frame::kit_banner::editing_kit_title_text;
-use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
-use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
 /// Paint the left pane to the taller column's bottom, not just its own content.
 fn draw_welcome_columns(ui: &mut Ui, contents: impl FnOnce(&mut [Ui])) {
@@ -36,7 +34,6 @@ enum WelcomeAction {
     LoadRecent(std::path::PathBuf),
     ForgetRecent(std::path::PathBuf),
     ForgetAllRecents,
-    LoadKit(EditingKitShortcut),
     LoadCustomKit(Box<CustomEditingKitProfile>),
     OpenAbout,
     OpenSettings,
@@ -81,10 +78,7 @@ pub(in crate::app) fn draw_welcome_screen(
     }
 
     let mut action = None;
-    let editing_kits = visible_editing_kit_menu_entries(
-        &cx.model.prefs.custom_editing_kit_profiles,
-        validation,
-    );
+    let editing_kits = &cx.model.prefs.custom_editing_kit_profiles;
 
     crate::app::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -135,7 +129,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                         &mut columns[0],
                                         |ui| {
                                             if let Some(clicked) =
-                                                draw_start_column(ui, cx, &shell.artwork, validation, &editing_kits)
+                                                draw_start_column(ui, cx, &shell.artwork, validation, editing_kits)
                                             {
                                                 action = Some(clicked);
                                             }
@@ -168,7 +162,7 @@ pub(in crate::app) fn draw_welcome_screen(
     // game active it would add a third kit and leave this pane empty. So
     // this pane's kit is made active first.
     if matches!(&action, WelcomeAction::LoadFolder | WelcomeAction::LoadTag | WelcomeAction::LoadMonolithic
-        | WelcomeAction::LoadContainer | WelcomeAction::LoadRecent(_) | WelcomeAction::LoadKit(_) | WelcomeAction::LoadCustomKit(_)) {
+        | WelcomeAction::LoadContainer | WelcomeAction::LoadRecent(_) | WelcomeAction::LoadCustomKit(_)) {
         cx.send(AppAction::FocusKit(cx.model.kits[kit_index].id));
     }
     match action {
@@ -179,7 +173,6 @@ pub(in crate::app) fn draw_welcome_screen(
         WelcomeAction::LoadRecent(path) => cx.send(AppAction::Recent(RecentAction::Open(path))),
         WelcomeAction::ForgetRecent(path) => cx.send(AppAction::Recent(RecentAction::Forget(path))),
         WelcomeAction::ForgetAllRecents => cx.send(AppAction::Recent(RecentAction::ForgetAll)),
-        WelcomeAction::LoadKit(shortcut) => cx.send(AppAction::LoadBuiltInEditingKit(shortcut)),
         WelcomeAction::LoadCustomKit(profile) => cx.send(AppAction::LoadEditingKit(*profile)),
         WelcomeAction::OpenAbout => cx.send(HelpCommand::Open(HelpPanelTab::About)),
         WelcomeAction::OpenSettings => cx.send(AppAction::OpenSettings(Some(SettingsTab::EditingKits))),
@@ -187,14 +180,14 @@ pub(in crate::app) fn draw_welcome_screen(
     }
 }
 
-/// The Start column: the four ways to open a source, then each visible
-/// editing kit.
+/// The Start column: the four ways to open a source, then each editing kit
+/// profile.
 fn draw_start_column(
     ui: &mut Ui,
     cx: &Ctx,
     artwork: &ArtworkCache,
     validation: &EditingKitValidationCache,
-    editing_kits: &[EditingKitMenuEntry],
+    editing_kits: &[CustomEditingKitProfile],
 ) -> Option<WelcomeAction> {
     let mut action = None;
     section_heading(ui, "Start", text_dark());
@@ -211,8 +204,8 @@ fn draw_start_column(
     if !editing_kits.is_empty() {
         ui.add_space(24.0);
         section_heading(ui, "Editing Kits", text_dark());
-        for entry in editing_kits {
-            if let Some(clicked) = draw_kit_entry(ui, cx, artwork, validation, entry) {
+        for profile in editing_kits {
+            if let Some(clicked) = draw_kit_entry(ui, cx, artwork, validation, profile) {
                 action = Some(clicked);
             }
         }
@@ -221,68 +214,49 @@ fn draw_start_column(
 }
 
 /// One editing kit's row in the Start column: its artwork and name, with
-/// its location on hover. A custom kit whose layout fails validation is
-/// greyed, saying why.
+/// its location on hover. A kit whose layout fails validation is greyed,
+/// saying why.
 fn draw_kit_entry(
     ui: &mut Ui,
     cx: &Ctx,
     artwork: &ArtworkCache,
     validation: &EditingKitValidationCache,
-    entry: &EditingKitMenuEntry,
+    profile: &CustomEditingKitProfile,
 ) -> Option<WelcomeAction> {
     let sized = |texture: egui::TextureHandle| {
         egui::Image::new(egui::load::SizedTexture::new(texture.id(), Vec2::splat(16.0)))
     };
-    match entry {
-        EditingKitMenuEntry::Custom(profile) => {
-            let (layout, error) = validation.custom_status(&profile.id);
-            let enabled = layout.is_some();
-            let tooltip = layout.map_or_else(
-                || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
-                |layout| profile_location(profile, Some(layout)).display().to_string(),
-            );
-            let texture = artwork.workspace_banner(
-                cx.egui,
-                &cx.model.prefs.custom_editing_kit_profiles,
-                Some(profile.game),
-                Some(&profile.id),
-            );
-            let image = match texture {
-                Some(texture) => sized(texture),
-                None => button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
-            };
-            let title = editing_kit_title_text(
-                ui,
-                &profile.name,
-                profile.read_only && !profile.is_campaign_evolved(),
-                TextStyle::Button.resolve(ui.style()).size,
-                false,
-            );
-            let response = welcome_image_button(ui, image, title, text_dark(), enabled);
-            let clicked = if enabled {
-                response.on_hover_text(tooltip)
-            } else {
-                response.on_disabled_hover_text(tooltip)
-            }
-            .clicked();
-            clicked.then(|| WelcomeAction::LoadCustomKit(profile.clone()))
-        }
-        EditingKitMenuEntry::BuiltIn(shortcut) => {
-            let texture = artwork.game_emblem(cx.egui, shortcut.game);
-            let path = cx.model.prefs.editing_kit_paths.get(&shortcut.game);
-            let image = texture.map_or_else(
-                || button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
-                sized,
-            );
-            let label = welcome_image_button(ui, image, shortcut.game.display_name(), text_dark(), true);
-            let clicked = match path {
-                Some(path) => label.on_hover_text(path.display().to_string()),
-                None => label,
-            }
-            .clicked();
-            clicked.then_some(WelcomeAction::LoadKit(*shortcut))
-        }
+    let (layout, error) = validation.custom_status(&profile.id);
+    let enabled = layout.is_some();
+    let tooltip = layout.map_or_else(
+        || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
+        |layout| profile_location(profile, Some(layout)).display().to_string(),
+    );
+    let texture = artwork.workspace_banner(
+        cx.egui,
+        &cx.model.prefs.custom_editing_kit_profiles,
+        Some(profile.game),
+        Some(&profile.id),
+    );
+    let image = match texture {
+        Some(texture) => sized(texture),
+        None => button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
+    };
+    let title = editing_kit_title_text(
+        ui,
+        &profile.name,
+        profile.read_only && !profile.is_campaign_evolved(),
+        TextStyle::Button.resolve(ui.style()).size,
+        false,
+    );
+    let response = welcome_image_button(ui, image, title, text_dark(), enabled);
+    let clicked = if enabled {
+        response.on_hover_text(tooltip)
+    } else {
+        response.on_disabled_hover_text(tooltip)
     }
+    .clicked();
+    clicked.then(|| WelcomeAction::LoadCustomKit(Box::new(profile.clone())))
 }
 
 /// The Recent column: each recent folder with its kit's icon, opened by a

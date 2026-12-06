@@ -1222,9 +1222,10 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             loose_kit,
             |h| {
                 // A configured kit of the same game that isn't open.
-                h.app.model.prefs.editing_kit_paths.insert(
+                crate::app::kits::detect::configure_standard_kit(
+                    &mut h.app.model.prefs,
                     GameId::from_id(fixture::GAME).unwrap(),
-                    std::env::temp_dir().join("baboon-smoke-other-kit"),
+                    &std::env::temp_dir().join("baboon-smoke-other-kit"),
                 );
                 h.app.dialogs.open(crate::app::import::CopyToKitDialog {
                     kit: active_id(h),

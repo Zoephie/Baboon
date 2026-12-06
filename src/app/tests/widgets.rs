@@ -1,11 +1,10 @@
 use super::*;
 use crate::app::ui_kit::search_field::browser_search_field;
 use crate::app::shell::frame::kit_banner::{
-    EDITING_KIT_MENU_MIN_WIDTH, EditingKitMenuEntry, draw_kit_banner_tile,
-    editing_kit_menu_row_with_read_only, editing_kit_menu_shortcuts,
+    EDITING_KIT_MENU_MIN_WIDTH, draw_kit_banner_tile,
+    editing_kit_menu_row_with_read_only,
     editing_kit_title_text_with_style, monitor_commands_for_game, path_rows_at_separators,
-    terminal_line_color, terminal_line_is_strong, visible_builtin_editing_kit_shortcuts,
-    visible_editing_kit_menu_entries,
+    terminal_line_color, terminal_line_is_strong,
 };
 use crate::app::shell::frame::tab_paint::page_outline_clips;
 use crate::app::shell::frame::pane_header::{
@@ -109,6 +108,31 @@ fn the_welcome_start_column_lists_the_openers_then_the_editing_kits() {
         });
         after += found + 1;
     }
+}
+
+/// A kit path typed in the first-run wizard is listed on the welcome screen,
+/// once Finish has made it a profile, as that profile's row: under the
+/// kit's name, between the Editing Kits heading and the Recent column.
+#[test]
+fn the_welcome_screen_lists_a_typed_kit_as_its_profile_row() {
+    let mut h = Harness::new();
+    let root = crate::core::test_kits::unique_temp_dir("welcome-typed-kit");
+    std::fs::create_dir_all(root.join("tags")).unwrap();
+    let shortcut = EDITING_KIT_SHORTCUTS
+        .into_iter()
+        .find(|shortcut| shortcut.game == GameId::Halo4)
+        .unwrap();
+    h.app.model.prefs.custom_editing_kit_profiles.clear();
+    h.app.set_editing_kit_path_input(shortcut, root.display().to_string());
+    h.app.commit_typed_editing_kit_paths().expect("the typed kit validates");
+    h.app.refresh_editing_kit_validation();
+    h.idle(2);
+    let at = |text: &str| h.painted.iter().rposition(|painted| painted == text);
+    let heading = at("Editing Kits");
+    let row = at(shortcut.label()).unwrap_or_else(|| panic!("{:?} is not painted: {:?}", shortcut.label(), h.painted));
+    let recent = at("Recent").expect("the Recent column");
+    assert!(heading.is_some_and(|heading| heading < row) && row < recent, "{:?}", h.painted);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -609,8 +633,8 @@ fn custom_header_inputs_use_standard_hover_and_focus_strokes() {
 }
 
 #[test]
-fn editing_kit_menu_uses_each_shortcut_once_in_reverse_engine_order() {
-    let games: Vec<&str> = editing_kit_menu_shortcuts()
+fn editing_kit_shortcuts_name_each_game_once_in_engine_order() {
+    let games: Vec<&str> = EDITING_KIT_SHORTCUTS.into_iter().rev()
         .map(|shortcut| shortcut.game.as_str())
         .collect();
 
@@ -651,83 +675,10 @@ fn editing_kit_menu_uses_each_shortcut_once_in_reverse_engine_order() {
 }
 
 #[test]
-fn editing_kit_menu_filters_invalid_built_ins_without_reordering_valid_ones() {
-    let root = crate::core::test_kits::guarded_temp_dir("visible-kits");
-    let h2 = root.join("h2");
-    let h4 = root.join("h4");
-    let invalid = root.join("h3");
-    std::fs::create_dir_all(h2.join("tags")).unwrap();
-    std::fs::create_dir_all(h4.join("tags")).unwrap();
-    std::fs::create_dir_all(&invalid).unwrap();
-    let paths = HashMap::from([
-        (GameId::Halo2, h2),
-        (GameId::Halo4, h4),
-        (GameId::Halo3, invalid),
-    ]);
-
-    let validation = EditingKitValidationCache::new(&paths, &[]);
-    let games = visible_builtin_editing_kit_shortcuts(&validation)
-        .into_iter()
-        .map(|shortcut| shortcut.game.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(games, vec!["halo4_mcc", "halo2_mcc"]);
-}
-
-#[test]
-fn shared_menu_entries_put_custom_profiles_first_in_creation_order() {
-    let root = crate::core::test_kits::guarded_temp_dir("menu-order");
-    let h2 = root.join("h2");
-    std::fs::create_dir_all(h2.join("tags")).unwrap();
-    let profiles = vec![
-        CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "one".to_owned(),
-            name: "First".to_owned(),
-            game: GameId::Halo3,
-            root: root.join("temporarily-missing-one"),
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        },
-        CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "two".to_owned(),
-            name: "Second".to_owned(),
-            game: GameId::HaloReach,
-            root: root.join("temporarily-missing-two"),
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        },
-    ];
-    let paths = HashMap::from([(GameId::Halo2, h2)]);
-    let validation = EditingKitValidationCache::new(&paths, &profiles);
-    let entries = visible_editing_kit_menu_entries(&profiles, &validation);
-
-    assert!(matches!(
-        &entries[0],
-        EditingKitMenuEntry::Custom(profile) if profile.id == "one"
-    ));
-    assert!(matches!(
-        &entries[1],
-        EditingKitMenuEntry::Custom(profile) if profile.id == "two"
-    ));
-    assert!(matches!(
-        entries[2],
-        EditingKitMenuEntry::BuiltIn(shortcut) if shortcut.game == GameId::Halo2
-    ));
-    assert_eq!(entries.len(), 3);
-}
-
-#[test]
 fn editing_kit_menu_games_have_distinct_embedded_primary_icons() {
     let mut icons: HashSet<&'static [u8]> = HashSet::new();
 
-    for shortcut in editing_kit_menu_shortcuts() {
+    for shortcut in EDITING_KIT_SHORTCUTS {
         let bytes = get_game_banner_bytes(Some(shortcut.game));
         let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .unwrap_or_else(|error| panic!("{} icon is not a valid PNG: {error}", shortcut.game));

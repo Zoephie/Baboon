@@ -622,23 +622,13 @@ impl TagImportDialog {
 
 /// Every `tags` folder Baboon knows: the configured kits and the open ones.
 pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
-    // Every profile's own tags folder (which a CE or H2 kit may have moved),
-    // and any path typed this session; the session map alone is empty after
-    // a restart.
+    // Every profile's own tags folder (which a CE or H2 kit may have moved).
     let mut roots: Vec<PathBuf> = model
         .prefs
-        .editing_kit_paths
-        .values()
-        .filter(|root| !root.as_os_str().is_empty())
-        .map(|root| import_tags_root(root))
+        .custom_editing_kit_profiles
+        .iter()
+        .map(crate::app::kits::profile_tags_folder_checked)
         .collect();
-    roots.extend(
-        model
-            .prefs
-            .custom_editing_kit_profiles
-            .iter()
-            .map(crate::app::kits::profile_tags_folder_checked),
-    );
     roots.extend(model.kits.iter().filter_map(|kit| {
         kit.source.as_ref()?.source.loose_root().map(Path::to_path_buf)
     }));
@@ -2083,10 +2073,7 @@ mod tests {
         if app.model.source().is_none() {
             destination.install(app);
         }
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game_id(), source.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, source.game_id(), &source.root);
         app.open_port_tags_dialog(None);
         dialog_mut(app).source_input = picked.display().to_string();
         app.resolve_import_source(&ctx());
