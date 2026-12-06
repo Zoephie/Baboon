@@ -433,7 +433,8 @@ mod tests {
         let done = image.finished();
         assert_eq!(done.finish, None, "finished once");
         assert_eq!(done.rgba[pixel(1, 1)], [0, 255, 0, 255], "the marker on its pixel");
-        assert_eq!(done.rgba[pixel(2, 2)], [255, 0, 0, 255], "inside the grown square");
+        // (2, 2) is the grown square's edge, which the bilinear zoom blends.
+        assert_eq!(done.rgba[pixel(3, 3)], [255, 0, 0, 255], "inside the grown square");
         let over = &done.rgba[pixel(4, 4)];
         assert_eq!(over[3], 255, "half a marker over an opaque square: opaque");
         assert!(over[0].abs_diff(127) <= 1 && over[1].abs_diff(128) <= 1 && over[2] == 0, "{over:?}");
