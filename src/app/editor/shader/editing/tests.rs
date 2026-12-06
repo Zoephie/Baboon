@@ -246,6 +246,10 @@ struct SimplifiedRow {
     /// for so far.
     pending: Vec<(String, String)>,
     created: Vec<String>,
+    /// Every field of every parameter created so far, as (field, value).
+    created_fields: Vec<(String, String)>,
+    /// Classic Halo 2 shader parameter edits asked for so far.
+    h2_ops: Vec<H2ShaderParamOp>,
     resets: usize,
     /// The texts painted in the last frame.
     texts: Vec<String>,
@@ -254,6 +258,8 @@ struct SimplifiedRow {
     flush: bool,
     /// Draws the Classic grid rather than the Simplified one.
     classic: bool,
+    /// The game the row's tag is from.
+    game: GameId,
 }
 
 impl SimplifiedRow {
@@ -266,10 +272,13 @@ impl SimplifiedRow {
                 .with_screen(Vec2::new(900.0, 300.0))
                 .with_time_step(1.0 / 60.0),
             classic: false,
+            game: GameId::Halo3,
             sinks: EditSinks::default(),
             text_box: egui::Rect::NOTHING,
             pending: Vec::new(),
             created: Vec::new(),
+            created_fields: Vec::new(),
+            h2_ops: Vec::new(),
             resets: 0,
             texts: Vec::new(),
             flush: false,
@@ -289,8 +298,8 @@ impl SimplifiedRow {
         row: &ShaderGridRow,
         drive: impl FnOnce(&mut crate::app::test_support::HeadlessDriver, &mut dyn FnMut(&mut egui::Ui)),
     ) {
-        let Self { driver, sinks, text_box, pending, created, resets, texts, flush, classic } = self;
-        let classic = *classic;
+        let Self { driver, sinks, text_box, pending, created, created_fields, h2_ops, resets, texts, flush, classic, game } = self;
+        let (classic, game) = (*classic, *game);
         let mut flush = std::mem::take(flush);
         drive(driver, &mut |ui: &mut egui::Ui| {
             *text_box = egui::Rect::NOTHING;
@@ -298,7 +307,7 @@ impl SimplifiedRow {
             let flush = std::mem::take(&mut flush);
             egui::CentralPanel::default().show(ui, |ui| {
                 let mut edit = FieldEditContext::read_only(sinks, "test", "test");
-                edit.game = Some(GameId::Halo3);
+                edit.game = Some(game);
                 edit.editable = true;
                 edit.shader_grid_classic = classic;
                 draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
@@ -307,6 +316,7 @@ impl SimplifiedRow {
                     edit.widget_id(("shader_text", &key)),
                     edit.widget_id(("shader_create_scalar", &row.label)),
                     edit.widget_id(("structural_ref", "text", &key)),
+                    edit.widget_id(("shader_bitmap", "text", &key)),
                 ] {
                     if let Some(response) = ui.ctx().read_response(id) {
                         *text_box = response.rect;
@@ -319,9 +329,15 @@ impl SimplifiedRow {
                     }
                 }
                 pending.extend(edit.ops.pending.drain(..).map(|edit| (edit.path, edit.input)));
-                created.extend(edit.ops.shader_param_ops.drain(..).flat_map(|op| {
-                    op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
-                }));
+                for op in edit.ops.shader_param_ops.drain(..) {
+                    for field in op.initial_fields {
+                        if field.field == "real" {
+                            created.push(field.input.clone());
+                        }
+                        created_fields.push((field.field, field.input));
+                    }
+                }
+                h2_ops.extend(edit.ops.h2_shader_param_ops.drain(..));
                 *resets += edit.ops.block_ops.drain(..).count();
             });
         });
@@ -336,6 +352,13 @@ impl SimplifiedRow {
 
     fn click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
         self.drive(row, |driver, draw| driver.click_at(at, draw));
+    }
+
+    fn right_click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
+        self.drive(row, |driver, draw| {
+            driver.slide_to(at, draw);
+            driver.press(egui::PointerButton::Secondary, draw);
+        });
     }
 
     fn key(&mut self, row: &ShaderGridRow, key: egui::Key) {
@@ -557,6 +580,99 @@ fn a_simplified_enum_row_writes_the_option_picked() {
     let mirror = view.find("mirror");
     view.click(&row, mirror.center());
     assert_eq!(view.pending, [("parameters[0]/bitmap address mode".to_owned(), "2".to_owned())]);
+}
+
+/// A bitmap the template sets and the shader doesn't: Simplified shows the
+/// default as the empty box's hint, clicking in and out creates nothing, and
+/// typing a path and pressing Enter gives the shader the parameter with that
+/// bitmap (PR142-C1-shader-14).
+#[test]
+fn a_simplified_bitmap_reference_is_created_by_typing_it() {
+    let mut row = empty_shader_grid_row();
+    row.label = "base_map".to_owned();
+    let default = r"shaders\default_bitmaps\bitmaps\gray_50_percent.bitmap";
+    row.default_cell = Some(shader_default_value_cell(default.to_owned()));
+    row.value_cell = shader_value_cell(default.to_owned());
+    row.is_overridden = false;
+    row.edit = Some(ShaderRowEdit {
+        path: None,
+        current: default.to_owned(),
+        kind: ShaderRowEditKind::BitmapRef {
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            create: Some(ShaderParamCreateTarget {
+                parameters_block_path: "parameters".to_owned(),
+                parameter_name: "base_map".to_owned(),
+                parameter_type: ShaderParameterKind::RenderMethod(RenderMethodParameterType::Bitmap),
+                field: "bitmap",
+                seed: Vec::new(),
+            }),
+        },
+    });
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    assert!(view.texts.iter().any(|text| text == default), "the default shows as the hint: {:?}", view.texts);
+    assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+    assert!(view.text_box.is_positive(), "the reference is a text box straight away");
+
+    // The box's left end: a reference row's Browse and Open sit at its right.
+    let inside = view.text_box.left_center() + Vec2::new(8.0, 0.0);
+    view.click(&row, inside);
+    view.click(&row, egui::pos2(880.0, 280.0));
+    view.frame(&row, Vec::new());
+    assert!(view.created_fields.is_empty() && view.pending.is_empty(), "{:?} {:?}", view.created_fields, view.pending);
+
+    let typed = r"objects\weapons\rifle\bitmaps\rifle.bitmap";
+    view.click(&row, inside);
+    view.frame(&row, vec![egui::Event::Text(typed.to_owned())]);
+    view.key(&row, egui::Key::Enter);
+    assert_eq!(
+        view.created_fields,
+        [("bitmap".to_owned(), typed.to_owned())],
+        "typing replaces the hint and creates the parameter with that bitmap",
+    );
+    assert!(view.pending.is_empty(), "there is no field to write until the parameter exists: {:?}", view.pending);
+}
+
+/// Copy Function on a Halo 2 row that has one, and Paste Function on a
+/// Halo 2 row that has none yet, through the Simplified grid's row menus:
+/// the paste adds the animation property starting from the copied function
+/// (PR142-C1-shader-14).
+#[test]
+fn a_function_is_pasted_into_a_halo_2_row_through_the_simplified_grid() {
+    let copied = h2_tag_function(&h2_constant_scalar_function_data(2.0, None)).unwrap();
+    let mut source = empty_shader_grid_row();
+    source.label = "source_scale".to_owned();
+    source.is_overridden = true;
+    source.function = Some(FunctionView::from_function(copied.clone()));
+    source.edit = Some(ShaderRowEdit {
+        path: Some("parameters[0]/animation properties[0]/function/data".to_owned()),
+        current: "2".to_owned(),
+        kind: ShaderRowEditKind::H2FunctionScalar {
+            block_path: "parameters[0]/animation properties[0]/function/data".to_owned(),
+            legacy_data: Some(h2_constant_scalar_function_data(2.0, None)),
+        },
+    });
+    let target = pending_h2_scalar_row();
+
+    let mut view = SimplifiedRow::new();
+    view.game = GameId::Halo2;
+    view.frame(&source, Vec::new());
+    view.frame(&source, Vec::new());
+    view.right_click(&source, view.find("source_scale").center());
+    view.click(&source, view.find("Copy Function").center());
+    assert!(view.h2_ops.is_empty() && view.pending.is_empty(), "copying writes nothing");
+
+    view.frame(&target, Vec::new());
+    view.frame(&target, Vec::new());
+    view.right_click(&target, view.find("scale").center());
+    view.click(&target, view.find("Paste Function").center());
+    match view.h2_ops.as_slice() {
+        [H2ShaderParamOp::EnsureAnimationProperty { parameter_name, initial_function_data, .. }] => {
+            assert_eq!(parameter_name, "bitmap");
+            assert_eq!(initial_function_data.as_slice(), copied.to_bytes().as_slice(), "the new property starts from the copied function");
+        }
+        other => panic!("the paste adds one animation property, not {} ops", other.len()),
+    }
 }
 
 fn pending_h2_scalar_row() -> ShaderGridRow {

@@ -1044,6 +1044,69 @@ fn an_uninstanced_h2_template_colour_overrides_with_its_own_default() {
     assert_eq!(format!("{}, {}, {}", rgba[0], rgba[1], rgba[2]), "0.25, 0.5, 0.75");
 }
 
+/// The same uninstanced template colour in the Simplified grid: no
+/// Override Default (Classic's, drawn as the disagreeing case), the swatch
+/// clicked straight away, and the picker it opens starts from the
+/// template's default and writes it back as the template-backed value
+/// (PR142-C1-shader-14, over WP06a-01's row).
+#[test]
+fn an_uninstanced_h2_template_colour_is_picked_straight_away_in_simplified() {
+    let shader = h2_classic_shader_tag();
+    let template = h2_template(
+        "",
+        &[("tint_test", &[("type", "2"), ("flags", "0"), ("default const color", "0.25, 0.5, 0.75")])],
+    );
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let row = rows.into_iter().find(|row| row.label == "tint_test").expect("the template colour has a row");
+
+    for classic in [true, false] {
+        let ctx = egui::Context::default();
+        crate::app::Baboon::configure_context(&ctx);
+        let mut driver = crate::app::test_support::HeadlessDriver::new()
+            .with_context(ctx)
+            .with_screen(Vec2::new(900.0, 300.0))
+            .with_time_step(1.0 / 60.0);
+        let mut color_popup = None;
+        let swatch = std::cell::Cell::new(egui::Rect::NOTHING);
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                with_test_shader_grid(classic, |edit| {
+                    edit.game = Some(GameId::Halo2);
+                    draw_shader_grid_row(ui, &row, 0, &mut color_popup, &mut None, edit);
+                    let id = edit.widget_id(("h2_shader_color_create", &row.label));
+                    if let Some(response) = ui.ctx().read_response(id) {
+                        swatch.set(response.rect);
+                    }
+                });
+            });
+        };
+        driver.frame(Vec::new(), &mut draw);
+        driver.frame(Vec::new(), &mut draw);
+        let overrides = driver.labels.iter().any(|(text, _)| text == "Override Default");
+        if classic {
+            assert!(overrides, "Classic asks for Override Default first: {:?}", driver.labels);
+            continue;
+        }
+        assert!(!overrides, "Simplified draws no Override Default: {:?}", driver.labels);
+        let at = swatch.get();
+        assert!(at.is_positive(), "the swatch is drawn straight away in Simplified");
+        driver.click_at(at.center(), &mut draw);
+        drop(draw);
+        let popup = color_popup.expect("clicking the swatch opens the picker");
+        assert_eq!(popup.channels(), [0.25, 0.5, 0.75, 1.0], "the picker starts from the template's default, not black");
+        match popup.ok_result() {
+            Some(ColorPopupResult::H2ShaderParamOp {
+                op: H2ShaderParamOp::EditTemplateBackedValue { parameter_name, input, .. },
+                ..
+            }) => {
+                assert_eq!(parameter_name, "tint_test");
+                assert_eq!(input, "0.25, 0.5, 0.75", "OK unchanged writes the default it showed");
+            }
+            other => panic!("the picker writes the template-backed value, not {:?}", other.is_some()),
+        }
+    }
+}
+
 #[test]
 fn h2ek_shader_color_parameters_use_one_row_with_color_animation_type() {
     let shader = h2_classic_shader_tag();
