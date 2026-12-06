@@ -40,7 +40,7 @@ pub(in crate::app) fn profile_recovery_folder(profile: &CustomEditingKitProfile)
         Some(folder) => profile.root.join(folder),
         None => recovery::default_folder(
             &crate::core::storage::data_path(""),
-            Some(profile.game.as_str()),
+            Some(profile.game),
             Some(&name),
         ),
     }
@@ -76,7 +76,7 @@ pub(in crate::app) fn draft_default_recovery_folder(draft: &CustomEditingKitDraf
     };
     recovery::default_folder(
         &crate::core::storage::data_path(""),
-        Some(&draft.game),
+        Some(draft.game),
         Some(&name),
     )
 }
@@ -107,13 +107,13 @@ pub(in crate::app) fn draft_recovery_error(draft: &CustomEditingKitDraft) -> Opt
     if !root.is_dir() {
         return None;
     }
-    let choosable = GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable);
+    let choosable = kit_folders_are_choosable(draft.game);
     let tags = (choosable && !draft.tags_folder_input.trim().is_empty())
         .then(|| PathBuf::from(draft.tags_folder_input.trim()));
     let data = (choosable && !draft.data_folder_input.trim().is_empty())
         .then(|| PathBuf::from(draft.data_folder_input.trim()));
     let root = canonical_or_clean(&root);
-    let tags = validate_kit_layout(&root, &draft.game, tags.as_deref(), data.as_deref())
+    let tags = validate_kit_layout(&root, draft.game, tags.as_deref(), data.as_deref())
         .map(|layout| layout.tags)
         .unwrap_or_else(|_| root.join(tags.as_deref().unwrap_or(Path::new("tags"))));
     recovery::validate_folder(&draft_recovery_folder(draft), &[tags]).err()
@@ -132,7 +132,7 @@ pub(in crate::app) fn refresh_draft_recovery(
     let mut suffix = 1;
     while profiles.iter().any(|p| {
         Some(p.id.as_str()) != draft.editing_id.as_deref()
-            && p.game.as_str() == draft.game
+            && p.game == draft.game
             && p.recovery.name == name
     }) {
         name = format!("{base}_{suffix}");
@@ -261,7 +261,7 @@ impl Baboon {
         } else {
             recovery::migrate_legacy_game(
                 &crate::core::storage::data_path("deleted-tags"),
-                target.1.game.as_deref().unwrap_or("unknown-game"),
+                target.1.game.map_or("unknown-game", GameId::as_str),
             )?;
         }
         Ok(target)
@@ -289,8 +289,7 @@ impl Baboon {
         let game = kit
             .source
             .as_ref()
-            .and_then(|source| source.game)
-            .map(|game| game.as_str().to_owned());
+            .and_then(|source| source.game);
         let profile = kit.profile.as_ref().and_then(|identity| {
             self.model
                 .prefs
@@ -299,7 +298,7 @@ impl Baboon {
                 .find(|profile| profile.id == identity.id)
         });
         let base = profile.map(profile_recovery_folder).unwrap_or_else(|| {
-            recovery::default_folder(&crate::core::storage::data_path(""), game.as_deref(), None)
+            recovery::default_folder(&crate::core::storage::data_path(""), game, None)
         });
         let mut roots = match kind {
             RecoverySource::TagsFolder => vec![root.clone()],
@@ -350,7 +349,7 @@ mod tests {
     #[test]
     fn a_drafts_default_recovery_folder_ignores_the_folder_it_names() {
         let mut draft = CustomEditingKitDraft::new();
-        draft.game = "halo2_mcc".into();
+        draft.game = GameId::Halo2;
         draft.name = "Stock".into();
         let unset = draft_recovery_folder(&draft);
         draft.root_input = "C:/kit".into();
@@ -366,7 +365,7 @@ mod tests {
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         let mut draft = CustomEditingKitDraft::new();
-        draft.game = "halo2_mcc".into();
+        draft.game = GameId::Halo2;
         draft.root_input = root.display().to_string();
         draft.recovery.folder = Some("deleted/archive".into());
         let folder = root.join("deleted/archive");
@@ -387,7 +386,7 @@ mod tests {
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         let mut draft = CustomEditingKitDraft::new();
-        draft.game = "halo2_mcc".into();
+        draft.game = GameId::Halo2;
         draft.root_input = root.display().to_string();
         draft.recovery.folder = Some("deleted/archive".into());
         let folder = draft_recovery_folder_to_open(&draft, &[], &[]).unwrap();
@@ -405,7 +404,7 @@ mod tests {
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         let mut draft = CustomEditingKitDraft::new();
-        draft.game = "halo2_mcc".into();
+        draft.game = GameId::Halo2;
         draft.root_input = root.display().to_string();
         draft.recovery.folder = Some("tags/deleted".into());
         assert!(prepare_draft_recovery_folder(&draft, &[], &[]).is_err());

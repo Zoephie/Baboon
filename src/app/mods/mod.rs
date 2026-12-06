@@ -203,7 +203,7 @@ mod tests {
         let kit = app.model.kits[0].id;
         let folder = crate::core::test_kits::unique_temp_dir("failed-export-review");
         let snapshot = CampaignProjectSnapshot {
-            game: "haloce_evolved".to_owned(),
+            game: GameId::CampaignEvolved,
             source_path: PathBuf::new(),
             selected_identity: None,
             tabs: Vec::new(),
@@ -257,7 +257,7 @@ mod tests {
 
     fn empty_snapshot() -> CampaignProjectSnapshot {
         CampaignProjectSnapshot {
-            game: "haloce_evolved".to_owned(),
+            game: GameId::CampaignEvolved,
             source_path: PathBuf::new(),
             selected_identity: None,
             tabs: Vec::new(),

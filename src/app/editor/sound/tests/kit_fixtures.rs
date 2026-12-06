@@ -182,7 +182,7 @@ fn ce_extract_writes_a_valid_wav() {
     use crate::app::audio::AudioState;
     use crate::app::export::sound_extract::{ExtractItem, ExtractRequest, ExtractSource};
     use crate::core::source::ce_audio::{CeSoundMedia, resolve_sound_binding};
-    use blam_tags::iostore::usmap::Usmap;
+    use blam_tags::iostore::object::usmap::Usmap;
     use std::path::PathBuf;
 
     let Some(root) = crate::core::test_kits::ce_paks_var() else {

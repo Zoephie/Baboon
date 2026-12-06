@@ -1339,7 +1339,7 @@ mod tests {
                     RecoveryOrigin {
                         source: recovery::RecoverySource::TagsFolder,
                         tags_root: kit.root.clone(),
-                        game: Some(kit.game.into()),
+                        game: Some(kit.game_id()),
                         kit_id: None,
                         kit_name: None,
                     },
@@ -1532,7 +1532,7 @@ mod tests {
             &[(kit.path("objects/props"), kit.path("moved/props"))],
             true,
             "Moving Items",
-            &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game.into()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
+            &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game_id()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
             &tx,
             true,
         );

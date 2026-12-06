@@ -3,8 +3,8 @@
 use super::super::spawn_background;
 use super::MountedContainer;
 use blam_tags::iostore::IoStoreArchive;
-use blam_tags::iostore::ue_types::FPackageObjectIndex;
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::package::ue_types::FPackageObjectIndex;
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 

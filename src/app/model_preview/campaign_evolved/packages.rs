@@ -2,8 +2,8 @@
 
 use super::MountedContainer;
 use crate::core::source::{ContainerPackageIndex, TagSource};
-use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::asset::skeletal_mesh::SkeletalMesh;
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 
 /// A mounted container set with its exact package-name lookup: what every
 /// Unreal package read here goes through.

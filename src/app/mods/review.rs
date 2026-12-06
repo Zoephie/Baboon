@@ -462,8 +462,8 @@ pub(in crate::app) fn classify_overlay(
 /// presents as nothing at all.
 pub(in crate::app) fn wrapper_origin_for(
     location: &TagEntryLocation,
-) -> Option<blam_tags::iostore::writer::WrapperOrigin> {
-    use blam_tags::iostore::writer::WrapperOrigin;
+) -> Option<blam_tags::iostore::container::writer::WrapperOrigin> {
+    use blam_tags::iostore::container::writer::WrapperOrigin;
     match location {
         TagEntryLocation::Container { .. } => Some(WrapperOrigin::Copy),
         // A Save As copy is wrapped in its source's own `.uasset`, whose

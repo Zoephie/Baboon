@@ -1606,9 +1606,9 @@ mod tests {
     fn a_mount_that_keeps_no_container_is_an_error() {
         let dir = crate::core::test_kits::unique_temp_dir("ce-tagless-container");
         let utoc = dir.join("audioonly_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
+        let mut writer = blam_tags::iostore::container::writer::OverrideContainerWriter::new();
         writer.add_chunk(
-            blam_tags::iostore::writer::make_chunk_id(7, 0, blam_tags::iostore::writer::CHUNK_TYPE_BULK_DATA),
+            blam_tags::iostore::container::writer::make_chunk_id(7, 0, blam_tags::iostore::container::writer::CHUNK_TYPE_BULK_DATA),
             vec![3; 64],
         );
         writer.write(&utoc).expect("write a tagless container");
@@ -1805,7 +1805,7 @@ mod tests {
         let dir = crate::core::test_kits::unique_temp_dir("modexport");
         std::fs::create_dir_all(&dir).expect("temp dir");
         let out = dir.join("mymod-WinGDK_P.utoc");
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(archive.as_ref(), rel_path.as_str(), edited.as_slice())],
             &[],
             &out,
@@ -1880,7 +1880,7 @@ mod tests {
         let out =
             PathBuf::from(*PAKS).join(format!("baboon-listing-test-{}_P.utoc", std::process::id()));
         let archive = containers[container].archive.clone();
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(archive.as_ref(), rel_path.as_str(), edited.as_slice())],
             &[],
             &out,
@@ -1934,7 +1934,7 @@ mod tests {
         let mods_dir = PathBuf::from(*PAKS).join("~mods");
         std::fs::create_dir_all(&mods_dir).expect("create the mod folder");
         let out = mods_dir.join(format!("baboon-submod-test-{}_P.utoc", std::process::id()));
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(
                 containers[container].archive.as_ref(),
                 rel_path.as_str(),
@@ -2023,7 +2023,7 @@ mod tests {
         // Export the mod into the game's own Paks folder, where mods live.
         let out =
             PathBuf::from(*PAKS).join(format!("baboon-resave-test-{}_P.utoc", std::process::id()));
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(
                 containers[container].archive.as_ref(),
                 rel_path.as_str(),
@@ -2062,7 +2062,7 @@ mod tests {
             let mut resaved = exported.clone();
             resaved[0..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
             let mounted = &containers[index];
-            blam_tags::iostore::writer::overwrite_tag_in_place_with(
+            blam_tags::iostore::container::writer::overwrite_tag_in_place_with(
                 &mounted.archive,
                 &mounted.utoc_path,
                 &rel,

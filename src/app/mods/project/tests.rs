@@ -345,7 +345,7 @@ fn a_tag_trimmed_to_nothing_leaves_no_row_behind() {
 
 fn snapshot_of(overlays: Vec<CampaignProjectOverlay>) -> CampaignProjectSnapshot {
     CampaignProjectSnapshot {
-        game: "haloce_evolved".to_owned(),
+        game: GameId::CampaignEvolved,
         source_path: PathBuf::from("Paks"),
         selected_identity: None,
         tabs: Vec::new(),
@@ -757,7 +757,7 @@ fn campaign_project_round_trips_binary_overlays_and_tab_order() {
         copied_from: None,
     };
     let snapshot = CampaignProjectSnapshot {
-        game: "haloce_evolved".to_owned(),
+        game: GameId::CampaignEvolved,
         source_path: PathBuf::from("Paks"),
         selected_identity: Some(overlay.identity.clone()),
         tabs: vec![CampaignProjectTab {
@@ -933,7 +933,7 @@ fn compat_projects() {
         crate::app::mods::project::load_campaign_project_upgrading(&recovery).expect("recovery");
     assert!(upgraded, "the sample is version 1");
     assert_eq!(std::fs::read(&recovery).unwrap(), before, "opening the project changed it");
-    assert_eq!(snap.game, "haloce_evolved");
+    assert_eq!(snap.game, GameId::CampaignEvolved);
     assert_eq!(snap.tabs.len(), 4);
     assert_eq!(snap.overlays.len(), 2);
     assert_eq!(snap.folders.len(), 2);
@@ -1322,7 +1322,7 @@ fn a_saved_project_loads_back_field_for_field() {
     let new = r"70706879:objects\mine\pebble";
     let binary: Vec<u8> = (0..=255).chain([0, 0, 255]).collect();
     let snapshot = CampaignProjectSnapshot {
-        game: "haloce_evolved".to_owned(),
+        game: GameId::CampaignEvolved,
         source_path: kit.root.clone(),
         selected_identity: Some(new.to_owned()),
         tabs: vec![
@@ -1370,7 +1370,7 @@ fn a_saved_project_loads_back_field_for_field() {
     save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
     let loaded = load_campaign_project(&path).unwrap();
 
-    assert_eq!(loaded.game, "haloce_evolved");
+    assert_eq!(loaded.game, GameId::CampaignEvolved);
     assert_eq!(loaded.source_path, kit.root);
     assert_eq!(loaded.selected_identity.as_deref(), Some(new));
     let tabs = |snapshot: &CampaignProjectSnapshot| {
@@ -2612,7 +2612,7 @@ fn a_copy_s_origin_round_trips_through_the_project() {
     };
     let plain = overlay(r"6374726b:objects\props\barrel", &[4]);
     let snapshot = CampaignProjectSnapshot {
-        game: "haloce_evolved".to_owned(),
+        game: GameId::CampaignEvolved,
         source_path: PathBuf::from("Paks"),
         selected_identity: None,
         tabs: Vec::new(),

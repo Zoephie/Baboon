@@ -194,7 +194,8 @@ pub(in crate::app) fn overlay_digest(bytes: &[u8]) -> [u8; 32] {
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct CampaignProjectSnapshot {
-    pub(in crate::app) game: String,
+    /// Always Campaign Evolved: reading a project refuses any other game.
+    pub(in crate::app) game: GameId,
     pub(in crate::app) source_path: PathBuf,
     pub(in crate::app) selected_identity: Option<String>,
     pub(in crate::app) tabs: Vec<CampaignProjectTab>,
@@ -256,7 +257,7 @@ impl CampaignProjectSnapshot {
 
     pub(in crate::app) fn fingerprint(&self) -> Vec<u8> {
         let mut hasher = Sha256::new();
-        hasher.update(self.game.as_bytes());
+        hasher.update(self.game.as_str().as_bytes());
         hasher.update(self.source_path.to_string_lossy().as_bytes());
         if let Some(selected) = &self.selected_identity {
             hasher.update(selected.as_bytes());

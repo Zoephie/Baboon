@@ -5,7 +5,8 @@ use super::super::super::{
     DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, functions,
 };
 use super::blend::{
-    DECAL_DEPTH_BIAS, DECAL_SLOPE_BIAS, blended_material_state, gen3_set_blend, gen3_set_cull,
+    DECAL_DEPTH_BIAS, DECAL_SLOPE_BIAS, after_camo_state, blended_material_state, camo_state,
+    gen3_set_blend, gen3_set_cull,
 };
 use super::sort::batch_distance;
 use super::targets::Gen3Targets;
@@ -17,11 +18,50 @@ use super::{
 };
 use crate::app::model_preview::decorators::{DecoratorBuffers, decorator_value};
 use crate::app::model_preview::gen3;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::gen3::state::PassValues;
 use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::program::Linked;
+use crate::app::model_preview::gl::screen::screen_program;
 use crate::app::model_preview::renderer::{keep_sized, take_sized};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 use std::sync::Arc;
+
+const CAMO_BLOOM_FRAGMENT: &str = include_str!("shaders/camo_bloom.frag");
+
+/// `_transparent_sort_layer_normal`, as `gen3_sort_layer` numbers it: the
+/// layer `submit_object_hierarchy_for_special_traits_recursive` (halo3.dll
+/// 0x1806E2DA0; Ares `render/render_objects.cpp` 842) adds camo at.
+const CAMO_SORT_LAYER: i32 = 2;
+
+/// Where the camo element sorts along the view: at the object's origin,
+/// the `parent_origin` it hands `c_transparency_renderer::add_element`. The
+/// preview's object stands at the model's origin.
+pub(super) fn camo_sort_distance(view: &ViewFrame) -> f32 {
+    let distance = (0..3).map(|axis| -view.eye[axis] * view.forward[axis]).sum();
+    layered_distance(CAMO_SORT_LAYER, distance)
+}
+
+/// One element of the blended sort: a part, with what it draws, or the camo.
+pub(super) enum Transparent<P> {
+    Part(P),
+    Camo,
+}
+
+/// `items` far to near, as `c_transparency_renderer` draws them; ties keep
+/// the order given.
+pub(super) fn far_to_near<T>(items: &mut [(f32, T)]) {
+    items.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+}
+
+/// The frame's camo, asked of the game ahead of the sort it joins: whether
+/// it draws opaque, and the pass values the game set for it.
+pub(super) struct Gen3Camo {
+    opaque: bool,
+    values: PassValues,
+}
 
 /// The object function values behind the shield's two quantities.
 pub(in crate::app::model_preview) const SHIELD_DAMAGE: &str = "current_shield_damage";
@@ -621,8 +661,8 @@ impl Gen3State {
             );
             let sprites = self.begin_transparents(core, game, &drawing);
             self.copy_scene_behind(&drawing);
-            self.blended_transparents(core, game, &drawing, blended, sprites);
-            let mut bloom = self.camo(core, game, &drawing);
+            let camo = self.camo(core, game, &drawing);
+            let camo_light = self.blended_transparents(core, game, &drawing, blended, sprites, camo);
             self.pass_values.clear();
             self.shield_impact(core, &*game, &drawing);
             game.shield(&mut Gen3Cx {
@@ -644,10 +684,17 @@ impl Gen3State {
                     state: self,
                 });
             }
+            // The bloom, once, after everything that lights the scene, camo
+            // among it, as `c_player_view::render` builds it.
+            let source = (drawing.bloomed && camo_light && !core.held_bloom)
+                .then(|| self.camo_bloom_source(&drawing))
+                .unwrap_or(drawing.accumulation);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.framebuffer));
-            if drawing.bloomed && bloom.is_none() {
-                bloom = self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.framebuffer, drawing.accumulation, drawing.size);
-            }
+            let bloom = if drawing.bloomed {
+                self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.framebuffer, source, drawing.size)
+            } else {
+                None
+            };
             let (framebuffer, accumulation, screen, size) = (
                 drawing.framebuffer,
                 drawing.accumulation,
@@ -968,8 +1015,9 @@ impl Gen3State {
     }
 
     /// `c_transparency_renderer`: what blends, far to near, sprites among
-    /// the materials, then the sprites nearer than all of them and the
-    /// distortions applied.
+    /// the materials and `camo` at the object's origin, then the sprites
+    /// nearer than all of them and the distortions applied. Whether the camo
+    /// left its light in `camo_light` for the bloom to take out.
     ///
     /// # Safety
     ///
@@ -981,7 +1029,8 @@ impl Gen3State {
         drawing: &Gen3Frame<'_>,
         blended: Vec<&Gen3Batch>,
         sprites: bool,
-    ) {
+        camo: Option<Gen3Camo>,
+    ) -> bool {
         let Gen3Frame {
             gl,
             frame,
@@ -1007,15 +1056,17 @@ impl Gen3State {
                             material.sort_layer,
                             batch_distance(centroids, frame, batch),
                         ),
-                        batch,
-                        material,
-                        pass,
-                        blend,
+                        Transparent::Part((batch, material, pass, blend)),
                     )
                 })
                 .collect();
-            blended.sort_by(|(a, ..), (b, ..)| b.total_cmp(a));
-            for (distance, batch, material, pass, blend) in blended {
+            let mut camo = camo;
+            if camo.is_some() {
+                blended.push((camo_sort_distance(&camera_view_frame(&frame.camera)), Transparent::Camo));
+            }
+            far_to_near(&mut blended);
+            let mut camo_light = false;
+            for (distance, element) in blended {
                 game.blended(
                     &mut Gen3Cx {
                         gl,
@@ -1037,6 +1088,15 @@ impl Gen3State {
                         SpriteStage::FartherThan(distance),
                     );
                 }
+                let (batch, material, pass, blend) = match element {
+                    Transparent::Part(part) => part,
+                    Transparent::Camo => {
+                        if let Some(camo) = camo.take() {
+                            camo_light = self.draw_camo(core, drawing, camo);
+                        }
+                        continue;
+                    }
+                };
                 blended_material_state(frame.show_backfaces, core.slots[slot].vertex_array)
                     .apply(gl);
                 gen3_set_blend(gl, blend);
@@ -1068,10 +1128,18 @@ impl Gen3State {
                     SpriteStage::FartherThan(f32::NEG_INFINITY),
                 );
                 if self.distorted {
+                    // The camo's light leans as the scene's does, so the
+                    // bloom takes it out where it now lies.
+                    if camo_light
+                        && let Some((_, camo_target)) = self.targets.as_mut().and_then(|targets| targets.camo_light(gl))
+                    {
+                        self.apply_distortions(gl, camo_target, size);
+                    }
                     self.apply_distortions(gl, drawing.accumulation_target, size);
                     gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
                 }
             }
+            camo_light
         }
     }
 
@@ -1101,74 +1169,132 @@ impl Gen3State {
         bloom
     }
 
-    /// The game's camo, over what lies behind it. Camo shows what is behind
-    /// it, which the game blooms the same with or without the object, so
-    /// with bloom on the bloom is built here, under the camo. The bloom,
-    /// when built.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread, and the GL names used made in it.
-    unsafe fn camo(
+    /// Whether the game's camo draws this frame, and how: asked once, ahead
+    /// of the blended sort it joins. The pass values the game sets for it are
+    /// kept for its own draw, so the parts sorted before it read none.
+    fn camo(
         &mut self,
         core: &mut RenderCore,
         game: &mut dyn Gen3Game,
         drawing: &Gen3Frame<'_>,
-    ) -> Option<glow::NativeTexture> {
+    ) -> Option<Gen3Camo> {
         let Gen3Frame {
+            gl, frame, slot, ..
+        } = *drawing;
+        if !drawing.batches.iter().any(|(_, material)| material.camo.is_some()) {
+            return None;
+        }
+        let held = std::mem::take(&mut self.pass_values);
+        let opaque = game.camo(&mut Gen3Cx {
             gl,
             frame,
+            core,
             slot,
-            size,
-            ..
+            state: self,
+        });
+        let values = std::mem::replace(&mut self.pass_values, held);
+        Some(Gen3Camo {
+            opaque: opaque?,
+            values,
+        })
+    }
+
+    /// `render_active_camo_object_context`: the game's camo, one element of
+    /// the blended sort, over what lies behind it (`behind`, copied before
+    /// the object drew). Nothing already composited is erased: what lies in
+    /// front of the object draws after it. With bloom on, the camo's light
+    /// is drawn again into `camo_light` for the bloom to take out of its
+    /// source, as the preview's backdrop blooms nowhere else. Whether it was.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
+    unsafe fn draw_camo(&mut self, core: &mut RenderCore, drawing: &Gen3Frame<'_>, camo: Gen3Camo) -> bool {
+        let Gen3Frame {
+            gl, frame, slot, ..
         } = *drawing;
-        let mut bloom = None;
+        let held = std::mem::replace(&mut self.pass_values, camo.values);
+        let state = camo_state(camo.opaque, frame.show_backfaces, core.slots[slot].vertex_array);
         unsafe {
-            gl.blend_equation(glow::FUNC_ADD);
-            gl.color_mask(true, true, true, true);
-            gl.enable(glow::BLEND);
-            gl.depth_mask(false);
-            // Neither the camo nor the shield can count on a transparent having
-            // put the model's own geometry back after the lights and sprites.
-            gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
-            if let Some(opaque) = game.camo(&mut Gen3Cx {
-                gl,
-                frame,
-                core,
-                slot,
-                state: self,
-            }) {
-                // A preview's backdrop has no bloom of its own, so what camo
-                // hides is left dark for it.
-                if drawing.bloomed {
-                    gl.blend_func(glow::ZERO, glow::ZERO);
-                    for (batch, material) in &drawing.batches {
-                        if let Some(pass) = material.camo.as_ref() {
-                            self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
-                        }
-                    }
-                    bloom = self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.accumulation_target, drawing.accumulation, size);
-                    gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
-                    gl.enable(glow::DEPTH_TEST);
-                    gl.enable(glow::BLEND);
-                }
-                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                // `render_object_callback`: fully transparent camo has no base
-                // to blend over, and draws opaque in its place.
-                if opaque {
-                    gl.disable(glow::BLEND);
-                    gl.depth_mask(true);
-                }
-                for (batch, material) in &drawing.batches {
-                    if let Some(pass) = material.camo.as_ref() {
-                        self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
-                    }
-                }
-                gl.enable(glow::BLEND);
-                gl.depth_mask(false);
+            let light = drawing
+                .bloomed
+                .then(|| self.targets.as_mut()?.camo_light(gl))
+                .flatten()
+                .map(|(_, framebuffer)| framebuffer);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.accumulation_target));
+            state.apply(gl);
+            self.draw_camo_batches(core, drawing);
+            if let Some(light) = light {
+                // Over nothing, under the same blend: what the camo added to
+                // the scene, the difference between it and the object's own
+                // light left under the camo.
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(light));
+                gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                self.draw_camo_batches(core, drawing);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.accumulation_target));
+            }
+            after_camo_state().apply(gl);
+            self.pass_values = held;
+            light.is_some()
+        }
+    }
+
+    /// Each batch's camo pass, under the state set.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
+    unsafe fn draw_camo_batches(&mut self, core: &mut RenderCore, drawing: &Gen3Frame<'_>) {
+        let Gen3Frame {
+            gl, frame, slot, ..
+        } = *drawing;
+        for (batch, material) in &drawing.batches {
+            if let Some(pass) = material.camo.as_ref() {
+                unsafe { self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None) };
             }
         }
-        bloom
+    }
+
+    /// The bloom's source in a frame whose camo drew with bloom on: the
+    /// accumulation less `camo_light`, into `scene_copy`, which nothing reads
+    /// again until the next frame's distortions. The accumulation itself
+    /// when the program does not build.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
+    unsafe fn camo_bloom_source(&mut self, drawing: &Gen3Frame<'_>) -> glow::NativeTexture {
+        let gl = drawing.gl;
+        unsafe {
+            let linked = self
+                .camo_bloom_program
+                .get_or_insert_with(|| screen_program(gl, CAMO_BLOOM_FRAGMENT).map(Linked::new));
+            let (Some(linked), Some(targets)) = (linked.as_ref(), self.targets.as_mut()) else {
+                return drawing.accumulation;
+            };
+            let (program, output) = (linked.program, targets.scene_copy);
+            let scene = linked.location(gl, "scene");
+            let camo = linked.location(gl, "camo");
+            let target = targets.scene_copy_framebuffer;
+            let Some((light, _)) = targets.camo_light(gl) else {
+                return drawing.accumulation;
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+            PassState::new()
+                .use_program(program)
+                .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(drawing.accumulation), scene)
+                .sampler(TextureUnit(1), glow::TEXTURE_2D, Some(light), camo)
+                .active_texture(TextureUnit(0))
+                .disable(glow::DEPTH_TEST)
+                .disable(glow::BLEND)
+                .color_mask([true, true, true, true])
+                .apply(gl);
+            gl.bind_vertex_array(Some(self.empty_array(gl)));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.enable(glow::DEPTH_TEST);
+            output
+        }
     }
 
     /// `render_object_context`'s shield impact, over every lit part of an

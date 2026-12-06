@@ -142,7 +142,9 @@ pub(in crate::app::model_preview) trait Gen3Game {
     /// `nearer_than`.
     unsafe fn blended(&mut self, _cx: &mut Gen3Cx<'_>, _nearer_than: f32, _size: [i32; 2]) {}
 
-    /// Whether the camo pass draws, and if so whether opaque.
+    /// Whether the camo pass draws, and if so whether opaque: asked once a
+    /// frame, ahead of the blended transparents it sorts among. Pass values
+    /// set here hold for the camo's own draw alone.
     fn camo(&mut self, cx: &mut Gen3Cx<'_>) -> Option<bool> {
         cx.frame.active_camo.then_some(false)
     }

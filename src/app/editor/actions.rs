@@ -117,7 +117,7 @@ impl Baboon {
             return None;
         }
         if self.ce_usmap.is_none() {
-            match blam_tags::iostore::usmap::Usmap::meteorite() {
+            match blam_tags::iostore::object::usmap::Usmap::meteorite() {
                 Ok(u) => self.ce_usmap = Some(std::sync::Arc::new(u)),
                 Err(err) => {
                     eprintln!("campaign evolved: could not parse bundled usmap: {err}");

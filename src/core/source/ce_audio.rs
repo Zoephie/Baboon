@@ -24,11 +24,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use blam_tags::audio::wwise::{Bnk, HircIndex, SoundSource};
-use blam_tags::iostore::pak::PakSet;
-use blam_tags::iostore::ue_types::FPackageObjectIndex;
-use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::wwise_event::{EventCookedData, read_event_cooked_data};
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::container::pak::PakSet;
+use blam_tags::iostore::package::ue_types::FPackageObjectIndex;
+use blam_tags::iostore::object::usmap::Usmap;
+use blam_tags::iostore::asset::wwise_event::{EventCookedData, read_event_cooked_data};
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 
 use super::{ContainerPackageIndex, MountedContainer};
 

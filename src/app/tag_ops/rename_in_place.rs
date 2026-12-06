@@ -156,7 +156,7 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
         create_duplicate_backup(&target.utoc_path).map_err(ContainerRenameFailure::unwritten)?;
     let archive = target.archive.clone();
 
-    let request = blam_tags::iostore::writer::InPlaceTagRename {
+    let request = blam_tags::iostore::container::writer::InPlaceTagRename {
         old_package_path: &input.old_package,
         new_package_path: &input.new_package,
         tag_bytes: tag_bytes.as_deref(),
@@ -170,7 +170,7 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
         redirect: false,
     };
     if let Err(error) =
-        blam_tags::iostore::writer::rename_tag_in_place_with(&archive, &target.utoc_path, &request)
+        blam_tags::iostore::container::writer::rename_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
         return Err(Box::new(ContainerRenameFailure::unwritten(format!(
             "Renaming {} in {} failed: {error}. Backup kept at {}",
@@ -1618,7 +1618,7 @@ mod tests {
         const NEW: &str = "Meteorite/Content/Tags/objects/moved-biped.ubulk";
         let dir = crate::core::test_kits::unique_temp_dir("rename-ledger");
         let utoc = dir.join("mod.utoc");
-        blam_tags::iostore::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
+        blam_tags::iostore::container::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
         let archive = Arc::new(blam_tags::iostore::IoStoreArchive::open(&utoc).expect("it opens"));
 
         let mut app = crate::app::loose_fixture::app();

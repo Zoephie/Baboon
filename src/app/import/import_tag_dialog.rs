@@ -59,7 +59,7 @@ impl Dialog for ImportTagDialog {
         let mut do_analyze = false;
         // Set to the source profile when the user asks what this conversion
         // will cost; opens the compatibility sheet pre-aimed at the answer.
-        let mut show_compat: Option<String> = None;
+        let mut show_compat: Option<GameId> = None;
         egui::Window::new("Import Tag")
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("import_tag_dialog"))
@@ -137,29 +137,29 @@ impl Dialog for ImportTagDialog {
                 let group_name = &dialog.group_name;
                 // Only profiles that convert into Campaign Evolved are worth
                 // offering as the source.
-                let identical_profiles: Vec<&str> = dialog
+                let identical_profiles: Vec<GameId> = dialog
                     .profile_verdicts
                     .iter()
                     .filter(|(game, fit)| {
                         fit.is_identical()
                             && blam_tags::convert::conversion_pair_supported(
-                                game,
+                                game.as_str(),
                                 GameId::CampaignEvolved.as_str(),
                             )
                     })
-                    .map(|(game, _)| game.as_str())
+                    .map(|(game, _)| *game)
                     .collect();
                 // Campaign Evolved's own verdict, which is what the Convert
                 // explanation has to describe.
                 let target_verdict = dialog
                     .profile_verdicts
                     .iter()
-                    .find(|(game, _)| game == GameId::CampaignEvolved.as_str())
+                    .find(|(game, _)| *game == GameId::CampaignEvolved)
                     .map(|(_, fit)| fit);
                 // Where the destination's own layout differs below the root,
                 // if it does: a matching root cannot vouch for the wire layout.
                 let target_divergence = dialog.profile_verdicts.iter().find_map(|(game, fit)| match fit {
-                    ProfileFit::Diverges(at) if game == GameId::CampaignEvolved.as_str() => Some(at),
+                    ProfileFit::Diverges(at) if *game == GameId::CampaignEvolved => Some(at),
                     _ => None,
                 });
                 match &mut dialog.mode {
@@ -179,11 +179,10 @@ impl Dialog for ImportTagDialog {
                                 .show_ui(ui, |ui| {
                                     for &game in &identical_profiles {
                                         if ui
-                                            .selectable_label(game == source_game.as_str(), game)
+                                            .selectable_label(game == *source_game, game.as_str())
                                             .clicked()
                                         {
-                                            source_game.clear();
-                                            source_game.push_str(game);
+                                            *source_game = game;
                                             // The draft belongs to the profile
                                             // it was made from.
                                             *draft = None;
@@ -211,7 +210,7 @@ impl Dialog for ImportTagDialog {
                                 )
                                 .clicked()
                             {
-                                show_compat = Some(source_game.clone());
+                                show_compat = Some(*source_game);
                             }
                         });
                         if let Some(draft) = draft.as_ref() {
@@ -332,7 +331,7 @@ impl Dialog for ImportTagDialog {
             let group = self.group_name.clone();
             cx.send(HelpCommand::ShowTagCompat {
                 source_game,
-                target_game: GameId::CampaignEvolved.as_str().to_owned(),
+                target_game: GameId::CampaignEvolved,
                 group,
             });
         }

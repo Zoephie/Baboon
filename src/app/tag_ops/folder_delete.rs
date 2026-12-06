@@ -438,7 +438,7 @@ mod tests {
         kit.write_mcc("doomed/new", "model", |_| {});
         let (tx, _rx) = mpsc::channel();
         let target = app.loose_recovery_context(0).unwrap();
-        assert!(delete_folder(confirm, Some(GameId::from_id("halo3_mcc").unwrap()), &kit.names(), &target, &tx).is_err());
+        assert!(delete_folder(confirm, Some(GameId::Halo3), &kit.names(), &target, &tx).is_err());
         assert!(kit.root.join("doomed").exists());
         let occupied = kit.root.parent().unwrap().join("occupied");
         fs::create_dir_all(&occupied).unwrap();

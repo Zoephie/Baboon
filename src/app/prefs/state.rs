@@ -374,7 +374,7 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) model_preview_unsaved_edits: bool,
     pub(in crate::app) bitmap_preview_view: BitmapPreviewViewSettings,
     pub(in crate::app) blender_path: Option<PathBuf>,
-    pub(in crate::app) editing_kit_paths: HashMap<String, PathBuf>,
+    pub(in crate::app) editing_kit_paths: HashMap<GameId, PathBuf>,
     pub(in crate::app) ek_folder_aliases: Vec<EkFolderAlias>,
     pub(in crate::app) custom_editing_kit_profiles: Vec<CustomEditingKitProfile>,
     pub(in crate::app) tool_commands_window_pos: Option<egui::Pos2>,
