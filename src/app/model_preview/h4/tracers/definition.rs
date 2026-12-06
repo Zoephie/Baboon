@@ -49,7 +49,7 @@ pub(crate) struct TracerDefinition {
 pub(crate) struct H4TracerDefinition {
     pub(super) tracer: TracerDefinition,
     pub(crate) material: H4EffectMaterial,
-    pub(super) sort_layer: i32,
+    pub(super) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
 }
 
 /// `tracerProfileShapeEnum`, by option name.
@@ -189,7 +189,9 @@ pub(super) fn read_tracer(
     };
     Some(H4TracerDefinition {
         tracer,
-        sort_layer: i32::from(material.sort_layer).clamp(1, 3),
+        sort_layer: crate::app::model_preview::common::sprites::numbered_sort_layer_clamped(
+            material.sort_layer,
+        ),
         material: resolved,
     })
 }

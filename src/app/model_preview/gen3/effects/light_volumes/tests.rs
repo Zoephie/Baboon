@@ -177,7 +177,7 @@ pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumePr
         blend: Gen3Blend::AddSrcTimesSrcAlpha,
         bitmap: None,
         sampler: None,
-        sort_layer: 2,
+        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Normal,
         own_terms: reach,
         circular: None,
         depth_fade: None,

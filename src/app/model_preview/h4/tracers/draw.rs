@@ -24,7 +24,7 @@ impl H4TracerAt {
         &self.scale_by
     }
 
-    pub(crate) fn sort_layer(&self) -> i32 {
+    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
         self.definition.sort_layer
     }
 

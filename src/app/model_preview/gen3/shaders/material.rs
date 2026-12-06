@@ -77,7 +77,7 @@ pub(crate) struct Gen3Material {
     pub(crate) decal_modulates_specular: bool,
     pub(crate) after_lighting: bool,
     /// `sort layer`, for what blends.
-    pub(crate) sort_layer: i32,
+    pub(crate) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
     /// `static_prt_ambient`, `_linear` and `_quadratic`.
     pub(crate) prt: [Option<Arc<Gen3Pass>>; 3],
     pub(crate) camo: Option<Arc<Gen3Pass>>,
@@ -323,7 +323,7 @@ mod scene_tests {
             decal: false,
             decal_modulates_specular: false,
             after_lighting: false,
-            sort_layer: 0,
+            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
             prt: [None, None, None],
             camo: None,
             shadow_generate: None,

@@ -3,6 +3,7 @@
 //! antennas, a particle system through the particle program, and the state
 //! put back after.
 
+pub(in crate::app::model_preview) use blam_tags::render_method::GlobalSortLayer;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::particles::{
@@ -456,9 +457,32 @@ pub(in crate::app::model_preview) fn facing_quad(
     }
 }
 
-/// A distance to sort by, far first, that puts `sort layer` before it.
-pub(in crate::app::model_preview) fn layered_distance(layer: i32, distance: f32) -> f32 {
-    distance - layer as f32 * SORT_LAYER_SPAN
+/// A distance to sort by, far first, that puts `sort layer` before it:
+/// each layer past `invalid` (what an opaque material carries) a span
+/// nearer, so a later layer draws after however far it lies.
+pub(in crate::app::model_preview) fn layered_distance(layer: GlobalSortLayer, distance: f32) -> f32 {
+    distance - f32::from(layer as i8) * SORT_LAYER_SPAN
+}
+
+/// The sort layer a baked material's number names
+/// (`global_sort_layer_enum_defintion`, by the engine's typed enum); a
+/// number past the enum is `normal`, as an unset layer is.
+pub(in crate::app::model_preview) fn numbered_sort_layer(number: u8) -> GlobalSortLayer {
+    [
+        GlobalSortLayer::Invalid,
+        GlobalSortLayer::PrePass,
+        GlobalSortLayer::Normal,
+        GlobalSortLayer::PostPass,
+    ]
+    .into_iter()
+    .find(|layer| *layer as i8 as u8 == number)
+        .unwrap_or(GlobalSortLayer::Normal)
+}
+
+/// A baked material's sort layer as Halo 4's tracers and light volumes
+/// take it: held within pre-pass to post-pass.
+pub(in crate::app::model_preview) fn numbered_sort_layer_clamped(number: u8) -> GlobalSortLayer {
+    numbered_sort_layer(number).clamp(GlobalSortLayer::PrePass, GlobalSortLayer::PostPass)
 }
 
 /// More than any preview is deep.
@@ -498,13 +522,30 @@ pub(in crate::app::model_preview) fn antenna_quads(
 
 #[cfg(test)]
 mod layer_tests {
-    use super::layered_distance;
+    use super::{GlobalSortLayer, layered_distance, numbered_sort_layer, numbered_sort_layer_clamped};
 
     #[test]
     fn a_later_layer_draws_after_however_far_it_lies() {
-        let far_post = layered_distance(3, 500.0);
-        let near_normal = layered_distance(2, 1.0);
+        let far_post = layered_distance(GlobalSortLayer::PostPass, 500.0);
+        let near_normal = layered_distance(GlobalSortLayer::Normal, 1.0);
         assert!(far_post < near_normal);
-        assert!(layered_distance(2, 5.0) > layered_distance(2, 1.0));
+        assert!(
+            layered_distance(GlobalSortLayer::Normal, 5.0) > layered_distance(GlobalSortLayer::Normal, 1.0)
+        );
+        assert_eq!(layered_distance(GlobalSortLayer::Invalid, 5.0), 5.0, "an opaque material sits at its distance");
+    }
+
+    /// A baked layer's number names the engine's option of that number;
+    /// Halo 4's tracers and volumes hold it within pre-pass to post-pass
+    /// (WP19b-18: the layer typed, not carried as 1, 2, 3).
+    #[test]
+    fn a_baked_layer_number_names_its_option() {
+        assert_eq!(numbered_sort_layer(0), GlobalSortLayer::Invalid);
+        assert_eq!(numbered_sort_layer(1), GlobalSortLayer::PrePass);
+        assert_eq!(numbered_sort_layer(2), GlobalSortLayer::Normal);
+        assert_eq!(numbered_sort_layer(3), GlobalSortLayer::PostPass);
+        assert_eq!(numbered_sort_layer(9), GlobalSortLayer::Normal);
+        assert_eq!(numbered_sort_layer_clamped(0), GlobalSortLayer::PrePass);
+        assert_eq!(numbered_sort_layer_clamped(3), GlobalSortLayer::PostPass);
     }
 }

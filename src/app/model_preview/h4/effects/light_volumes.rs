@@ -28,7 +28,8 @@ pub(in crate::app::model_preview) fn read_h4_definition(
         .map_err(|error| reader.note(format!("Halo 4 light volume material not drawn: {error}")))
         .ok()?;
     let appearance = element.read_int_any("appearance flags").unwrap_or(0) as u32;
-    let sort_layer = i32::from(material.sort_layer).clamp(1, 3);
+    let sort_layer =
+        crate::app::model_preview::common::sprites::numbered_sort_layer_clamped(material.sort_layer);
     read_material_definition(element, sort_layer, (Box::new(resolved), appearance))
 }
 

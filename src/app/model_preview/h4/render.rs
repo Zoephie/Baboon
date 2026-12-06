@@ -216,7 +216,7 @@ impl Gen3Game for H4Game {
     unsafe fn blended(&mut self, cx: &mut Gen3Cx<'_>, nearer_than: f32, size: [i32; 2]) {
         if let Some(picture) = self
             .hologram
-            .take_if(|picture| layered_distance(2, picture.distance) > nearer_than)
+            .take_if(|picture| layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, picture.distance) > nearer_than)
         {
             self.in_pane(cx.slot, |game| unsafe {
                 game.composite_holograms(cx, &picture, size)

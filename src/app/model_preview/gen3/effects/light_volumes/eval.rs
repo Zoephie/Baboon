@@ -105,7 +105,7 @@ impl Gen3LightVolumeAt {
         self.definition.depth_fade
     }
 
-    pub(crate) fn sort_layer(&self) -> i32 {
+    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
         self.definition.sort_layer
     }
 
