@@ -240,7 +240,7 @@ impl Harness {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
-                    edit.sound_play_request = SoundRequests::new(queued, Some(owner()));
+                    edit.sound.requests = SoundRequests::new(queued, Some(owner()));
                     edit.sound.playback = playback.clone();
                     edit.sound.preview = preview.clone();
                     edit.sound.speed = speed;
@@ -263,7 +263,7 @@ impl Harness {
                             tags_root: None,
                         }))
                     });
-                    reference = edit.ce_sound_ref_request.take();
+                    reference = edit.out.ce_sound_ref_request.take();
                 });
             },
         );
@@ -1700,7 +1700,7 @@ fn a_campaign_evolved_reference_carries_its_clip() {
         },
     );
     let request = edit
-        .ce_sound_ref_request
+        .out.ce_sound_ref_request
         .as_ref()
         .expect("no reference request");
     assert_eq!(request.clip.as_deref(), Some("ref:0:x"));
@@ -1765,7 +1765,7 @@ fn two_language_pickers_at_rest_commit_nothing() {
     let fmod = [choice(Some("english"), "english"), choice(Some("german"), "german")];
     let commits = |shared: Option<&'static str>| {
         let (_, queued, _) = run(std::path::Path::new("/no/kit/tags"), &[], &|ui, edit| {
-            edit.sound_language = shared;
+            edit.sound.language = shared;
             ui.push_id("halo2", |ui| draw_sound_language_picker(ui, edit, &halo2));
             ui.push_id("fmod", |ui| draw_sound_language_picker(ui, edit, &fmod));
         });

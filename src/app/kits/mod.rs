@@ -16,7 +16,7 @@ use crate::app::compare::GitReviewState;
 use crate::app::chimp::{ChimpState, ChimpView, KitSurface};
 use crate::core::document::value::is_saveable_tag;
 use crate::app::editor::{
-    AppliedFindFilter, EditDrafts, EditorCaches,
+    AppliedFindFilter, EditDrafts, EditorCaches, PendingExpand,
     ToolImportRequest, bitmap_reimport_data_path, bitmap_reimport_plan,
     geometry_import_verb, model_source_dir,
 };

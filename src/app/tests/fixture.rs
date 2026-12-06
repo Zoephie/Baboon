@@ -94,11 +94,14 @@ pub(in crate::app) fn open_document(
     key
 }
 
-/// The tag pane's "Expand all" for `key`, applied on its next draw.
+/// The tag tab's "Expand all" for `key`, applied on the next draw of the
+/// pane that tab shows.
 pub(in crate::app) fn expand_all(app: &mut Baboon, key: &str) {
-    app.views[app.model.kits[app.model.active].id]
-        .pending_expand
-        .insert(key.to_owned(), true);
+    let kit = app.model.kits[app.model.active].id;
+    let view = &mut app.views[kit];
+    let tile = view.tag_tree.tiles.find_pane(&key.to_owned()).expect("the tag has a tab");
+    let pane = crate::app::shell::tag_tiles::tag_pane_scope(kit, tile);
+    view.pending_expand.insert(key.to_owned(), crate::app::editor::PendingExpand { open: true, pane });
 }
 
 /// The browser search box's contents, as if typed.

@@ -654,22 +654,39 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
     })
 }
 
-/// A tag reference's text box, with `completion`'s list under it when the
-/// [`Offer`] holds. Returns the box's response and the row picked from the
-/// list.
+/// What a tag reference box completes from, built only while the box has
+/// focus: the list can open only then, and building it (the groups the field
+/// takes, the text before this frame's typing) for every reference row on
+/// screen, every frame, was work no row used.
+pub(super) struct LazyCompletion<'f, 'c> {
+    /// The draft held a change before this frame (see [`Offer`]).
+    pub(super) changed: bool,
+    /// The list's source, when the kit has one.
+    pub(super) build: &'f dyn Fn() -> Option<TagPathCompletion<'c>>,
+}
+
+/// A tag reference's text box, with `completion`'s list under it while the
+/// box has focus and the [`Offer`] holds. Returns the box's response and the
+/// row picked from the list.
 pub(super) fn foundation_tag_reference_text_edit_cell(
     ui: &mut Ui,
     text: &mut String,
     reference: TagReferenceBox,
     id: egui::Id,
     rejected: Option<(&str, &str)>,
-    completion: Option<(&TagPathCompletion<'_>, &Offer)>,
+    completion: Option<LazyCompletion<'_, '_>>,
 ) -> (egui::Response, Option<Picked>) {
     let TagReferenceBox { width, icon, missing } = reference;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+    // The frame focus leaves is drawn with the list too, so it records the
+    // list closed.
+    let focused = ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id));
+    let completion = completion
+        .filter(|_| focused)
+        .and_then(|lazy| Some(((lazy.build)()?, Offer::new(lazy.changed, text))));
     let mut picked = None;
     let picked_slot = &mut picked;
-    let mut show = completion.map(|(completion, offer)| {
+    let mut show = completion.as_ref().map(|(completion, offer)| {
         move |ui: &mut Ui, edit: egui::TextEdit<'_>| {
             let (output, row) = completion.show(ui, id, edit, offer);
             *picked_slot = row;
@@ -1769,6 +1786,41 @@ mod tests {
         assert_eq!(active, Some(11..13), "the current match shows while it starts in view");
         assert!(clip_highlight_to_shown(full, shown, (std::iter::once(18..23).collect::<Vec<_>>(), None)).is_none(), "a match only in the tail paints nothing");
         assert_eq!(clip_highlight_to_shown(full, full, (std::iter::once(18..23).collect::<Vec<_>>(), None)), Some((std::iter::once(18..23).collect::<Vec<_>>(), None)));
+    }
+
+    /// A reference box builds what it completes from only while it has
+    /// focus, and then every frame it is drawn.
+    #[test]
+    fn a_reference_box_builds_its_completion_only_while_focused() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("reference");
+        let built = std::cell::Cell::new(0);
+        let build = || {
+            built.set(built.get() + 1);
+            None
+        };
+        let draw = |ctx: &egui::Context| {
+            let _ = crate::app::run_ui_test(ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut value = "objects\\a.weapon".to_owned();
+                    let _ = foundation_tag_reference_text_edit_cell(
+                        ui,
+                        &mut value,
+                        TagReferenceBox { width: 320.0, icon: tag_icon(None, None), missing: false },
+                        id,
+                        None,
+                        Some(LazyCompletion { changed: true, build: &build }),
+                    );
+                });
+            });
+        };
+        draw(&ctx);
+        draw(&ctx);
+        assert_eq!(built.get(), 0, "an unfocused box builds nothing");
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        draw(&ctx);
+        draw(&ctx);
+        assert!(built.get() >= 1, "a focused box builds its completion");
     }
 
     #[test]

@@ -175,7 +175,7 @@ pub(super) fn draw_play_and_stop(
 pub(super) fn draw_loop_button(ui: &mut Ui, edit: &mut FieldEditContext<'_>) {
     let looping = edit.sound.looping;
     if selectable_icon_button(ui, ButtonIcon::Loop, "Loop", looping, true).clicked() {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(SoundAction::SetLooping(!looping));
     }
 }
@@ -313,10 +313,10 @@ pub(super) fn clip_title(clip: &PlayerClip) -> String {
 pub(super) fn stop(ui: &Ui, edit: &mut FieldEditContext<'_>, clip: &str) {
     if stored_region(ui, edit.tag_key, clip).is_some() {
         ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(edit.tag_key)));
-        edit.sound_play_request
+        edit.sound.requests
             .push_for_clip(SoundAction::SetRegion(None), clip.to_owned());
     }
-    edit.sound_play_request.push_back(SoundAction::Stop);
+    edit.sound.requests.push_back(SoundAction::Stop);
 }
 
 /// Pause or resume the selected clip if it is the one loaded, else play it.
@@ -328,7 +328,7 @@ pub(super) fn toggle_or_play(
     play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
 ) {
     if loaded.is_some() {
-        edit.sound_play_request.push_back(SoundAction::TogglePause);
+        edit.sound.requests.push_back(SoundAction::TogglePause);
     } else {
         queue_play(edit, clips, selected, play);
     }
@@ -342,11 +342,11 @@ pub(super) fn queue_play(
 ) {
     match resolve_deferred(play(index)) {
         Some(ClipPlay::Action(action)) => edit
-            .sound_play_request
+            .sound.requests
             .play_clip(action, clips[index].id.clone()),
         Some(ClipPlay::CeRef(mut request)) => {
             request.clip = Some(clips[index].id.clone());
-            *edit.ce_sound_ref_request = Some(request);
+            edit.out.ce_sound_ref_request = Some(request);
         }
         Some(ClipPlay::Deferred(_)) | None => {}
     }
@@ -376,13 +376,13 @@ pub(super) fn request_preview(
         return;
     }
     match resolve_deferred(play(index)) {
-        Some(ClipPlay::Action(action)) => edit.sound_play_request.preview_clip(action, id),
+        Some(ClipPlay::Action(action)) => edit.sound.requests.preview_clip(action, id),
         Some(ClipPlay::CeRef(mut request)) => {
             // One reference request a frame; a click's play wins it.
-            if edit.ce_sound_ref_request.is_none() {
+            if edit.out.ce_sound_ref_request.is_none() {
                 request.clip = Some(id);
                 request.preview = true;
-                *edit.ce_sound_ref_request = Some(request);
+                edit.out.ce_sound_ref_request = Some(request);
             }
         }
         Some(ClipPlay::Deferred(_)) | None => ui.data_mut(|data| {
@@ -399,9 +399,9 @@ pub(super) fn request_preview(
 /// Whether a play for `index` was already queued this frame (by Random).
 pub(super) fn queued_play_for(edit: &FieldEditContext<'_>, clips: &[PlayerClip], index: usize) -> bool {
     let id = clips[index].id.as_str();
-    edit.sound_play_request.queued_clip(id)
+    edit.sound.requests.queued_clip(id)
         || edit
-            .ce_sound_ref_request
+            .out.ce_sound_ref_request
             .as_ref()
             .is_some_and(|request| request.clip.as_deref() == Some(id))
 }

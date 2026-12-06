@@ -60,7 +60,7 @@ pub(in crate::app) fn draw_sound_player(
     // out of an FMOD bank that does not exist here) must never be reached. It
     // rendered a working-looking player whose every button said "no source
     // loaded".
-    if let Some(binding) = edit.ce_sound {
+    if let Some(binding) = edit.sound.ce {
         if binding.is_empty() {
             draw_ce_unbound_note(ui);
         } else {
@@ -83,7 +83,7 @@ pub(in crate::app) fn draw_sound_player(
     }
     // A Halo 2 tag plays the chosen language when it has it, else English;
     // the shared choice may be another game's language this tag never had.
-    let chosen = edit.sound_language.map(str::to_owned);
+    let chosen = edit.sound.language.map(str::to_owned);
     let missing_language = h2
         .as_ref()
         .zip(chosen.as_deref())
@@ -196,7 +196,7 @@ pub(in crate::app) fn draw_sound_player(
         } else if h2.is_some() {
             language
         } else {
-            edit.sound_language
+            edit.sound.language
         });
         let format_note = sound_format_note(edit.game);
         let missing_count = rows
@@ -209,7 +209,7 @@ pub(in crate::app) fn draw_sound_player(
             if icon_button(ui, ButtonIcon::About, "About the Sound Player", true, text_dark())
                 .clicked()
             {
-                edit.sound_help_requested = true;
+                edit.sound.help_requested = true;
             }
             draw_sound_format_line(ui, tag, rows, source);
             if fallback {
@@ -248,7 +248,7 @@ pub(in crate::app) fn draw_sound_player(
                             out_path: path,
                             source: item_source,
                         };
-                        *edit.sound_extract_request =
+                        edit.out.sound_extract_request =
                             Some(sound_extract_request(vec![item], edit.tags_root, row.name.clone()));
                     }
                 }
@@ -300,7 +300,7 @@ pub(in crate::app) fn draw_sound_player(
                                     false,
                                 ));
                             }
-                            *edit.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, "all languages".to_owned()));
+                            edit.out.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, "all languages".to_owned()));
                         }
                     }
                 }
@@ -330,7 +330,7 @@ pub(in crate::app) fn draw_sound_player(
                     });
                     if let Some(base) = base {
                         let items = build_extract_items(tag, rows, source, &base, raw_ce);
-                        *edit.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, folder_label(&base)));
+                        edit.out.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, folder_label(&base)));
                     }
                 }
                 if has_inline_ogg {

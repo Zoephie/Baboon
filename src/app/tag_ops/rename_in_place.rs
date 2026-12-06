@@ -1131,7 +1131,7 @@ mod tests {
         assert!(destination.package.contains("Marine_Copy"), "{}", destination.package);
     }
     use crate::app::browser::KitBrowser;
-    use crate::app::editor::{AppliedFindFilter, EditorCaches};
+    use crate::app::editor::{AppliedFindFilter, EditorCaches, PendingExpand};
     use crate::app::kits::{KitView, tag_tree_id};
     use crate::app::mods::TagHistory;
     use crate::app::shell::session::LastSessionTag;
@@ -1228,13 +1228,14 @@ mod tests {
                 key.to_owned(),
                 std::sync::Arc::new(crate::core::source::ce_audio::CeSoundBinding::default()),
             );
-            view.pending_expand.insert(key.to_owned(), true);
+            view.pending_expand.insert(key.to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
             view.find_filter_applied.insert(
                 key.to_owned(),
                 AppliedFindFilter {
                     signature: "shield".to_owned(),
                     filter: Default::default(),
                     captured_cells: None,
+                    panes: Default::default(),
                 },
             );
             kit.loading_tags.insert(key.to_owned());
@@ -1288,7 +1289,7 @@ mod tests {
         assert!(view.caches.bitmap_previews.contains_key(NEW));
         assert!(view.caches.model_previews.contains_key(NEW));
         assert!(view.caches.ce_sound_bindings.contains_key(NEW));
-        assert_eq!(view.pending_expand.get(NEW), Some(&true));
+        assert_eq!(view.pending_expand.get(NEW).map(|pending| pending.open), Some(true));
         assert_eq!(
             view.find_filter_applied
                 .get(NEW)

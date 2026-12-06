@@ -478,7 +478,7 @@ pub(in crate::app) fn draw_foundation_color_row(
             if editable {
                 popup = popup.with_color_field(edit.tag_key, path, argb);
             }
-            *edit.color_request = Some(popup);
+            edit.out.color_request = Some(popup);
         }
     });
 }

@@ -106,7 +106,7 @@ pub(in crate::app) fn draw_foundation_block(
 
     handle_block_actions(ui, edit, path_prefix, sel, count, expert_mode, &actions);
     if actions.reorganize {
-        *edit.block_table_request = Some(BlockTableRequest {
+        edit.out.block_table_request = Some(BlockTableRequest {
             path: path_prefix.to_owned(),
             label: clean_field_name(name),
             view_scope: edit.view_scope.to_owned(),
@@ -132,7 +132,7 @@ pub(in crate::app) fn draw_foundation_block(
 
     // Request the TSV-import window for this block.
     if actions.paste_tsv && count > 0 {
-        *edit.tsv_paste_request = Some(TsvPasteRequest {
+        edit.out.tsv_paste_request = Some(TsvPasteRequest {
             block_path: path_prefix.to_owned(),
             block_label: clean_field_name(name),
             element_count: count,
@@ -168,7 +168,7 @@ pub(in crate::app) fn draw_foundation_block(
         }
         if actions.replace_block {
             // Destructive (clears the block) — route through the confirm modal.
-            *edit.block_confirm = Some(BlockConfirm::unstamped(
+            edit.out.block_confirm = Some(BlockConfirm::unstamped(
                 edit.tag_key,
                 path_prefix,
                 BlockOpKind::ReplaceBlock { elements },
@@ -253,7 +253,7 @@ pub(in crate::app) fn handle_block_actions(
             // element that moves into its place is shown (or the new last
             // one, as the stored index is clamped).
         } else {
-            *edit.block_confirm = Some(BlockConfirm::unstamped(
+            edit.out.block_confirm = Some(BlockConfirm::unstamped(
                 edit.tag_key,
                 path,
                 BlockOpKind::Delete(sel),
@@ -263,7 +263,7 @@ pub(in crate::app) fn handle_block_actions(
         }
     }
     if actions.delete_all && count > 0 {
-        *edit.block_confirm = Some(BlockConfirm::unstamped(
+        edit.out.block_confirm = Some(BlockConfirm::unstamped(
             edit.tag_key,
             path,
             BlockOpKind::DeleteAll,

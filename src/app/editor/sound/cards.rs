@@ -37,7 +37,7 @@ pub(super) fn draw_wwise_event_player(
     let grouped = events.iter().any(|(label, _)| *label != events[0].0);
     let title = if languages.is_empty() { "Sound Player" } else { "" };
     sound_card(ui, title, "", |ui, header| {
-        let language = edit.sound_language.unwrap_or("");
+        let language = edit.sound.language.unwrap_or("");
         let clips: Vec<PlayerClip> = events
             .iter()
             .enumerate()
@@ -81,10 +81,10 @@ pub(super) fn draw_wwise_event_player(
                     out_path: path,
                     source: ExtractSource::Event {
                         name: name.clone(),
-                        language: edit.sound_language.map(str::to_owned),
+                        language: edit.sound.language.map(str::to_owned),
                     },
                 };
-                *edit.sound_extract_request = Some(sound_extract_request(vec![item], edit.tags_root, name.clone()));
+                edit.out.sound_extract_request = Some(sound_extract_request(vec![item], edit.tags_root, name.clone()));
             }
             ui.label(RichText::new(*label).color(subtle_dark()));
         });
@@ -192,7 +192,7 @@ pub(super) fn draw_ce_wwise_player(
     // The global selector is shared with every other game's player, so it may
     // hold a language this tag doesn't carry (or nothing at all). Let the
     // binding pick what it can actually show.
-    let selected = binding.language_to_show(edit.sound_language);
+    let selected = binding.language_to_show(edit.sound.language);
     let media = binding.media_for_language(&selected);
 
     let language_picker = language_choices(ui.ctx(), edit, None);
@@ -214,7 +214,7 @@ pub(super) fn draw_ce_wwise_player(
                 duration: None,
             })
             .collect();
-        let paks_root = edit.ce_paks_root;
+        let paks_root = edit.sound.ce_paks_root;
         let chosen = draw_clip_player(
             ui,
             header,
@@ -257,7 +257,7 @@ pub(super) fn draw_ce_wwise_player(
         // needs no prior playback.
         let m = media[chosen];
         ui.horizontal_wrapped(|ui| {
-            if let Some(root) = edit.ce_paks_root
+            if let Some(root) = edit.sound.ce_paks_root
                 && icon_text_button(ui, ButtonIcon::Export, "Extract All", true)
                     .on_hover_text("Extract every permutation of this language to WAV")
                     .clicked()
@@ -270,7 +270,7 @@ pub(super) fn draw_ce_wwise_player(
                     root,
                     media.iter().map(|m| (*m).clone()),
                 );
-                *edit.sound_extract_request = Some(sound_extract_request(items, None, folder_label(&base)));
+                edit.out.sound_extract_request = Some(sound_extract_request(items, None, folder_label(&base)));
             }
 
             if icon_text_button(ui, ButtonIcon::Export, m.display_name(), true)
@@ -279,7 +279,7 @@ pub(super) fn draw_ce_wwise_player(
                     m.source_name
                 ))
                 .clicked()
-                && let Some(root) = edit.ce_paks_root
+                && let Some(root) = edit.sound.ce_paks_root
                 && let Some(path) = rfd::FileDialog::new()
                     .set_title("Extract Wwise media")
                     .set_file_name(format!("{}.wav", sanitize_component(&m.display_name())))
@@ -292,7 +292,7 @@ pub(super) fn draw_ce_wwise_player(
                         media: Box::new(m.clone()),
                     },
                 };
-                *edit.sound_extract_request = Some(sound_extract_request(vec![item], None, m.display_name()));
+                edit.out.sound_extract_request = Some(sound_extract_request(vec![item], None, m.display_name()));
             }
             ui.label(RichText::new(&m.event_name).color(subtle_dark()));
             ui.label(RichText::new(m.location_label()).color(subtle_dark()));

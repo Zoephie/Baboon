@@ -33,13 +33,13 @@ fn the_sound_error_line_follows_the_status_kind_not_its_wording() {
     let mut sinks = crate::app::editor::state::EditSinks::default();
     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
     let failure = Status::error("Wwise audio unavailable: no .pck under sound\\pc");
-    edit.sound_status = Some(&failure);
+    edit.sound.status = Some(&failure);
     assert_eq!(sound_error_status(&edit), Some(&failure));
     let note = Status::info("FMOD audio unavailable: only a test's words");
-    edit.sound_status = Some(&note);
+    edit.sound.status = Some(&note);
     assert_eq!(sound_error_status(&edit), None);
     let caution = Status::warning("nothing to play: the sound has no audio");
-    edit.sound_status = Some(&caution);
+    edit.sound.status = Some(&caution);
     assert_eq!(sound_error_status(&edit), None);
 }
 

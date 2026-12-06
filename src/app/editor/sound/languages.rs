@@ -114,7 +114,7 @@ pub(in crate::app::editor) fn language_choices(
             Vec::new()
         };
     }
-    if edit.game == Some(GameId::Halo2) && edit.ce_sound.is_none() {
+    if edit.game == Some(GameId::Halo2) && edit.sound.ce.is_none() {
         return h2_choices(&mut H2_LANGUAGES.iter().copied());
     }
     let available_choices = |languages: Vec<String>| -> Vec<LanguageChoice> {
@@ -132,7 +132,7 @@ pub(in crate::app::editor) fn language_choices(
     // languages aren't discoverable from a bank directory — they're named by
     // the event's own cooked data, so take them from the resolved binding.
     // `SFX` is the non-localized bucket, not a language, so it isn't offered.
-    if let Some(binding) = edit.ce_sound {
+    if let Some(binding) = edit.sound.ce {
         let langs: Vec<String> = binding
             .languages()
             .into_iter()

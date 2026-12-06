@@ -58,7 +58,7 @@ pub(super) fn request_copy(
     };
     let elements: Vec<_> = indices.into_iter().filter_map(snapshot).collect();
     if !elements.is_empty() {
-        *edit.block_clip_request = Some(BlockClipboard {
+        edit.out.block_clip_request = Some(BlockClipboard {
             game: edit.game,
             group_tag: edit.group_tag,
             block_path: target.path.to_owned(),

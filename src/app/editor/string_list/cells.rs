@@ -466,7 +466,7 @@ pub(super) fn text_cell(
         set_status(edit, Status::warning(status));
     }
     if let Some(write) = colour_request {
-        *edit.color_request = Some(MaterialColorPopup::for_string_list_colour(tag_key, write));
+        edit.out.color_request = Some(MaterialColorPopup::for_string_list_colour(tag_key, write));
     }
     response
 }
