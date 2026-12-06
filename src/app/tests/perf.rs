@@ -1,6 +1,10 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
+// The one-shot timings beside these frame timings, in their own file.
+#[path = "io_timings.rs"]
+mod io_timings;
+
 // Frame-time baselines: whole application frames, run headless.
 //
 // Every scenario drives [`Baboon::run_frame`] — the body of
@@ -49,6 +53,15 @@ use super::*;
 //   `haloreach_mcc|levels/solo/m10/m10.scenario`: also time that tag from
 //   the kit its game's `BLAM_TEST_*` variable names (tags folder),
 //   collapsed, expanded and scrolling; skipped when unset
+// - `BABOON_PERF_PREVIEW`  `game|path/in/tags`: the model page
+//   `preview_panel_real` opens (default Reach's spartans.biped)
+// - `BLAM_TEST_HREK` / `BLAM_TEST_H3EK` (tags folders): the real-kit
+//   scenarios (`preview_panel_real`; `tag_pane_real_squads`,
+//   `hud_popup_largest_string_list`, `find_*_large_scenario*`), each said
+//   `skipped:` when its variable is unset. Their checks print `[perf-note]`
+//   lines with per-call costs the frame cannot separate.
+//
+// The one-shot timings (`io_timings`) live in `io_timings.rs`.
 //
 // Surviving a restructure: scenarios only describe *what is on screen*
 // through the [`fixture`] module below, which is the one place that knows
@@ -319,8 +332,422 @@ fn filtered_tree_shows_matches(h: &mut Harness, _: &Measured) -> Result<(), Stri
         .ok_or_else(|| format!("the tree showed no match for {query:?}: {:?}", h.painted))
 }
 
+// ---------------------------------------------------------------------------
+// Real-kit scenarios (audit 2026-12 measurement M2)
+// ---------------------------------------------------------------------------
+//
+// Each reads the kit its game's `BLAM_TEST_*` variable names (the kit's
+// `tags` folder) and prints the tags it used. One that finds its variable
+// unset says `skipped:` and is not run, so a run that meant to measure it is
+// seen to have failed. Some rows want a count only an app hook could give
+// (block-index resolves, Style clones, `strip_node_indices` calls); those
+// hooks live outside this file, so instead a scenario's check times the
+// call itself on the tag it showed and prints a `[perf-note]` line beside
+// the frame's own numbers.
+
+/// The scenarios that read a real kit, and the variable each needs.
+fn required_env(name: &str) -> &'static [&'static str] {
+    match name {
+        "preview_panel_real" => &["BLAM_TEST_HREK"],
+        "tag_pane_real_squads" | "hud_popup_largest_string_list" => &["BLAM_TEST_H3EK"],
+        "find_filter_large_scenario" | "find_open_large_scenario_unfiltered" => &["BLAM_TEST_H3EK"],
+        _ => &[],
+    }
+}
+
+/// The tags folder `var` names, with the platform's separators.
+fn kit_root(var: &str) -> PathBuf {
+    let root = std::env::var(var).unwrap_or_else(|_| panic!("{var} is not set"));
+    PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+/// `BABOON_PERF_PREVIEW`, as `game|path/in/tags`: the model page
+/// `preview_panel_real` opens. A Reach biped when unset.
+const PREVIEW_TAG: &str = "BABOON_PERF_PREVIEW";
+const DEFAULT_PREVIEW_TAG: &str = "haloreach_mcc|objects/characters/spartans/spartans.biped";
+
+/// A Model Preview page loaded from a real kit, Pose mode on with the root
+/// joint picked: the panel, sidebar cards and footer draw headless (the
+/// viewport's paint callback does not).
+fn setup_preview_panel_real(h: &mut Harness) {
+    let spec = std::env::var(PREVIEW_TAG).unwrap_or_else(|_| DEFAULT_PREVIEW_TAG.to_owned());
+    let (game_id, rel) = spec
+        .split_once('|')
+        .unwrap_or_else(|| panic!("{PREVIEW_TAG} should be game|path, not {spec:?}"));
+    let game = GameId::from_id(game_id).unwrap_or_else(|| panic!("no game {game_id:?}"));
+    let var = crate::core::test_kits::kit_var(game).unwrap_or_else(|| panic!("no kit variable for {game_id}"));
+    let root = kit_root(var);
+    let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+    eprintln!("[perf-note] preview_panel_real: {} (folder {folder} of {})", rel, root.display());
+    h.frame(Vec::new());
+    let entries = super::shots::install_kit_subtree(h, &root, game, folder);
+    let key = super::shots::open_model_page(h, &entries, rel);
+    let id = h.app.model.kits[h.app.model.active].id;
+    let state = h.app.views[id].caches.model_previews.get_mut(&key).expect("the model page's state");
+    state.pose.on = true;
+    state.pose.selected = Some(0);
+    state.pose.selection = [0].into_iter().collect();
+    h.idle(30);
+}
+
+fn preview_panel_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
+    let id = h.app.model.kits[h.app.model.active].id;
+    let posing = h.app.views[id].caches.model_previews.values().any(|state| state.pose.on);
+    (posing && h.painted.iter().any(|text| text.trim() == "Refresh Model"))
+        .then_some(())
+        .ok_or_else(|| format!("no posed model page on screen (pose on: {posing}): {:?}", h.painted))
+}
+
+/// `rel` of the kit at `var`, opened from its folder, settled.
+fn open_real_tag(h: &mut Harness, var: &str, game: GameId, folder: &str, rel: &str) -> String {
+    let root = kit_root(var);
+    eprintln!("[perf-note] opened {rel} from {}", root.display());
+    h.frame(Vec::new());
+    let entries = super::shots::install_kit_subtree(h, &root, game, folder);
+    let wanted = crate::core::tag_path::comparable(rel);
+    let key = entries
+        .iter()
+        .find(|entry| crate::core::tag_path::comparable(&entry.display_path) == wanted)
+        .unwrap_or_else(|| panic!("{rel} is not in {}", root.display()))
+        .key
+        .clone();
+    // The periodic index refresh would rescan the kit mid-measurement.
+    let active = h.app.model.active;
+    h.app.model.kits[active].index_jobs.next_refresh_at = f64::INFINITY;
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(h, rel, |h| h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key));
+    h.idle(10);
+    key
+}
+
+const CITADEL: &str = "levels/solo/100_citadel/100_citadel.scenario";
+
+/// Frames enough for a reference jump's glow (2.5 s) to run out, so the
+/// measured frames draw the jumped-to fields as they stay, not glowing.
+const JUMP_SETTLE_FRAMES: usize = 170;
+
+/// 100_citadel open, every section expanded, jumped to its first squad's
+/// `initial task`: the squad's block-index rows (parent, zone, objective,
+/// task, folder) and its fire-teams' on screen.
+fn setup_squads(h: &mut Harness) {
+    let key = open_real_tag(h, "BLAM_TEST_H3EK", GameId::Halo3, "levels/solo/100_citadel", CITADEL);
+    fixture::expand_all(&mut h.app, &key);
+    h.idle(3);
+    let ctx = h.ctx.clone();
+    h.app.navigate_to_field(&ctx, &key, "squads[0]/initial task");
+    h.idle(JUMP_SETTLE_FRAMES);
+}
+
+/// The squad rows are on screen; then the per-call costs the frame cannot
+/// separate: one block-index resolve, done for every block-index row drawn,
+/// and one clone of the Style, done by each `spacing_mut`/`visuals_mut` on
+/// a shared style.
+fn squads_shown(h: &mut Harness, measured: &Measured) -> Result<(), String> {
+    if !(h.painted_contains("initial zone") && h.painted_contains("initial objective")) {
+        return Err(format!("the squad's block-index rows are not on screen: {:?}", h.painted));
+    }
+    let active = h.app.model.active;
+    let key = h.app.model.kits[active].open_tabs[0].clone();
+    let tag = h.app.model.kits[active].parsed_tags[&key].tag();
+    let targets = crate::core::index_targets::load(Some(&locate_definitions_root()), Some(GameId::Halo3), false)?;
+    let root = tag.root();
+    let squads = root.field_path("squads").and_then(|field| field.as_block()).ok_or("no squads block")?;
+    // Every squad and its first fire team, the rows one squad shows.
+    let mut calls = 0usize;
+    let mut resolved = 0usize;
+    let started = Instant::now();
+    for index in 0..squads.len() {
+        let element = squads.element(index).ok_or("a squad that does not resolve")?;
+        let path = format!("squads[{index}]");
+        let mut rows: Vec<(TagStruct<'_>, String)> = vec![(element, path.clone())];
+        if let Some(team) = element
+            .field_path("fire-teams")
+            .and_then(|field| field.as_block())
+            .and_then(|block| block.element(0))
+        {
+            rows.push((team, format!("{path}/fire-teams[0]")));
+        }
+        for (element, struct_path) in &rows {
+            for field in element.fields() {
+                calls += 1;
+                if crate::app::editor::fields::block_index_target_options(element, &field, Some(root), struct_path, &targets).is_some() {
+                    resolved += 1;
+                }
+            }
+        }
+    }
+    let elapsed = started.elapsed();
+    let per_squad_us = elapsed.as_secs_f64() * 1e6 / squads.len().max(1) as f64;
+    eprintln!(
+        "[perf-note] tag_pane_real_squads: {} squads; block_index_target_options over each squad and its first fire team: \
+         {calls} calls, {resolved} resolved, {:.3} ms total, {per_squad_us:.2} us per squad shown (resolves per squad shown: {:.1})",
+        squads.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        resolved as f64 / squads.len().max(1) as f64,
+    );
+    // One Style clone: what `Arc::make_mut` does to a style the Ui shares.
+    let style = h.ctx.global_style();
+    let clones = 1000;
+    let before = super::counting_alloc::ALLOCATIONS.with(std::cell::Cell::get);
+    let started = Instant::now();
+    for _ in 0..clones {
+        std::hint::black_box(std::sync::Arc::new((*style).clone()));
+    }
+    let elapsed = started.elapsed();
+    let allocations = super::counting_alloc::ALLOCATIONS.with(std::cell::Cell::get) - before;
+    let per_clone = allocations as f64 / clones as f64;
+    let frame_allocations = measured.mean_counter(|c| c.allocations);
+    eprintln!(
+        "[perf-note] tag_pane_real_squads: one Style clone {:.3} us, {per_clone:.1} allocations; the frame made {frame_allocations:.0} \
+         allocations, so at most {:.0} Style clones a frame ({:.3} ms if all were)",
+        elapsed.as_secs_f64() * 1e6 / clones as f64,
+        frame_allocations / per_clone.max(1.0),
+        frame_allocations / per_clone.max(1.0) * elapsed.as_secs_f64() * 1000.0 / clones as f64,
+    );
+    Ok(())
+}
+
+const ASSAULT_RIFLE: &str = "objects/weapons/rifle/assault_rifle/assault_rifle.weapon";
+
+/// H3's assault rifle open at its pickup message, the HUD message picker
+/// held open: it lists the HUD message string list the globals name
+/// (globals, chud globals, skin 0's chud text).
+fn setup_hud_popup(h: &mut Harness) {
+    let root = kit_root("BLAM_TEST_H3EK");
+    // For the record: the largest string list in the kit, and the one the
+    // picker reads (the HUD rule decides which).
+    let largest = walk_files(&root, "multilingual_unicode_string_list")
+        .into_iter()
+        .max_by_key(|(_, size)| *size);
+    if let Some((path, size)) = largest {
+        eprintln!("[perf-note] hud_popup_largest_string_list: largest string list in the kit {} ({size} bytes)", path.display());
+    }
+    open_real_tag(h, "BLAM_TEST_H3EK", GameId::Halo3, "objects/weapons/rifle/assault_rifle", ASSAULT_RIFLE);
+    // Down the fields, a wheel step at a time, to the item's HUD messages.
+    let find = |h: &Harness| {
+        h.painted_rects
+            .iter()
+            .find(|(text, rect)| text == "HUD Messages" && rect.center().y < SCREEN.y - 60.0)
+            .map(|(_, rect)| rect.center())
+    };
+    for _ in 0..80 {
+        if find(h).is_some() {
+            break;
+        }
+        h.frame(vec![pointer_at(PANE_POINT), wheel(-240.0)]);
+        h.idle(3);
+    }
+    let button = find(h).unwrap_or_else(|| panic!("no HUD Messages button on screen: {:?}", h.painted));
+    h.click_at(button);
+    h.idle(5);
+}
+
+fn hud_popup_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
+    let shown = h.painted.len();
+    eprintln!("[perf-note] hud_popup_largest_string_list: {shown} texts painted with the picker open");
+    h.painted_contains("Search String IDs or Text")
+        .then_some(())
+        .ok_or_else(|| format!("the HUD message picker is not open: {:?}", h.painted))
+}
+
+/// Every file under `root` with `extension`, and its size.
+fn walk_files(root: &std::path::Path, extension: &str) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(read) = std::fs::read_dir(&folder) else { continue };
+        for item in read.flatten() {
+            let path = item.path();
+            let Ok(meta) = item.metadata() else { continue };
+            if meta.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+                found.push((path, meta.len()));
+            }
+        }
+    }
+    found
+}
+
+/// The documentation tab's longest section by its text, as `(title, chars)`.
+fn largest_help_section(h: &Harness) -> (String, usize) {
+    use crate::app::help::{HelpDocBlock, HelpDocsState};
+    let HelpDocsState::Loaded(docs) = &*h.app.help.docs else {
+        panic!("the help documentation did not load");
+    };
+    let tab = docs.tab("doc").expect("the documentation tab");
+    tab.sections
+        .iter()
+        .map(|section| {
+            let chars: usize = section
+                .blocks
+                .iter()
+                .map(|block| match block {
+                    HelpDocBlock::Markdown { text, .. } | HelpDocBlock::Paragraph { text } => text.len(),
+                    HelpDocBlock::Bullets { items } => items.iter().map(String::len).sum(),
+                })
+                .sum();
+            (section.title.clone(), chars)
+        })
+        .max_by_key(|(_, chars)| *chars)
+        .expect("a documentation section")
+}
+
+fn setup_help_largest_section(h: &mut Harness) {
+    h.idle(2);
+    let (title, chars) = largest_help_section(h);
+    eprintln!("[perf-note] help_largest_section: {title:?}, {chars} characters");
+    let leaked: &'static str = Box::leak(title.into_boxed_str());
+    h.app.apply_help_command(crate::app::help::HelpCommand::ShowDocSection(leaked));
+    h.idle(6);
+}
+
+fn help_section_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
+    let (title, _) = largest_help_section(h);
+    (h.app.dialogs.get::<HelpWindow>().is_some() && h.painted.iter().filter(|text| **text == title).count() >= 1)
+        .then_some(())
+        .ok_or_else(|| format!("the help window does not show {title:?}"))
+}
+
+/// The Find query the filter scenarios type: common enough in a scenario's
+/// field names to leave a large tree visible under the filter.
+const FIND_QUERY: &str = "name";
+
+/// 100_citadel open, Find open with [`FIND_QUERY`] searched, its matches in;
+/// the field filter on when `filter`.
+fn setup_find_on_citadel(h: &mut Harness, filter: bool) {
+    open_real_tag(h, "BLAM_TEST_H3EK", GameId::Halo3, "levels/solo/100_citadel", CITADEL);
+    h.app.open_find();
+    h.idle(2);
+    h.frame(vec![egui::Event::Text(FIND_QUERY.to_owned())]);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while h.app.search.find.busy() || h.app.search.find.occurrences.is_empty() {
+        assert!(Instant::now() < deadline, "Find never settled on {FIND_QUERY:?}");
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.app.search.find.filter_results = filter;
+    h.idle(10);
+}
+
+fn find_settled(h: &mut Harness, filter: bool) -> Result<(), String> {
+    let occurrences = h.app.search.find.occurrences.len();
+    // One strip, as `field_visible` and `resolve_open` make for every node
+    // they are asked about while the filter is on.
+    let paths = ["squads[3]/fire-teams[0]/initial zone", "zones[2]/firing positions[17]/flags", "object names[100]/name"];
+    let rounds = 100_000;
+    let started = Instant::now();
+    for round in 0..rounds {
+        std::hint::black_box(crate::app::editor::fields::strip_node_indices(std::hint::black_box(paths[round % paths.len()])));
+    }
+    eprintln!(
+        "[perf-note] find (filter {filter}): {occurrences} occurrences of {FIND_QUERY:?}; one strip_node_indices {:.1} ns",
+        started.elapsed().as_secs_f64() * 1e9 / rounds as f64
+    );
+    (occurrences > 0 && h.app.search.find.filter_results == filter && h.painted_contains("100_citadel"))
+        .then_some(())
+        .ok_or_else(|| format!("Find is not showing {FIND_QUERY:?} over 100_citadel (filter {filter})"))
+}
+
+thread_local! {
+    /// Where `terminal_20k_resize` grabs the terminal's top edge, and where
+    /// the terminal's title sat before the drag.
+    static TERMINAL_EDGE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static TERMINAL_TITLE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// The terminal's title, where it is painted.
+fn terminal_title(h: &Harness) -> Option<egui::Rect> {
+    h.painted_rects.iter().find(|(text, _)| text == "Terminal").map(|(_, rect)| *rect)
+}
+
+fn setup_terminal_resize(h: &mut Harness) {
+    fixture::install_kit(&mut h.app, fixture::synthetic_entries(4, 5, 50));
+    fixture::open_terminal(&mut h.app, (0..20_000).map(fixture::terminal_line));
+    h.idle(4);
+    let title = terminal_title(h).expect("the terminal's title");
+    // The panel's edge is its frame's top, 4 points of margin above the
+    // header; the resize grab spans a few points either side of it.
+    TERMINAL_EDGE.with(|edge| edge.set(title.min.y - 4.0));
+    TERMINAL_TITLE.with(|y| y.set(title.min.y));
+}
+
+/// Grab the edge on the first frame, then drag it up and back, a sawtooth
+/// of 40 to 276 points above where it started, a step a frame.
+fn terminal_resize_step(_: &mut Harness, index: usize) -> Vec<egui::Event> {
+    let edge = TERMINAL_EDGE.with(std::cell::Cell::get);
+    let x = SCREEN.x * 0.6;
+    if index == 0 {
+        let at = egui::pos2(x, edge);
+        return vec![
+            pointer_at(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        ];
+    }
+    let offset = 40.0 + (index % 60) as f32 * 4.0;
+    vec![pointer_at(egui::pos2(x, edge - offset))]
+}
+
+fn terminal_resized(h: &mut Harness, measured: &Measured) -> Result<(), String> {
+    let before = TERMINAL_TITLE.with(std::cell::Cell::get);
+    let now = terminal_title(h).map(|rect| rect.min.y).unwrap_or(before);
+    let lines = measured.mean_counter(|c| c.terminal_lines);
+    (before - now > 20.0 && lines > 0.0)
+        .then_some(())
+        .ok_or_else(|| format!("the drag did not grow the terminal: its title went from {before} to {now}, {lines} lines a frame"))
+}
+
 fn scenarios() -> Vec<Scenario> {
     vec![
+        Scenario {
+            name: "preview_panel_real",
+            what: "a real kit's model page (BABOON_PERF_PREVIEW, a Reach biped by default), Pose on, no input",
+            setup: setup_preview_panel_real,
+            step: no_events,
+            check: preview_panel_shown,
+        },
+        Scenario {
+            name: "tag_pane_real_squads",
+            what: "H3EK 100_citadel expanded, jumped to squads[0]: its block-index rows on screen, no input",
+            setup: setup_squads,
+            step: no_events,
+            check: squads_shown,
+        },
+        Scenario {
+            name: "hud_popup_largest_string_list",
+            what: "H3EK assault rifle, the HUD message picker open on the globals' HUD message list, no input",
+            setup: setup_hud_popup,
+            step: no_events,
+            check: hud_popup_shown,
+        },
+        Scenario {
+            name: "help_largest_section",
+            what: "Help open on the documentation's longest section, no input",
+            setup: setup_help_largest_section,
+            step: no_events,
+            check: help_section_shown,
+        },
+        Scenario {
+            name: "find_filter_large_scenario",
+            what: "H3EK 100_citadel, Find showing \"name\" with the field filter on, no input",
+            setup: |h| setup_find_on_citadel(h, true),
+            step: no_events,
+            check: |h, _| find_settled(h, true),
+        },
+        Scenario {
+            name: "find_open_large_scenario_unfiltered",
+            what: "the same with the field filter off: the filter's cost is the difference",
+            setup: |h| setup_find_on_citadel(h, false),
+            step: no_events,
+            check: |h, _| find_settled(h, false),
+        },
+        Scenario {
+            name: "terminal_20k_resize",
+            what: "terminal at its 20,000-line cap, its top edge dragged a step every frame",
+            setup: setup_terminal_resize,
+            step: terminal_resize_step,
+            check: terminal_resized,
+        },
         Scenario {
             name: "real_tag_collapsed",
             what: "the BABOON_PERF_REAL_TAG tag open, sections collapsed, no input",
@@ -687,6 +1114,10 @@ fn perf_baseline() {
         }
         if scenario.name.starts_with("real_tag") && std::env::var_os(REAL_TAG).is_none() {
             eprintln!("[perf] {} skipped: {REAL_TAG} is not set", scenario.name);
+            continue;
+        }
+        if let Some(missing) = required_env(scenario.name).iter().find(|var| std::env::var_os(var).is_none()) {
+            eprintln!("[perf] {} skipped: {missing} is not set", scenario.name);
             continue;
         }
         eprintln!("[perf] {} — {}", scenario.name, scenario.what);
