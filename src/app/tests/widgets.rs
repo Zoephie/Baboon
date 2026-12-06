@@ -66,6 +66,51 @@ fn the_settings_kit_list_copies_nothing_while_it_is_open() {
     );
 }
 
+/// The welcome screen's Start column lists the four ways to open a source,
+/// then, under Editing Kits, each kit by name; the Recent column follows it.
+/// A kit added to the preferences appears there, so the list is the
+/// profiles', not a fixed one.
+#[test]
+fn the_welcome_start_column_lists_the_openers_then_the_editing_kits() {
+    use crate::app::prefs::state::CustomEditingKitProfile;
+
+    let mut h = Harness::new();
+    let root = crate::core::test_kits::unique_temp_dir("welcome-start-column");
+    std::fs::create_dir_all(root.join("tags")).unwrap();
+    h.app.model.prefs.custom_editing_kit_profiles.push(CustomEditingKitProfile {
+        recovery: Default::default(),
+        read_only: false,
+        git_tracked: false,
+        id: "welcome-start-kit".to_owned(),
+        name: "Welcome Start Kit".to_owned(),
+        game: GameId::Halo3,
+        root,
+        icon: None,
+        tags_folder: None,
+        data_folder: None,
+    });
+    h.app.refresh_editing_kit_validation();
+    h.idle(2);
+    let at = |text: &str| {
+        h.painted
+            .iter()
+            .position(|painted| painted == text)
+            .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted))
+    };
+    let order = [
+        "Start",
+        "Open a tags folder…",
+        "Open a single tag…",
+        "Open a monolithic cache…",
+        "Open a Campaign Evolved container…",
+        "Editing Kits",
+        "Welcome Start Kit",
+        "Recent",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "the welcome screen painted its rows out of order: {order:?}");
+}
+
 #[test]
 fn the_welcome_screen_does_not_validate_kit_layouts_while_it_paints() {
     use crate::app::prefs::state::CustomEditingKitProfile;

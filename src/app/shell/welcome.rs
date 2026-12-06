@@ -134,186 +134,10 @@ pub(in crate::app) fn draw_welcome_screen(
                                     Frame::NONE.inner_margin(egui::Margin::same(if card_width < 680.0 { 16 } else { 28 })).show(
                                         &mut columns[0],
                                         |ui| {
-                                            section_heading(ui, "Start", text_dark());
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::FolderOpen,
-                                                "Open a tags folder…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
+                                            if let Some(clicked) =
+                                                draw_start_column(ui, cx, &shell.artwork, validation, &editing_kits)
                                             {
-                                                action = Some(WelcomeAction::LoadFolder);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Tag,
-                                                "Open a single tag…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadTag);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Cache,
-                                                "Open a monolithic cache…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadMonolithic);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Container,
-                                                "Open a Campaign Evolved container…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadContainer);
-                                            }
-
-                                            if !editing_kits.is_empty() {
-                                                ui.add_space(24.0);
-                                                section_heading(
-                                                    ui,
-                                                    "Editing Kits",
-                                                    text_dark(),
-                                                );
-                                                for entry in &editing_kits {
-                                                    match entry {
-                                                        EditingKitMenuEntry::Custom(
-                                                            profile,
-                                                        ) => {
-                                                            let (layout, error) =
-                                                                validation.custom_status(&profile.id);
-                                                            let enabled = layout.is_some();
-                                                            let tooltip = layout.map_or_else(
-                                                                || {
-                                                                    format!(
-                                                                        "{} is unavailable: {}",
-                                                                        profile.name,
-                                                                        error.unwrap_or_default()
-                                                                    )
-                                                                },
-                                                                |layout| {
-                                                                    profile_location(profile, Some(layout))
-                                                                        .display()
-                                                                        .to_string()
-                                                                },
-                                                            );
-                                                            let texture = shell
-                                                                .artwork
-                                                                .workspace_banner(
-                                                                ctx,
-                                                                &cx.model
-                                                                    .prefs
-                                                                    .custom_editing_kit_profiles,
-                                                                Some(profile.game),
-                                                                Some(&profile.id),
-                                                            );
-                                                            let image = match texture {
-                                                        Some(texture) => egui::Image::new(
-                                                            egui::load::SizedTexture::new(
-                                                                texture.id(),
-                                                                Vec2::splat(16.0),
-                                                            ),
-                                                        ),
-                                                        None => button_icon_image(
-                                                            ui,
-                                                            ButtonIcon::FolderOpen,
-                                                            text_dark(),
-                                                            16.0,
-                                                        ),
-                                                    };
-                                                            let title = editing_kit_title_text(
-                                                                ui,
-                                                                &profile.name,
-                                                                profile.read_only
-                                                                    && !profile.is_campaign_evolved(),
-                                                                TextStyle::Button
-                                                                    .resolve(ui.style())
-                                                                    .size,
-                                                                false,
-                                                            );
-                                                            let response = welcome_image_button(
-                                                                ui,
-                                                                image,
-                                                                title,
-                                                                text_dark(),
-                                                                enabled,
-                                                            );
-                                                            let clicked = if enabled {
-                                                                response.on_hover_text(tooltip)
-                                                            } else {
-                                                                response.on_disabled_hover_text(
-                                                                    tooltip,
-                                                                )
-                                                            }
-                                                            .clicked();
-                                                            if clicked {
-                                                                action =
-                                                            Some(WelcomeAction::LoadCustomKit(
-                                                                profile.clone(),
-                                                            ));
-                                                            }
-                                                        }
-                                                        EditingKitMenuEntry::BuiltIn(shortcut) => {
-                                                            let texture = shell
-                                                                .artwork
-                                                                .game_emblem(ctx, shortcut.game);
-                                                            let path = cx
-                                                                .model.prefs
-                                                                .editing_kit_paths
-                                                                .get(&shortcut.game)
-                                                                .cloned();
-                                                            let image = texture.map_or_else(
-                                                                || {
-                                                                    button_icon_image(
-                                                                        ui,
-                                                                        ButtonIcon::FolderOpen,
-                                                                        text_dark(),
-                                                                        16.0,
-                                                                    )
-                                                                },
-                                                                |texture| {
-                                                                    egui::Image::new(
-                                                                egui::load::SizedTexture::new(
-                                                                    texture.id(),
-                                                                    Vec2::splat(16.0),
-                                                                ),
-                                                            )
-                                                                },
-                                                            );
-                                                            let label = welcome_image_button(
-                                                                ui,
-                                                                image,
-                                                                shortcut.game.display_name(),
-                                                                text_dark(),
-                                                                true,
-                                                            );
-                                                            let clicked = match &path {
-                                                                Some(path) => label
-                                                                    .on_hover_text(
-                                                                        path.display()
-                                                                            .to_string(),
-                                                                    ),
-                                                                None => label,
-                                                            }
-                                                            .clicked();
-                                                            if clicked {
-                                                                action = Some(
-                                                                    WelcomeAction::LoadKit(
-                                                                        *shortcut,
-                                                                    ),
-                                                                );
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                action = Some(clicked);
                                             }
                                         },
                                     );
@@ -360,6 +184,104 @@ pub(in crate::app) fn draw_welcome_screen(
         WelcomeAction::OpenAbout => cx.send(HelpCommand::Open(HelpPanelTab::About)),
         WelcomeAction::OpenSettings => cx.send(AppAction::OpenSettings(Some(SettingsTab::EditingKits))),
         WelcomeAction::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+    }
+}
+
+/// The Start column: the four ways to open a source, then each visible
+/// editing kit.
+fn draw_start_column(
+    ui: &mut Ui,
+    cx: &Ctx,
+    artwork: &ArtworkCache,
+    validation: &EditingKitValidationCache,
+    editing_kits: &[EditingKitMenuEntry],
+) -> Option<WelcomeAction> {
+    let mut action = None;
+    section_heading(ui, "Start", text_dark());
+    for (icon, label, clicked) in [
+        (ButtonIcon::FolderOpen, "Open a tags folder…", WelcomeAction::LoadFolder),
+        (ButtonIcon::Tag, "Open a single tag…", WelcomeAction::LoadTag),
+        (ButtonIcon::Cache, "Open a monolithic cache…", WelcomeAction::LoadMonolithic),
+        (ButtonIcon::Container, "Open a Campaign Evolved container…", WelcomeAction::LoadContainer),
+    ] {
+        if welcome_icon_button(ui, icon, label, text_dark()).clicked() {
+            action = Some(clicked);
+        }
+    }
+    if !editing_kits.is_empty() {
+        ui.add_space(24.0);
+        section_heading(ui, "Editing Kits", text_dark());
+        for entry in editing_kits {
+            if let Some(clicked) = draw_kit_entry(ui, cx, artwork, validation, entry) {
+                action = Some(clicked);
+            }
+        }
+    }
+    action
+}
+
+/// One editing kit's row in the Start column: its artwork and name, with
+/// its location on hover. A custom kit whose layout fails validation is
+/// greyed, saying why.
+fn draw_kit_entry(
+    ui: &mut Ui,
+    cx: &Ctx,
+    artwork: &ArtworkCache,
+    validation: &EditingKitValidationCache,
+    entry: &EditingKitMenuEntry,
+) -> Option<WelcomeAction> {
+    let sized = |texture: egui::TextureHandle| {
+        egui::Image::new(egui::load::SizedTexture::new(texture.id(), Vec2::splat(16.0)))
+    };
+    match entry {
+        EditingKitMenuEntry::Custom(profile) => {
+            let (layout, error) = validation.custom_status(&profile.id);
+            let enabled = layout.is_some();
+            let tooltip = layout.map_or_else(
+                || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
+                |layout| profile_location(profile, Some(layout)).display().to_string(),
+            );
+            let texture = artwork.workspace_banner(
+                cx.egui,
+                &cx.model.prefs.custom_editing_kit_profiles,
+                Some(profile.game),
+                Some(&profile.id),
+            );
+            let image = match texture {
+                Some(texture) => sized(texture),
+                None => button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
+            };
+            let title = editing_kit_title_text(
+                ui,
+                &profile.name,
+                profile.read_only && !profile.is_campaign_evolved(),
+                TextStyle::Button.resolve(ui.style()).size,
+                false,
+            );
+            let response = welcome_image_button(ui, image, title, text_dark(), enabled);
+            let clicked = if enabled {
+                response.on_hover_text(tooltip)
+            } else {
+                response.on_disabled_hover_text(tooltip)
+            }
+            .clicked();
+            clicked.then(|| WelcomeAction::LoadCustomKit(profile.clone()))
+        }
+        EditingKitMenuEntry::BuiltIn(shortcut) => {
+            let texture = artwork.game_emblem(cx.egui, shortcut.game);
+            let path = cx.model.prefs.editing_kit_paths.get(&shortcut.game);
+            let image = texture.map_or_else(
+                || button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
+                sized,
+            );
+            let label = welcome_image_button(ui, image, shortcut.game.display_name(), text_dark(), true);
+            let clicked = match path {
+                Some(path) => label.on_hover_text(path.display().to_string()),
+                None => label,
+            }
+            .clicked();
+            clicked.then_some(WelcomeAction::LoadKit(*shortcut))
+        }
     }
 }
 
