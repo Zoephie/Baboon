@@ -463,7 +463,7 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
         let preview =
             load_referenced_tag_from_source(&source, &render_rel, "render_model", *b"mode")
                 .map_err(|error| error.to_string())
-                .and_then(|tag| build_render_preview(&tag))
+                .and_then(|tag| build_render_preview(&tag, None))
                 .expect("render preview");
         assert!(
             !preview.nodes.is_empty() && preview.nodes.len() <= MAX_PREVIEW_BONES,

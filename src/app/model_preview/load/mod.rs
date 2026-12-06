@@ -101,7 +101,12 @@ fn load_tag_preview(
     }
     let group = model_tag.header.group_tag.to_be_bytes();
     if matches!(&group, b"mode" | b"mod2") {
-        return load_render_tag(model_tag, entry, settings.detail_level);
+        return load_render_tag(
+            model_tag,
+            entry,
+            reader.and_then(|reader| reader.source.game()),
+            settings.detail_level,
+        );
     }
     if &group == b"impo" {
         return imposter::load_imposter_tag(model_tag, entry);

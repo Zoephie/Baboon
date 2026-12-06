@@ -465,7 +465,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         return Some(attached_object(Vec::new(), held.into(), true));
     };
     let render = reader.load(&model, "gbxmodel", *b"mod2").ok()?;
-    let mut attached = build_render_preview(&render).ok()?;
+    let mut attached = build_render_preview(&render, reader.source.game()).ok()?;
     let forced = read_ce_forced_permutation(&weapon);
     if forced != 0 {
         attached

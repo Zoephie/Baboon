@@ -9,6 +9,7 @@ use super::super::{
 };
 use super::errors::append_model_errors;
 use super::super::common::geometry::{Overflow, empty_preview, push_vertices};
+use crate::core::game::GameId;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
 
@@ -36,13 +37,15 @@ pub(super) fn load_particle_model(
 
 /// Halo CE `gbxmodel` (mod2) and a bare `render_model` (mode) ARE the
 /// render geometry — there is no `.model` (hlmt) wrapper carrying a
-/// "render model" reference, so preview the tag itself.
+/// "render model" reference, so preview the tag itself. `game` is the kit's
+/// game, where known.
 pub(super) fn load_render_tag(
     model_tag: &TagFile,
     entry: &TagEntry,
+    game: Option<GameId>,
     detail_level: Option<usize>,
 ) -> Result<ModelPreviewData, String> {
-    let preview = build_render_preview_at(model_tag, detail_level)?;
+    let preview = build_render_preview_at(model_tag, game, detail_level)?;
     if preview.batches.is_empty() {
         return Err("This render tag has no previewable draw batches.".to_owned());
     }
@@ -162,16 +165,21 @@ pub(super) const PARTICLE_OBJECT_PERMUTATION: &str = "default";
 /// `sections`, Halo CE the gbxmodel `geometries`), so batches carry the render
 /// model's own region/permutation names and stay in sync with the variant
 /// selection. JMS is export-only — never used for rendering.
+///
+/// `game` is the kit's game, where known: the tag alone does not tell Reach
+/// from Halo 4, which sort their transparent parts differently ([`PartSort`]).
 pub(in crate::app) fn build_render_preview(
     render_tag: &TagFile,
+    game: Option<GameId>,
 ) -> Result<RenderModelPreview, String> {
-    build_render_preview_at(render_tag, None)
+    build_render_preview_at(render_tag, game, None)
 }
 
 /// [`build_render_preview`] at a Halo CE or Halo 2 level of detail, by
 /// index, lowest first; `None` for the highest.
 pub(in crate::app::model_preview) fn build_render_preview_at(
     render_tag: &TagFile,
+    game: Option<GameId>,
     detail_level: Option<usize>,
 ) -> Result<RenderModelPreview, String> {
     let mut render_model = RenderModel::from_tag(render_tag).map_err(|error| error.to_string())?;
@@ -188,7 +196,7 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
         &render_model,
         &render_meshes,
         PartRule::of_tag(render_tag),
-        &PartSort::of_tag(render_tag, &render_meshes),
+        &PartSort::of_tag(render_tag, &render_meshes, game),
     );
     preview.detail_levels = detail_levels;
     super::games::finish_render_preview(generation, render_tag, &mut preview);
@@ -294,12 +302,10 @@ pub(in crate::app::model_preview) fn part_draws(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app::model_preview) enum PartSort {
     /// Nowhere of their own: the sort measures each batch where it is posed.
-    /// Reach's, Halo 4's, H2A's and Halo 2's, whose rules are not carried.
-    /// Reach's is Halo 3's (`add_transparent_mesh_part` X360 0x82742f80, its
-    /// caller's origin choice and `render_model_build_skinning` 0x83046d20
-    /// match Ares), but a render model tag alone does not tell Reach from
-    /// Halo 4, whose `add_transparent_mesh_part` (X360 0x83b211b0) also adds
-    /// its material's transparent sort offset.
+    /// Halo 4's, H2A's and Halo 2's, whose rules are not carried (Halo 4's
+    /// `add_transparent_mesh_part`, X360 0x83b211b0, also adds its
+    /// material's transparent sort offset), and a Reach-format tag whose
+    /// kit's game is not known.
     Unsorted,
     /// At the engine's sorting position, on its first node: Halo CE's part
     /// centroid, and whatever the Campaign Evolved reconstruction carries.
@@ -309,19 +315,27 @@ pub(in crate::app::model_preview) enum PartSort {
     /// 541-551 and 661-700): the part's positioning point, or the origin when
     /// it has none or its mesh sorts by region index, through its region's
     /// first skinning matrix, taken `region_index * 0.1` farther. ODST's
-    /// (atlas_tag_test 0x140976760 and its caller 0x14097a460) is the same.
-    /// By mesh, the node that matrix poses ([`region_first_node`]).
+    /// (atlas_tag_test 0x140976760 and its caller 0x14097a460) is the same,
+    /// and so is Reach's (`add_transparent_mesh_part` X360 0x82742f80, its
+    /// caller's origin choice and `render_model_build_skinning` 0x83046d20
+    /// match Ares). By mesh, the node that matrix poses
+    /// ([`region_first_node`]).
     Region(Vec<usize>),
 }
 
 impl PartSort {
     /// How `render_tag`'s game sorts its parts; `meshes` are its derived
-    /// meshes, in the tag's order.
-    pub(in crate::app::model_preview) fn of_tag(render_tag: &TagFile, meshes: &[RenderMesh]) -> Self {
+    /// meshes, in the tag's order, and `game` the kit's game where known
+    /// (only Reach needs it: its tags are Halo 4's shape).
+    pub(in crate::app::model_preview) fn of_tag(
+        render_tag: &TagFile,
+        meshes: &[RenderMesh],
+        game: Option<GameId>,
+    ) -> Self {
         if blam_tags::game::Game::of(render_tag) == blam_tags::game::Game::Halo1 {
             return Self::Authored;
         }
-        if !is_halo3_or_odst(render_tag) {
+        if !is_halo3_or_odst(render_tag) && game != Some(GameId::HaloReach) {
             return Self::Unsorted;
         }
         let node_maps = render_tag
@@ -1084,6 +1098,35 @@ mod tests {
             }
             let tag = crate::core::source::read_tag_at_path(&file, Some(game), None, mode).expect("read the render model");
             assert_eq!(PartRule::of_tag(&tag), expected, "{game:?}");
+            ran += 1;
+        }
+        eprintln!("ran {ran}");
+    }
+
+    /// A Reach kit's render model sorts its transparent parts as Halo 3's
+    /// do (the region rule), while the same tag with no known game, or a
+    /// Halo 4 kit's, stays on the posed-middle rule (h3sort: Reach matches
+    /// Halo 3 per IDA; Halo 4 adds a material offset not carried).
+    #[test]
+    fn a_reach_render_model_sorts_by_region_and_halo_4s_does_not() {
+        use crate::core::game::GameId;
+        let mode = u32::from_be_bytes(*b"mode");
+        let cases = [
+            (crate::core::test_kits::hrek_tags(), GameId::HaloReach, r"objects\vehicles\human\warthog\warthog"),
+            (crate::core::test_kits::kit_tags(GameId::Halo4), GameId::Halo4, r"objects\vehicles\human\warthog\warthog"),
+        ];
+        let mut ran = 0;
+        for (tags, game, path) in cases {
+            let file = tags.join(path.replace('\\', "/")).with_extension("render_model");
+            if !file.is_file() {
+                eprintln!("skipping {game:?}: {} not found", file.display());
+                continue;
+            }
+            let tag = crate::core::source::read_tag_at_path(&file, Some(game), None, mode).expect("read the render model");
+            let meshes = RenderModel::derive_render_meshes(&tag).expect("derive the meshes");
+            let region = matches!(PartSort::of_tag(&tag, &meshes, Some(game)), PartSort::Region(_));
+            assert_eq!(region, game == GameId::HaloReach, "{game:?}");
+            assert_eq!(PartSort::of_tag(&tag, &meshes, None), PartSort::Unsorted, "{game:?} with no game");
             ran += 1;
         }
         eprintln!("ran {ran}");
