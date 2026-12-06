@@ -443,10 +443,9 @@ impl Baboon {
         written: &[ChimpWritten],
         result: Result<(), String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let saved = self.install_chimp_mod(kit, output, temporary, written, result, ctx);
         self.finish_chimp_write(kit, saved, ctx);
-        false
     }
 
     fn install_chimp_mod(
@@ -533,7 +532,7 @@ impl Baboon {
         kit: KitId,
         overwrite: ChimpSourcesOverwrite,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let ChimpSourcesOverwrite { leases, containers, touched, written, result } = overwrite;
         // Released before anything else can return: a lease that outlived its
         // write would refuse every later write to these containers. Releasing
@@ -570,7 +569,6 @@ impl Baboon {
             }
         }
         self.finish_chimp_write(kit, saved, ctx);
-        false
     }
 }
 

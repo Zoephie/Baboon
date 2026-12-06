@@ -272,13 +272,13 @@ impl Baboon {
         request: u64,
         result: Result<(), String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(flight) = self
             .mods
             .mod_export_in_flight
             .take_if(|flight| flight.request == request && flight.kit == kit)
         else {
-            return true;
+            return;
         };
         let written = self.install_mod_export(flight, result, ctx);
         if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>()
@@ -292,7 +292,6 @@ impl Baboon {
                 dialog.export_error = Some(self.model.status.text().to_owned());
             }
         }
-        false
     }
 
     /// Install what the export's worker built, write the sidecar, checkpoint

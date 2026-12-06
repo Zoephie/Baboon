@@ -323,15 +323,14 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         result: Result<crate::app::export::sound_extract::ExtractRequest, Status>,
-    ) -> bool {
+    ) {
         if self.model.resolve_stamp(stamp).is_none() {
-            return true;
+            return;
         }
         match result {
             Ok(request) => self.export.pending_sound_extract = Some(request),
             Err(status) => self.model.set_status(status),
         }
-        false
     }
 
     /// Asks where to put every shipped tag in the mounted containers, then

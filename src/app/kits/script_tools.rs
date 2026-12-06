@@ -118,26 +118,25 @@ impl Baboon {
         script_key: &str,
         result: Result<Vec<TagEntry>, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         if self.model.resolve_stamp(stamp) != Some(self.model.active) {
-            return true;
+            return;
         }
         let read = match result {
             Ok(read) => read,
             Err(error) => {
                 self.model.error(format!("Couldn't read the scenarios: {error}"));
-                return false;
+                return;
             }
         };
         let entry = match self.script_tag(script_key) {
             Ok((entry, _)) => entry,
             Err(error) => {
                 self.model.error(error);
-                return false;
+                return;
             }
         };
         self.recompile_from_listing(&entry, read, ctx);
-        false
     }
 
     /// Recompile `entry` from the scenarios `read` found listing it, with the

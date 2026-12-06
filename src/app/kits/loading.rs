@@ -71,25 +71,24 @@ impl Baboon {
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // A load targets the kit it was started for. If that kit closed while
         // the load was in flight the result is dropped rather than landing in
         // whichever kit happens to be active now.
         let Some(index) = self.model.resolve_kit(kit) else {
             self.settle_restored_kit(kit);
-            return true;
+            return;
         };
         // The install is addressed to `index` throughout and leaves `active`
         // where the user put it: completion must not select a workspace tab
         // or dismiss Home.
         let loaded = result.is_ok();
-        let repaint = self.install_source_load_result(index, kit, result, recent_path, ctx);
+        self.install_source_load_result(index, kit, result, recent_path, ctx);
         // Copy to Another Kit opened this kit: its Import Tags follows.
         self.continue_copy_into_kit(kit, loaded, ctx);
         // Session restore is an explicit focus plan, applied only once all
         // restored workspaces have settled, rather than on each arriving load.
         self.settle_restored_kit(kit);
-        repaint
     }
 
     /// Install a finished load into kit `index`, which need not have focus.
@@ -100,13 +99,13 @@ impl Baboon {
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let mut loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.release_source_load(kit);
                 self.model.error(error);
-                return false;
+                return;
             }
         };
         // Check the outgoing project to disk before its source is replaced, and
@@ -118,7 +117,7 @@ impl Baboon {
             self.model.error(format!(
                 "Could not switch sources because the Campaign Evolved project checkpoint failed: {error}"
             ));
-            return false;
+            return;
         }
         // Order matters: `install_loaded_source` rebuilds the kit from empty,
         // which is what replaces the old explicit clearing of document state.
@@ -194,7 +193,6 @@ impl Baboon {
         }
         self.finish_pending_session_restore(installed, &ctx.clone());
         self.finish_pending_command_line_launch(installed, &ctx.clone());
-        false
     }
 
     /// Put what any kit's source went past ([`SourceNotices`]) on the status
@@ -262,7 +260,7 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<Vec<TagEntry>, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // A scan refuses to start while another runs, so this is the only one:
         // it is over whatever became of its source. Cleared only for a current
         // result, a refresh during the scan left every later scan refused and
@@ -276,17 +274,17 @@ impl Baboon {
                 // runs again, over the folder as the refactor leaves it.
                 self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
                 self.close_indexing_notice_when_idle();
-                return true;
+                return;
             }
             if self.model.resolve_stamp(stamp).is_none() {
                 // Whatever asked for the whole folder still needs it, now as
                 // the folder stands.
                 self.begin_scan_all_entries_in(kit_index, &ctx.clone(), "Indexing tags...");
-                return true;
+                return;
             }
         }
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+            return;
         };
         match result {
             Ok(scanned) => {
@@ -347,7 +345,6 @@ impl Baboon {
                 kit.index_jobs.scan_failed = Some((kit.generation, e));
             }
         }
-        false
     }
 
     /// Applies `WorkerMessage::EntryIndexScanProgress`, rejecting stale or inactive scans.
@@ -358,12 +355,12 @@ impl Baboon {
         total: usize,
         matched: usize,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+            return;
         };
         if !self.model.kits[kit_index].scanning_entries {
-            return true;
+            return;
         }
         if let Some(progress) = self.model.kits[kit_index].index_jobs.entry_progress.as_mut() {
             progress.processed = processed;
@@ -371,7 +368,6 @@ impl Baboon {
             progress.matched = matched;
         }
         ctx.request_repaint();
-        false
     }
 
     /// Applies `WorkerMessage::EntryIndexRefreshed`, rejecting stale source generations.
@@ -380,9 +376,9 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<EntryIndexRefresh, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         self.model.kits[kit_index].index_jobs.refreshing = false;
         self.model.kits[kit_index].index_jobs.last_refresh_ended = Some(std::time::Instant::now());
@@ -398,7 +394,7 @@ impl Baboon {
             let jobs = &mut self.model.kits[kit_index].index_jobs;
             jobs.refresh_browser = true;
             jobs.next_refresh_at = 0.0;
-            return true;
+            return;
         }
         if self.tag_ops.folder_refactor.is_some() {
             // A refactor owns both the catalog and the old-to-new tab map.
@@ -409,7 +405,7 @@ impl Baboon {
             jobs.next_refresh_at = 0.0;
             // The scan may already have persisted its rows. Force a browser
             // refresh on retry even if the next scan reports no disk changes.
-            return false;
+            return;
         }
         self.schedule_next_entry_index_refresh(kit_index, ctx);
         let refresh_browser = std::mem::take(&mut self.model.kits[kit_index].index_jobs.refresh_browser);
@@ -440,7 +436,6 @@ impl Baboon {
             Ok(_) => {}
             Err(error) => self.model.error(format!("Index refresh failed: {error}")),
         }
-        false
     }
 }
 

@@ -235,16 +235,16 @@ impl Baboon {
         document: String,
         drawn: DrawnFrom,
         textures: Result<Vec<MaterialTextures>, String>,
-    ) -> bool {
+    ) {
         let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
-            return true;
+            return;
         };
         state.material_live.in_flight = false;
         let Some(Ok(data)) = state.data.as_mut() else {
-            return true;
+            return;
         };
         if stale || data.textures_id != textures_id {
-            return true;
+            return;
         }
         // A resolve that failed leaves the materials as they were, noted as
         // drawn so it isn't tried again until the shader changes, and says
@@ -259,7 +259,6 @@ impl Baboon {
             Err(error) => data.notes.push(format!("{prefix}{error}")),
         }
         state.material_live.drawn.insert(document, drawn);
-        true
     }
 }
 

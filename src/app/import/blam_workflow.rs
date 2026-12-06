@@ -161,31 +161,32 @@ impl Baboon {
         (self.views[kit.id].blam.run_session == kit.source_session).then_some(kit_index)
     }
 
-    /// Returns true when the message was stale (its kit closed or reloaded).
+    /// Applies `WorkerMessage::BlamImportProgress`; one whose kit closed or
+    /// reloaded is dropped.
     pub(in crate::app) fn handle_blam_import_progress(
         &mut self,
         stamp: KitStamp,
         kind: BlamLogKind,
         message: String,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.blam_run_kit(stamp) else {
-            return true;
+            return;
         };
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
         if kind == BlamLogKind::Info {
             blam.status.clone_from(&message);
         }
         blam.push_log(kind, message);
-        false
     }
 
-    /// Returns true when the message was stale (its kit closed or reloaded).
+    /// Applies `WorkerMessage::BlamImportFinished`; one whose kit closed or
+    /// reloaded is dropped.
     pub(in crate::app) fn handle_blam_import_finished(
         &mut self,
         stamp: KitStamp,
         outcomes: &[(String, Result<String, String>)],
         created: Vec<(TagEntry, TagFile)>,
-    ) -> bool {
+    ) {
         // The run is over whatever became of the kit's source; cleared only
         // for a current result, the Import button stayed disabled for good.
         let current = self.blam_run_kit(stamp);
@@ -196,7 +197,7 @@ impl Baboon {
         // result stale: dropping it on a moved generation left the new tags
         // unregistered and open documents holding the pre-import bytes.
         let Some(kit_index) = current else {
-            return true;
+            return;
         };
         let view = self.model.kits[kit_index].id;
         let created_count = created.len();
@@ -257,7 +258,6 @@ impl Baboon {
         if kit_index == self.model.active {
             self.model.info(format!("Blam! — {tally}"));
         }
-        false
     }
 }
 
@@ -739,11 +739,11 @@ mod tests {
         app.views[id].blam.run_session = app.model.kits[0].source_session;
         let stamp = app.model.kit_stamp();
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
-        assert!(!app.handle_blam_import_progress(stamp, BlamLogKind::Info, "step".to_owned()));
+        app.handle_blam_import_progress(stamp, BlamLogKind::Info, "step".to_owned());
         assert_eq!(app.views[id].blam.status, "step");
         app.model.kits[0].source_session = app.model.kits[0].source_session.wrapping_add(1);
-        assert!(app.handle_blam_import_progress(stamp, BlamLogKind::Info, "late".to_owned()));
-        assert_eq!(app.views[id].blam.status, "step");
+        app.handle_blam_import_progress(stamp, BlamLogKind::Info, "late".to_owned());
+        assert_eq!(app.views[id].blam.status, "step", "a new source's run drops the old one's progress");
     }
 
     #[test]

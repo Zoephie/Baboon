@@ -662,7 +662,7 @@ impl Baboon {
         lease: ContainerLeaseId,
         result: Result<ContainerDeleteResult, InPlaceWriteFailure>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // A failure after the write landed is still a committed write: see
         // `InPlaceWriteFailure`.
         if let Some(lease) = self.take_container_write_lease(lease) {
@@ -700,7 +700,7 @@ impl Baboon {
                 });
                 self.model.error(failure.message);
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             }
         };
         // Recorded even if the workspace is gone: the bytes are out of the
@@ -712,7 +712,7 @@ impl Baboon {
         let Some(kit_index) = kit_index else {
             // Not done: the closed workspace's project file may still stash
             // an overlay for the tag, which its next load would bring back.
-            return true;
+            return;
         };
         // Its overlay goes by identity, now, beside the ledger row: every
         // copy is stashed when made, and a stashed overlay for a tag that no
@@ -740,14 +740,14 @@ impl Baboon {
                 result.target_label,
                 backup_paths_text(&result.backup)
             ));
-            return false;
+            return;
         };
         let mut result = result;
         result.target_container = target_container;
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.warning("Delete completed after its source was unloaded");
-                return false;
+                return;
             };
             let TagSource::IoStoreContainerSet {
                 containers,
@@ -758,11 +758,11 @@ impl Baboon {
             } = &mut source.source
             else {
                 self.model.warning("Delete completed against a non-container source");
-                return false;
+                return;
             };
             let Some(target) = containers.get_mut(result.target_container) else {
                 self.model.warning("Delete completed with stale container provenance");
-                return false;
+                return;
             };
             target.archive = result.archive;
             // Mirrors the duplicate side so an add and a remove address the
@@ -815,7 +815,6 @@ impl Baboon {
                 backup_paths_text(&result.backup)
             )),
         });
-        false
     }
 
     /// Drop every trace of a tag that no longer exists, for either source kind.

@@ -26,14 +26,14 @@ impl Baboon {
         stamp: KitStamp,
         index: ReverseDependencyIndex,
         missing: usize,
-    ) -> bool {
+    ) {
         // A stale build (the source reloaded while it ran) owns none of the
         // kit's build state: the reload reset it, and a newer build may now be
         // running with its own flags and its own record of edits made during
         // it. Clearing those here would drop the newer build's edits from the
         // index it saves.
         let Some(kit_index) = self.model.resolve_reference_build_stamp(stamp) else {
-            return true;
+            return;
         };
         // The build is over whether or not its result is still wanted.
         self.model.kits[kit_index].index_jobs.reference_progress = None;
@@ -88,7 +88,6 @@ impl Baboon {
                 Status::info(format!("Reference index complete: {n} tags"))
             });
         }
-        false
     }
 
     /// Applies `WorkerMessage::ReferenceIndexProgress`, rejecting stale or inactive builds.
@@ -98,21 +97,20 @@ impl Baboon {
         processed: usize,
         total: usize,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // Drives the global progress bar only; the stamp is checked purely so
         // a closed or reloaded kit's progress stops updating it.
         let Some(kit_index) = self.model.resolve_reference_build_stamp(stamp) else {
-            return true;
+            return;
         };
         if !self.model.kits[kit_index].index_jobs.building_references {
-            return true;
+            return;
         }
         if let Some(progress) = self.model.kits[kit_index].index_jobs.reference_progress.as_mut() {
             progress.processed = processed;
             progress.total = total;
         }
         ctx.request_repaint();
-        false
     }
 }
 

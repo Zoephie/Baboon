@@ -152,12 +152,12 @@ impl Baboon {
         &mut self,
         kit: KitId,
         results: Vec<(String, [u8; 32], bool)>,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() else {
-            return true;
+            return;
         };
         if dialog.kit != kit {
-            return true;
+            return;
         }
         let rows: HashMap<String, usize> = dialog
             .rows
@@ -183,7 +183,6 @@ impl Baboon {
             dialog.shipped.insert(identity, (digest, matches));
         }
         self.check_mod_export_rows_against_shipped();
-        false
     }
 
     /// Capture the stash and describe every tag in it, for the review window.
@@ -317,12 +316,12 @@ impl Baboon {
         identity: String,
         digest: [u8; 32],
         diff: ModRowDiff,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() else {
-            return true;
+            return;
         };
         if dialog.kit != kit {
-            return true;
+            return;
         }
         dialog.diffing.remove(&identity);
         let current = dialog
@@ -333,10 +332,9 @@ impl Baboon {
         if !current {
             // The row's bytes changed while this ran: dropped, and the row,
             // still open with no result, is sent again on the next frame.
-            return true;
+            return;
         }
         dialog.diffs.insert(identity, diff);
-        false
     }
 
     /// Dump everything the review is working from into `folder`, so a diff

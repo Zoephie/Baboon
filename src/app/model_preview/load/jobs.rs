@@ -372,9 +372,9 @@ impl Baboon {
         geometry_id: u64,
         notes: Vec<String>,
         merged: Option<MergedOverlays>,
-    ) -> bool {
+    ) {
         let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
-            return true;
+            return;
         };
         // The in-flight marker is cleared before the staleness check, so a
         // result dropped for a generation bump still lets the overlays be
@@ -386,33 +386,33 @@ impl Baboon {
             state.overlays_pending = None;
         }
         if stale {
-            return true;
+            return;
         }
         {
             let Some(Ok(data)) = state.data.as_mut() else {
-                return true;
+                return;
             };
             if data.geometry_id != geometry_id {
                 // The preview reloaded while this built; the reload re-armed
                 // the request, so a fresh build is already on its way.
-                return true;
+                return;
             }
             // Merged once already: a second merge would draw every overlay
             // face twice and count its notes twice.
             if state.overlays_loaded {
-                return true;
+                return;
             }
             // The worker merged into the preview shown when it started; one
             // replaced since (same load, new geometry) would lose what replaced
             // it, so the overlays are asked for again instead.
             if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.preview)) {
-                return true;
+                return;
             }
             state.overlays_loaded = true;
             data.notes.extend(notes);
             // `None`: nothing built, so nothing to merge.
             let Some(merged) = merged else {
-                return false;
+                return;
             };
             data.preview = merged.merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
@@ -427,7 +427,6 @@ impl Baboon {
         }
         // Textures are keyed by `textures_id`, which the merge leaves alone:
         // a resolve in flight still lands, and resolved ones stay uploaded.
-        false
     }
 }
 
@@ -692,12 +691,12 @@ impl Baboon {
         key: &str,
         request_id: u64,
         result: Result<ModelPreviewData, String>,
-    ) -> bool {
+    ) {
         let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
-            return true;
+            return;
         };
         if state.preview_load_id != Some(request_id) {
-            return true;
+            return;
         }
         // The request is answered before the staleness check, so a result
         // dropped for a generation bump still lets the pane ask again, rather
@@ -705,7 +704,7 @@ impl Baboon {
         // request "in flight" that never lands.
         state.preview_load_id = None;
         if stale {
-            return true;
+            return;
         }
         // The page it stood in for is held until the new one is complete.
         let page = state.reloading.take();
@@ -765,7 +764,6 @@ impl Baboon {
             }
         }
         state.data = Some(result);
-        false
     }
 }
 
@@ -839,14 +837,14 @@ impl Baboon {
         key: &str,
         geometry_id: u64,
         listed: Option<super::super::weapons::ListedWeapons>,
-    ) -> bool {
+    ) {
         // Answered even for a stale result, so the picker can ask again.
         let Some(data) = self.landed_preview_result(stamp, key, |state| state.weapons_pending = false) else {
-            return true;
+            return;
         };
         // The preview reloaded while this ran; its picker asks again.
         if data.geometry_id != geometry_id {
-            return true;
+            return;
         }
         use super::super::weapons::ListedWeapons;
         match listed {
@@ -869,7 +867,6 @@ impl Baboon {
                 }
             }
         }
-        false
     }
 
     /// Start resolving a loaded model's materials to textures, if it needs it.
@@ -951,19 +948,19 @@ impl Baboon {
         textures_id: u64,
         game_shaders: bool,
         textures: Vec<MaterialTextures>,
-    ) -> bool {
+    ) {
         // The in-flight marker is cleared even for a stale result: one dropped
         // for a generation bump used to leave it set, and the preview then
         // waited for it for good ("Loading shaders…", repainting every frame).
         let Some(data) = self.landed_preview_result(stamp, key, |state| state.textures_pending = false) else {
-            return true;
+            return;
         };
         // The model was reloaded while this ran, and these textures are
         // indexed against the materials of the old one.
         if data.textures_id != textures_id {
-            return true;
+            return;
         }
-        !data.set_textures(textures, game_shaders)
+        data.set_textures(textures, game_shaders);
     }
 }
 

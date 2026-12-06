@@ -301,9 +301,9 @@ impl Baboon {
         mount: u64,
         result: Result<Arc<World>, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(index) = self.chimp_mount_answered(stamp, mount) else {
-            return true;
+            return;
         };
         // The archive and file picked in the browser index the old world's
         // lists, which the new one may have shortened or reordered.
@@ -328,7 +328,6 @@ impl Baboon {
                 self.model.error(format!("Chimp could not open: {error}"));
             }
         }
-        false
     }
 
     /// Re-resolve every open document's provider against the world that just
@@ -426,10 +425,10 @@ impl Baboon {
         stamp: KitStamp,
         mount: u64,
         type_index: ChimpTypeIndex,
-    ) -> bool {
+    ) {
         // Belongs to the mounted world, so it is matched the way the mount is.
         let Some(index) = self.chimp_mount_answered(stamp, mount) else {
-            return true;
+            return;
         };
         let classified = type_index
             .package_types
@@ -447,7 +446,6 @@ impl Baboon {
             format!("Chimp classified {classified} packages into {kinds} Unreal file types"),
             notice.as_deref(),
         ));
-        false
     }
 
     fn restore_chimp_recovery(&mut self, kit_index: usize, world: &Arc<World>) {
@@ -872,7 +870,7 @@ impl Baboon {
         mount: Option<u64>,
         package: &str,
         scan: Result<ChimpReferrerScan, String>,
-    ) -> bool {
+    ) {
         let Some(index) = self.chimp_mount_current(stamp, mount) else {
             // The scan is over; left "scanning", its spinner ran for good and
             // a new scan was refused.
@@ -882,7 +880,7 @@ impl Baboon {
             {
                 pane.referrers = ChimpReferrerState::Idle;
             }
-            return true;
+            return;
         };
         let state = match scan {
             Ok(scan) => ChimpReferrerState::Done(scan),
@@ -894,7 +892,6 @@ impl Baboon {
         if let Some(pane) = self.views[self.model.kits[index].id].chimp.documents.get_mut(package) {
             pane.referrers = state;
         }
-        false
     }
 
     pub(in crate::app) fn handle_chimp_package_loaded(
@@ -903,7 +900,7 @@ impl Baboon {
         mount: Option<u64>,
         package: &str,
         result: Result<(ChimpDocument, ChimpDocumentUi), String>,
-    ) -> bool {
+    ) {
         // No longer loading, current or not: left marked, the package could
         // never be opened again.
         if let Some(index) = self.model.resolve_kit(stamp.kit) {
@@ -911,7 +908,7 @@ impl Baboon {
         }
         let Some(index) = self.chimp_mount_current(stamp, mount) else {
             self.model.warning(format!("{package} finished loading after the workspace changed; open it again."));
-            return true;
+            return;
         };
         match result {
             Ok((document, pane)) => {
@@ -927,7 +924,6 @@ impl Baboon {
             self.model.kits[index].chimp.selected_package = Some(active.clone());
             self.open_chimp_document_pane(index, &active);
         }
-        false
     }
 
     /// Close one Chimp package pane and drop its document.
@@ -1841,7 +1837,7 @@ mod tests {
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
         let document = install.document(OTHER);
         let pane = install.pane(&document);
-        assert!(!app.handle_chimp_package_loaded(stamp, mount, OTHER, Ok((document, pane))));
+        app.handle_chimp_package_loaded(stamp, mount, OTHER, Ok((document, pane)));
         assert!(app.model.kits[0].chimp.documents.contains_key(OTHER));
     }
 
@@ -1858,7 +1854,7 @@ mod tests {
         app.views[id].chimp.recovery_notice =
             Some("1 unsaved package edit(s) could not be restored (gone)".to_owned());
         let index = ChimpTypeIndex { package_types: Vec::new(), type_counts: BTreeMap::new(), failures: 0 };
-        assert!(!app.handle_chimp_types_indexed(stamp, mount, index));
+        app.handle_chimp_types_indexed(stamp, mount, index);
         assert!(app.model.status.text().starts_with("Chimp classified"), "{}", app.model.status);
         assert!(app.model.status.text().contains("could not be restored (gone)"), "{}", app.model.status);
         assert!(app.views[id].chimp.recovery_notice.is_none(), "said, then let go");
@@ -1876,9 +1872,9 @@ mod tests {
         let id = app.model.kits[0].id;
         app.views[id].chimp.type_indexing = true;
         let empty = || ChimpTypeIndex { package_types: Vec::new(), type_counts: BTreeMap::new(), failures: 0 };
-        assert!(app.handle_chimp_types_indexed(stamp, old, empty()), "the old mount's index is stale");
-        assert!(app.views[id].chimp.type_indexing);
-        assert!(!app.handle_chimp_types_indexed(stamp, new, empty()));
+        app.handle_chimp_types_indexed(stamp, old, empty());
+        assert!(app.views[id].chimp.type_indexing, "the old mount's index is stale");
+        app.handle_chimp_types_indexed(stamp, new, empty());
         assert!(!app.views[id].chimp.type_indexing);
     }
 

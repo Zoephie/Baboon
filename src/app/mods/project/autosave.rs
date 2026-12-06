@@ -297,13 +297,13 @@ impl Baboon {
         revision: u64,
         path: &Path,
         captured: CapturedAutosave,
-    ) -> bool {
+    ) {
         let Some(kit) = self.model.kits.iter().position(|kit| {
             kit.project.active.as_ref().is_some_and(|project| {
                 project.recovery_path == path && project.save_in_flight == Some(revision)
             })
         }) else {
-            return true;
+            return;
         };
         let CapturedAutosave { encoded, failures, outcome } = captured;
         if !failures.is_empty() {
@@ -316,7 +316,7 @@ impl Baboon {
         }
         let kit_state = &mut self.model.kits[kit];
         let Some(project) = kit_state.project.active.as_mut() else {
-            return true;
+            return;
         };
         for (encoded, overlay) in encoded {
             // Discarded, reloaded or edited again meanwhile: these bytes are
@@ -339,7 +339,6 @@ impl Baboon {
                 // unchanged capture on the UI thread was.
                 let started = project.next_autosave_at - autosave_delay(project.failed_writes);
                 project.next_autosave_at = started + CAMPAIGN_PROJECT_AUTOSAVE_SECS;
-                false
             }
             AutosaveOutcome::Written { fingerprint, digests, result } => {
                 project.pending_digests = Some(digests);
@@ -354,7 +353,7 @@ impl Baboon {
         path: &Path,
         fingerprint: Vec<u8>,
         result: Result<(), String>,
-    ) -> bool {
+    ) {
         // Locate the kit whose project this save belongs to. Matching on the
         // path and the in-flight revision is enough, and it means a save that
         // outlives its kit is dropped instead of landing on another one.
@@ -363,10 +362,10 @@ impl Baboon {
                 project.recovery_path == path && project.save_in_flight == Some(revision)
             })
         }) else {
-            return true;
+            return;
         };
         let Some(project) = self.model.kits[kit].project.active.as_mut() else {
-            return true;
+            return;
         };
         project.save_in_flight = None;
         let pending = project.pending_digests.take();
@@ -394,7 +393,6 @@ impl Baboon {
                 self.model.error(format!("Campaign project autosave failed: {error}"));
             }
         }
-        false
     }
 }
 

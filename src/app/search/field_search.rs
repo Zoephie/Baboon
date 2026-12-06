@@ -10,7 +10,7 @@ impl Baboon {
         request: u64,
         query: &str,
         result: Result<FieldValueSearch, String>,
-    ) -> bool {
+    ) {
         self.search.field_value_searching = false;
         // There is one results window: a query opened there after this search
         // started is newer, and these results must not replace it.
@@ -20,7 +20,7 @@ impl Baboon {
             .is_some_and(|window| window.shows_newer_than(request))
         {
             self.model.warning(format!("Field search for \"{query}\" finished after a newer query; its results were dropped."));
-            return true;
+            return;
         }
         // The results name tags in the kit the search ran in, which may not be
         // the one focused by the time they arrive.
@@ -30,7 +30,7 @@ impl Baboon {
             self.model.warning(format!(
                 "Field search for \"{query}\" was dropped: the tags changed while it ran. Search again."
             ));
-            return true;
+            return;
         }
         match result {
             Ok(FieldValueSearch { matches, unreadable }) => {
@@ -52,7 +52,6 @@ impl Baboon {
             }
             Err(error) => self.model.error(format!("Field search failed: {error}")),
         }
-        false
     }
 
     /// Applies `WorkerMessage::FieldIndexBuilt` when its source generation is current.
@@ -60,7 +59,7 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         blobs: Result<Vec<(String, String)>, String>,
-    ) -> bool {
+    ) {
         // A stale build ending clears its own building mark, so the index
         // can build again, and touches nothing else: a newer build may be
         // running or already installed.
@@ -83,7 +82,6 @@ impl Baboon {
                 }
             }
         }
-        false
     }
 }
 

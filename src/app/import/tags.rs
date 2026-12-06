@@ -677,9 +677,9 @@ impl Baboon {
         input: String,
         result: Result<ImportSourceFacts, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         dialog.resolving = false;
         // The user may have kept typing while the walk ran. Landing stale facts
@@ -689,7 +689,7 @@ impl Baboon {
         // again.
         if normalize_import_input(&dialog.source_input) != input {
             self.resolve_import_source(ctx);
-            return true;
+            return;
         }
         let same_input = dialog.resolved_input == input;
         dialog.resolved_input = input;
@@ -760,7 +760,6 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        true
     }
 
     /// Run the import.
@@ -782,7 +781,7 @@ impl Baboon {
     pub(in crate::app) fn handle_folder_conversion_progress(
         &mut self,
         progress: FolderConversionProgress,
-    ) -> bool {
+    ) {
         // The Port Tags window draws this progress itself. The status bar is
         // shared by every workspace and nothing clears it when the run ends,
         // so writing the phase there would outlive the run and overwrite what
@@ -797,7 +796,6 @@ impl Baboon {
         {
             dialog.progress = Some(progress);
         }
-        false
     }
 
     /// Show what a finished port or undo wrote in `kit`'s browser. The

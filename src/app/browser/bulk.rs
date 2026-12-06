@@ -416,13 +416,13 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<BulkOutcome, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(index) = self.model.resolve_stamp(stamp) else {
             // The kit was closed or reloaded while the job ran. The work on disk
             // is done (or failed), and the user still needs to hear which: the
             // folder refactor handler reports both for a stale stamp.
             self.handle_folder_refactor_finished(stamp, result.map(|outcome| outcome.done), ctx);
-            return true;
+            return;
         };
         let outcome = match result {
             Ok(outcome) => outcome,
@@ -501,7 +501,6 @@ impl Baboon {
                 pane.selected_tag = None;
             }
         }
-        false
     }
 }
 

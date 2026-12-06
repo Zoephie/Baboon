@@ -907,7 +907,7 @@ impl Baboon {
         lease: ContainerLeaseId,
         result: ContainerRenameOutcome,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // Settled first, and on both paths: a write that landed changed the
         // `.utoc`, so the Unreal workspace's parsed copy of it is stale, and a
         // failed write still released nothing until this runs. A failure after
@@ -964,7 +964,7 @@ impl Baboon {
                     // A rename that landed did change the container.
                     failure_note: (!landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
-                return false;
+                return;
             }
         };
         // Recorded before anything can return: the tag is at its new path in the
@@ -980,7 +980,7 @@ impl Baboon {
             // The workspace closed mid-write. The tag is at its new path in the
             // pak and will be there on the next load; there is no browser left
             // to move it in.
-            return true;
+            return;
         };
         let Some(target_container) = container_index_for_utoc(
             self.model.kits[kit_index].source.as_ref(),
@@ -994,7 +994,7 @@ impl Baboon {
                 backup_paths_text(&result.backup)
             ));
             self.note_ledger_error(ledger_error.as_deref());
-            return false;
+            return;
         };
 
         let mut result = result;
@@ -1014,17 +1014,17 @@ impl Baboon {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.warning("Rename completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
                 self.model.warning("Rename completed against a non-container source");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             };
             let Some(target) = containers.get_mut(target_container) else {
                 self.model.warning("Rename completed with stale container provenance");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             };
             target.archive = result.archive.clone();
             let request = ContainerRenameMove {
@@ -1046,7 +1046,7 @@ impl Baboon {
             ) {
                 self.model.error(error);
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             }
         }
 
@@ -1102,7 +1102,6 @@ impl Baboon {
         let now = ctx.input(|input| input.time);
         self.stash_renamed_authored_tag(kit_index, &mut result, now);
         self.refresh_open_mod_review(kit_index);
-        true
     }
 }
 

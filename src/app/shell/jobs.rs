@@ -10,379 +10,354 @@ impl Baboon {
         }
     }
 
-    /// Apply one worker result. Handlers drop a result whose source is stale
-    /// themselves; what they return about it is not used here.
+    /// Apply one worker result. Each handler drops a result whose source is
+    /// stale itself.
     pub(in crate::app) fn apply_worker_message(&mut self, message: WorkerMessage, ctx: &egui::Context) {
-        {
-            let _stale = match message {
-                WorkerMessage::BrowserBulkFinished { stamp, result } => {
-                    self.handle_browser_bulk_finished(stamp, result.map(|outcome| *outcome), ctx)
+        match message {
+            WorkerMessage::BrowserBulkFinished { stamp, result } => {
+                self.handle_browser_bulk_finished(stamp, result.map(|outcome| *outcome), ctx)
+            }
+            WorkerMessage::ScriptScenariosRead { stamp, script_key, result } => {
+                self.handle_script_scenarios_read(stamp, &script_key, result, ctx)
+            }
+            WorkerMessage::TerminalLine(line) => self.handle_terminal_line(line),
+            WorkerMessage::TerminalRunLine { run_id, line } => self.handle_terminal_run_line(run_id, line),
+            WorkerMessage::TerminalLogError(error) => self.handle_terminal_log_error(error),
+            WorkerMessage::TerminalDone { run_id } => self.handle_terminal_done(run_id),
+            WorkerMessage::UpdateCheckFinished { silent, channel, result } => {
+                self.handle_update_check_finished(silent, channel, result)
+            }
+            WorkerMessage::FieldValueSearchFinished {
+                stamp,
+                request,
+                query,
+                result,
+            } => self.handle_field_value_search_finished(stamp, request, &query, result),
+            WorkerMessage::ScenarioPalettesRead { game, palettes } => {
+                let table = palettes.map_or(PaletteTable::Unreadable, PaletteTable::Ready);
+                self.kit_tools.kit_tool_drag.palettes.insert(game, table);
+                // A drag hovering Sapien with the mouse held still gets
+                // no event of its own to redraw the palette name with.
+                ctx.request_repaint();
+            }
+            WorkerMessage::FieldIndexBuilt { stamp, blobs } => {
+                self.handle_field_index_built(stamp, blobs)
+            }
+            WorkerMessage::FindAllProgress {
+                stamp,
+                request_id,
+                processed,
+                total,
+            } => self.handle_find_all_progress(stamp, request_id, processed, total),
+            WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped } => {
+                self.handle_find_run_finished(kit, id, &key, occurrences, capped)
+            }
+            WorkerMessage::FindAllFinished {
+                stamp,
+                request_id,
+                occurrences,
+                unreadable,
+                error,
+            } => self.handle_find_all_finished(stamp, request_id, occurrences, unreadable, error),
+            WorkerMessage::SourceListingReady { stamp, request, results } => {
+                self.handle_source_listing_ready(stamp, request, results)
+            }
+            WorkerMessage::ReverseDependenciesBuilt {
+                stamp,
+                index,
+                missing,
+            } => self.handle_reverse_dependencies_built(stamp, index, missing),
+            WorkerMessage::ReferenceIndexProgress {
+                stamp,
+                processed,
+                total,
+            } => self.handle_reference_index_progress(stamp, processed, total, ctx),
+            WorkerMessage::SourceLoaded {
+                kit,
+                result,
+                recent_path,
+            } => self.handle_source_loaded(kit, result.map(|data| *data), recent_path, ctx),
+            WorkerMessage::ChimpMounted { stamp, mount, result } => {
+                self.handle_chimp_mounted(stamp, mount, result, &ctx.clone())
+            }
+            WorkerMessage::ChimpTypesIndexed { stamp, mount, index } => {
+                self.handle_chimp_types_indexed(stamp, mount, index)
+            }
+            WorkerMessage::ChimpReferrersScanned {
+                stamp,
+                mount,
+                package,
+                scan,
+            } => self.handle_chimp_referrers_scanned(stamp, mount, &package, scan),
+            WorkerMessage::ModExportBuilt { kit, request, result } => {
+                self.handle_mod_export_built(kit, request, result, ctx)
+            }
+            WorkerMessage::ChimpModBuilt {
+                kit,
+                output,
+                temporary,
+                written,
+                result,
+            } => self.handle_chimp_mod_built(kit, &output, &temporary, &written, result, ctx),
+            WorkerMessage::ChimpSourcesOverwritten {
+                kit,
+                leases,
+                containers,
+                touched,
+                written,
+                result,
+            } => self.handle_chimp_sources_overwritten(
+                kit,
+                crate::app::chimp::ChimpSourcesOverwrite { leases, containers, touched, written, result },
+                ctx,
+            ),
+            WorkerMessage::TagCompareGit { request, update } => {
+                self.handle_tag_compare_git(request, update);
+            }
+            WorkerMessage::GitReviewUpdated { kit, request, view } => {
+                self.handle_git_review_updated(kit, request, view);
+            }
+            WorkerMessage::ChimpPackageLoaded {
+                stamp,
+                mount,
+                package,
+                result,
+            } => self.handle_chimp_package_loaded(stamp, mount, &package, result.map(|loaded| *loaded)),
+            WorkerMessage::TagLoaded { kit, epoch, key, result } => {
+                if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
+                    self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded));
                 }
-                WorkerMessage::ScriptScenariosRead { stamp, script_key, result } => {
-                    self.handle_script_scenarios_read(stamp, &script_key, result, ctx)
-                }
-                WorkerMessage::TerminalLine(line) => self.handle_terminal_line(line),
-                WorkerMessage::TerminalRunLine { run_id, line } => self.handle_terminal_run_line(run_id, line),
-                WorkerMessage::TerminalLogError(error) => self.handle_terminal_log_error(error),
-                WorkerMessage::TerminalDone { run_id } => self.handle_terminal_done(run_id),
-                WorkerMessage::UpdateCheckFinished { silent, channel, result } => {
-                    self.handle_update_check_finished(silent, channel, result)
-                }
-                WorkerMessage::FieldValueSearchFinished {
-                    stamp,
-                    request,
-                    query,
-                    result,
-                } => self.handle_field_value_search_finished(stamp, request, &query, result),
-                WorkerMessage::ScenarioPalettesRead { game, palettes } => {
-                    let table = palettes.map_or(PaletteTable::Unreadable, PaletteTable::Ready);
-                    self.kit_tools.kit_tool_drag.palettes.insert(game, table);
-                    // A drag hovering Sapien with the mouse held still gets
-                    // no event of its own to redraw the palette name with.
-                    ctx.request_repaint();
-                    false
-                }
-                WorkerMessage::FieldIndexBuilt { stamp, blobs } => {
-                    self.handle_field_index_built(stamp, blobs)
-                }
-                WorkerMessage::FindAllProgress {
-                    stamp,
-                    request_id,
-                    processed,
-                    total,
-                } => self.handle_find_all_progress(stamp, request_id, processed, total),
-                WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped } => {
-                    self.handle_find_run_finished(kit, id, &key, occurrences, capped)
-                }
-                WorkerMessage::FindAllFinished {
-                    stamp,
-                    request_id,
-                    occurrences,
-                    unreadable,
-                    error,
-                } => self.handle_find_all_finished(stamp, request_id, occurrences, unreadable, error),
-                WorkerMessage::SourceListingReady { stamp, request, results } => {
-                    self.handle_source_listing_ready(stamp, request, results)
-                }
-                WorkerMessage::ReverseDependenciesBuilt {
-                    stamp,
-                    index,
-                    missing,
-                } => self.handle_reverse_dependencies_built(stamp, index, missing),
-                WorkerMessage::ReferenceIndexProgress {
-                    stamp,
-                    processed,
-                    total,
-                } => self.handle_reference_index_progress(stamp, processed, total, ctx),
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path,
-                } => self.handle_source_loaded(kit, result.map(|data| *data), recent_path, ctx),
-                WorkerMessage::ChimpMounted { stamp, mount, result } => {
-                    self.handle_chimp_mounted(stamp, mount, result, &ctx.clone())
-                }
-                WorkerMessage::ChimpTypesIndexed { stamp, mount, index } => {
-                    self.handle_chimp_types_indexed(stamp, mount, index)
-                }
-                WorkerMessage::ChimpReferrersScanned {
-                    stamp,
-                    mount,
-                    package,
-                    scan,
-                } => self.handle_chimp_referrers_scanned(stamp, mount, &package, scan),
-                WorkerMessage::ModExportBuilt { kit, request, result } => {
-                    self.handle_mod_export_built(kit, request, result, ctx)
-                }
-                WorkerMessage::ChimpModBuilt {
-                    kit,
-                    output,
-                    temporary,
-                    written,
-                    result,
-                } => self.handle_chimp_mod_built(kit, &output, &temporary, &written, result, ctx),
-                WorkerMessage::ChimpSourcesOverwritten {
-                    kit,
-                    leases,
-                    containers,
-                    touched,
-                    written,
-                    result,
-                } => self.handle_chimp_sources_overwritten(
-                    kit,
-                    crate::app::chimp::ChimpSourcesOverwrite { leases, containers, touched, written, result },
-                    ctx,
-                ),
-                WorkerMessage::TagCompareGit { request, update } => {
-                    self.handle_tag_compare_git(request, update);
-                    false
-                }
-                WorkerMessage::GitReviewUpdated { kit, request, view } => {
-                    self.handle_git_review_updated(kit, request, view);
-                    false
-                }
-                WorkerMessage::ChimpPackageLoaded {
-                    stamp,
-                    mount,
-                    package,
-                    result,
-                } => self.handle_chimp_package_loaded(stamp, mount, &package, result.map(|loaded| *loaded)),
-                WorkerMessage::TagLoaded { kit, epoch, key, result } => {
-                    if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
-                        self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded));
-                        false
-                    } else { true }
-                }
-                WorkerMessage::OpenTagsChecked { kit, checks } => {
-                    self.handle_open_tags_checked(kit, checks, ctx);
-                    false
-                }
-                WorkerMessage::RefJumpOccurrences {
-                    kit,
-                    index,
-                    key,
-                    target,
-                    result,
-                } => self.handle_ref_jump_occurrences(kit, index, &key, &target, result),
-                WorkerMessage::BitmapReimportFinished { run_id, kit, key, result } => {
-                    self.handle_bitmap_reimport_finished(run_id, kit, &key, result.map(|tag| *tag));
-                    false
-                }
-                WorkerMessage::BlamImportProgress {
-                    stamp,
-                    kind,
-                    message,
-                } => self.handle_blam_import_progress(stamp, kind, message),
-                WorkerMessage::BlamImportFinished {
-                    stamp,
-                    outcomes,
-                    created,
-                } => self.handle_blam_import_finished(stamp, &outcomes, created),
-                WorkerMessage::ContainerDuplicateFinished {
-                    stamp,
-                    lease,
-                    result,
-                } => self.handle_container_duplicate_finished(stamp, lease, result.map(|done| *done), ctx),
-                WorkerMessage::ContainerRenameFinished {
-                    stamp,
-                    lease,
-                    result,
-                } => self.handle_container_rename_finished(stamp, lease, result, ctx),
-                WorkerMessage::SoundExtractBuilt { stamp, result } => {
-                    self.handle_sound_extract_built(stamp, result)
-                }
-                WorkerMessage::ModReviewDiffed {
-                    kit,
-                    identity,
-                    digest,
-                    diff,
-                } => self.handle_mod_review_diffed(kit, identity, digest, *diff),
-                WorkerMessage::ModReviewShippedChecked { kit, results } => {
-                    self.handle_mod_review_shipped_checked(kit, results)
-                }
-                WorkerMessage::InPlaceOverwriteFinished {
-                    job,
-                    lease,
-                    written,
-                } => self.handle_in_place_overwrite_finished(&job, lease, written),
-                WorkerMessage::ContainerDeleteFinished {
-                    stamp,
-                    lease,
-                    result,
-                } => self.handle_container_delete_finished(stamp, lease, result, ctx),
-                WorkerMessage::ChimpLevelProgress {
-                    kit,
-                    job,
-                    phase,
-                    done,
-                    total,
-                } => {
-                    self.handle_chimp_level_progress(kit, job, phase, done, total);
-                    false
-                }
-                WorkerMessage::ContainerDumpProgress { stamp, done, total } => {
-                    self.handle_container_dump_progress(stamp, done, total);
-                    false
-                }
-                WorkerMessage::ContainerDumpFinished { stamp, result } => {
-                    self.handle_container_dump_finished(stamp, result);
-                    false
-                }
-                WorkerMessage::ExportFinished(result) => {
-                    self.handle_export_finished(result);
-                    false
-                }
-                WorkerMessage::ChimpExportFinished { kit, result } => {
-                    self.handle_chimp_export_finished(kit, result);
-                    false
-                }
-                WorkerMessage::ChimpLevelExportFinished { job, result } => {
-                    self.handle_chimp_level_export_finished(job, result);
-                    false
-                }
-                WorkerMessage::PokePreflightFinished { kit, key, preflight, result } => {
-                    self.handle_poke_preflight(kit, &key, preflight, result);
-                    false
-                }
-                WorkerMessage::PokeWriteFinished { kit, key, result } => {
-                    self.handle_poke_write(kit, &key, result);
-                    false
-                }
-                WorkerMessage::PokeDirectFinished { kit, key, result } => {
-                    self.handle_poke_direct(kit, &key, result);
-                    false
-                }
-                WorkerMessage::PokeUndoFinished { result, unapplied } => {
-                    self.handle_poke_undo(result, unapplied);
-                    false
-                }
-                WorkerMessage::LooseSaveFinished { kit, key, save, result } => {
-                    self.handle_loose_save_finished(kit, &key, *save, result);
-                    false
-                }
-                WorkerMessage::NewContainerWritten { purpose, output, lease, staging, built } => {
-                    self.handle_new_container_written(&purpose, &output, lease, &staging, built);
-                    false
-                }
-                WorkerMessage::SaveAsFinished { kit, key, output, result } => {
-                    self.handle_save_as_finished(kit, &key, &output, result);
-                    false
-                }
-                WorkerMessage::CampaignProjectCaptured { revision, path, captured } => {
-                    self.handle_campaign_project_captured(revision, &path, *captured)
-                }
-                WorkerMessage::CampaignProjectSaved {
-                    revision,
-                    path,
-                    fingerprint,
-                    result,
-                } => self.handle_campaign_project_saved(revision, &path, fingerprint, result),
-                WorkerMessage::FolderMergeReview(review) => {
-                    if let Some(state) = &mut self.tag_ops.folder_merge { state.review = Some(review); }
-                    false
-                }
-                WorkerMessage::FolderRefactorProgress(progress) => {
-                    self.handle_folder_refactor_progress(progress)
-                }
-                WorkerMessage::FolderRefactorFinished { stamp, result } => {
-                    self.handle_folder_refactor_finished(stamp, result, ctx)
-                }
-                WorkerMessage::FolderDeleteFinished { stamp, result } => {
-                    self.handle_folder_delete_finished(stamp, result, ctx);
-                    false
-                }
-                WorkerMessage::FolderConversionProgress(progress) => {
-                    self.handle_folder_conversion_progress(progress)
-                }
-                WorkerMessage::CacheImportProgress(progress) => {
-                    self.handle_cache_import_progress(progress)
-                }
-                WorkerMessage::CacheImportFinished { stamp, result } => {
-                    self.handle_cache_import_finished(stamp, result, ctx)
-                }
-                WorkerMessage::CacheImportConflicts { stamp, conflicts } => {
-                    self.handle_cache_import_conflicts(stamp, conflicts)
-                }
-                WorkerMessage::ImportSourceResolved { input, result } => {
-                    self.handle_import_source_resolved(input, result, ctx)
-                }
-                WorkerMessage::CopyImportChecked { key, result } => {
-                    self.handle_copy_import_checked(&key, result)
-                }
-                WorkerMessage::ConversionStaged { key, result } => {
-                    self.handle_conversion_staged(key, result)
-                }
-                WorkerMessage::ConversionIncluded { key, result } => {
-                    self.handle_conversion_included(&key, result)
-                }
-                WorkerMessage::PortedDependenciesFixed(done) => {
-                    self.handle_ported_dependencies_fixed(done, ctx)
-                }
-                WorkerMessage::CopyImportFinished(result) => {
-                    self.handle_copy_import_finished(result, ctx)
-                }
-                WorkerMessage::ImportUndone(result) => {
-                    self.handle_import_undone(result, ctx);
-                    true
-                }
-                WorkerMessage::UnitWeaponsListed {
-                    stamp,
-                    key,
-                    geometry_id,
-                    listed,
-                } => self.handle_unit_weapons_listed(stamp, &key, geometry_id, listed),
-                WorkerMessage::ModelTexturesResolved {
-                    stamp,
-                    key,
-                    textures_id,
-                    game_shaders,
-                    textures,
-                } => self.handle_model_textures_resolved(
-                    stamp,
-                    &key,
-                    textures_id,
-                    game_shaders,
-                    textures,
-                ),
-                WorkerMessage::MaterialsResolved { stamp, key, textures_id, document, drawn, textures } => {
-                    self.handle_materials_resolved(stamp, &key, textures_id, document, drawn, textures)
-                }
-                WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified } => {
-                    self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, modified, ctx)
-                }
-                WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified } => {
-                    self.handle_thumbnail_ready::<Models>(stamp, key, result, modified, ctx)
-                }
-                WorkerMessage::ModelPreviewLoaded {
-                    stamp,
-                    key,
-                    request_id,
-                    result,
-                } => self.handle_model_preview_loaded(stamp, &key, request_id, result.map(|data| *data)),
-                WorkerMessage::ModelOverlaysBuilt {
-                    stamp,
-                    key,
-                    geometry_id,
-                    notes,
-                    merged,
-                } => self.handle_model_overlays_built(
-                    stamp,
-                    &key,
-                    geometry_id,
-                    notes,
-                    merged.map(|merged| *merged),
-                ),
-                WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
-                    self.handle_model_animations_listed(stamp, &key, geometry_id, result)
-                }
-                WorkerMessage::ModelAnimationDecoded {
-                    stamp,
-                    key,
-                    geometry_id,
-                    animation_index,
-                    result,
-                } => self.handle_model_animation_decoded(stamp, &key, geometry_id, animation_index, result),
-                WorkerMessage::AllEntriesScanned { stamp, result } => {
-                    self.handle_all_entries_scanned(stamp, result, ctx)
-                }
-                WorkerMessage::EntryIndexScanProgress {
-                    stamp,
-                    processed,
-                    total,
-                    matched,
-                } => self.handle_entry_index_scan_progress(stamp, processed, total, matched, ctx),
-                WorkerMessage::EntryIndexRefreshed { stamp, result } => {
-                    self.handle_entry_index_refreshed(stamp, result, ctx)
-                }
-                WorkerMessage::EntryIndexSaved {
-                    stamp,
-                    path,
-                    result,
-                } => {
-                    self.handle_entry_index_saved(stamp, &path, result);
-                    false
-                }
-            };
+            }
+            WorkerMessage::OpenTagsChecked { kit, checks } => {
+                self.handle_open_tags_checked(kit, checks, ctx);
+            }
+            WorkerMessage::RefJumpOccurrences {
+                kit,
+                index,
+                key,
+                target,
+                result,
+            } => self.handle_ref_jump_occurrences(kit, index, &key, &target, result),
+            WorkerMessage::BitmapReimportFinished { run_id, kit, key, result } => {
+                self.handle_bitmap_reimport_finished(run_id, kit, &key, result.map(|tag| *tag));
+            }
+            WorkerMessage::BlamImportProgress {
+                stamp,
+                kind,
+                message,
+            } => self.handle_blam_import_progress(stamp, kind, message),
+            WorkerMessage::BlamImportFinished {
+                stamp,
+                outcomes,
+                created,
+            } => self.handle_blam_import_finished(stamp, &outcomes, created),
+            WorkerMessage::ContainerDuplicateFinished {
+                stamp,
+                lease,
+                result,
+            } => self.handle_container_duplicate_finished(stamp, lease, result.map(|done| *done), ctx),
+            WorkerMessage::ContainerRenameFinished {
+                stamp,
+                lease,
+                result,
+            } => self.handle_container_rename_finished(stamp, lease, result, ctx),
+            WorkerMessage::SoundExtractBuilt { stamp, result } => {
+                self.handle_sound_extract_built(stamp, result)
+            }
+            WorkerMessage::ModReviewDiffed {
+                kit,
+                identity,
+                digest,
+                diff,
+            } => self.handle_mod_review_diffed(kit, identity, digest, *diff),
+            WorkerMessage::ModReviewShippedChecked { kit, results } => {
+                self.handle_mod_review_shipped_checked(kit, results)
+            }
+            WorkerMessage::InPlaceOverwriteFinished {
+                job,
+                lease,
+                written,
+            } => self.handle_in_place_overwrite_finished(&job, lease, written),
+            WorkerMessage::ContainerDeleteFinished {
+                stamp,
+                lease,
+                result,
+            } => self.handle_container_delete_finished(stamp, lease, result, ctx),
+            WorkerMessage::ChimpLevelProgress {
+                kit,
+                job,
+                phase,
+                done,
+                total,
+            } => {
+                self.handle_chimp_level_progress(kit, job, phase, done, total);
+            }
+            WorkerMessage::ContainerDumpProgress { stamp, done, total } => {
+                self.handle_container_dump_progress(stamp, done, total);
+            }
+            WorkerMessage::ContainerDumpFinished { stamp, result } => {
+                self.handle_container_dump_finished(stamp, result);
+            }
+            WorkerMessage::ExportFinished(result) => {
+                self.handle_export_finished(result);
+            }
+            WorkerMessage::ChimpExportFinished { kit, result } => {
+                self.handle_chimp_export_finished(kit, result);
+            }
+            WorkerMessage::ChimpLevelExportFinished { job, result } => {
+                self.handle_chimp_level_export_finished(job, result);
+            }
+            WorkerMessage::PokePreflightFinished { kit, key, preflight, result } => {
+                self.handle_poke_preflight(kit, &key, preflight, result);
+            }
+            WorkerMessage::PokeWriteFinished { kit, key, result } => {
+                self.handle_poke_write(kit, &key, result);
+            }
+            WorkerMessage::PokeDirectFinished { kit, key, result } => {
+                self.handle_poke_direct(kit, &key, result);
+            }
+            WorkerMessage::PokeUndoFinished { result, unapplied } => {
+                self.handle_poke_undo(result, unapplied);
+            }
+            WorkerMessage::LooseSaveFinished { kit, key, save, result } => {
+                self.handle_loose_save_finished(kit, &key, *save, result);
+            }
+            WorkerMessage::NewContainerWritten { purpose, output, lease, staging, built } => {
+                self.handle_new_container_written(&purpose, &output, lease, &staging, built);
+            }
+            WorkerMessage::SaveAsFinished { kit, key, output, result } => {
+                self.handle_save_as_finished(kit, &key, &output, result);
+            }
+            WorkerMessage::CampaignProjectCaptured { revision, path, captured } => {
+                self.handle_campaign_project_captured(revision, &path, *captured)
+            }
+            WorkerMessage::CampaignProjectSaved {
+                revision,
+                path,
+                fingerprint,
+                result,
+            } => self.handle_campaign_project_saved(revision, &path, fingerprint, result),
+            WorkerMessage::FolderMergeReview(review) => {
+                if let Some(state) = &mut self.tag_ops.folder_merge { state.review = Some(review); }
+            }
+            WorkerMessage::FolderRefactorProgress(progress) => {
+                self.handle_folder_refactor_progress(progress)
+            }
+            WorkerMessage::FolderRefactorFinished { stamp, result } => {
+                self.handle_folder_refactor_finished(stamp, result, ctx)
+            }
+            WorkerMessage::FolderDeleteFinished { stamp, result } => {
+                self.handle_folder_delete_finished(stamp, result, ctx);
+            }
+            WorkerMessage::FolderConversionProgress(progress) => {
+                self.handle_folder_conversion_progress(progress)
+            }
+            WorkerMessage::CacheImportProgress(progress) => {
+                self.handle_cache_import_progress(progress)
+            }
+            WorkerMessage::CacheImportFinished { stamp, result } => {
+                self.handle_cache_import_finished(stamp, result, ctx)
+            }
+            WorkerMessage::CacheImportConflicts { stamp, conflicts } => {
+                self.handle_cache_import_conflicts(stamp, conflicts)
+            }
+            WorkerMessage::ImportSourceResolved { input, result } => {
+                self.handle_import_source_resolved(input, result, ctx)
+            }
+            WorkerMessage::CopyImportChecked { key, result } => {
+                self.handle_copy_import_checked(&key, result)
+            }
+            WorkerMessage::ConversionStaged { key, result } => {
+                self.handle_conversion_staged(key, result)
+            }
+            WorkerMessage::ConversionIncluded { key, result } => {
+                self.handle_conversion_included(&key, result)
+            }
+            WorkerMessage::PortedDependenciesFixed(done) => {
+                self.handle_ported_dependencies_fixed(done, ctx)
+            }
+            WorkerMessage::CopyImportFinished(result) => {
+                self.handle_copy_import_finished(result, ctx)
+            }
+            WorkerMessage::ImportUndone(result) => {
+                self.handle_import_undone(result, ctx);
+            }
+            WorkerMessage::UnitWeaponsListed {
+                stamp,
+                key,
+                geometry_id,
+                listed,
+            } => self.handle_unit_weapons_listed(stamp, &key, geometry_id, listed),
+            WorkerMessage::ModelTexturesResolved {
+                stamp,
+                key,
+                textures_id,
+                game_shaders,
+                textures,
+            } => self.handle_model_textures_resolved(
+                stamp,
+                &key,
+                textures_id,
+                game_shaders,
+                textures,
+            ),
+            WorkerMessage::MaterialsResolved { stamp, key, textures_id, document, drawn, textures } => {
+                self.handle_materials_resolved(stamp, &key, textures_id, document, drawn, textures)
+            }
+            WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified } => {
+                self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, modified, ctx)
+            }
+            WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified } => {
+                self.handle_thumbnail_ready::<Models>(stamp, key, result, modified, ctx)
+            }
+            WorkerMessage::ModelPreviewLoaded {
+                stamp,
+                key,
+                request_id,
+                result,
+            } => self.handle_model_preview_loaded(stamp, &key, request_id, result.map(|data| *data)),
+            WorkerMessage::ModelOverlaysBuilt {
+                stamp,
+                key,
+                geometry_id,
+                notes,
+                merged,
+            } => self.handle_model_overlays_built(
+                stamp,
+                &key,
+                geometry_id,
+                notes,
+                merged.map(|merged| *merged),
+            ),
+            WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
+                self.handle_model_animations_listed(stamp, &key, geometry_id, result)
+            }
+            WorkerMessage::ModelAnimationDecoded {
+                stamp,
+                key,
+                geometry_id,
+                animation_index,
+                result,
+            } => self.handle_model_animation_decoded(stamp, &key, geometry_id, animation_index, result),
+            WorkerMessage::AllEntriesScanned { stamp, result } => {
+                self.handle_all_entries_scanned(stamp, result, ctx)
+            }
+            WorkerMessage::EntryIndexScanProgress {
+                stamp,
+                processed,
+                total,
+                matched,
+            } => self.handle_entry_index_scan_progress(stamp, processed, total, matched, ctx),
+            WorkerMessage::EntryIndexRefreshed { stamp, result } => {
+                self.handle_entry_index_refreshed(stamp, result, ctx)
+            }
+            WorkerMessage::EntryIndexSaved {
+                stamp,
+                path,
+                result,
+            } => {
+                self.handle_entry_index_saved(stamp, &path, result);
+            }
         }
     }
 }

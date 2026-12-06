@@ -949,12 +949,11 @@ impl Baboon {
         request_id: u64,
         processed: usize,
         total: usize,
-    ) -> bool {
+    ) {
         if self.find_all_reply_is_current(stamp, request_id) {
             self.search.find.progress.counts = Some((processed, total));
             self.model.info(format!("Find: searching all tags… {processed}/{total}"));
         }
-        false
     }
 
     pub(in crate::app) fn handle_find_all_finished(
@@ -964,7 +963,7 @@ impl Baboon {
         occurrences: Vec<FindOccurrence>,
         unreadable: usize,
         error: Option<String>,
-    ) -> bool {
+    ) {
         if self.find_all_reply_is_current(stamp, request_id) {
             // The worker read open tags too; theirs are counted
             // from their documents, as they are shown.
@@ -994,7 +993,6 @@ impl Baboon {
             self.search.find.progress.counts = None;
             self.search.find.all_signature = None;
         }
-        false
     }
 }
 
@@ -1388,19 +1386,18 @@ impl Baboon {
         key: &FindResultsKey,
         occurrences: Vec<FindOccurrence>,
         capped: bool,
-    ) -> bool {
+    ) {
         if kit != self.model.active_kit_id() {
-            return true;
+            return;
         }
         let Some(worker) = self.search.find.progress.run.as_mut()
             .filter(|run| run.key == *key)
             .and_then(|run| run.worker.as_mut())
             .filter(|worker| worker.id == id)
         else {
-            return true;
+            return;
         };
         worker.done = Some((occurrences, capped));
-        false
     }
 
     /// Everything Find's results depend on, or `None` while they cannot be

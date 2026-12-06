@@ -18,15 +18,15 @@ impl Baboon {
     /// `channel` is the channel the check asked about. A check started before
     /// the channel changed lands after the switch forgot the old verdict, so it
     /// is dropped rather than announce a release for a channel no longer
-    /// chosen. Returns whether it was dropped.
+    /// chosen.
     pub(in crate::app) fn handle_update_check_finished(
         &mut self,
         silent: bool,
         channel: UpdateChannel,
         result: Result<UpdateCheckResult, String>,
-    ) -> bool {
+    ) {
         if channel != self.model.prefs.update_channel {
-            return true;
+            return;
         }
         match result {
             Ok(result) => {
@@ -47,7 +47,6 @@ impl Baboon {
                 }
             }
         }
-        false
     }
 
 }
@@ -447,23 +446,21 @@ mod tests {
         let mut app = crate::app::loose_fixture::app();
         app.model.prefs.update_channel = UpdateChannel::Stable;
         app.model.info("Checking for updates...");
-        let dropped = app.handle_update_check_finished(
+        app.handle_update_check_finished(
             false,
             UpdateChannel::Development,
             Ok(release(UpdateChannel::Development, "dev", "0123456789abcdef")),
         );
-        assert!(dropped);
         assert!(app.shell.available_update().is_none());
         assert!(app.shell.last_update_check.is_none());
 
         // A failure is worded for the channel it checked.
         app.model.prefs.update_channel = UpdateChannel::Development;
-        let dropped = app.handle_update_check_finished(
+        app.handle_update_check_finished(
             false,
             UpdateChannel::Development,
             Err(NO_PUBLIC_RELEASE_MESSAGE.to_owned()),
         );
-        assert!(!dropped);
         assert_eq!(
             app.model.status,
             update_check_error_status(UpdateChannel::Development, NO_PUBLIC_RELEASE_MESSAGE)

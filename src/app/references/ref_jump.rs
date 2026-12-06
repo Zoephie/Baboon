@@ -252,9 +252,9 @@ impl Baboon {
         key: &str,
         target: &(u32, String),
         result: Result<Vec<RefOccurrence>, String>,
-    ) -> bool {
+    ) {
         let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>() else {
-            return true;
+            return;
         };
         // A collapsed row dropped its cache so a re-expand reads fresh, and
         // a row of another window or target is someone else's walk. Only once
@@ -268,11 +268,11 @@ impl Baboon {
                 .get(index)
                 .is_some_and(|entry| entry.key == key);
         if !current {
-            return true;
+            return;
         }
         window.loading.remove(&index);
         if !window.expanded.contains(&index) {
-            return true;
+            return;
         }
         let occurrences = match result {
             Ok(occurrences) => occurrences,
@@ -283,7 +283,6 @@ impl Baboon {
             }
         };
         window.occurrences.insert(index, occurrences);
-        false
     }
 
     /// Resolve a pending "Open referenced tag" request against its active

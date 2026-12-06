@@ -758,7 +758,7 @@ impl Baboon {
         &mut self,
         key: &CopyKey,
         result: Result<CopyCheck, String>,
-    ) -> bool {
+    ) {
         let unsaved_keys: HashSet<String> = self
             .dialogs
             .get::<TagImportDialog>()
@@ -766,7 +766,7 @@ impl Baboon {
             .map(|index| self.unsaved_tag_identities(index))
             .unwrap_or_default();
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         // The check that was running has answered, whether or not its answer
         // is still wanted.
@@ -777,7 +777,7 @@ impl Baboon {
         // A check for a source or destination the user has since changed is
         // dropped: the window starts the one they want.
         if dialog.copy.checked_for.as_ref() != Some(key) {
-            return true;
+            return;
         }
         dialog.copy.checking = false;
         match result {
@@ -811,7 +811,6 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        true
     }
 
     /// Copy the reviewed tags in, on a worker.
@@ -949,7 +948,7 @@ impl Baboon {
         &mut self,
         result: Result<CopyImportDone, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let held = self.import.undo_held.take();
         // Unlocked first: the kit refreshes below, which a lock refuses.
         if self
@@ -961,7 +960,7 @@ impl Baboon {
             self.tag_ops.folder_refactor = None;
         }
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         dialog.copy.applying = false;
         dialog.copy.cancel = None;
@@ -978,7 +977,7 @@ impl Baboon {
                     dialog.copy.can_undo = held.kit == dialog.kit;
                     self.import.undo = Some(held);
                 }
-                return true;
+                return;
             }
         };
         let journal = done.undo.take();
@@ -1058,7 +1057,6 @@ impl Baboon {
                 self.close_tab_in(index, &key);
             }
         }
-        true
     }
 }
 
@@ -1245,7 +1243,7 @@ impl Baboon {
         &mut self,
         done: PortedFix,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         if let Some(undo) = done.undo
             && !self.import.undo_lost
             && self.import.undo.is_none()
@@ -1272,7 +1270,6 @@ impl Baboon {
             self.push_terminal_lines_in(done.kit, lines);
         }
         self.refresh_after_import(done.kit, ctx);
-        true
     }
 }
 

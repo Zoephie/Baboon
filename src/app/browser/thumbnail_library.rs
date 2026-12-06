@@ -1112,10 +1112,10 @@ impl Baboon {
         result: Result<ThumbnailImage, String>,
         modified: Option<std::time::SystemTime>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
             // The kit closed while this ran.
-            return true;
+            return;
         };
         // Clear the in-flight marker before deciding whether the result is
         // stale. Returning first, as this did, left it set after any generation
@@ -1125,7 +1125,7 @@ impl Baboon {
         let edge = library.pending_edges.remove(&key).unwrap_or(0);
         if self.model.resolve_stamp(stamp).is_none() {
             // Reloaded while this ran: the thumbnail is of the old source.
-            return true;
+            return;
         }
         // A failure is cached as `None` rather than dropped: an empty or
         // unsupported tag would otherwise be retried every frame it stays on
@@ -1148,7 +1148,6 @@ impl Baboon {
         if let Ok(mut thumbnails) = library.thumbnails.lock() {
             thumbnails.insert_at(key, texture, edge, modified);
         }
-        false
     }
 }
 

@@ -1925,10 +1925,9 @@ impl Baboon {
     pub(in crate::app) fn handle_folder_refactor_progress(
         &mut self,
         progress: FolderRefactorProgress,
-    ) -> bool {
+    ) {
         self.model.info(format!("{}: {}", progress.label, progress.phase));
         self.tag_ops.folder_refactor = Some(progress);
-        false
     }
 
     /// Applies `WorkerMessage::FolderRefactorFinished` and remaps open state after moves.
@@ -1942,7 +1941,7 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<FolderRefactorFinished, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         self.tag_ops.folder_refactor = None;
         self.tag_ops.folder_merge = None;
         // Whatever the outcome, a job that began changing files may have
@@ -1968,14 +1967,14 @@ impl Baboon {
                     });
                 }
                 self.model.error(error);
-                return false;
+                return;
             }
         };
         // The kit was closed or reloaded while the job ran: the work on disk is
         // done, but there is no longer anything here to apply it to.
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
             self.model.info(done.status);
-            return false;
+            return;
         };
         if let Some(source) = self.model.kits[kit_index].source.as_mut() {
             source.entries.clear();
@@ -2069,7 +2068,6 @@ impl Baboon {
         let kit = self.model.kits[kit_index].id;
         self.push_terminal_lines_in(kit, done.lines);
         self.model.info(done.status);
-        false
     }
 }
 

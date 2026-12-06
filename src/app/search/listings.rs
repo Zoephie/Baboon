@@ -78,7 +78,7 @@ impl Baboon {
         stamp: KitStamp,
         request: u64,
         results: TagQueryResults,
-    ) -> bool {
+    ) {
         // There is one results window. A listing that took longer than the
         // query run after it would otherwise replace the newer results.
         if self
@@ -86,7 +86,7 @@ impl Baboon {
             .get::<QueryResultsWindow>()
             .is_some_and(|window| window.shows_newer_than(request))
         {
-            return true;
+            return;
         }
         if self.model.resolve_stamp(stamp).is_none() {
             // The window opened on "Reading N tag(s)…" would wait for this
@@ -99,10 +99,9 @@ impl Baboon {
                 window.results.note =
                     Some("The tags changed while they were being read. Run the listing again.".to_owned());
             }
-            return true;
+            return;
         }
         self.dialogs.open(QueryResultsWindow::for_request(results, request));
-        false
     }
 }
 

@@ -288,7 +288,7 @@ impl Baboon {
         job: &InPlaceOverwriteJob,
         lease: ContainerLeaseId,
         written: InPlaceOverwrite,
-    ) -> bool {
+    ) {
         if let Some(running) =
             self.mods.in_place_saves_running.iter().position(|kit| *kit == job.stamp.kit)
         {
@@ -298,7 +298,6 @@ impl Baboon {
             self.release_in_place_lease(lease, written.outcome());
         }
         self.finish_in_place_overwrite(job, written);
-        false
     }
 
     /// Everything the in-place overwrite needs from the UI thread: the

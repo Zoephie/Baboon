@@ -979,7 +979,7 @@ impl Baboon {
         lease: ContainerLeaseId,
         result: Result<ContainerDuplicateResult, InPlaceWriteFailure>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // Taken and settled before anything else can return early. A write that
         // landed changed the container's `.utoc`, so the Unreal package
         // workspace's parsed copy of it is stale either way, including when a
@@ -1006,7 +1006,7 @@ impl Baboon {
                     failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
             }
-            return false;
+            return;
         }
         let result = match result {
             Ok(result) => result,
@@ -1024,7 +1024,7 @@ impl Baboon {
             // The workspace closed while the pak was being rewritten. The copy
             // is on disk and will be there on the next load; there is no
             // workspace left to show it in, and no status bar that belongs to it.
-            return true;
+            return;
         };
         // Where the container this was written to sits *now*. The tag is in the
         // pak either way, so the only thing that can genuinely stop it being
@@ -1041,7 +1041,7 @@ impl Baboon {
                 backup_paths_text(&result.backup)
             ));
             self.note_ledger_error(ledger_error.as_deref());
-            return false;
+            return;
         };
         let mut result = result;
         result.target_container = target_container;
@@ -1058,17 +1058,17 @@ impl Baboon {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.warning("Duplicate completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
                 self.model.warning("Duplicate completed against a non-container source");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             };
             if result.target_container >= containers.len() {
                 self.model.warning("Duplicate completed with stale container provenance");
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             }
             if let Err(error) = apply_container_duplicate_source_state(
                 source,
@@ -1084,7 +1084,7 @@ impl Baboon {
             ) {
                 self.model.error(error);
                 self.note_ledger_error(ledger_error.as_deref());
-                return false;
+                return;
             }
             // Swapped in only once the indexes and entries name the copy, so a
             // refused update leaves the old handle and the old state together.
@@ -1163,7 +1163,6 @@ impl Baboon {
                 backup_paths_text(&result.backup)
             )),
         });
-        false
     }
 }
 
@@ -1790,14 +1789,13 @@ mod tests {
         let parsed_before = app.model.kits[0].parsed_tags.len();
         let tabs_before = app.model.kits[0].open_tabs.clone();
 
-        let changed = app.handle_container_duplicate_finished(
+        app.handle_container_duplicate_finished(
             stamp,
             lease,
             Err(InPlaceWriteFailure::unwritten("disk full")),
             &egui::Context::default(),
         );
 
-        assert!(!changed);
         assert!(
             !app.tag_ops.container_duplicate_running.contains(&stamp.kit),
             "the duplicate guard was left set, so no other duplicate can start"

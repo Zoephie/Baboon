@@ -650,13 +650,13 @@ impl Baboon {
         &mut self,
         key: &StageKey,
         result: Result<Included, String>,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         // A run for a source the window has moved on from is dropped.
         if dialog.copy.including.as_ref() != Some(key) {
-            return true;
+            return;
         }
         dialog.copy.including = None;
         dialog.progress = None;
@@ -673,21 +673,20 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        true
     }
 
     pub(in crate::app) fn handle_conversion_staged(
         &mut self,
         key: StageKey,
         result: Result<Staged, String>,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         // A run for a source or game the window has moved on from is
         // dropped, and its folder with it.
         if dialog.copy.staging.as_ref() != Some(&key) {
-            return true;
+            return;
         }
         dialog.copy.staging = None;
         dialog.progress = None;
@@ -698,7 +697,6 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        true
     }
 }
 
@@ -1261,7 +1259,7 @@ mod tests {
         for elsewhere in [other_kit, other_game] {
             app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(mine.clone());
             let late = Staged::for_test(elsewhere.clone(), None, Vec::new(), Vec::new());
-            assert!(app.handle_conversion_staged(elsewhere, Ok(late)));
+            app.handle_conversion_staged(elsewhere, Ok(late));
             assert!(dialog(&app).copy.staged.is_none(), "another kit's or game's run is dropped");
             assert!(dialog(&app).copy.staging.is_some(), "this window's own run is still awaited");
         }

@@ -8,9 +8,8 @@ pub(in crate::app) const TERMINAL_VISIBLE_LINE_TRIM_TARGET: usize = 18_000;
 impl Baboon {
     /// Applies `WorkerMessage::TerminalLine`: a line from background work
     /// that is not a terminal run goes to the focused kit's terminal.
-    pub(in crate::app) fn handle_terminal_line(&mut self, line: String) -> bool {
+    pub(in crate::app) fn handle_terminal_line(&mut self, line: String) {
         self.terminal_mut().push_line(line);
-        false
     }
 
     /// Applies `WorkerMessage::TerminalRunLine`: a line from the running
@@ -19,27 +18,24 @@ impl Baboon {
     /// next command's. It goes to the terminal of the kit that started the
     /// run, whichever kit is focused. Its full log keeps every line either
     /// way.
-    pub(in crate::app) fn handle_terminal_run_line(&mut self, run_id: u64, line: String) -> bool {
+    pub(in crate::app) fn handle_terminal_run_line(&mut self, run_id: u64, line: String) {
         let Some(terminal) = self.terminal_running(run_id) else {
-            return true;
+            return;
         };
         terminal.push_line(line);
-        false
     }
 
     /// Applies `WorkerMessage::TerminalLogError` without changing receive-loop ordering.
-    pub(in crate::app) fn handle_terminal_log_error(&mut self, error: String) -> bool {
+    pub(in crate::app) fn handle_terminal_log_error(&mut self, error: String) {
         self.model.error(error);
-        false
     }
 
-    /// Applies `WorkerMessage::TerminalDone`; stale run IDs skip the rest of that loop iteration.
-    pub(in crate::app) fn handle_terminal_done(&mut self, run_id: u64) -> bool {
+    /// Applies `WorkerMessage::TerminalDone`; a stale run ID is dropped.
+    pub(in crate::app) fn handle_terminal_done(&mut self, run_id: u64) {
         if !self.finish_terminal_run(run_id) {
-            return true;
+            return;
         }
         self.finish_tool_string_reload(run_id);
-        false
     }
 
     /// The focused kit's terminal.
@@ -995,7 +991,7 @@ mod tests {
         let b = app.add_kit();
         app.focus_kit(app.model.kit_index(b).expect("kit B"));
         assert!(!app.terminal().running, "B's terminal is free");
-        assert!(!app.handle_terminal_run_line(7, "from A".to_owned()));
+        app.handle_terminal_run_line(7, "from A".to_owned());
         let lines = |app: &Baboon, kit: KitId| -> Vec<String> {
             app.views[kit].terminal.lines.iter().map(|line| line.text.clone()).collect()
         };
@@ -1003,10 +999,13 @@ mod tests {
         assert!(lines(&app, b).is_empty());
         app.terminal_mut().running_id = Some(8);
         app.terminal_mut().running = true;
-        assert!(!app.handle_terminal_done(7));
+        app.handle_terminal_done(7);
         assert!(!app.views[a].terminal.running);
         assert_eq!(app.views[b].terminal.running_id, Some(8), "B's run goes on");
-        assert!(app.handle_terminal_done(7), "a finished run is stale");
+        // A finished run's end again is stale: B's run is untouched.
+        app.handle_terminal_done(7);
+        assert_eq!(app.views[b].terminal.running_id, Some(8), "a finished run is stale");
+        assert!(app.views[b].terminal.running, "a finished run is stale");
     }
 
     /// A command that cannot start (here: no kit folder to run in) leaves

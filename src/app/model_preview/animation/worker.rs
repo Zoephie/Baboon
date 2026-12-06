@@ -181,9 +181,9 @@ impl Baboon {
         key: &str,
         geometry_id: u64,
         result: Result<Vec<PreviewAnimationEntry>, String>,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
         let Some(state) = self.views[self.model.kits[kit_index].id]
@@ -191,17 +191,17 @@ impl Baboon {
             .model_previews
             .get_mut(key)
         else {
-            return true;
+            return;
         };
         // Listed for geometry a reload has since replaced, which lists its own.
         if !is_current_geometry(state, geometry_id) {
-            return true;
+            return;
         }
         if stale {
             // Asked for once per preview, so a list dropped as stale has to be
             // asked for again, or it never arrives.
             state.animation.requested_list = false;
-            return true;
+            return;
         }
         match result {
             Ok(entries) => {
@@ -252,7 +252,6 @@ impl Baboon {
         if state.animation.selected.is_none() {
             state.animation.resume_on_decode = false;
         }
-        false
     }
 
     pub(in crate::app) fn handle_model_animation_decoded(
@@ -262,9 +261,9 @@ impl Baboon {
         geometry_id: u64,
         animation_index: usize,
         result: Result<DecodedAnimationPose, String>,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
         let Some(state) = self.views[self.model.kits[kit_index].id]
@@ -272,13 +271,13 @@ impl Baboon {
             .model_previews
             .get_mut(key)
         else {
-            return true;
+            return;
         };
         // Decoded for geometry a reload has since replaced: what it holds,
         // and its index, belong to the old clip list, and the reload's own
         // decode may be running for the same index.
         if !is_current_geometry(state, geometry_id) {
-            return true;
+            return;
         }
         // Cleared before the staleness check, so a decode dropped for a
         // generation bump does not leave the clip "decoding" for good.
@@ -286,15 +285,15 @@ impl Baboon {
             state.animation.decoding = None;
         }
         if stale {
-            return true;
+            return;
         }
         // The selection moved on while this decoded; the per-frame hook will
         // have started (or will start) the right one.
         if state.animation.selected != Some(animation_index) {
-            return true;
+            return;
         }
         let Some(Ok(data)) = state.data.as_ref() else {
-            return true;
+            return;
         };
         match result {
             Ok(decoded) => {
@@ -345,7 +344,6 @@ impl Baboon {
                 state.animation.resume_on_decode = false;
             }
         }
-        false
     }
 }
 

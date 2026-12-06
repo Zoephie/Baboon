@@ -578,14 +578,13 @@ impl Baboon {
     pub(in crate::app) fn handle_cache_import_progress(
         &mut self,
         progress: FolderConversionProgress,
-    ) -> bool {
+    ) {
         if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>()
             && dialog.running
             && super::conversion::run_id(&dialog.cancel) == progress.run
         {
             dialog.progress = Some(progress);
         }
-        false
     }
 
     /// Find out which of the tags this import would write the kit already has.
@@ -680,12 +679,12 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         conflicts: Result<Vec<OutsideReference>, String>,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
-            return false;
+            return;
         };
         if dialog.kit != stamp.kit {
-            return false;
+            return;
         }
         dialog.scanning = false;
         let conflicts = match conflicts {
@@ -696,7 +695,7 @@ impl Baboon {
                 dialog.conflicts_stale = true;
                 dialog.conflicts_failed = true;
                 dialog.error = Some(error);
-                return true;
+                return;
             }
         };
         dialog.conflict_picked = conflicts
@@ -704,7 +703,6 @@ impl Baboon {
             .map(|conflict| (conflict.key.clone(), true))
             .collect();
         dialog.conflicts = OutsideTree::build(&conflicts);
-        true
     }
 
     pub(in crate::app) fn handle_cache_import_finished(
@@ -712,7 +710,7 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<FolderConversionReport, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // The stamp is the cache workspace's, the one the tags were read
         // from: the outside-reference tree names that cache's keys, so a
         // report from a cache that has since closed or been reloaded would
@@ -740,10 +738,10 @@ impl Baboon {
         }
         if self.model.resolve_stamp(stamp).is_none() {
             self.model.warning("The import finished after its workspace changed, so its report isn't shown.");
-            return false;
+            return;
         }
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
-            return false;
+            return;
         };
         match result {
             Ok(report) => {
@@ -769,7 +767,6 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        false
     }
 }
 
