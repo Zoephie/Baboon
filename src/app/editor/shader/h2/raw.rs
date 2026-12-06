@@ -39,7 +39,7 @@ pub(super) fn h2_compact_parameter_row(
             color,
             value: None,
         },
-        parameter_type: Some(parameter_type_label.to_owned().into()),
+        parameter_type: Some(RowType::new(parameter_type_label, parameter_type == Halo2ShaderParameterType::Bitmap)),
         is_overridden: true,
         function: None,
         edit,
@@ -87,7 +87,7 @@ pub(super) fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
             color: None,
             value: None,
         },
-        parameter_type: Some("count".into()),
+        parameter_type: Some(RowType::plain("count")),
         is_overridden: false,
         function: None,
         edit: None,
@@ -193,7 +193,7 @@ pub(super) fn h2_shader_row_from_field(
     let color = color_popup_for_value(&label, &value, &formatted);
     let edit = classic_shader_row_edit(path, field.name(), &value, &formatted).or_else(|| {
         (field.name() == "flags").then(|| ShaderRowEdit {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             current: parent
                 .read_int_any(field.name())
                 .unwrap_or_default()
@@ -216,7 +216,7 @@ pub(super) fn h2_shader_row_from_field(
             color,
             value: None,
         },
-        parameter_type: Some(classic_shader_value_kind(&value).into()),
+        parameter_type: Some(classic_shader_value_type(&value)),
         is_overridden: false,
         function: None,
         edit,

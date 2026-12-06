@@ -29,7 +29,7 @@ pub(super) fn classic_shader_row_edit(
         | TagFieldData::RealArgbColor(_)
         | TagFieldData::RgbColor(_)
         | TagFieldData::ArgbColor(_) => color_value_to_rgba(value).map(|rgba| ShaderRowEdit {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             current: h2_color_edit_current(rgba),
             kind: ShaderRowEditKind::ColorField {
                 argb: matches!(value, TagFieldData::RealArgbColor(_) | TagFieldData::ArgbColor(_)),
@@ -43,7 +43,7 @@ pub(super) fn classic_shader_row_edit(
                 .or_else(|| stored.map(|(group, _)| *group).filter(|group| *group != u32::MAX))
             else {
                 return Some(ShaderRowEdit {
-                    path: path.to_owned(),
+                    path: Some(path.to_owned()),
                     current: "NONE".to_owned(),
                     kind: ShaderRowEditKind::Text,
                 });
@@ -58,13 +58,13 @@ pub(super) fn classic_shader_row_edit(
                         format!("{}.shader_template", h2_normalize_shader_template_reference(name))
                     };
                     return Some(ShaderRowEdit {
-                        path: path.to_owned(),
+                        path: Some(path.to_owned()),
                         current,
                         kind: ShaderRowEditKind::ShaderTemplateRef,
                     });
                 }
                 return Some(ShaderRowEdit {
-                    path: path.to_owned(),
+                    path: Some(path.to_owned()),
                     current: formatted.to_owned(),
                     kind: ShaderRowEditKind::Text,
                 });
@@ -75,7 +75,7 @@ pub(super) fn classic_shader_row_edit(
                 format!("{name}.bitmap")
             };
             Some(ShaderRowEdit {
-                path: path.to_owned(),
+                path: Some(path.to_owned()),
                 current,
                 kind: ShaderRowEditKind::BitmapRef {
                     group_tag: *group_tag,
@@ -84,14 +84,14 @@ pub(super) fn classic_shader_row_edit(
             })
         }
         TagFieldData::StringId(value) | TagFieldData::OldStringId(value) => Some(ShaderRowEdit {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             current: value.string.clone(),
             kind: ShaderRowEditKind::StringId,
         }),
         TagFieldData::Real(value)
         | TagFieldData::RealSlider(value)
         | TagFieldData::RealFraction(value) => Some(ShaderRowEdit {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             current: value.to_string(),
             kind: ShaderRowEditKind::Scalar,
         }),
@@ -99,7 +99,7 @@ pub(super) fn classic_shader_row_edit(
         // through the same parser, so showing the stored radians here would mean
         // typing back what was shown divided the value by 57.3.
         TagFieldData::Angle(value) => Some(ShaderRowEdit {
-            path: path.to_owned(),
+            path: Some(path.to_owned()),
             current: crate::app::editor::fields::fmt_angle(*value),
             kind: ShaderRowEditKind::Scalar,
         }),
@@ -124,13 +124,18 @@ pub(super) fn classic_int_edit(path: &str, value: i64, formatted: &str) -> Optio
         ShaderRowEditKind::Int
     };
     Some(ShaderRowEdit {
-        path: path.to_owned(),
+        path: Some(path.to_owned()),
         current: value.to_string(),
         kind,
     })
 }
 
-pub(super) fn classic_shader_value_kind(value: &TagFieldData) -> &'static str {
+/// The row type of a classic shader field holding `value`.
+pub(super) fn classic_shader_value_type(value: &TagFieldData) -> RowType {
+    RowType::new(classic_shader_value_kind(value), matches!(value, TagFieldData::TagReference(_)))
+}
+
+fn classic_shader_value_kind(value: &TagFieldData) -> &'static str {
     match value {
         TagFieldData::TagReference(_) => "tag reference",
         TagFieldData::RealRgbColor(_)

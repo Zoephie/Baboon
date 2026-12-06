@@ -74,7 +74,7 @@ fn shader_row_edit_path_and_kind(
         .edit
         .as_ref()?;
     let kind = shader_row_edit_kind_name(&edit.kind);
-    Some((edit.path.clone(), kind))
+    Some((edit.path.clone()?, kind))
 }
 
 fn shader_row_value_text_for_test(
@@ -683,8 +683,8 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
         assert_eq!(section.rows[0].label, category);
         if let Some(edit) = section.rows[0].edit.as_ref() {
             assert!(
-                !edit.path.contains("value properties"),
-                "row {index} edits a lightmap property: {}",
+                !edit.path.as_deref().is_some_and(|path| path.contains("value properties")),
+                "row {index} edits a lightmap property: {:?}",
                 edit.path
             );
         }
@@ -1152,7 +1152,8 @@ fn h2ek_shader_scalar_parameters_use_one_row_with_the_effective_value() {
         let edit = row.edit.as_ref().unwrap();
         assert_eq!(edit.current, "2.5", "prefer the animation value over the base constant");
         assert!(matches!(edit.kind, ShaderRowEditKind::H2FunctionScalar { .. }));
-        assert!(edit.path.contains("animation properties") && edit.path.ends_with("/function/data"));
+        let path = edit.path.as_deref().unwrap();
+        assert!(path.contains("animation properties") && path.ends_with("/function/data"));
         assert!(row.constant_function_view.is_some());
     }
 }
@@ -1325,8 +1326,8 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
     for row in &rows {
         if let Some(edit) = row.edit.as_ref() {
             assert!(
-                !edit.path.contains("value properties") && !edit.path.contains("color properties"),
-                "{} edits a lightmap property: {}",
+                !edit.path.as_deref().is_some_and(|path| path.contains("value properties") || path.contains("color properties")),
+                "{} edits a lightmap property: {:?}",
                 row.label,
                 edit.path
             );
@@ -1378,7 +1379,7 @@ fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_ins
     // Template rows never bind to the postprocess `value properties`: those
     // are fixed lightmap slots in Halo 2's tool, so the row edits its own
     // parameter instance.
-    assert!(!glow.edit.as_ref().unwrap().path.starts_with("postprocess definition"));
+    assert!(!glow.edit.as_ref().unwrap().path.as_deref().is_some_and(|path| path.starts_with("postprocess definition")));
     let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = super::super::editing::row_reset_op(glow) else {
         panic!("an overridden row can be cleared");
     };

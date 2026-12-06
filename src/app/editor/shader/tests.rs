@@ -1807,12 +1807,12 @@ fn every_halo_4_kit_material_builds_a_grid_whose_edits_resolve() {
             let rows = model.top_rows.iter().chain(model.sections.iter().flat_map(|section| section.rows.iter()));
             for row in rows {
                 let Some(edit) = row.edit.as_ref() else { continue };
-                if edit.path.is_empty() || edit.path.starts_with("create:") {
+                let Some(edit_path) = edit.path.as_deref() else {
                     continue;
-                }
+                };
                 paths += 1;
-                if tag.root().field_path(&edit.path).is_none() {
-                    failures.push(format!("{}: {} → {}", path.display(), row.label, edit.path));
+                if tag.root().field_path(edit_path).is_none() {
+                    failures.push(format!("{}: {} → {}", path.display(), row.label, edit_path));
                 }
             }
         }

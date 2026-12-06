@@ -438,7 +438,7 @@ pub(super) fn merge_template_rows(
         if let (Some(sampler), Some(value)) = (sampler, sampler_value) {
             let own_flags = cx.own.map(|own| own.bitmap_flags).unwrap_or(0);
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value.to_string(),
                 kind: ShaderRowEditKind::CreateFromAction(sampler_override_action(
                     sampler,
@@ -461,7 +461,7 @@ pub(super) fn merge_template_rows(
                 ),
             };
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value,
                 kind: ShaderRowEditKind::CreateFunctionScalar { target },
             });
@@ -641,7 +641,7 @@ mod tests {
         let backed = |label: &str| {
             let mut row = grid_row(label, "value: 2", true);
             row.edit = Some(ShaderRowEdit {
-                path: "parameters[3]/animated parameters[1]/function/data".to_owned(),
+                path: Some("parameters[3]/animated parameters[1]/function/data".to_owned()),
                 current: "2".to_owned(),
                 kind: ShaderRowEditKind::FunctionScalar {
                     block_path: "parameters[3]/animated parameters".to_owned(),

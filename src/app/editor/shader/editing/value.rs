@@ -261,17 +261,11 @@ pub(super) fn draw_simplified_value(
         return false;
     }
     let hinted = at_default && text;
-    let mut shown = if hinted {
+    let shown = if hinted {
         ShaderRowEdit { current: String::new(), ..row_edit.clone() }
     } else {
         row_edit.clone()
     };
-    // A row with nothing to edit yet has no field path (it creates one), and
-    // its box is keyed by the path: Classic only drew it after Override
-    // Default. Here each needs one of its own, which its commit doesn't read.
-    if shown.path.is_empty() {
-        shown.path = format!("new:{}", row.label);
-    }
     let hint = ShaderValueHint {
         text: hinted.then(|| row_edit.current.clone()),
         resets,
@@ -394,65 +388,77 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
     color_popup: &mut Option<MaterialColorPopup>,
     (color_preview, hint): (bool, Option<&ShaderValueHint>),
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, row_edit.path);
+    let buffer_key = row_edit.draft_key(edit.tag_key, label);
     let cell = ShaderValueCell { rect, label, row_edit, buffer_key: &buffer_key, color_preview, hint };
-    match &row_edit.kind {
-        // Nothing to edit in place: Override Default creates the backing.
-        ShaderRowEditKind::CreateFromAction(_) => {
-            draw_shader_grid_cell(ui, rect, Some(&shader_value_cell(row_edit.current.clone())), &buffer_key, color_popup);
-        }
-        ShaderRowEditKind::Enum(options) => draw_shader_enum_value(ui, &cell, edit, options),
-        ShaderRowEditKind::Flags(options) => draw_shader_flags_value(ui, &cell, edit, options),
+    match (&row_edit.kind, row_edit.path.as_deref()) {
+        (ShaderRowEditKind::Enum(options), Some(path)) => draw_shader_enum_value(ui, &cell, edit, options, path),
+        (ShaderRowEditKind::Flags(options), Some(path)) => draw_shader_flags_value(ui, &cell, edit, options, path),
         // Constant animated-parameter scalar input.
         // The f() button to open the graph editor is rendered in draw_shader_grid_row
         // via constant_function_view, not here.
-        ShaderRowEditKind::FunctionScalar { .. } => draw_shader_function_scalar_value(ui, &cell, edit),
+        (ShaderRowEditKind::FunctionScalar { .. }, Some(path)) => draw_shader_function_scalar_value(ui, &cell, edit, path),
         // Tag references: text box + Open + "..." browse, and a drop target.
-        ShaderRowEditKind::BitmapRef { group_tag, create } => {
-            draw_shader_bitmap_ref_value(ui, &cell, edit, *group_tag, create.as_ref());
+        (ShaderRowEditKind::BitmapRef { group_tag, create }, path) => {
+            draw_shader_bitmap_ref_value(ui, &cell, edit, *group_tag, (path, create.as_ref()));
         }
-        ShaderRowEditKind::ShaderTemplateRef => draw_shader_template_ref_value(ui, &cell, edit),
+        (ShaderRowEditKind::ShaderTemplateRef, Some(path)) => draw_shader_template_ref_value(ui, &cell, edit, path),
         // A shader's structural references: `definition` and `shader template`,
         // committed straight through the generic field-edit path. Nothing is
         // reconciled afterwards, which matches Foundation — it carries no
         // shader-aware code to reconcile with, and its expert mode is a
         // blanket field-panel switch.
-        ShaderRowEditKind::StructuralRef {
-            group_tag,
-            extension,
-        } => draw_shader_structural_ref_value(ui, &cell, edit, *group_tag, extension),
-        ShaderRowEditKind::Bool { create } => draw_shader_bool_value(ui, &cell, edit, create.as_ref()),
+        (
+            ShaderRowEditKind::StructuralRef {
+                group_tag,
+                extension,
+            },
+            Some(path),
+        ) => draw_shader_structural_ref_value(ui, &cell, edit, (*group_tag, extension), path),
+        (ShaderRowEditKind::Bool { create }, path) => draw_shader_bool_value(ui, &cell, edit, (path, create.as_ref())),
         // Constant color animated parameter: clickable swatch and color popup.
-        ShaderRowEditKind::FunctionColor { .. } => draw_shader_function_color_value(ui, &cell, edit, color_popup),
-        ShaderRowEditKind::ColorField { argb } => draw_shader_color_field_value(ui, &cell, edit, color_popup, *argb),
-        ShaderRowEditKind::CreateFunctionColor { target } => {
+        (ShaderRowEditKind::FunctionColor { .. }, Some(path)) => {
+            draw_shader_function_color_value(ui, &cell, edit, color_popup, path);
+        }
+        (ShaderRowEditKind::ColorField { argb }, Some(path)) => {
+            draw_shader_color_field_value(ui, &cell, edit, color_popup, (*argb, path));
+        }
+        (ShaderRowEditKind::CreateFunctionColor { target }, _) => {
             draw_shader_create_function_color_value(ui, &cell, edit, color_popup, target);
         }
-        ShaderRowEditKind::CreateFunctionScalar { target } => {
+        (ShaderRowEditKind::CreateFunctionScalar { target }, _) => {
             draw_shader_create_function_scalar_value(ui, &cell, edit, target);
         }
-        ShaderRowEditKind::H2FunctionColor {
-            block_path,
-            legacy_data,
-        } => draw_h2_function_color_value(ui, &cell, edit, color_popup, block_path, legacy_data.as_deref()),
-        ShaderRowEditKind::H2CreateFunctionColor { create_op } => {
+        (
+            ShaderRowEditKind::H2FunctionColor {
+                block_path,
+                legacy_data,
+            },
+            _,
+        ) => draw_h2_function_color_value(ui, &cell, edit, color_popup, block_path, legacy_data.as_deref()),
+        (ShaderRowEditKind::H2CreateFunctionColor { create_op }, _) => {
             draw_h2_create_function_color_value(ui, &cell, edit, color_popup, create_op);
         }
-        ShaderRowEditKind::H2FunctionScalar {
-            block_path,
-            legacy_data,
-        } => draw_h2_function_scalar_value(ui, &cell, edit, block_path, legacy_data.as_deref()),
-        ShaderRowEditKind::H2CreateFunctionScalar { create_op } => {
+        (
+            ShaderRowEditKind::H2FunctionScalar {
+                block_path,
+                legacy_data,
+            },
+            _,
+        ) => draw_h2_function_scalar_value(ui, &cell, edit, block_path, legacy_data.as_deref()),
+        (ShaderRowEditKind::H2CreateFunctionScalar { create_op }, _) => {
             draw_h2_create_function_scalar_value(ui, &cell, edit, create_op);
         }
         // No instance yet: text box for default value; on commit create the parameter entry.
-        ShaderRowEditKind::CreateScalarParam {
-            parameters_block_path,
-            parameter_name,
-            parameter_type,
-            field,
-            seed,
-        } => draw_shader_create_scalar_param_value(
+        (
+            ShaderRowEditKind::CreateScalarParam {
+                parameters_block_path,
+                parameter_name,
+                parameter_type,
+                field,
+                seed,
+            },
+            _,
+        ) => draw_shader_create_scalar_param_value(
             ui,
             &cell,
             edit,
@@ -464,23 +470,29 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
                 seed,
             },
         ),
-        ShaderRowEditKind::H2CreateTemplateValue {
-            parameters_block_path,
-            parameter_name,
-            parameter_type,
-            field,
-        } => draw_h2_create_template_value(
+        (
+            ShaderRowEditKind::H2CreateTemplateValue {
+                parameters_block_path,
+                parameter_name,
+                parameter_type,
+                field,
+            },
+            _,
+        ) => draw_h2_create_template_value(
             ui,
             &cell,
             edit,
             H2TemplateParameter { parameters_block_path, parameter_name, parameter_type: *parameter_type, field },
         ),
-        ShaderRowEditKind::H2CreateTemplateColor {
-            parameters_block_path,
-            parameter_name,
-            parameter_type,
-            field,
-        } => draw_h2_create_template_color_value(
+        (
+            ShaderRowEditKind::H2CreateTemplateColor {
+                parameters_block_path,
+                parameter_name,
+                parameter_type,
+                field,
+            },
+            _,
+        ) => draw_h2_create_template_color_value(
             ui,
             &cell,
             edit,
@@ -488,11 +500,31 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             H2TemplateParameter { parameters_block_path, parameter_name, parameter_type: *parameter_type, field },
         ),
         // Scalar / Int / StringId / Text → plain single-line text box.
-        ShaderRowEditKind::Scalar
-        | ShaderRowEditKind::Int
-        | ShaderRowEditKind::StringId
-        | ShaderRowEditKind::Text => {
-            draw_shader_text_value(ui, &cell, edit);
+        (
+            ShaderRowEditKind::Scalar
+            | ShaderRowEditKind::Int
+            | ShaderRowEditKind::StringId
+            | ShaderRowEditKind::Text,
+            Some(path),
+        ) => draw_shader_text_value(ui, &cell, edit, path),
+        // Nothing to edit in place: Override Default creates the backing (and
+        // a kind that writes an existing field has none to write).
+        (
+            ShaderRowEditKind::CreateFromAction(_)
+            | ShaderRowEditKind::Enum(_)
+            | ShaderRowEditKind::Flags(_)
+            | ShaderRowEditKind::FunctionScalar { .. }
+            | ShaderRowEditKind::ShaderTemplateRef
+            | ShaderRowEditKind::StructuralRef { .. }
+            | ShaderRowEditKind::FunctionColor { .. }
+            | ShaderRowEditKind::ColorField { .. }
+            | ShaderRowEditKind::Scalar
+            | ShaderRowEditKind::Int
+            | ShaderRowEditKind::StringId
+            | ShaderRowEditKind::Text,
+            _,
+        ) => {
+            draw_shader_grid_cell(ui, rect, Some(&shader_value_cell(row_edit.current.clone())), &buffer_key, color_popup);
         }
     }
 }
@@ -595,6 +627,7 @@ fn draw_shader_enum_value(
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     options: &[String],
+    path: &str,
 ) {
     let (rect, row_edit, buffer_key) = (cell.rect, cell.row_edit, cell.buffer_key);
     let current = row_edit.current.trim().parse::<i64>().ok();
@@ -637,7 +670,7 @@ fn draw_shader_enum_value(
     });
     if let Some(i) = chosen {
         edit.pending.push(PendingFieldEdit {
-            path: row_edit.path.clone(),
+            path: path.to_owned(),
             input: i.to_string(),
         });
     }
@@ -648,6 +681,7 @@ fn draw_shader_flags_value(
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     options: &[String],
+    path: &str,
 ) {
     let (rect, row_edit) = (cell.rect, cell.row_edit);
     let current_mask = row_edit.current.trim().parse::<u64>().unwrap_or(0);
@@ -655,7 +689,7 @@ fn draw_shader_flags_value(
     let mut next_mask = current_mask;
     for (bit, option) in options.iter().enumerate() {
         let bit_mask = 1u64.checked_shl(bit as u32).unwrap_or(0);
-        let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row_edit.path, "shader_flag", bit));
+        let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "shader_flag", bit));
         let option = FlagOption {
             label: option,
             help: None,
@@ -664,15 +698,15 @@ fn draw_shader_flags_value(
         };
         if draw_flag_option(ui, rect, bit, id, option).clicked() {
             next_mask ^= bit_mask;
-            edit.pending.push(PendingFieldEdit { path: row_edit.path.clone(), input: next_mask.to_string() });
+            edit.pending.push(PendingFieldEdit { path: path.to_owned(), input: next_mask.to_string() });
         }
     }
 }
 
-fn draw_shader_function_scalar_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>) {
+fn draw_shader_function_scalar_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>, path: &str) {
     let id = edit.widget_id(("shader_fn_scalar", cell.buffer_key));
     draw_shader_commit_box(ui, cell, edit, id, cell.buffer_key, false, || {
-        let path = cell.row_edit.path.clone();
+        let path = path.to_owned();
         move |text: &str| function_scalar_ops(&path, text)
     });
 }
@@ -682,7 +716,7 @@ fn draw_shader_bitmap_ref_value(
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     group_tag: u32,
-    create: Option<&ShaderParamCreateTarget>,
+    (path, create): (Option<&str>, Option<&ShaderParamCreateTarget>),
 ) {
     let row_edit = cell.row_edit;
     let reference = ShaderReferenceCell {
@@ -698,10 +732,10 @@ fn draw_shader_bitmap_ref_value(
         normalize: normalize_bitmap_browse_path,
     };
     let commit_ops = |_: &FieldEditContext<'_>| -> ReferenceCommitOps {
-        let (path, create) = (row_edit.path.clone(), create.cloned());
+        let (path, create) = (path.map(str::to_owned), create.cloned());
         Box::new(move |text| {
             Ok(shader_value_edit_ops(
-                &path,
+                path.as_deref(),
                 create.as_ref(),
                 text.trim().to_owned(),
             ))
@@ -712,7 +746,7 @@ fn draw_shader_bitmap_ref_value(
     }
 }
 
-fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>) {
+fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>, path: &str) {
     let row_edit = cell.row_edit;
     let reference = ShaderReferenceCell {
         id: "shader_template",
@@ -724,7 +758,7 @@ fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit:
         normalize: normalize_shader_template_browse_path,
     };
     let commit_ops = |_edit: &FieldEditContext<'_>| -> ReferenceCommitOps {
-        let path = row_edit.path.clone();
+        let path = path.to_owned();
         Box::new(move |text| Ok(h2_template_reference_ops(&path, text)))
     };
     if let Some(input) = draw_shader_reference_cell(ui, edit, cell, &reference, &commit_ops) {
@@ -736,10 +770,9 @@ fn draw_shader_structural_ref_value(
     ui: &mut Ui,
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
-    group_tag: u32,
-    extension: &'static str,
+    (group_tag, extension): (u32, &'static str),
+    path: &str,
 ) {
-    let row_edit = cell.row_edit;
     let reference = ShaderReferenceCell {
         id: "structural_ref",
         group_tag,
@@ -753,11 +786,11 @@ fn draw_shader_structural_ref_value(
         normalize: normalize_bitmap_browse_path,
     };
     let commit_ops = |_: &FieldEditContext<'_>| -> ReferenceCommitOps {
-        let path = row_edit.path.clone();
+        let path = path.to_owned();
         Box::new(move |text| Ok(field_edit_ops(&path, text)))
     };
     if let Some(input) = draw_shader_reference_cell(ui, edit, cell, &reference, &commit_ops) {
-        edit.push_ops(field_edit_ops(&row_edit.path, &input));
+        edit.push_ops(field_edit_ops(path, &input));
     }
 }
 
@@ -765,7 +798,7 @@ fn draw_shader_bool_value(
     ui: &mut Ui,
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
-    create: Option<&ShaderParamCreateTarget>,
+    (path, create): (Option<&str>, Option<&ShaderParamCreateTarget>),
 ) {
     let row_edit = cell.row_edit;
     let current_raw = row_edit.current.trim().parse::<i32>().unwrap_or(0);
@@ -775,12 +808,7 @@ fn draw_shader_bool_value(
     })
     .inner;
     if response.changed() {
-        push_shader_value_edit(
-            edit,
-            row_edit,
-            create,
-            if checked { "1" } else { "0" }.to_owned(),
-        );
+        edit.push_ops(shader_value_edit_ops(path, create, if checked { "1" } else { "0" }.to_owned()));
     }
 }
 
@@ -789,6 +817,7 @@ fn draw_shader_function_color_value(
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
+    path: &str,
 ) {
     let (label, row_edit) = (cell.label, cell.row_edit);
     let swatch_rect = cell.rect;
@@ -805,7 +834,7 @@ fn draw_shader_function_color_value(
         // field. So the picker leaves alpha out.
         *color_popup = Some(
             MaterialColorPopup::new(label, r, g, b, a)
-                .with_write(edit.tag_key, row_edit.path.clone())
+                .with_write(edit.tag_key, path)
                 .with_alpha_available(false),
         );
     }
@@ -816,7 +845,7 @@ fn draw_shader_color_field_value(
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
-    argb: bool,
+    (argb, path): (bool, &str),
 ) {
     let (label, row_edit) = (cell.label, cell.row_edit);
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
@@ -828,7 +857,7 @@ fn draw_shader_color_field_value(
     ) {
         *color_popup = Some(MaterialColorPopup::new(label, r, g, b, a).with_color_field(
             edit.tag_key,
-            row_edit.path.clone(),
+            path,
             argb,
         ));
     }
@@ -952,7 +981,7 @@ fn draw_h2_create_function_scalar_value(
     edit: &mut FieldEditContext<'_>,
     create_op: &H2ShaderParamOp,
 ) {
-    let create_buf_key = format!("{}|{}", edit.tag_key, cell.row_edit.path);
+    let create_buf_key = cell.row_edit.draft_key(edit.tag_key, cell.label);
     let id = edit.widget_id(("h2_shader_create_fn_scalar", cell.label));
     draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, true, || {
         let create_op = create_op.clone();
@@ -1055,7 +1084,7 @@ fn draw_h2_create_template_color_value(
     }
 }
 
-fn draw_shader_text_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>) {
+fn draw_shader_text_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>, path: &str) {
     let (rect, row_edit, buffer_key) = (cell.rect, cell.row_edit, cell.buffer_key);
     let current = row_edit.current.clone();
     let id = edit.widget_id(("shader_text", buffer_key));
@@ -1067,9 +1096,9 @@ fn draw_shader_text_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut Fi
         select_all_on_double_click(ui, &resp, &draft.text);
         draft.note_response(&resp);
         if shader_should_commit(ui, draft, &resp, cell.hint) {
-            commit = Some(field_edit_ops(&row_edit.path, &draft.text));
+            commit = Some(field_edit_ops(path, &draft.text));
         }
-        keep_shader_commit(draft, cell.hint, || single_field_commit(edit.tag_key, buffer_key, &row_edit.path));
+        keep_shader_commit(draft, cell.hint, || single_field_commit(edit.tag_key, buffer_key, path));
     });
     if let Some(ops) = commit {
         edit.push_ops(ops);

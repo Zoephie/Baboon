@@ -247,7 +247,7 @@ pub(super) fn h2_template_base_parameter_row(
         }) {
             let mut row = h2_function_template_row(label, function, template_param, Halo2ShaderAnimationType::Color);
             row.default_cell = default_cell;
-            row.parameter_type = Some(parameter_type_label.to_owned().into());
+            row.parameter_type = Some(RowType::new(parameter_type_label, parameter_type == Halo2ShaderParameterType::Bitmap));
             return Some(row);
         }
     let parameter_value = instance.and_then(|instance| {
@@ -332,11 +332,11 @@ pub(super) fn h2_template_base_parameter_row(
             fallback,
             color,
             Some(ShaderRowEdit {
-                path: format!(
+                path: Some(format!(
                     "parameters/<{}>/{}",
                     label,
                     escape_field_path_segment(field_name)
-                ),
+                )),
                 current,
                 kind,
             }),
@@ -350,7 +350,7 @@ pub(super) fn h2_template_base_parameter_row(
             color,
             value: None,
         },
-        parameter_type: Some(parameter_type_label.to_owned().into()),
+        parameter_type: Some(RowType::new(parameter_type_label, parameter_type == Halo2ShaderParameterType::Bitmap)),
         is_overridden: instance.is_some(),
         function: None,
         edit,
@@ -562,11 +562,11 @@ pub(super) fn h2_function_template_row(
                     color: Some(color),
                     value: None,
                 },
-                parameter_type: Some("color".into()),
+                parameter_type: Some(RowType::plain("color")),
                 is_overridden: true,
                 function: None,
                 edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
-                    path: block_path.clone(),
+                    path: Some(block_path.clone()),
                     current: h2_color_edit_current(rgba),
                     kind: ShaderRowEditKind::H2FunctionColor {
                         block_path,
@@ -618,11 +618,11 @@ pub(super) fn h2_function_template_row(
                 value: None,
             }),
             value_cell: shader_value_cell(format!("value: {current}")),
-            parameter_type: Some("animated scalar".into()),
+            parameter_type: Some(RowType::plain("animated scalar")),
             is_overridden: true,
             function: None,
             edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
-                path: block_path.clone(),
+                path: Some(block_path.clone()),
                 current,
                 kind: ShaderRowEditKind::H2FunctionScalar {
                     block_path,
@@ -651,7 +651,7 @@ pub(super) fn h2_function_template_row(
                 color: None,
                 value: None,
             },
-            parameter_type: Some("function".into()),
+            parameter_type: Some(RowType::plain("function")),
             is_overridden: true,
             function: None,
             edit: None,
@@ -695,11 +695,11 @@ pub(super) fn h2_missing_function_row(
                 )),
                 value: None,
             },
-            parameter_type: Some("function".into()),
+            parameter_type: Some(RowType::plain("function")),
             is_overridden: false,
             function: None,
             edit: Some(ShaderRowEdit {
-                path: edit_path,
+                path: Some(edit_path),
                 current: h2_color_edit_current(rgba),
                 kind: ShaderRowEditKind::H2CreateFunctionColor {
                     create_op: op.clone(),
@@ -722,11 +722,11 @@ pub(super) fn h2_missing_function_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("function".into()),
+        parameter_type: Some(RowType::plain("function")),
         is_overridden: false,
         function: None,
         edit: Some(ShaderRowEdit {
-            path: edit_path,
+            path: Some(edit_path),
             current: exact_shader_float(default_value),
             kind: ShaderRowEditKind::H2CreateFunctionScalar {
                 create_op: op.clone(),

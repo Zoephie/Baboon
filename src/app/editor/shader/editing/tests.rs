@@ -47,7 +47,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
     edit.status = Some(&mut status);
     let row_edit = ShaderRowEdit {
-        path: "parameters".to_owned(),
+        path: Some("parameters".to_owned()),
         current: "not a color".to_owned(),
         kind: ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path: "parameters".to_owned(),
@@ -107,7 +107,7 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
         row.label = "split_function".to_owned();
         row.is_overridden = true;
         row.edit = Some(ShaderRowEdit {
-            path: "parameters[0]/animated parameters[0]/function/data".to_owned(),
+            path: Some("parameters[0]/animated parameters[0]/function/data".to_owned()),
             current: "1.0".to_owned(),
             kind: ShaderRowEditKind::FunctionScalar {
                 block_path: "parameters[0]/animated parameters".to_owned(), block_index: 0,
@@ -124,7 +124,7 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
             let input = if graph {
                 edit.widget_id(("shader_input_name", &row.label))
             } else {
-                let buffer_key = format!("{}|{}", edit.tag_key, row.edit.as_ref().unwrap().path);
+                let buffer_key = row.edit.as_ref().unwrap().draft_key(edit.tag_key, &row.label);
                 edit.widget_id(("shader_fn_scalar", &buffer_key))
             };
             let range = edit.widget_id(("shader_range_name", &row.label));
@@ -161,7 +161,7 @@ fn shader_graph_and_color_previews_open_their_editors() {
             row.function = Some(FunctionView::from_function(editor.function().clone()));
         } else {
             row.edit = Some(ShaderRowEdit {
-                path: "parameters[0]/color".to_owned(),
+                path: Some("parameters[0]/color".to_owned()),
                 current: "1,0,0.5,1".to_owned(),
                 kind: ShaderRowEditKind::ColorField { argb: true },
             });
@@ -292,11 +292,11 @@ impl SimplifiedRow {
                     edit.game = Some(GameId::Halo3);
                     edit.editable = true;
                     draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
-                    let path = &row.edit.as_ref().unwrap().path;
+                    let key = row.edit.as_ref().unwrap().draft_key("test", &row.label);
                     for id in [
-                        edit.widget_id(("shader_text", &format!("test|{path}"))),
+                        edit.widget_id(("shader_text", &key)),
                         edit.widget_id(("shader_create_scalar", &row.label)),
-                        edit.widget_id(("structural_ref", "text", &format!("test|{path}"))),
+                        edit.widget_id(("structural_ref", "text", &key)),
                     ] {
                         if let Some(response) = ui.ctx().read_response(id) {
                             text_box.set(response.rect);
@@ -361,7 +361,7 @@ fn simplified_scalar_row(current: &str, overridden: bool) -> ShaderGridRow {
     row.value_cell = shader_value_cell(current.to_owned());
     row.is_overridden = overridden;
     row.edit = Some(ShaderRowEdit {
-        path: if overridden { "parameters[0]/real".to_owned() } else { String::new() },
+        path: overridden.then(|| "parameters[0]/real".to_owned()),
         current: current.to_owned(),
         kind: if overridden {
             ShaderRowEditKind::Scalar
@@ -453,7 +453,7 @@ fn emptying_a_row_with_no_default_writes_none() {
     row.label = "definition".to_owned();
     row.value_cell = shader_value_cell("shaders\\shader".to_owned());
     row.edit = Some(ShaderRowEdit {
-        path: "definition".to_owned(),
+        path: Some("definition".to_owned()),
         current: "shaders\\shader".to_owned(),
         kind: ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(*b"rmdf"),
@@ -513,7 +513,7 @@ fn pending_h2_scalar_row() -> ShaderGridRow {
     let mut row = empty_shader_grid_row();
     row.label = "scale".to_owned();
     row.edit = Some(ShaderRowEdit {
-        path: String::new(),
+        path: None,
         current: "1".to_owned(),
         kind: ShaderRowEditKind::H2CreateFunctionScalar {
             create_op: H2ShaderParamOp::EnsureAnimationProperty {
@@ -960,7 +960,7 @@ fn shader_flags_fill_the_column_and_keep_hidden_bits_when_clicked() {
             Baboon::configure_context(&ctx);
             let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(width, 60.0));
             let row_edit = ShaderRowEdit {
-                path: "flags".to_owned(), current: "128".to_owned(),
+                path: Some("flags".to_owned()), current: "128".to_owned(),
                 kind: ShaderRowEditKind::Flags(vec!["First flag".to_owned(), "Second flag".to_owned()]),
             };
             let mut commits = Vec::new();
@@ -1002,7 +1002,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
             let mut row = empty_shader_grid_row();
             row.label = "flags".to_owned();
             row.edit = Some(ShaderRowEdit {
-                path: "flags".to_owned(),
+                path: Some("flags".to_owned()),
                 current: "0".to_owned(),
                 kind: ShaderRowEditKind::Flags(
                     (0..count).map(|index| format!("flag {index}")).collect(),
@@ -1035,7 +1035,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
 /// of `kind`, and return the field edits the cell committed.
 fn drop_onto(kind: ShaderRowEditKind, entry: &TagEntry, editable: bool) -> Vec<String> {
     let row_edit = ShaderRowEdit {
-        path: "field".to_owned(),
+        path: Some("field".to_owned()),
         current: String::new(),
         kind,
     };
@@ -1169,7 +1169,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
     }
     let definitions_root = locate_definitions_root();
     let names = crate::core::format::TagNameIndex::load_game(&definitions_root, game).unwrap();
-    let row_edit = ShaderRowEdit { path: "field".to_owned(), current: String::new(), kind };
+    let row_edit = ShaderRowEdit { path: Some("field".to_owned()), current: String::new(), kind };
     let ctx = egui::Context::default();
     let mut sinks = EditSinks::default();
     let mut committed = Vec::new();
@@ -1256,7 +1256,7 @@ fn each_reference_cell_commits_a_picked_tag_in_its_own_form() {
 #[test]
 fn switching_a_template_preserves_saved_parameters() {
     let row_edit = ShaderRowEdit {
-        path: "template".to_owned(),
+        path: Some("template".to_owned()),
         current: String::new(),
         kind: ShaderRowEditKind::ShaderTemplateRef,
     };
@@ -1311,7 +1311,7 @@ fn a_set_material_name_clears_to_empty() {
     let mut row = empty_shader_grid_row();
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "material name".to_owned(),
+        path: Some("material name".to_owned()),
         current: "hard_metal_thin".to_owned(),
         kind: ShaderRowEditKind::StringId,
     });
@@ -1333,7 +1333,7 @@ fn a_function_reset_writes_the_exact_stored_default() {
     assert_ne!(row.default_cell.as_ref().unwrap().text, format!("value: {stored}"), "the cell rounds");
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[0]/animated parameters[0]/function/data".to_owned(),
+        path: Some("parameters[0]/animated parameters[0]/function/data".to_owned()),
         current: "2".to_owned(),
         kind: ShaderRowEditKind::FunctionScalar {
             block_path: "parameters[0]/animated parameters".to_owned(),
@@ -1354,7 +1354,7 @@ fn resetting_a_sampler_field_writes_its_default_instead_of_deleting_the_paramete
     row.default_cell = Some(cell("bilinear"));
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[2]/bitmap filter mode".to_owned(),
+        path: Some("parameters[2]/bitmap filter mode".to_owned()),
         current: "0".to_owned(),
         kind: ShaderRowEditKind::Enum(vec!["trilinear".to_owned(), "point".to_owned(), "bilinear".to_owned()].into()),
     });
@@ -1372,7 +1372,7 @@ fn reset_op_deletes_sparse_parameter_for_scalar_override() {
     row.default_cell = Some(cell("value: 0.5"));
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[0]/value".to_owned(),
+        path: Some("parameters[0]/value".to_owned()),
         current: "2.0".to_owned(),
         kind: ShaderRowEditKind::Scalar,
     });
@@ -1386,4 +1386,38 @@ fn reset_op_deletes_sparse_parameter_for_scalar_override() {
     row.is_overridden = true;
     row.edit = None;
     assert!(reset_op_for_row(&row).is_none());
+}
+
+/// A row with no field yet keys its draft by its label, so two such rows
+/// (which once both keyed `"{tag}|"`) never share a draft; a row with a
+/// field keys it by the field.
+#[test]
+fn rows_without_a_field_never_share_a_draft() {
+    let unbacked = ShaderRowEdit { path: None, current: String::new(), kind: ShaderRowEditKind::Scalar };
+    assert_ne!(unbacked.draft_key("tag", "first"), unbacked.draft_key("tag", "second"));
+    let backed = ShaderRowEdit { path: Some("parameters[0]/real".to_owned()), ..unbacked };
+    assert_eq!(backed.draft_key("tag", "first"), "tag|parameters[0]/real");
+    assert_eq!(backed.draft_key("tag", "first"), backed.draft_key("tag", "second"));
+}
+
+/// A field kind with no field to write commits nothing; a create kind's
+/// value goes to the new parameter.
+#[test]
+fn a_value_edit_without_a_field_or_a_create_target_writes_nothing() {
+    let ops = shader_value_edit_ops(None, None, "1".to_owned());
+    assert!(ops.pending.is_empty() && ops.shader_param_ops.is_empty());
+    let ops = shader_value_edit_ops(Some("parameters[0]/int\\bool"), None, "1".to_owned());
+    assert_eq!(ops.pending.len(), 1);
+}
+
+/// The reference fill follows what a row holds, not its hover text: a
+/// classic reference field and a material bitmap are references, a real
+/// is not.
+#[test]
+fn the_reference_fill_follows_the_rows_type() {
+    use blam_tags::TagFieldData;
+    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::fields::TagReferenceData { group_tag_and_name: None })).is_reference());
+    assert!(!super::super::classic_rows::classic_shader_value_type(&TagFieldData::Real(1.0)).is_reference());
+    assert!(RowType::reference("bitmap").is_reference());
+    assert!(!RowType::plain("real").is_reference());
 }

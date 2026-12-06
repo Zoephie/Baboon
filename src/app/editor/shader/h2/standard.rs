@@ -47,7 +47,7 @@ pub(super) fn h2_standard_parameter_rows(
         if let Some(row) = rows.last_mut().filter(|row| {
             row.edit
                 .as_ref()
-                .is_some_and(|edit| edit.path == escape_field_path_segment(field_name))
+                .is_some_and(|edit| edit.path.as_deref() == Some(escape_field_path_segment(field_name).as_ref()))
         }) {
             let default = if field_name == "material name" {
                 template
@@ -182,7 +182,7 @@ pub(super) fn h2_apply_standard_field_widget(field: &TagField<'_>, row: &mut Sha
         Some(blam_tags::TagOptions::Flags(options)) => {
             edit.kind = ShaderRowEditKind::Flags(schema_flag_labels(&options));
             row.value_cell.text = edit.current.clone();
-            row.parameter_type = Some("flags".into());
+            row.parameter_type = Some(RowType::plain("flags"));
         }
         None => {}
     }

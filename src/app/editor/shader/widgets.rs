@@ -465,7 +465,7 @@ pub(in crate::app) fn draw_material_template_summary(
             label,
             default_cell: None,
             value_cell: cell,
-            parameter_type: Some("tag reference".into()),
+            parameter_type: Some(RowType::reference("tag reference")),
             is_overridden: true,
             function: None,
             edit: None,
@@ -542,13 +542,13 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                     color: None,
                     value: None,
                 },
-                parameter_type: Some("string id".into()),
+                parameter_type: Some(RowType::plain("string id")),
                 // Its own only when the shader names a material; unset,
                 // it shows the default (or the template's) as inherited.
                 is_overridden: material.set,
                 function: None,
                 edit: Some(ShaderRowEdit {
-                    path: material.edit_path.clone(),
+                    path: Some(material.edit_path.clone()),
                     current: value,
                     kind: ShaderRowEditKind::StringId,
                 }),
@@ -569,7 +569,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         label: label.to_owned(),
         default_cell: None,
         value_cell: ShaderGridCell { text, color: None, value: None },
-        parameter_type: Some("tag reference".into()),
+        parameter_type: Some(RowType::reference("tag reference")),
         is_overridden: true,
         function: None,
         edit,
@@ -623,7 +623,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                     color: None,
                     value: None,
                 },
-                parameter_type: Some("option".into()),
+                parameter_type: Some(RowType::plain("option")),
                 is_overridden: true,
                 function: None,
                 edit: None,
@@ -665,7 +665,7 @@ fn structural_reference_edit(
         format!("{current_path}.{extension}")
     };
     Some(ShaderRowEdit {
-        path: edit_path.to_owned(),
+        path: Some(edit_path.to_owned()),
         current,
         kind: ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(group_tag),
