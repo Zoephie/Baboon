@@ -1878,24 +1878,19 @@ mod tests {
         ];
         LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("D:/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(index),
-                packages: Arc::new(packages),
-                shipped: Arc::new(shipped),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
             entries: entries.into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("D:/Paks"),
+                    containers: Vec::new(),
+                    index: Arc::new(index),
+                    packages: Arc::new(packages),
+                    shipped: Arc::new(shipped),
+                },
+                Vec::new(),
+            )
         }
     }
 

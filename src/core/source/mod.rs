@@ -1242,20 +1242,15 @@ mod tests {
     fn source(entries: Vec<TagEntry>, all_entries: Vec<TagEntry>) -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("a"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
             entries: entries.into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
             all_entries: all_entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::SingleFile {
+                    path: PathBuf::from("a"),
+                },
+                Vec::new(),
+            )
         }
     }
 
@@ -1397,18 +1392,8 @@ mod tests {
         };
         let with = |source| LoadedSourceData {
             label: String::new(),
-            source,
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(source, Vec::new())
         };
         assert_eq!(
             with(loose).kit_layout().map(|layout| layout.root),

@@ -2721,13 +2721,13 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
     std::fs::remove_file(path).unwrap();
     let mut source = crate::core::source::LoadedSourceData {
         label: "delete scroll".into(),
-        source: TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: Default::default() },
-        names: Default::default(), game: None,
         entries: std::mem::take(&mut browser.entries).into(),
         tree: std::mem::take(&mut browser.tree),
-        group_tree: Default::default(), all_entries: Vec::new().into(),
-        reverse_dependencies: None, initial_tag: None,
-        key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
+        complete_scan: false,
+        ..crate::core::source::LoadedSourceData::for_test(
+            TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: Default::default() },
+            Vec::new(),
+        )
     };
     assert!(source.remove_entry(&key, &[]));
     browser.entries = source.entries.to_vec();

@@ -1448,22 +1448,18 @@ R100	tags/c.weapon	tags/d.weapon
         let mut app = Baboon::for_test();
         app.model.kits[0].source = Some(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: tags,
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
-            names: Default::default(),
-            game: None,
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_tree(&entries),
             entries: entries.into(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: tags,
+                    game: None,
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
         app.views[app.model.kits[0].id].git_review.repo_root = Some(root.clone());
         app.views[app.model.kits[0].id].git_review.tags_prefix = "tags/".to_owned();

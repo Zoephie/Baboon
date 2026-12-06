@@ -1250,29 +1250,23 @@ mod tests {
         let archive = blam_tags::iostore::IoStoreArchive::open(utoc).expect("open");
         app.install_loaded_source(crate::core::source::LoadedSourceData {
             label: "Paks".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: scratch.to_path_buf(),
-                containers: vec![crate::core::source::MountedContainer {
-                    utoc_path: utoc.to_path_buf(),
-                    chunk_label: crate::core::source::container_chunk_label(utoc),
-                    is_mod: true,
-                    archive: std::sync::Arc::new(archive),
-                }],
-                index: Default::default(),
-                packages: Default::default(),
-                shipped: Default::default(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..crate::core::source::LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: scratch.to_path_buf(),
+                    containers: vec![crate::core::source::MountedContainer {
+                        utoc_path: utoc.to_path_buf(),
+                        chunk_label: crate::core::source::container_chunk_label(utoc),
+                        is_mod: true,
+                        archive: std::sync::Arc::new(archive),
+                    }],
+                    index: Default::default(),
+                    packages: Default::default(),
+                    shipped: Default::default(),
+                },
+                Vec::new(),
+            )
         });
     }
 

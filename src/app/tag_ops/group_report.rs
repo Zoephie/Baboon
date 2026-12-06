@@ -232,11 +232,6 @@ mod tests {
     fn shipped_counts_read_whichever_entry_set_the_source_filled() {
         let mut source = LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("C:/x.biped"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
             entries: vec![
                 TagEntry {
                     key: "a".to_owned(),
@@ -254,14 +249,13 @@ mod tests {
                 },
             ]
             .into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::SingleFile {
+                    path: PathBuf::from("C:/x.biped"),
+                },
+                Vec::new(),
+            )
         };
         assert_eq!(shipped_count_of_group(&source, 0x6269_7064), 2);
 

@@ -3743,22 +3743,14 @@ mod tests {
         let root = PathBuf::from("C:/test-tags");
         app.install_loaded_source(LoadedSourceData {
             label: "test".into(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: None,
-                definitions_root: locate_definitions_root(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: root.clone(),
+                    game: None,
+                    definitions_root: locate_definitions_root(),
+                },
+                Vec::new(),
+            )
         });
         for path in [
             "objects/brute",

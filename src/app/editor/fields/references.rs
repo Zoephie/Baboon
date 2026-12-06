@@ -2029,24 +2029,18 @@ mod tests {
     fn catalog_picker_is_exposed_only_for_iostore_sources() {
         let container_source = LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/CampaignEvolved/Content/Paks"),
-                containers: Vec::new(),
-                index: std::sync::Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: std::sync::Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: std::sync::Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/CampaignEvolved/Content/Paks"),
+                    containers: Vec::new(),
+                    index: std::sync::Arc::new(crate::core::source::ContainerTagIndex::default()),
+                    packages: std::sync::Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: std::sync::Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
         };
         let catalog = tag_reference_catalog_for_source(&container_source, true)
             .expect("container source should expose a catalog");
@@ -2054,22 +2048,16 @@ mod tests {
 
         let loose_source = LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("C:/H3EK/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::from("C:/H3EK/definitions"),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("C:/H3EK/tags"),
+                    game: Some(GameId::Halo3),
+                    definitions_root: PathBuf::from("C:/H3EK/definitions"),
+                },
+                Vec::new(),
+            )
         };
         assert!(tag_reference_catalog_for_source(&loose_source, true).is_none());
     }

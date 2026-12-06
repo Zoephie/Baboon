@@ -951,22 +951,18 @@ mod tests {
         let mut kit = Kit::empty(KitId(0), Default::default());
         kit.source = Some(LoadedSourceData {
             label: "test".to_owned(),
-            // Irrelevant to the question asked: what decides an edit's fate is
-            // the entry's location, not how the browser was opened.
-            source: TagSource::SingleFile {
-                path: PathBuf::from("example.camera_track"),
-            },
-            names: Default::default(),
-            game: None,
             tree: build_tree(&entries),
             group_tree: build_tree(&entries),
             entries: entries.into(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                // Irrelevant to the question asked: what decides an edit's fate is
+                // the entry's location, not how the browser was opened.
+                TagSource::SingleFile {
+                    path: PathBuf::from("example.camera_track"),
+                },
+                Vec::new(),
+            )
         });
         kit.parsed_tags
             .insert("tag".to_owned(), TagDocument::modified(tag));

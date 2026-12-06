@@ -432,24 +432,18 @@ mod tests {
     fn campaign_evolved_source(root: &Path) -> LoadedSourceData {
         LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: root.to_path_buf(),
-                containers: Vec::new(),
-                index: Default::default(),
-                packages: Default::default(),
-                shipped: Default::default(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: root.to_path_buf(),
+                    containers: Vec::new(),
+                    index: Default::default(),
+                    packages: Default::default(),
+                    shipped: Default::default(),
+                },
+                Vec::new(),
+            )
         }
     }
 
@@ -474,24 +468,18 @@ mod tests {
     fn loose_kit(app: &mut Baboon, root: &Path) {
         app.install_loaded_source(LoadedSourceData {
             label: "kit".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.to_path_buf(),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             // Scanned, and empty: work that waits for a loose folder's full
             // entry set (the field index) starts at once.
             complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: root.to_path_buf(),
+                    game: Some(GameId::Halo3),
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
     }
 

@@ -1321,22 +1321,18 @@ mod tests {
     ) -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.to_path_buf(),
-                game,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game,
             entries: entries.into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
             all_entries: all.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: root.to_path_buf(),
+                    game,
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         }
     }
 

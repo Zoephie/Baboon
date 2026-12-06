@@ -449,24 +449,18 @@ impl SyntheticInstall {
     pub(super) fn source(&self) -> LoadedSourceData {
         LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: self.root.clone(),
-                containers: Vec::new(),
-                index: Default::default(),
-                packages: Default::default(),
-                shipped: Default::default(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: self.root.clone(),
+                    containers: Vec::new(),
+                    index: Default::default(),
+                    packages: Default::default(),
+                    shipped: Default::default(),
+                },
+                Vec::new(),
+            )
         }
     }
 

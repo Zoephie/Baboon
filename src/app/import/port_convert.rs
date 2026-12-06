@@ -1497,22 +1497,18 @@ mod tests {
         let mut app = app();
         app.install_loaded_source(crate::app::LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: h3.clone(),
-                game: Some(GameId::Halo3),
-                definitions_root: locate_definitions_root(),
-            },
             names,
             game: Some(GameId::Halo3),
-            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&h3).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..crate::app::LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: h3.clone(),
+                    game: Some(GameId::Halo3),
+                    definitions_root: locate_definitions_root(),
+                },
+                entries,
+            )
         });
         app.model.prefs.editing_kit_paths.insert(GameId::Halo3Odst, odst.clone());
         app.open_port_tags_dialog(None);

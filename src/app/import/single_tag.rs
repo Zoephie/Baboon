@@ -500,24 +500,17 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/import-retry-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/import-retry-test/Paks"),
+                    containers: Vec::new(),
+                    index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                    packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
         });
         let open = |app: &mut Baboon| {
             let kit = app.model.kits[0].id;
@@ -570,24 +563,17 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/overwrite-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(index),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/overwrite-test/Paks"),
+                    containers: Vec::new(),
+                    index: Arc::new(index),
+                    packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
         });
         let container_kit = app.model.kits[0].id;
         app.add_kit();

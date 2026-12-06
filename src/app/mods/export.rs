@@ -743,24 +743,18 @@ mod tests {
     fn empty_install(root: &Path) -> crate::core::source::LoadedSourceData {
         crate::core::source::LoadedSourceData {
             label: "Paks".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: root.to_path_buf(),
-                containers: Vec::new(),
-                index: Default::default(),
-                packages: Default::default(),
-                shipped: Default::default(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..crate::core::source::LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: root.to_path_buf(),
+                    containers: Vec::new(),
+                    index: Default::default(),
+                    packages: Default::default(),
+                    shipped: Default::default(),
+                },
+                Vec::new(),
+            )
         }
     }
 

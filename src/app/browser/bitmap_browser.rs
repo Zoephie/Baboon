@@ -504,24 +504,19 @@ mod tests {
         let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
         kit.source = Some(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("C:/kit/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            // Not expanded in the browser, so absent here …
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
+            // Not expanded in the browser, so absent from `entries` …
             // … but found by the background scan, which is what the grid shows.
             all_entries: vec![indexed.clone()].into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("C:/kit/tags"),
+                    game: Some(GameId::Halo3),
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
 
         let source = kit.source.as_ref().unwrap();

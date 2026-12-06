@@ -1156,22 +1156,16 @@ mod tests {
         let game = Some(GameId::Halo3);
         app.install_loaded_source(LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("/nonexistent-baboon-import/tags"),
-                game,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("/nonexistent-baboon-import/tags"),
+                    game,
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
         app.open_port_tags_dialog(None);
         assert!(app.dialogs.get::<TagImportDialog>().is_some(), "{}", app.model.status);
