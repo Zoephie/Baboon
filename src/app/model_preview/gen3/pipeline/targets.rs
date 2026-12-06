@@ -52,7 +52,19 @@ thread_local! {
         const { std::cell::Cell::new(glow::SRGB8_ALPHA8) };
 }
 
-/// The internal format of `picture` and `behind`.
+/// The internal format of `picture` and `behind`: 8-bit sRGB, as each game
+/// keeps the finished picture and the copies its screen-space passes read.
+/// Halo 3 MCC's surface table (`halo3.dll` 0x180967A30, specialised by
+/// 0x18027526C) makes `display` and every HDR-format surface
+/// (`accum_LDR`, `accum_HDR` and their `post_` copies) `R8G8B8A8_UNORM`
+/// with sRGB views; ODST MCC's (`atlas_tag_test.exe` 0x1419503E0, by
+/// 0x1409168D0) makes `display` and `accum_LDR` the same, and `accum_HDR`
+/// a gamma-2 `R10G10B10A2_UNORM`; Reach's (Ares
+/// `g_surface_group_descriptions`) makes `display` and `accum_LDR`
+/// `R8G8B8A8_UNORM_SRGB`. `scene_ldr_texture` samples `accum_LDR` or
+/// `post_LDR`, so what a screen shader reads decodes to linear light,
+/// clamped to [0, 1] and quantised to 8 bits, as it does here; a float
+/// format would keep light the game's surfaces drop (WP16-a-S4-02).
 fn picture_format() -> u32 {
     #[cfg(test)]
     let format = PICTURE_FORMAT.with(std::cell::Cell::get);
@@ -203,5 +215,47 @@ impl Gen3Targets {
                 gl.delete_texture(texture);
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod gl_tests {
+    use super::{Gen3Targets, PICTURE_FORMAT};
+    use crate::app::model_preview::harness::gl::headless_gl;
+    use eframe::glow::{self, HasContext as _};
+
+    /// The internal format the targets a frame makes give `picture` and
+    /// `behind`.
+    fn picture_and_behind_formats(gl: &glow::Context) -> (i32, i32) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            let depth = gl.create_renderbuffer().expect("a renderbuffer");
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, 8, 8);
+            let targets = Gen3Targets::new(gl, [8, 8], depth).expect("the frame's targets");
+            let format = |texture| {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.get_tex_level_parameter_i32(glow::TEXTURE_2D, 0, glow::TEXTURE_INTERNAL_FORMAT)
+            };
+            let formats = (format(targets.picture), format(targets.behind));
+            targets.delete(gl);
+            gl.delete_renderbuffer(depth);
+            formats
+        }
+    }
+
+    /// `picture` and `behind` are 8-bit sRGB, as the games' `display` and
+    /// `accum_LDR` are (WP16-a-S4-02); the harness' float variant reads back
+    /// as float, so the query sees the format the targets were made with.
+    #[test]
+    fn picture_and_behind_are_srgb8_as_the_games_surfaces_are() {
+        let gl = headless_gl();
+        let srgb = glow::SRGB8_ALPHA8 as i32;
+        assert_eq!(picture_and_behind_formats(&gl), (srgb, srgb));
+        PICTURE_FORMAT.with(|held| held.set(glow::RGBA16F));
+        let float = picture_and_behind_formats(&gl);
+        PICTURE_FORMAT.with(|held| held.set(glow::SRGB8_ALPHA8));
+        let rgba16f = glow::RGBA16F as i32;
+        assert_eq!(float, (rgba16f, rgba16f));
     }
 }
