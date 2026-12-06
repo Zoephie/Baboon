@@ -1,59 +1,8 @@
 //! Application state, subsystem composition, and top-level eframe integration.
 //! It owns composition of long-lived application state; subsystem-specific behavior and widget implementation belong in child modules.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, Receiver, Sender},
-};
-
-use blam_tags::bitmap::decode::decode_to_rgba8;
-use blam_tags::paths::{
-    contained_path, derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path,
-    UnsafePath,
-};
-use blam_tags::render_method::{
-    GlobalRenderMethodFlags, Halo2ShaderAnimationType, RenderMethod, RenderMethodAnimatedParameter,
-    RenderMethodAnimatedParameterType, RenderMethodDefinition, RenderMethodOption,
-    RenderMethodOptionParameter, RenderMethodParameter, RenderMethodParameterType,
-    compile_real_constant,
-};
-use blam_tags::{
-    AssFile, Bitmap, BlobFunction, ColorGraphType, CurvePointMode, CurveSegmentType, Endian,
-    FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionCurve, FunctionFlags,
-    FunctionType, H2Function, JmsFile, RenderModel, SchemaEnum, StringIdData,
-    TagBlock, TagField, TagFieldData, TagFieldType, TagFile, TagFunction, TagFunctionEditor,
-    TagReferenceData, TagResource, TagResourceKind, TagStruct, format_group_tag,
-    parse_group_tag,
-};
-use eframe::egui::{
-    self, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, RichText,
-    Sense, Stroke, TextStyle, Ui, Vec2,
-};
-use ui_kit::scroll::KeyboardScrollArea as ScrollArea;
-use serde_json::{Value, json};
-
-use crate::core::bundled::{
-    definitions_missing_message, locate_definitions_root, locate_help_docs_root,
-};
-use crate::core::tag_path;
-use crate::core::tag_key::{file_entry_key, file_key_path, key_label, new_tag_entry_key};
-use crate::core::game::{GameFacts, GameId, game_for_launch_flag, game_for_saved_id};
-use crate::core::format::{TagNameIndex, format_value, group_label};
-use crate::core::process::background_command;
-use crate::core::source::{
-    DependencyRef, EkFolderAlias, EntryIndexRefresh, KitLayout, LoadedSourceData,
-    NewContainerTemplate, ReverseDependencyIndex, TagEntry, TagEntryLocation,
-    TagSource, TagTree, TagTreeNode, load_editing_kit_layout, load_folder,
-    load_folder_node_entries, load_iostore_container, load_iostore_container_set,
-    load_monolithic_blob_index, load_single_file, loose_file_entry, read_entry, read_entry_stamped,
-    resolve_folder_root, scan_folder_subtree_entries, scan_folder_subtree_entries_with_progress,
-};
+mod prelude;
+use prelude::*;
 
 pub(super) const BABOON_GITHUB_URL: &str = "https://github.com/Zoephie/Baboon";
 /// The newest `v*` release. GitHub never returns a prerelease here, so this
@@ -71,13 +20,6 @@ pub(super) const BABOON_RELEASES_URL: &str = "https://github.com/Zoephie/Baboon/
 /// working tree had uncommitted changes.
 pub(super) const BABOON_BUILD_COMMIT: &str = env!("BABOON_BUILD_COMMIT");
 
-use crate::core::document::journal::*;
-use crate::core::document::ops::*;
-use crate::core::document::TagDocument;
-use crate::core::document::disk::{DiskCheck, DiskStamp};
-#[cfg(test)]
-use crate::core::document::Dirty;
-use crate::core::keywords::*;
 mod prefs;
 use prefs::*;
 use shell::first_run::FirstRunWizardState;
