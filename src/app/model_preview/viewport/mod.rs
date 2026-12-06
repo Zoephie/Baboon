@@ -24,6 +24,8 @@ mod pose_gizmo;
 pub(in crate::app::model_preview) use markers::*;
 mod screen;
 pub(in crate::app::model_preview) use screen::*;
+#[cfg(test)]
+mod tests;
 
 pub(in crate::app::model_preview) fn draw_model_viewport(
     ui: &mut Ui,
