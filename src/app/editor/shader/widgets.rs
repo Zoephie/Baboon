@@ -1,7 +1,7 @@
 //! Shader grid, category, cell, and thumbnail rendering.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_box_sized, combo_box_with_scroll, combo_scroll_next_index};
+use crate::app::ui_kit::wheel::{combo_box_sized, combo_box_with_wheel_step, combo_scroll_next_index};
 
 fn draw_shader_section(
     ui: &mut Ui,
@@ -386,16 +386,20 @@ pub(in crate::app) fn draw_shader_category_row(
                 // An unset category shows the option it builds with, dimmed:
                 // picking from its list gives the shader its own, but a turn of
                 // the wheel over it -- the page being scrolled past -- must not.
-                let wheel_delta = if unset {
+                // The wheel is claimed only when it can move the option, so
+                // a one-option category, or one at the end the wheel turns
+                // towards, leaves the gesture to the pane.
+                let option_count = category.options.len();
+                let next = if unset {
                     combo_box_sized(ui, combo, options);
                     None
                 } else {
-                    combo_box_with_scroll(ui, combo, options).1
+                    combo_box_with_wheel_step(ui, combo, options, |delta| {
+                        combo_scroll_next_index(selected_index, option_count, delta)
+                    })
+                    .1
                 };
-                if let Some(delta) = wheel_delta
-                    && let Some(next) =
-                        combo_scroll_next_index(selected_index, category.options.len(), delta)
-                {
+                if let Some(next) = next {
                     category.queue_option(edit, next.to_string());
                 }
             });

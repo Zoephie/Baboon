@@ -193,7 +193,7 @@ pub(in crate::app) fn combo_scroll_next_i64(
 /// It claims a hovered dropdown's gesture whether or not a step is possible, so a
 /// one-option list or a list at its end still swallows the wheel: callers move to
 /// [`dropdown_wheel_step`] (the audit's WP05a-S2-03; the model preview's variant
-/// pickers and the shader, bitmap, tool-command and New Tag dropdowns still use this).
+/// pickers and the bitmap, tool-command and New Tag dropdowns still use this).
 pub(in crate::app) fn dropdown_wheel_delta(
     ui: &Ui,
     response: &egui::Response,

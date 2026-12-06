@@ -1,7 +1,7 @@
 //! The shader value cell: thumbnails, the simplified value and the editable value with its colour preview.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_i64};
+use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_scroll_next_i64};
 
 /// Decode a referenced bitmap into a small thumbnail texture, cached in egui
 /// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that
@@ -605,7 +605,11 @@ fn draw_shader_enum_value(
         .unwrap_or_else(|| row_edit.current.clone());
     let mut chosen = None;
     shader_cell_scope(ui, rect, |ui| {
-        let (_, wheel_delta) = combo_box_with_scroll(
+        // From a value naming no option the wheel lands on the nearest end
+        // of the list; it is claimed only when it can move the value, so a
+        // one-option enum, or one at the end the wheel turns towards, leaves
+        // the gesture to the pane.
+        let (_, wheel_next) = combo_box_with_wheel_step(
             ui,
             crate::app::ui_kit::ValueComboBox::from_id_salt((
                 edit.view_scope,
@@ -622,14 +626,12 @@ fn draw_shader_enum_value(
                     }
                 }
             },
-        );
-        // From a value naming no option the wheel lands on the
-        // nearest end of the list.
-        if let Some(delta) = wheel_delta
-            && let Some(next) =
+            |delta| {
                 combo_scroll_next_i64(current.unwrap_or(-1), 0, options.len() as i64 - 1, delta)
-            && let Ok(next) = usize::try_from(next)
-        {
+                    .and_then(|next| usize::try_from(next).ok())
+            },
+        );
+        if let Some(next) = wheel_next {
             chosen = Some(next);
         }
     });
