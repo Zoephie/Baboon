@@ -1728,6 +1728,7 @@ pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
         "texture cache of game and editing-kit artwork",
     ),
     ("poke.last_poke", "undo record"),
+    ("tag_ops.refactor_apply", "a running refactor's apply marker, read when the job finishes"),
     ("poke.poke_direct_running", "running flag"),
     ("poke.poke_undo_running", "running flag"),
     ("editor.deferred_file_action", "a queued action"),
