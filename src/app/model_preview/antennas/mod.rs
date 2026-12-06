@@ -159,9 +159,26 @@ pub(crate) struct Antenna {
     pub(crate) image: Arc<Image>,
 }
 
+/// A vertex's rest offset from its `angles` and `length`, as a vector of the
+/// link's own frame (+Z toward the next vertex at a pitch of 0). Halo CE's
+/// tool fills the vertex's runtime offset this way in the vertex block's
+/// postprocess (MCC `haloce_mcc_tool` 0x525120: `cos(yaw) · length ·
+/// sin(pitch)`, `sin(yaw) · length · sin(pitch)`, `cos(pitch) · length`, in
+/// that order), and Halo 2's and Halo 3's links take the same.
+pub(in crate::app::model_preview) fn vertex_rest_offset(
+    angles: blam_tags::math::RealEulerAngles2d,
+    length: f32,
+) -> [f32; 3] {
+    [
+        angles.yaw.cos() * length * angles.pitch.sin(),
+        angles.yaw.sin() * length * angles.pitch.sin(),
+        angles.pitch.cos() * length,
+    ]
+}
+
 /// `offset`, with its +Z swung onto `direction`, as `antenna_update_points`
 /// lays out a link.
-fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
+pub(in crate::app::model_preview) fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
     let length = vector_length(direction);
     if length < UNSET {
         return offset;
@@ -408,11 +425,7 @@ fn read_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
         // `antenna_render_proper` hands `build_sprite` the color as it stands.
         let alpha = if curve.is_some() { own_alpha } else { alpha };
         vertices.push(AntennaVertex {
-            offset: [
-                angles.yaw.cos() * length * angles.pitch.sin(),
-                angles.yaw.sin() * length * angles.pitch.sin(),
-                angles.pitch.cos() * length,
-            ],
+            offset: vertex_rest_offset(angles, length),
             color: [red, green, blue, alpha],
             rect,
             registration,

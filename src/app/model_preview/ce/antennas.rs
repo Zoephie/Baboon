@@ -6,10 +6,10 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 
 use super::super::TagReader;
-use super::super::antennas::{ANTENNA_TRIM, AntennaSprite, antenna_sprite};
+use super::super::antennas::{ANTENNA_TRIM, AntennaSprite, aimed, antenna_sprite, vertex_rest_offset};
 use super::super::common::fields::{elements, object_block};
 use super::super::common::image::Image;
-use super::super::common::math::{cross, dot};
+use super::super::common::math::{cross, dot, nonzero_unit};
 use super::super::common::sprites::AntennaQuad;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::materials::decode_image;
@@ -20,7 +20,10 @@ use crate::core::shader_translate::SamplerKind;
 /// One segment of an antenna: a bitmap sprite stretched along it.
 #[derive(Debug, Clone)]
 pub(crate) struct CeAntennaSegment {
-    length: f32,
+    /// The vertex's rest offset from its `angles` and `length`, in its
+    /// link's frame: what tool's postprocess fills the vertex's runtime
+    /// offset (+116) with, and `antenna_new`/`antenna_update` chain.
+    offset: [f32; 3],
     color: [f32; 4],
     /// Left, right, top and bottom of the sprite, across the bitmap.
     rect: [f32; 4],
@@ -56,9 +59,12 @@ pub(crate) struct CeAntenna {
 const ANTENNA_FADE_PIXELS: f32 = 100.0;
 
 impl CeAntenna {
-    /// `antenna_render_proper`, for an antenna at rest: its vertices lie
-    /// straight out of the marker, which is where `antenna_update`'s spring
-    /// pulls them, without the point physics that sway them.
+    /// `antenna_render_proper`, for an antenna at rest: each vertex where
+    /// `antenna_update`'s spring pulls it, without the point physics that
+    /// sway it. HCEX `antenna_update` (0x8380D8F8) aims each vertex's rest
+    /// offset off the link before it (the marker's forward for the first),
+    /// swinging the offset's +Z onto that link, and `antenna_new`
+    /// (0x8380D340) adds the offsets up; a vertex pitched 0 runs straight on.
     /// Each segment's quad with the index of the image it draws from.
     pub(crate) fn quads(
         &self,
@@ -67,12 +73,18 @@ impl CeAntenna {
     ) -> Vec<(usize, AntennaQuad)> {
         let (mut origin, forward) = posed_on(self.node, self.position, self.forward, bones);
         let length = dot(forward, forward).sqrt().max(0.0001);
-        let forward = forward.map(|axis| axis / length);
+        let mut forward = forward.map(|axis| axis / length);
         if self.fade <= 0.0 {
             return Vec::new();
         }
         let mut quads = Vec::with_capacity(self.segments.len());
         for segment in &self.segments {
+            let link = aimed(segment.offset, forward);
+            // The sprite runs along its link; a link of no length keeps the
+            // way the last one went (its sprite has no length either).
+            if let Some(along) = nonzero_unit(link) {
+                forward = along;
+            }
             let to_eye: [f32; 3] = std::array::from_fn(|axis| view.eye[axis] - origin[axis]);
             let across = cross(forward, to_eye);
             let width = dot(across, across).sqrt().max(0.0001);
@@ -100,7 +112,7 @@ impl CeAntenna {
                     color: [red, green, blue, alpha * self.fade],
                 },
             ));
-            origin = std::array::from_fn(|axis| origin[axis] + forward[axis] * segment.length);
+            origin = std::array::from_fn(|axis| origin[axis] + link[axis]);
         }
         quads
     }
@@ -153,7 +165,7 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
         };
         let length = vertex.read_real("length").unwrap_or(0.0);
         segments.push(CeAntennaSegment {
-            length,
+            offset: vertex_rest_offset(vertex.read_euler2d("angles"), length),
             color: argb(vertex, "color"),
             rect,
             registration,
@@ -205,7 +217,7 @@ mod tests {
     #[test]
     fn an_antenna_runs_straight_out_of_its_marker_facing_the_viewer() {
         let segment = CeAntennaSegment {
-            length: 0.05,
+            offset: [0.0, 0.0, 0.05],
             color: [1.0; 4],
             rect: [0.0, 1.0, 0.25, 0.75],
             registration: [0.0, 0.25],
@@ -248,5 +260,53 @@ mod tests {
         // Facing the viewer down y, its width lies along x.
         assert!(first[1].abs() < 1e-6);
         assert!((first[0] - last[0]).abs() > 0.02);
+    }
+
+    /// A pitched vertex bends the antenna: its rest offset, from `angles`
+    /// and `length` as tool's postprocess fills it, swings off the link
+    /// before it. Pitched a quarter turn at yaw 0 off a marker facing up,
+    /// the first link runs along +x; the second, pitched 0, runs straight
+    /// on from it, along +x too, not back up the marker.
+    #[test]
+    fn a_pitched_antenna_vertex_bends_its_link_off_the_last() {
+        let quarter = blam_tags::math::RealEulerAngles2d {
+            yaw: 0.0,
+            pitch: std::f32::consts::FRAC_PI_2,
+        };
+        let straight = blam_tags::math::RealEulerAngles2d { yaw: 0.0, pitch: 0.0 };
+        let segment = |angles| CeAntennaSegment {
+            offset: vertex_rest_offset(angles, 0.05),
+            color: [1.0; 4],
+            rect: [0.0, 1.0, 0.25, 0.75],
+            registration: [0.0, 0.25],
+            scale: 0.05,
+            image: 0,
+        };
+        let antenna = CeAntenna {
+            node: 0,
+            position: [0.0, 0.0, 1.0],
+            forward: [0.0, 0.0, 1.0],
+            segments: vec![segment(quarter), segment(straight)],
+            fade: 1.0,
+            images: Vec::new(),
+        };
+        let quads: Vec<AntennaQuad> = antenna
+            .quads(None, &VIEW)
+            .into_iter()
+            .map(|(_, quad)| quad)
+            .collect();
+        assert_eq!(quads.len(), 2);
+        let start = |quad: &AntennaQuad| quad.corners[0];
+        let end = |quad: &AntennaQuad| quad.corners[3];
+        // The first runs from the marker out along +x, about its height.
+        assert!((start(&quads[0])[0]).abs() < 1e-6);
+        assert!((end(&quads[0])[0] - 0.05).abs() < 1e-5, "{:?}", end(&quads[0]));
+        // Square to the eye's ray, the sprite's width tilts it a little in z,
+        // but nowhere near the 0.05 a link up the marker would climb.
+        assert!((end(&quads[0])[2] - 1.0).abs() < 0.02);
+        // The second starts where the first's link ends and keeps on along +x.
+        assert!((start(&quads[1])[0] - 0.05).abs() < 1e-5, "{:?}", start(&quads[1]));
+        assert!((end(&quads[1])[0] - 0.1).abs() < 1e-5, "{:?}", end(&quads[1]));
+        assert!((end(&quads[1])[2] - 1.0).abs() < 0.02);
     }
 }
