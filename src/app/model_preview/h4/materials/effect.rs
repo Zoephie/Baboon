@@ -1,14 +1,10 @@
 //! An effect's material: its shader resolved for the effect passes.
 
-use super::super::super::gen3::materials::gen3_image;
-use super::super::super::{ResolveCaches, TagReader};
-use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_address, h4_filter, read_shader};
-use super::resolve::texture_uniform;
-use super::{
-    Gen3Pass, Gen3Texture, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements,
-    translate_pass,
-};
-use blam_tags::material::{Material, bake};
+use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
+use super::options::{ENTRY_DEFAULT, read_shader};
+use super::resolve::{Frames, bake_material, baked_texture};
+use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, translate_pass};
+use blam_tags::material::Material;
 use std::sync::Arc;
 
 /// An effect's `material` (a particle's, tracer's or light volume's embedded
@@ -16,14 +12,17 @@ use std::sync::Arc;
 /// of the shader's `_default` technique (`particle_techniques.fxh`).
 #[derive(Debug)]
 pub(crate) struct H4EffectMaterial {
+    /// Handed out once per resolve and never reused, so the slot's effect
+    /// GL can key this material's uploads by it across reloads (an address
+    /// can come back for another material).
+    pub(crate) id: u64,
     pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
     pub(crate) values: crate::app::model_preview::gen3::shaders::Gen3Values,
     /// Each sampler's bitmap; a texture array's carries every image in
     /// `frames`, its layers in order.
     pub(crate) textures: Vec<Gen3Texture>,
-    /// `alpha_blend_mode_enum`.
-    pub(crate) blend_mode: u8,
+    pub(crate) blend_mode: blam_tags::material::MaterialAlphaBlendMode,
     /// The first bitmap in postprocess order, which the particle reads its
     /// sprites and tight bounds from (`postprocess_frame_animation`).
     pub(crate) first_bitmap: Option<String>,
@@ -45,33 +44,57 @@ impl H4EffectMaterial {
     }
 }
 
+/// A fresh [`H4EffectMaterial::id`]: never one handed out before.
+fn next_material_id() -> u64 {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Bake `material` and translate its `_default` technique's `vertex_pass`
-/// with its `_default` pixel shader.
+/// with its `_default` pixel shader, through the load's caches
+/// ([`TagReader::with_resolve_caches`]): a shader every particle, tracer or
+/// light volume of the load names is read and parsed once.
 pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     reader: &TagReader,
     material: &Material,
     vertex_pass: &str,
 ) -> Result<H4EffectMaterial, String> {
-    let mut caches = ResolveCaches::default();
-    let caches = &mut caches;
     if material.shader.is_empty() {
         return Err("the material names no material shader".to_owned());
     }
-    let shader = read_shader(reader, &material.shader)?;
+    reader.with_resolve_caches(|caches| {
+        // Taken out while it is borrowed alongside the caches and put back
+        // either way, a failure too, as a model's materials do.
+        let shader = match caches.h4.shaders.remove(&material.shader) {
+            Some(known) => known,
+            None => read_shader(reader, &material.shader).map_err(Arc::<str>::from),
+        };
+        let resolved = match &shader {
+            Ok(shader) => resolve_with_shader(reader, material, vertex_pass, shader, caches),
+            Err(error) => Err(error.to_string()),
+        };
+        caches.h4.shaders.insert(material.shader.clone(), shader);
+        resolved
+    })
+}
+
+/// [`resolve_h4_effect_material`] once its shader is read.
+fn resolve_with_shader(
+    reader: &TagReader,
+    material: &Material,
+    vertex_pass: &str,
+    shader: &super::H4Shader,
+    caches: &mut ResolveCaches,
+) -> Result<H4EffectMaterial, String> {
     let vertex = translate_pass(&shader.program, "_default", vertex_pass, Stage::Vertex)?;
     let pixel = translate_pass(&shader.program, "_default", "_default", Stage::Pixel)?;
-    let mut pass = super::super::super::gen3::shaders::pass_of(vertex, pixel);
+    let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
     // The depth fade reads the preview's depth, where the pixel shader has one.
     if pass.pixel.contains("psDepthConstants") {
         super::shaders::rewire_depth_fade(&mut pass)?;
     }
     let pass = Arc::new(pass);
-    let baked = {
-        let lookup = std::cell::RefCell::new(|path: &str| bitmap_kind(reader, path, caches));
-        bake(material, &shader.shader, &|path: &str| {
-            (lookup.borrow_mut())(path)
-        })
-    };
+    let baked = bake_material(reader, material, &shader.shader, caches);
     // A parameter's value: the material's, else the shader's default.
     let mut reals = std::collections::BTreeMap::new();
     let mut bools = std::collections::BTreeMap::new();
@@ -82,55 +105,11 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     }
     let mut textures: Vec<Gen3Texture> = Vec::new();
     for texture in &baked.textures {
-        let Some((uniform, kind)) = texture_uniform(&pass.textures, &texture.parameter) else {
-            continue;
-        };
-        if textures.iter().any(|known| known.uniform == uniform) {
-            continue;
+        if let Some((texture, _)) =
+            baked_texture(reader, texture, &pass.textures, &textures, Frames::Array)
+        {
+            textures.push(texture);
         }
-        let sampler_kind = match kind {
-            TextureKind::Cube => SamplerKind::Cube,
-            TextureKind::Volume => SamplerKind::Volume,
-            _ => SamplerKind::Texture2D,
-        };
-        let Some((image, texels, mips)) =
-            gen3_image(reader, &texture.bitmap, 0, sampler_kind, caches)
-        else {
-            continue;
-        };
-        // A texture array holds the bitmap's images as its layers.
-        let frames = if *kind == TextureKind::FlatArray {
-            let tag = reader.load(&texture.bitmap, "bitmap", b"bitm").ok();
-            let count = tag
-                .as_ref()
-                .map_or(1, |tag| elements(tag.root(), "bitmaps*").len().max(1));
-            (0..count)
-                .filter_map(|at| {
-                    gen3_image(
-                        reader,
-                        &texture.bitmap,
-                        at as i16,
-                        SamplerKind::Texture2D,
-                        caches,
-                    )
-                })
-                .map(|(image, ..)| image)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let sampler = Sampler {
-            address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-            filter: h4_filter(texture.filter),
-        };
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames,
-        });
     }
     let first_bitmap = baked
         .textures
@@ -140,6 +119,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     let blend_mode = baked.alpha_blend_mode;
     let submit = H4Submit::new(baked, ENTRY_DEFAULT, ENTRY_DEFAULT, None);
     Ok(H4EffectMaterial {
+        id: next_material_id(),
         pass,
         values: submit.baked_values(),
         submit,
@@ -149,4 +129,18 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         reals,
         bools,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Each resolve's material gets an id no other material had, so the
+    /// slot's effect GL never takes a reloaded material's uploads for an
+    /// earlier one's, as an address it reused could (WP17a-33).
+    #[test]
+    fn material_ids_are_never_reused() {
+        let ids: Vec<u64> = (0..64).map(|_| super::next_material_id()).collect();
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 }

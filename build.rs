@@ -1,4 +1,5 @@
-//! Build-time asset copying and Windows icon-resource generation.
+//! Build-time asset copying and Windows resource generation (icon and
+//! application manifest).
 //! It owns build-script side effects only; runtime asset behavior and application logic belong under `src`.
 
 use std::env;
@@ -9,6 +10,35 @@ use std::process::Command;
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_MANIFEST: u16 = 24;
+/// `CREATEPROCESS_MANIFEST_RESOURCE_ID`: the manifest the loader reads for an
+/// executable.
+const PROCESS_MANIFEST_ID: u16 = 1;
+
+/// Declares Baboon per-monitor DPI aware from the moment it starts.
+///
+/// winit only makes the process DPI aware when its event loop is created,
+/// which is after the window state reads the monitors (to place the window).
+/// Until then Windows reports work areas in scaled, logical units and every
+/// monitor's DPI as 96, while the saved positions are physical pixels, so on
+/// any display above 100% the window crept right and down at each launch.
+/// `supportedOS` names Windows 10 and later, as an unmanifested executable
+/// is otherwise treated as written for Vista.
+const APPLICATION_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
 const MAIN_ICON_ID: u16 = 1;
 const FIRST_IMAGE_ID: u16 = 2;
 const ICON_MEMORY_FLAGS: u16 = 0x1030;
@@ -26,24 +56,33 @@ struct IconEntry {
     image_offset: u32,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=icon/baboon.ico");
 
-    copy_definitions_for_build().expect("copy blam-tags definitions");
-    copy_docs_for_build().expect("copy Baboon docs");
-    emit_build_commit();
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?);
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?);
+
+    copy_definitions_for_build(&manifest_dir, &out_dir)
+        .map_err(|error| format!("copy blam-tags definitions: {error}"))?;
+    copy_docs_for_build(&manifest_dir, &out_dir).map_err(|error| format!("copy Baboon docs: {error}"))?;
+    emit_build_commit(&manifest_dir);
 
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
-        return;
+        return Ok(());
     }
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let ico_path = manifest_dir.join("icon").join("baboon.ico");
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let res_path = out_dir.join("Baboon.res");
 
-    write_icon_resource(&ico_path, &res_path).expect("write Baboon icon resource");
+    write_icon_resource(&ico_path, &res_path)
+        .map_err(|error| format!("write Baboon icon resource: {error}"))?;
     println!("cargo:rustc-link-arg-bin=Baboon={}", res_path.display());
+    // The resource carries the application manifest; the linker must not
+    // make one of its own (a second manifest resource fails the link).
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=Baboon=/MANIFEST:NO");
+    }
+    Ok(())
 }
 
 /// Bakes the commit this binary was built from into `BABOON_BUILD_COMMIT`.
@@ -54,32 +93,54 @@ fn main() {
 /// development update channel decides whether the running build is current.
 ///
 /// A working tree with uncommitted changes gets a `-dirty` suffix, which marks
-/// the build as local and unmanaged. Git being absent is not an error: the
-/// value is left empty and the channel reports the local commit as unknown.
-fn emit_build_commit() {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let commit = git_output(&manifest_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+/// the build as local and unmanaged. It reflects the tree when this script
+/// last ran: the script reruns when HEAD or a branch moves, not on every edit
+/// to a tracked file (the index is not watched, as anything running
+/// `git status` touches it and would rebuild the crate each time). Git being absent is not an error: the value
+/// is left empty and the channel reports the local commit as unknown.
+fn emit_build_commit(manifest_dir: &Path) {
+    let commit = git_output(manifest_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
     let commit = if commit.is_empty() {
         String::new()
-    } else if git_output(&manifest_dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+    } else if git_output(manifest_dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
         format!("{commit}-dirty")
     } else {
         commit
     };
     println!("cargo:rustc-env=BABOON_BUILD_COMMIT={commit}");
 
-    // Watch the files that change when HEAD moves. Only existing paths are
-    // listed: naming a missing file makes Cargo rebuild on every invocation,
-    // and a ref living in `packed-refs` has no file of its own.
-    let Some(git_dir) = git_output(&manifest_dir, &["rev-parse", "--absolute-git-dir"]) else {
+    // Watch what changes when HEAD moves. Only existing paths are listed:
+    // naming a missing one makes Cargo rebuild on every invocation. Git
+    // appends to the HEAD reflog (`logs/HEAD` in this worktree's own git
+    // directory) on every commit, checkout, reset or merge here and on
+    // nothing done in another worktree, so it is watched with HEAD itself.
+    // The branches folder and `packed-refs` live in the common directory
+    // every worktree shares: watching them reran this script (and relinked
+    // the crate) in every worktree whenever any branch moved. They are only
+    // the fallback where reflogs are off. A worktree keeps its HEAD and
+    // index in its own git directory but its branches in the common one,
+    // and a branch that lives in `packed-refs` gets a file of its own under
+    // `refs/heads` at its next commit, so that whole folder is watched then
+    // (Cargo scans a directory recursively).
+    let Some(git_dir) = git_output(manifest_dir, &["rev-parse", "--absolute-git-dir"]) else {
         return;
     };
     let git_dir = PathBuf::from(git_dir);
-    let mut watched = vec![git_dir.join("HEAD"), git_dir.join("packed-refs")];
-    if let Some(head_ref) = git_output(&manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
-        watched.push(git_dir.join(head_ref));
+    let head_log = git_dir.join("logs").join("HEAD");
+    let mut watched = vec![git_dir.join("HEAD")];
+    if head_log.exists() {
+        watched.push(head_log);
+    } else {
+        let common_dir = git_output(manifest_dir, &["rev-parse", "--git-common-dir"])
+            .map(|common| manifest_dir.join(common))
+            .unwrap_or_else(|| git_dir.clone());
+        watched.push(common_dir.join("packed-refs"));
+        watched.push(common_dir.join("refs").join("heads"));
+        if let Some(head_ref) = git_output(manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
+            watched.push(common_dir.join(head_ref));
+        }
     }
-    for path in watched.iter().filter(|path| path.is_file()) {
+    for path in watched.iter().filter(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }
@@ -87,8 +148,12 @@ fn emit_build_commit() {
 /// Runs `git` in `dir` and returns its trimmed stdout, or `None` when git is
 /// missing, the directory is not a repository, or the command failed.
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
+    // No optional locks: `git status` would otherwise refresh and rewrite
+    // the index (and each submodule's) under `index.lock`, racing the
+    // user's own git commands while a build runs.
     let output = Command::new("git")
         .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)
         .output()
         .ok()?;
@@ -98,9 +163,8 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn copy_definitions_for_build() -> io::Result<()> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let Some(definitions_root) = find_definitions_submodule_root() else {
+fn copy_definitions_for_build(manifest_dir: &Path, out_dir: &Path) -> io::Result<()> {
+    let Some(definitions_root) = find_definitions_submodule_root(manifest_dir) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "could not locate definitions submodule; run `git submodule update --init`",
@@ -108,26 +172,80 @@ fn copy_definitions_for_build() -> io::Result<()> {
     };
 
     println!("cargo:rerun-if-changed={}", definitions_root.display());
-    copy_dir_recursive(&definitions_root, &out_dir.join("definitions"))?;
-    if let Some(profile_dir) = target_profile_dir(&out_dir) {
-        copy_dir_recursive(&definitions_root, &profile_dir.join("definitions"))?;
+    // The helper binaries (build_tag_compat) and their tests read the
+    // definitions straight from the checkout, and must read the folder found
+    // here rather than assume the submodule.
+    println!("cargo:rustc-env=BABOON_DEFINITIONS_ROOT={}", definitions_root.display());
+    // Only the profile directory's copy is read (`locate_definitions_root`
+    // tries the folder beside the exe first); nothing reads one in OUT_DIR.
+    if let Some(profile_dir) = target_profile_dir(out_dir) {
+        mirror_dir(&definitions_root, &profile_dir.join("definitions"), &|relative| {
+            has_runtime_extension(relative)
+        })?;
     }
     Ok(())
 }
 
-fn copy_docs_for_build() -> io::Result<()> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let docs_root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("docs");
+fn copy_docs_for_build(manifest_dir: &Path, out_dir: &Path) -> io::Result<()> {
+    let docs_root = manifest_dir.join("docs");
     println!("cargo:rerun-if-changed={}", docs_root.display());
-    copy_dir_recursive(&docs_root, &out_dir.join("docs"))?;
-    if let Some(profile_dir) = target_profile_dir(&out_dir) {
-        copy_dir_recursive(&docs_root, &profile_dir.join("docs"))?;
+    let help_markdown = help_markdown_files(&docs_root.join("help.json"))?;
+    let shipped = |relative: &Path| is_shipped_doc(relative, &help_markdown);
+    mirror_dir(&docs_root, &out_dir.join("docs"), &shipped)?;
+    if let Some(profile_dir) = target_profile_dir(out_dir) {
+        mirror_dir(&docs_root, &profile_dir.join("docs"), &shipped)?;
     }
     Ok(())
 }
 
-fn find_definitions_submodule_root() -> Option<PathBuf> {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?);
+/// The Markdown files `help.json` names: every JSON string in it that is a
+/// bare `*.md` file name. They are the only Markdown the app reads, so they
+/// are the only Markdown that ships; the planning and research notes kept
+/// beside them do not. (A whole JSON parser is not worth a build dependency:
+/// a file name is a string with no quotes, escapes or spaces in it.)
+fn help_markdown_files(help_json: &Path) -> io::Result<Vec<String>> {
+    let text = fs::read_to_string(help_json)?;
+    let mut names = Vec::new();
+    for (end, _) in text.match_indices(".md\"") {
+        let Some(start) = text[..end].rfind('"') else {
+            continue;
+        };
+        let name = &text[start + 1..end + 3];
+        if !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\')) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Whether a file under `docs/` (given relative to it) is one the app reads at
+/// runtime. The release archive is staged from this copy, so the list here is
+/// the whole of what ships: the help and tutorial catalogs with their
+/// thumbnails, the theme examples, the bundled databases, the theme guide, and
+/// the Markdown pages the help catalog names.
+fn is_shipped_doc(relative: &Path, help_markdown: &[String]) -> bool {
+    let parts: Vec<&str> = relative.iter().filter_map(|part| part.to_str()).collect();
+    let extension = relative.extension().and_then(|ext| ext.to_str());
+    match parts.as_slice() {
+        ["help.json" | "tutorials.json" | "themes.md"] => true,
+        [name] => {
+            extension == Some("sqlite3") || help_markdown.iter().any(|shipped| shipped == name)
+        }
+        ["tutorials", _] => extension == Some("png"),
+        ["theme-examples", _] => extension == Some("json"),
+        _ => false,
+    }
+}
+
+/// Definitions ship every file the engine and the app read from them.
+fn has_runtime_extension(relative: &Path) -> bool {
+    matches!(
+        relative.extension().and_then(|ext| ext.to_str()),
+        Some("json" | "sqlite3" | "png" | "md")
+    )
+}
+
+fn find_definitions_submodule_root(manifest_dir: &Path) -> Option<PathBuf> {
     [
         manifest_dir.join("definitions"),
         manifest_dir.join("..").join("definitions"),
@@ -146,7 +264,40 @@ fn target_profile_dir(out_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+/// Which files of a mirrored folder are copied, by their path relative to it.
+type Keep<'a> = &'a dyn Fn(&Path) -> bool;
+
+/// Copy the files of `src` that `keep` accepts over `dst`, then remove from
+/// `dst` whatever `src` no longer has or `keep` no longer accepts. A plain
+/// copy only adds: a group JSON removed or renamed upstream would linger in
+/// the copy the app reads first, and still load.
+fn mirror_dir(src: &Path, dst: &Path, keep: Keep) -> io::Result<()> {
+    copy_dir_recursive(src, dst, Path::new(""), keep)?;
+    remove_missing(src, dst, Path::new(""), keep)
+}
+
+/// Remove every entry of `dst` that has no counterpart in `src`, or whose
+/// counterpart `keep` refuses.
+fn remove_missing(src: &Path, dst: &Path, relative: &Path, keep: Keep) -> io::Result<()> {
+    for entry in fs::read_dir(dst)? {
+        let entry = entry?;
+        let target = entry.path();
+        let source = src.join(entry.file_name());
+        let relative = relative.join(entry.file_name());
+        if target.is_dir() {
+            if source.is_dir() {
+                remove_missing(&source, &target, &relative, keep)?;
+            } else {
+                fs::remove_dir_all(&target)?;
+            }
+        } else if !source.is_file() || !keep(&relative) {
+            fs::remove_file(&target)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path, relative: &Path, keep: Keep) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -155,25 +306,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
             continue;
         }
         let target = dst.join(entry.file_name());
+        let relative = relative.join(entry.file_name());
         if path.is_dir() {
-            copy_dir_recursive(&path, &target)?;
-        } else if path.is_file()
-            && matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("json" | "sqlite3" | "png" | "md")
-            )
-        {
+            copy_dir_recursive(&path, &target, &relative, keep)?;
+        } else if path.is_file() && keep(&relative) {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            if target.is_file() {
-                let mut permissions = fs::metadata(&target)?.permissions();
-                if permissions.readonly() {
-                    permissions.set_readonly(false);
-                    fs::set_permissions(&target, permissions)?;
-                }
-            }
-            fs::copy(&path, &target).map_err(|error| {
+            copy_file_whole(&path, &target).map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!(
@@ -186,6 +326,35 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Copy `path` over `target` so a Baboon running from the target folder
+/// reads the old file or the new one whole, never a truncated one: an
+/// unchanged file is left alone (on Windows an open one can't be replaced),
+/// and a changed one is written beside it and renamed over it.
+fn copy_file_whole(path: &Path, target: &Path) -> io::Result<()> {
+    if fs::metadata(target).is_ok_and(|existing| existing.len() == fs::metadata(path).map_or(u64::MAX, |source| source.len()))
+        && fs::read(target)? == fs::read(path)?
+    {
+        return Ok(());
+    }
+    let mut temporary_name = target.file_name().unwrap_or_default().to_os_string();
+    temporary_name.push(".copying");
+    let temporary = target.with_file_name(temporary_name);
+    fs::copy(path, &temporary)?;
+    // Windows refuses to replace a read-only file. Only there is the mode
+    // cleared: on Unix the rename doesn't care, and clearing it would make
+    // the file writable by everyone.
+    #[cfg(windows)]
+    if let Ok(metadata) = fs::metadata(target) {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            fs::set_permissions(target, permissions)?;
+        }
+    }
+    fs::rename(&temporary, target)
 }
 
 fn write_icon_resource(ico_path: &Path, res_path: &Path) -> io::Result<()> {
@@ -236,6 +405,15 @@ fn write_icon_resource(ico_path: &Path, res_path: &Path) -> io::Result<()> {
         ICON_MEMORY_FLAGS,
         LANG_EN_US,
         &group,
+    );
+
+    write_resource_record(
+        &mut res,
+        RT_MANIFEST,
+        PROCESS_MANIFEST_ID,
+        ICON_MEMORY_FLAGS,
+        LANG_EN_US,
+        APPLICATION_MANIFEST.as_bytes(),
     );
 
     fs::write(res_path, res)
@@ -321,7 +499,7 @@ fn push_u32(out: &mut Vec<u8>, value: u32) {
 }
 
 fn align_to_dword(out: &mut Vec<u8>) {
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }

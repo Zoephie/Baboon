@@ -5,11 +5,9 @@
 //! configuration directory.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use atomic_write_file::AtomicWriteFile;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
@@ -119,8 +117,10 @@ struct NormalWindowBounds {
     inner_size_logical: Size,
     outer_size_logical: Size,
     native_scale_factor: f32,
+    /// The monitor the window was on, which restore prefers. Its bounds
+    /// were once kept too, but nothing read them; files that still carry
+    /// them load, the field ignored.
     monitor_name: Option<String>,
-    monitor_bounds_px: Option<PixelRect>,
 }
 
 impl NormalWindowBounds {
@@ -133,7 +133,6 @@ impl NormalWindowBounds {
             && self.outer_size_logical.height >= self.inner_size_logical.height
             && self.native_scale_factor.is_finite()
             && self.native_scale_factor > 0.0
-            && self.monitor_bounds_px.is_none_or(PixelRect::is_valid)
     }
 }
 
@@ -183,18 +182,31 @@ pub(crate) struct StartupWindowState {
 pub(crate) fn load_startup_state() -> StartupWindowState {
     let path = window_state_path();
     let monitors = discover_monitors();
-    let loaded = path.as_deref().and_then(load_from_path);
+    // Read once from where earlier builds kept it, until the first save
+    // writes it beside the rest of Baboon's state.
+    let loaded = path
+        .as_deref()
+        .and_then(load_from_path)
+        .or_else(|| legacy_window_state_path().as_deref().and_then(load_from_path));
     let restored = loaded
         .as_ref()
         .and_then(|state| restore_viewport(state, &monitors));
 
     StartupWindowState {
         restored,
-        tracker: WindowStateTracker::new(path, monitors, loaded),
+        tracker: WindowStateTracker::new(WindowStatePath::FollowsStorage, monitors, loaded),
     }
 }
 
+/// Kept with the rest of Baboon's automatic state, so Portable mode keeps it
+/// beside the executable as the setup wizard promises.
 fn window_state_path() -> Option<PathBuf> {
+    Some(crate::core::storage::data_path("window-state.json"))
+}
+
+/// Where builds before that kept it: the platform config folder, whatever
+/// the storage mode.
+fn legacy_window_state_path() -> Option<PathBuf> {
     ProjectDirs::from("", "", "Baboon")
         .map(|directories| directories.config_dir().join("window-state.json"))
 }
@@ -210,20 +222,24 @@ fn parse_state(text: &str) -> Option<PersistedWindowState> {
 }
 
 fn write_state_atomic(path: &Path, state: &PersistedWindowState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create window-state directory: {error}"))?;
-    }
-    let text = serde_json::to_string_pretty(state)
+    let mut text = serde_json::to_string_pretty(state)
         .map_err(|error| format!("could not encode window state: {error}"))?;
-    let mut file = AtomicWriteFile::open(path)
-        .map_err(|error| format!("could not open atomic window-state file: {error}"))?;
-    file.write_all(text.as_bytes())
-        .map_err(|error| format!("could not write window state: {error}"))?;
-    file.write_all(b"\n")
-        .map_err(|error| format!("could not finish window state: {error}"))?;
-    file.commit()
-        .map_err(|error| format!("could not commit window state: {error}"))
+    text.push('\n');
+    crate::core::fs_atomic::write_atomic(path, text.as_bytes())
+        .map_err(|error| format!("could not save window state: {error}"))
+}
+
+/// What a window's logical size is multiplied by to get the units its
+/// position and the monitors' rectangles are kept in.
+///
+/// On macOS every display shares one coordinate space, in points, whatever
+/// each display's scale. Positions used to be kept in each display's own
+/// pixels there: a Retina laptop (points 0..1440, so pixels 0..2880) and a 1x
+/// display to its right (points 1440..) overlapped, and a window on the
+/// external display was recorded, and restored, on the laptop. Elsewhere the
+/// desktop is laid out in physical pixels, so positions are pixels.
+fn coordinate_scale(native_scale: f32) -> f32 {
+    if cfg!(target_os = "macos") { 1.0 } else { native_scale }
 }
 
 fn restore_viewport(
@@ -235,9 +251,10 @@ fn restore_viewport(
     }
 
     let normal = &state.normal;
+    let saved_scale = coordinate_scale(normal.native_scale_factor);
     let saved_outer_size_px = Size {
-        width: normal.outer_size_logical.width * normal.native_scale_factor,
-        height: normal.outer_size_logical.height * normal.native_scale_factor,
+        width: normal.outer_size_logical.width * saved_scale,
+        height: normal.outer_size_logical.height * saved_scale,
     };
     let saved_outer_rect = normal
         .outer_position_px
@@ -332,8 +349,8 @@ fn restore_viewport(
             let saved_offset_logical = normal
                 .inner_position_px
                 .map(|inner| Point {
-                    x: (inner.x - saved_outer_position.x) / normal.native_scale_factor,
-                    y: (inner.y - saved_outer_position.y) / normal.native_scale_factor,
+                    x: (inner.x - saved_outer_position.x) / saved_scale,
+                    y: (inner.y - saved_outer_position.y) / saved_scale,
                 })
                 .unwrap_or_default();
             Point {
@@ -341,7 +358,23 @@ fn restore_viewport(
                 y: outer_position.y / target.scale_factor + saved_offset_logical.y,
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        // winit turns a logical creation position into pixels with the scale
+        // of the monitor the window is created on, which on Windows is the
+        // primary (`CW_USEDEFAULT`), not the one it is going to. Dividing by
+        // the target's scale put a window bound for a 100% monitor beside a
+        // 150% primary half as far again to the right, off every screen.
+        #[cfg(windows)]
+        {
+            let creation_scale = monitors
+                .iter()
+                .find(|monitor| monitor.is_primary)
+                .map_or(target.scale_factor, |primary| primary.scale_factor);
+            Point {
+                x: outer_position.x / creation_scale,
+                y: outer_position.y / creation_scale,
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Point {
                 x: outer_position.x / target.scale_factor,
@@ -365,13 +398,43 @@ fn clamp_axis(value: f32, minimum: f32, maximum: f32) -> f32 {
     }
 }
 
+/// Where a [`WindowStateTracker`] writes.
+enum WindowStatePath {
+    /// Nowhere (tests).
+    #[cfg(test)]
+    Nowhere,
+    /// One file (tests).
+    #[cfg(test)]
+    Fixed(PathBuf),
+    /// Wherever the storage mode puts `window-state.json` at the time of each
+    /// write. Fixed at startup, a first run that chose Portable kept writing
+    /// to the installed folder until the next launch.
+    FollowsStorage,
+}
+
+impl WindowStatePath {
+    fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            #[cfg(test)]
+            Self::Nowhere => None,
+            #[cfg(test)]
+            Self::Fixed(path) => Some(path.clone()),
+            Self::FollowsStorage => window_state_path(),
+        }
+    }
+}
+
 pub(crate) struct WindowStateTracker {
-    path: Option<PathBuf>,
+    path: WindowStatePath,
     monitors: Vec<MonitorGeometry>,
     current: Option<PersistedWindowState>,
     last_persisted: Option<PersistedWindowState>,
     dirty_since: Option<Instant>,
     last_write: Instant,
+    /// After a failed write (a read-only config folder, a full disk), no
+    /// automatic write is tried before this instant, so a lasting failure is
+    /// not retried on every frame.
+    retry_after: Option<Instant>,
     startup_mode_pending: Option<(WindowMode, u8)>,
 }
 
@@ -379,11 +442,11 @@ impl WindowStateTracker {
     /// A tracker that persists nowhere, for tests that need an app.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Self::new(None, Vec::new(), None)
+        Self::new(WindowStatePath::Nowhere, Vec::new(), None)
     }
 
     fn new(
-        path: Option<PathBuf>,
+        path: WindowStatePath,
         monitors: Vec<MonitorGeometry>,
         state: Option<PersistedWindowState>,
     ) -> Self {
@@ -399,6 +462,7 @@ impl WindowStateTracker {
             last_persisted: state,
             dirty_since: None,
             last_write: Instant::now(),
+            retry_after: None,
             startup_mode_pending,
         }
     }
@@ -463,7 +527,11 @@ impl WindowStateTracker {
         let now = Instant::now();
         let mode_changed = previous_mode.is_some_and(|previous| previous != mode);
         let dirty_since = *self.dirty_since.get_or_insert(now);
-        if mode_changed
+        if let Some(retry_after) = self.retry_after
+            && retry_after > now
+        {
+            ctx.request_repaint_after(retry_after - now);
+        } else if mode_changed
             || now.duration_since(dirty_since) >= SETTLE_DELAY
             || now.duration_since(self.last_write) >= CONTINUOUS_SAVE_INTERVAL
         {
@@ -492,13 +560,22 @@ impl WindowStateTracker {
     }
 
     pub(crate) fn persist_now(&mut self) {
-        let (Some(path), Some(current)) = (&self.path, &self.current) else {
+        let (Some(path), Some(current)) = (self.path.resolve(), &self.current) else {
             return;
         };
-        if write_state_atomic(path, current).is_ok() {
-            self.last_persisted = Some(current.clone());
-            self.dirty_since = None;
-            self.last_write = Instant::now();
+        match write_state_atomic(&path, current) {
+            Ok(()) => {
+                self.last_persisted = Some(current.clone());
+                self.dirty_since = None;
+                self.last_write = Instant::now();
+                self.retry_after = None;
+            }
+            Err(error) => {
+                if self.retry_after.is_none() {
+                    eprintln!("Window state not saved to {}: {error}", path.display());
+                }
+                self.retry_after = Some(Instant::now() + CONTINUOUS_SAVE_INTERVAL);
+            }
         }
     }
 }
@@ -545,22 +622,25 @@ fn capture_normal_bounds(
         return None;
     }
 
+    // Points to the units positions are kept in (see `coordinate_scale`):
+    // the window's own pixels, or on macOS the shared points.
+    let position_scale = pixels_per_point / native_scale * coordinate_scale(native_scale);
     let inner_position_px = viewport.inner_rect.map(|inner| {
         round_point(Point {
-            x: inner.min.x * pixels_per_point,
-            y: inner.min.y * pixels_per_point,
+            x: inner.min.x * position_scale,
+            y: inner.min.y * position_scale,
         })
     });
     let outer_position_px = viewport.outer_rect.map(|outer| {
         round_point(Point {
-            x: outer.min.x * pixels_per_point,
-            y: outer.min.y * pixels_per_point,
+            x: outer.min.x * position_scale,
+            y: outer.min.y * position_scale,
         })
     });
     let monitor = outer_position_px
         .map(|position| Point {
-            x: position.x + outer_size_logical.width * native_scale * 0.5,
-            y: position.y + outer_size_logical.height * native_scale * 0.5,
+            x: position.x + outer_size_logical.width * coordinate_scale(native_scale) * 0.5,
+            y: position.y + outer_size_logical.height * coordinate_scale(native_scale) * 0.5,
         })
         .and_then(|center| {
             monitors
@@ -587,7 +667,6 @@ fn capture_normal_bounds(
         outer_size_logical,
         native_scale_factor: native_scale,
         monitor_name: monitor.and_then(|monitor| monitor.name.clone()),
-        monitor_bounds_px: monitor.map(|monitor| monitor.bounds_px),
     })
 }
 
@@ -599,6 +678,16 @@ fn round_point(point: Point) -> Point {
     Point {
         x: point.x.round(),
         y: point.y.round(),
+    }
+}
+
+/// A display's rectangle as display-info reports it, unscaled.
+fn display_bounds(x: i32, y: i32, width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x: x as f32,
+        y: y as f32,
+        width: width as f32,
+        height: height as f32,
     }
 }
 
@@ -622,25 +711,14 @@ fn discover_monitors() -> Vec<MonitorGeometry> {
             } else {
                 1.0
             };
-            #[cfg(target_os = "macos")]
-            let bounds = PixelRect {
-                x: display.x as f32 * scale,
-                y: display.y as f32 * scale,
-                width: display.width as f32 * scale,
-                height: display.height as f32 * scale,
-            };
-            #[cfg(not(target_os = "macos"))]
-            let bounds = PixelRect {
-                x: display.x as f32,
-                y: display.y as f32,
-                width: display.width as f32,
-                height: display.height as f32,
-            };
+            // display-info gives points on macOS and pixels elsewhere: in
+            // both, the units positions are kept in (see `coordinate_scale`).
+            let bounds = display_bounds(display.x, display.y, display.width, display.height);
 
             #[cfg(windows)]
             let work_area = windows_work_area(display.raw_handle).unwrap_or(bounds);
             #[cfg(target_os = "macos")]
-            let work_area = macos_work_area(display.raw_handle, scale, primary_height_logical)
+            let work_area = macos_work_area(display.raw_handle, coordinate_scale(scale), primary_height_logical)
                 .unwrap_or(bounds);
             #[cfg(target_os = "linux")]
             let work_area = x11_work_area
@@ -658,7 +736,7 @@ fn discover_monitors() -> Vec<MonitorGeometry> {
                 is_primary: display.is_primary,
                 bounds_px: bounds,
                 work_area_px: work_area,
-                scale_factor: scale,
+                scale_factor: coordinate_scale(scale),
             };
             monitor.validate().then_some(monitor)
         })
@@ -673,6 +751,8 @@ fn windows_work_area(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `info` is a live MONITORINFO whose `cbSize` names its own size,
+    // as GetMonitorInfoW requires, and `monitor` came from the display list.
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.ok().is_err() {
         return None;
     }
@@ -690,7 +770,10 @@ fn macos_work_area(display_id: u32, scale: f32, primary_height_logical: f32) -> 
     use objc2_app_kit::NSScreen;
     use objc2_foundation::{NSNumber, NSString};
 
-    let screens = NSScreen::screens(unsafe { MainThreadMarker::new_unchecked() });
+    // AppKit's screens may only be read on the main thread, where startup runs
+    // this. Off it (a test thread), there is no work area and the caller uses
+    // the monitor's bounds.
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
     for screen in screens {
         let number = screen
             .deviceDescription()
@@ -775,6 +858,17 @@ fn x11_cardinals(
 mod tests {
     use super::*;
 
+    /// The window state lives with the rest of Baboon's state, in whichever
+    /// folder the storage mode names, not the platform config folder.
+    #[test]
+    fn window_state_is_kept_with_the_rest_of_the_state() {
+        assert_eq!(
+            window_state_path(),
+            Some(crate::core::storage::data_path("window-state.json"))
+        );
+        assert_ne!(window_state_path(), legacy_window_state_path());
+    }
+
     fn monitor(
         name: &str,
         primary: bool,
@@ -844,12 +938,6 @@ mod tests {
                 },
                 native_scale_factor: 1.0,
                 monitor_name: Some("primary".to_owned()),
-                monitor_bounds_px: Some(PixelRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1080.0,
-                }),
             },
         }
     }
@@ -875,6 +963,27 @@ mod tests {
             let encoded = serde_json::to_string(&original).unwrap();
             assert_eq!(parse_state(&encoded), Some(original));
         }
+    }
+
+    /// Window states written while the monitor's bounds were still saved
+    /// load as they did, the bounds ignored.
+    #[test]
+    fn a_state_saved_with_monitor_bounds_still_loads() {
+        let saved = r#"{
+            "schema_version": 1,
+            "mode": "normal",
+            "normal": {
+                "inner_position_px": {"x": 128.0, "y": 110.0},
+                "outer_position_px": {"x": 120.0, "y": 80.0},
+                "inner_size_logical": {"width": 1000.0, "height": 700.0},
+                "outer_size_logical": {"width": 1016.0, "height": 740.0},
+                "native_scale_factor": 1.0,
+                "monitor_name": "primary",
+                "monitor_bounds_px": {"x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0}
+            }
+        }"#;
+        let state = parse_state(saved).expect("an older file still loads");
+        assert_eq!(state.normal.monitor_name.as_deref(), Some("primary"));
     }
 
     #[test]
@@ -1032,12 +1141,83 @@ mod tests {
         assert_eq!(restored.inner_size, [1000.0, 700.0]);
     }
 
+    /// A laptop's high-DPI display with a 1x display to its right, as each
+    /// platform's discovery lays them out: points on macOS (one space for
+    /// every display), pixels elsewhere.
+    fn laptop_and_external() -> [MonitorGeometry; 2] {
+        if cfg!(target_os = "macos") {
+            [
+                monitor("laptop", true, [0.0, 0.0, 1440.0, 900.0], [0.0, 25.0, 1440.0, 875.0], 1.0),
+                monitor("external", false, [1440.0, 0.0, 1920.0, 1080.0], [1440.0, 0.0, 1920.0, 1080.0], 1.0),
+            ]
+        } else {
+            [
+                monitor("laptop", true, [0.0, 0.0, 2880.0, 1800.0], [0.0, 0.0, 2880.0, 1740.0], 2.0),
+                monitor("external", false, [2880.0, 0.0, 1920.0, 1080.0], [2880.0, 0.0, 1920.0, 1040.0], 1.0),
+            ]
+        }
+    }
+
+    /// A window on the 1x display beside a high-DPI one is recorded on that
+    /// display. On macOS the laptop's bounds used to be scaled into its own
+    /// pixels, overlapping the external display, which then lost every window
+    /// on it to the laptop.
+    #[test]
+    fn a_window_on_a_1x_display_beside_a_high_dpi_one_is_recorded_there() {
+        let monitors = laptop_and_external();
+        let external_left = monitors[1].bounds_px.x;
+        let ctx = eframe::egui::Context::default();
+        let rect = |x: f32| {
+            eframe::egui::Rect::from_min_size(eframe::egui::pos2(x, 100.0), eframe::egui::vec2(900.0, 600.0))
+        };
+        let viewport = eframe::egui::ViewportInfo {
+            native_pixels_per_point: Some(1.0),
+            outer_rect: Some(rect(external_left + 60.0)),
+            inner_rect: Some(rect(external_left + 68.0)),
+            ..Default::default()
+        };
+        let captured = capture_normal_bounds(&ctx, &viewport, &monitors, None).unwrap();
+        assert_eq!(captured.monitor_name.as_deref(), Some("external"));
+        assert_eq!(captured.outer_position_px.map(|position| position.x), Some(external_left + 60.0));
+    }
+
+    /// `display_bounds` keeps what discovery reports, so displays of
+    /// different scales stay side by side rather than overlapping.
+    #[test]
+    fn displays_of_different_scales_keep_separate_bounds() {
+        let laptop = display_bounds(0, 0, 1440, 900);
+        let external = display_bounds(1440, 0, 1920, 1080);
+        assert!(laptop.intersection(external).is_none());
+    }
+
+    /// A window saved on a 100% display beside a 150% primary comes back on
+    /// it. On Windows the window is created on the primary and winit scales a
+    /// logical position by the primary's factor, so that is the one to divide
+    /// by; dividing by the target's put it half as far again to the right.
+    #[test]
+    fn a_window_on_a_secondary_display_of_another_scale_comes_back_there() {
+        let monitors = [
+            monitor("primary", true, [0.0, 0.0, 3840.0, 2160.0], [0.0, 0.0, 3840.0, 2100.0], 1.5),
+            monitor("external", false, [3840.0, 0.0, 1920.0, 1080.0], [3840.0, 0.0, 1920.0, 1040.0], 1.0),
+        ];
+        let mut saved = state(WindowMode::Normal, [4000.0, 100.0], [900.0, 600.0]);
+        saved.normal.monitor_name = Some("external".to_owned());
+        let restored = restore_viewport(&saved, &monitors).unwrap();
+        if cfg!(windows) {
+            let position = restored.position.unwrap();
+            assert!((position[0] * 1.5 - 4000.0).abs() < 0.01, "{position:?}");
+            assert!((position[1] * 1.5 - 100.0).abs() < 0.01, "{position:?}");
+        } else {
+            assert_eq!(restored.position, expected_position([4000.0, 100.0]));
+        }
+    }
+
     #[test]
     fn tracker_preserves_normal_bounds_through_special_modes() {
         let initial = state(WindowMode::Normal, [120.0, 80.0], [1000.0, 700.0]);
         let initial_normal = initial.normal.clone();
         let changed_normal = state(WindowMode::Normal, [200.0, 160.0], [900.0, 600.0]).normal;
-        let mut tracker = WindowStateTracker::new(None, vec![primary_monitor()], Some(initial));
+        let mut tracker = WindowStateTracker::new(WindowStatePath::Nowhere, vec![primary_monitor()], Some(initial));
 
         tracker.record_observation(WindowMode::Maximized, Some(changed_normal.clone()));
         assert_eq!(
@@ -1052,13 +1232,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_backs_off_instead_of_retrying_every_frame() {
+        let temp = crate::core::test_kits::unique_temp_dir("baboon-window-state-blocked");
+        // A file where the folder should be makes every write fail.
+        let blocker = temp.join("not-a-folder");
+        fs::write(&blocker, "x").unwrap();
+        let path = blocker.join("window-state.json");
+        let saved = state(WindowMode::Normal, [120.0, 80.0], [1000.0, 700.0]);
+        let mut tracker = WindowStateTracker::new(WindowStatePath::Fixed(path), vec![primary_monitor()], None);
+        tracker.current = Some(saved);
+
+        let before = Instant::now();
+        tracker.persist_now();
+        let _ = fs::remove_dir_all(&temp);
+        assert!(tracker.last_persisted.is_none());
+        assert!(
+            tracker
+                .retry_after
+                .is_some_and(|retry| retry >= before + CONTINUOUS_SAVE_INTERVAL),
+            "the next automatic write waits out the continuous interval"
+        );
+    }
+
+    /// The startup tracker writes wherever the storage mode puts the file
+    /// when it writes, not where it was when the app started.
+    #[test]
+    fn the_startup_tracker_writes_where_the_storage_mode_now_puts_it() {
+        assert_eq!(WindowStatePath::FollowsStorage.resolve(), window_state_path());
+        assert_eq!(WindowStatePath::Nowhere.resolve(), None);
+    }
+
+    #[test]
     fn atomic_writer_replaces_complete_state() {
-        let temp = std::env::temp_dir().join(format!(
-            "baboon-window-state-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&temp).unwrap();
+        let temp = crate::core::test_kits::unique_temp_dir("baboon-window-state");
         let path = temp.join("window-state.json");
         fs::write(&path, "old").unwrap();
         let saved = state(WindowMode::Maximized, [20.0, 30.0], [900.0, 600.0]);
@@ -1067,24 +1273,6 @@ mod tests {
             parse_state(&fs::read_to_string(&path).unwrap()),
             Some(saved)
         );
-        fs::remove_dir_all(temp).unwrap();
-    }
-
-    #[test]
-    fn uncommitted_atomic_write_preserves_previous_file() {
-        let temp = std::env::temp_dir().join(format!(
-            "baboon-window-state-interrupted-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&temp).unwrap();
-        let path = temp.join("window-state.json");
-        fs::write(&path, "previous").unwrap();
-        {
-            let mut file = AtomicWriteFile::open(&path).unwrap();
-            file.write_all(b"incomplete").unwrap();
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), "previous");
         fs::remove_dir_all(temp).unwrap();
     }
 }

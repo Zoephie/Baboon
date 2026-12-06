@@ -1,7 +1,7 @@
 //! Which of the preview's features are the gen3 games' own, by the path the load gate names, and
 //! how each moves and what it reads.
 
-use super::super::common::features::{Feature, attached_feature, features};
+use crate::app::model_preview::common::features::{Feature, attached_feature, features};
 
 features!(super::Gen3Features {
     cheap_emitters => "gen3.cheap_emitters",
@@ -12,7 +12,7 @@ features!(super::Gen3Features {
     skip prt, ik_markers
 });
 
-attached_feature!(sprite super::effects::flares::Gen3FlareAt, moves: |at| at.animates(), inputs: |at| vec![at.scale_name()]);
+attached_feature!(sprite super::effects::flares::Gen3FlareAt, moves: |at| at.animates(), inputs: |at| at.scale_names().into_iter().collect());
 
 attached_feature!(sprite super::effects::light_volumes::Gen3LightVolumeAt, moves: |at| at.animates(), inputs: |at| at.scale_names().into_iter().collect());
 

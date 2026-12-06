@@ -1,10 +1,14 @@
-use super::super::{RenderModelPreview, RenderModelPreviewNode, load_referenced_tag_from_source};
+use crate::app::{
+    model_preview::data::{RenderModelPreview, RenderModelPreviewNode},
+    export::load_referenced_tag_from_source,
+};
 use super::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::collections::BTreeSet;
 
-/// Bad node data gives no descendants rather than a hang or a panic.
+/// Bad node data gives no descendants rather than a hang or a panic: the
+/// weapon hand's carried nodes come from the IK solver's walk.
 #[test]
 fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
     let node = |parent: i16| RenderModelPreviewNode {
@@ -16,7 +20,10 @@ fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
         nodes: vec![node(-1), node(2), node(1), node(9), node(0)],
         ..Default::default()
     };
-    assert_eq!(descendants(&preview, 0), vec![4]);
+    let descendants = crate::app::model_preview::animation::ik::solve::descendants;
+    assert_eq!(descendants(&preview.nodes, 0), vec![4]);
+    // 1 and 2 loop: below 1 is 2 alone, never 1 again.
+    assert_eq!(descendants(&preview.nodes, 1), vec![2]);
 }
 
 fn entry(mode: &str, class: &str, kind: &str, has_idle: bool) -> GraphEntry {
@@ -247,7 +254,7 @@ fn the_left_hand_opens_only_for_a_primary_that_pairs() {
     let names: Vec<_> = unit
         .secondaries(Some("magnum"))
         .into_iter()
-        .map(|w| w.name)
+        .map(|w| w.name.clone())
         .collect();
     assert_eq!(names, ["magnum", "shield"]);
 }
@@ -258,7 +265,7 @@ fn what_only_pairs_is_no_primary() {
         .primaries()
         .into_iter()
         .flatten()
-        .map(|w| w.name)
+        .map(|w| w.name.clone())
         .collect();
     assert_eq!(names, ["magnum", "rocket"]);
 }
@@ -393,7 +400,7 @@ fn a_reach_graph_reads_its_slots_from_the_any_set() {
         return;
     };
     let spartan = "objects\\characters\\spartans\\spartans";
-    let graph = load_referenced_tag_from_source(&source, spartan, "model_animation_graph", b"jmad")
+    let graph = load_referenced_tag_from_source(&source, spartan, "model_animation_graph", *b"jmad")
         .unwrap();
     let entries = graph_entries(&graph);
     let ar = entries.iter().find(|entry| {
@@ -422,7 +429,7 @@ fn a_reach_graph_reads_its_slots_from_the_any_set() {
         rifle.is_some_and(|entry| entry.has_idle),
         "the rifle class idles under any"
     );
-    let unit = load_referenced_tag_from_source(&source, spartan, "biped", b"bipd").unwrap();
+    let unit = load_referenced_tag_from_source(&source, spartan, "biped", *b"bipd").unwrap();
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     // The load lists none: the picker asks once it opens.
     assert!(unit_weapons(&reader, &unit, None).equippable.is_none());

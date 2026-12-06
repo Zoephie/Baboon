@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::ce::options::ParticleOrientation;
 
 /// `effect_update`'s byte: truncated, then its low eight bits.
 #[test]
@@ -23,7 +24,7 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
         change_colors: [[0.0; 3]; 4],
     };
     let mut field = CeParticleField::default();
-    field.advance(&[], &CeEventPlays::default(), inputs, None, 0.0, 10.0, 0);
+    field.advance(&[], &CeEventPlays::default(), inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 }, 0);
     let settled = field.tick;
     let mut ticks = Vec::new();
     for frame in 1..=8 {
@@ -31,9 +32,12 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
             &[],
             &CeEventPlays::default(),
             inputs,
-            None,
-            0.0,
-            10.0 + frame as f32 / 120.0,
+            CeAdvanceTo {
+                bones: None,
+                ground: 0.0,
+                time: 10.0 + frame as f32 / 120.0,
+                load: 0,
+            },
             0,
         );
         ticks.push(field.tick - settled);
@@ -50,28 +54,16 @@ fn a_sprite_turns_as_build_sprite_compute_basis_turns_it() {
         up: [0.0, 0.0, 1.0],
     };
     // Parallel: across along the way it goes, up square to it and the eye.
-    let (across, up) = sprite_basis(1, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::ParallelToDirection, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, 1.0, 0.0]);
     assert_eq!(up, [0.0, 0.0, 1.0]);
     // Perpendicular, falling: square to world left, not to the eye.
-    let (across, up) = sprite_basis(2, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [1.0, 0.0, 0.0]);
     assert!(dot(up, across).abs() < 1e-6 && dot(up, [0.0, 0.0, 1.0]).abs() < 1e-6);
     // Perpendicular, level: square to world up.
-    let (across, _) = sprite_basis(2, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, _) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, -1.0, 0.0]);
-}
-
-#[test]
-fn a_square_vector_comes_from_the_two_largest_parts() {
-    assert_eq!(perpendicular([0.0, 0.0, -1.0]), [0.0, -1.0, -0.0]);
-    assert_eq!(perpendicular([1.0, 0.0, 0.0]), [-0.0, 0.0, 1.0]);
-    assert_eq!(perpendicular([0.6, 0.8, 0.0]), [0.8, -0.6, 0.0]);
-    for a in [[0.3, -0.5, 0.8], [-0.9, 0.1, 0.2], [0.0, 1.0, 0.0]] {
-        let b = perpendicular(a);
-        assert!(dot(a, b).abs() < 1e-6);
-        assert!(dot(b, b) > 0.0);
-    }
 }
 
 #[test]
@@ -85,24 +77,6 @@ fn an_event_lets_go_its_particles_along_its_distribution() {
     assert_eq!(integral(Falloff, 0.5), 0.75);
     assert_eq!(integral(BuildupAndFalloff, 0.5), 0.5);
     assert_eq!(integral(Constant, -1.0), 0.0);
-}
-
-#[test]
-fn a_point_on_the_floor_bounces_by_its_elasticity() {
-    let physics = PointPhysics {
-        mass_over_radius_cubed: 1.0,
-        air_buoyancy: 0.0,
-        air_friction: 0.0,
-        surface_friction: 0.5,
-        elasticity: 0.5,
-        collides_with_structure: true,
-    };
-    let mut place = [0.0, 0.0, 0.1];
-    let mut velocity = [2.0, 0.0, -6.0];
-    assert!(physics.step(&mut place, &mut velocity, 0.01, 0.0, 1.0 / 30.0));
-    assert!((velocity[2] - 3.0).abs() < 1e-4, "{velocity:?}");
-    assert!((velocity[0] - 1.0).abs() < 1e-4, "{velocity:?}");
-    assert!(place[2] >= 0.0);
 }
 
 /// With `BLAM_TEST_HCEEK`: the Scorpion's cannon has no model, so it stays
@@ -124,7 +98,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         GameId::HaloCe,
         "vehicles\\scorpion\\scorpion",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let firing = &data.preview.ce.firing;
     assert_eq!(firing.len(), 1, "the cannon's triggers are read");
@@ -169,7 +143,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         "the cannon's muzzle flash is read"
     );
     // And a shot lights it, as the held rifle's does.
-    use super::super::firing::{CeShots, fired_input};
+    use crate::app::model_preview::ce::firing::{CeShots, fired_input};
     let functions = data.ce.attached[0]
         .functions
         .as_ref()
@@ -193,4 +167,130 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         .fire(&firing[0], 0, 1.0, 10.0)
         .expect("the main trigger has a firing effect");
     assert!(lit(&shots, 10.01) > 0.0, "the shot lights the muzzle");
+}
+
+/// The effects a step reads are the object's own and then the spawned ones,
+/// numbered as one list. Reading them in place must number them exactly as
+/// the joined copy did.
+#[test]
+fn spawned_effects_are_numbered_after_the_objects_own_without_a_copy() {
+    let own = [10, 11, 12];
+    let spawned = [20, 21];
+    let list = super::sim::Chained::new(&own, &spawned);
+    let joined: Vec<i32> = own.iter().chain(&spawned).copied().collect();
+    for (index, want) in joined.iter().enumerate() {
+        assert_eq!(list.get(index), Some(want));
+    }
+    assert_eq!(list.get(joined.len()), None);
+    assert_eq!(list.iter().copied().collect::<Vec<_>>(), joined);
+    let none: [i32; 0] = [];
+    assert_eq!(super::sim::Chained::new(&none, &spawned).get(1), Some(&21));
+}
+
+/// A particle's effect carries its velocity per tick; what it makes inherits
+/// it per second, systems and particles alike.
+#[test]
+fn a_spawned_effect_hands_on_its_velocity_per_second() {
+    let spawn = super::place::CeSpawn {
+        scales: [1.0; 2],
+        color: [1.0; 3],
+        velocity: [0.1, 0.0, -0.2],
+    };
+    let [x, y, z] = spawn.velocity_per_second();
+    assert!((x - 3.0).abs() < 1e-4 && y == 0.0 && (z + 6.0).abs() < 1e-4);
+}
+
+/// With `BLAM_TEST_HCEEK`: drawing is no step of the simulation. A tiled
+/// snapshot draws one frame once per tile on the same slot, so drawing a
+/// frame twice and then stepping on must leave the effects' particles and
+/// systems, and the object's particle systems, where drawing it once does:
+/// a system particle's first sprite is picked from a draw seed of its own,
+/// and a particle's undrawn frames count once per clock time.
+#[test]
+fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
+    use crate::app::model_preview::ce::particle_systems::CeParticleSystemField;
+    use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::HaloCe) else {
+        return;
+    };
+    let data = kit_preview(
+        &root,
+        GameId::HaloCe,
+        "vehicles\\pelican\\pelican_crashing",
+        "vehicle",
+        *b"vehi",
+    );
+    let effects = &data.preview.ce.effects;
+    let systems = &data.preview.ce.particle_systems;
+    let view = ViewFrame {
+        eye: [-20.0, 0.0, 2.0],
+        forward: [1.0, 0.0, 0.0],
+        right: [0.0, -1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let inputs = |_| CeObjectInputs {
+        outputs: [1.0; 4],
+        active: [true; 4],
+        change_colors: [[1.0; 3]; 4],
+    };
+    let system_inputs = |_| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
+    let plays = CeEventPlays::default();
+    // Sprites drawn, and the fields' Debug text after the next frame.
+    let run = |draws: usize, size: f32| {
+        let mut field = CeParticleField::default();
+        let mut pctl = CeParticleSystemField::default();
+        let to = |time| CeAdvanceTo {
+            bones: None,
+            ground: -1000.0,
+            time,
+            load: 0,
+        };
+        let mut drawn = 0;
+        for frame in 0..40 {
+            let time = 10.0 + frame as f32 / 30.0;
+            field.advance(effects, &plays, inputs, to(time), 0);
+            pctl.advance(systems, system_inputs, to(time), 0);
+            for _ in 0..draws {
+                drawn += field.quads(effects, None, &view, |_, radius| radius * size).len();
+                drawn += field.system_quads(effects, &view, |_| 0.001).len();
+                drawn += pctl.quads(systems, &view, |_| 0.001).len();
+            }
+        }
+        (drawn, format!("{field:?}\n{pctl:?}"))
+    };
+    // Large on screen, and too small to draw, which counts undrawn frames.
+    for size in [1000.0, 0.0] {
+        let (once_drawn, once) = run(1, size);
+        let (twice_drawn, twice) = run(2, size);
+        if size > 0.0 {
+            assert!(once_drawn > 0, "the crashing pelican draws nothing to test with");
+        }
+        assert_eq!(twice_drawn, 2 * once_drawn, "at size {size}");
+        assert!(once == twice, "drawing twice moved the simulation on, at size {size}");
+    }
+}
+
+/// With `BLAM_TEST_HCEEK`: one object load reads each effect and particle
+/// system once. The attached effects and the event effects used to read
+/// through caches of their own, and particle systems through none, so one
+/// named twice was decoded twice and its maps uploaded twice (the textures
+/// are kept by the definition's `Arc`).
+#[test]
+fn an_effect_or_system_named_twice_is_read_once() {
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+    let Some(source) = kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let mut cache = CeEffectCache::default();
+    let effect = "weapons\\flamethrower\\effects\\flame thrower jet";
+    let first = cache.effect(&reader, effect).expect("the flamethrower's jet");
+    let again = cache.effect(&reader, effect).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let system = "effects\\particle systems\\steam";
+    let first = cache.system(&reader, system).expect("the steam system");
+    let again = cache.system(&reader, system).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
 }

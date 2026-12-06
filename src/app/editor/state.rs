@@ -107,14 +107,14 @@ impl EditDraft {
         if self.changed {
             let holds = if exact { self.text == value } else { self.text.trim() == value.trim() };
             if holds {
-                self.text = value.to_owned();
-                self.baseline = value.to_owned();
+                value.clone_into(&mut self.text);
+                value.clone_into(&mut self.baseline);
                 self.changed = false;
                 self.commit = None;
             }
         } else if self.baseline != value {
-            self.text = value.to_owned();
-            self.baseline = value.to_owned();
+            value.clone_into(&mut self.text);
+            value.clone_into(&mut self.baseline);
         }
     }
 
@@ -162,6 +162,12 @@ impl EditDraft {
         }
     }
 
+    /// Drop any commit left behind for this draft: its change is not to be
+    /// written without its row.
+    pub(in crate::app) fn forget_commit(&mut self) {
+        self.commit = None;
+    }
+
     /// Show the value the draft started from again, as after an Escape.
     pub(in crate::app) fn restore_baseline(&mut self) {
         self.text = self.baseline.clone();
@@ -190,6 +196,9 @@ pub(in crate::app) struct EditDrafts {
     entries: HashMap<String, EditDraft>,
     /// The pass rows are being drawn on, stamped on each draft they touch.
     pass: u64,
+    /// The buffer [`Self::row_key`] writes a row's key into, given back by
+    /// the last row that used it.
+    row_key: String,
 }
 
 impl EditDrafts {
@@ -197,6 +206,24 @@ impl EditDrafts {
     /// any row draws.
     pub(in crate::app) fn begin_pass(&mut self, pass: u64) {
         self.pass = pass;
+    }
+
+    /// `tag_key|path`, the key a field row's draft is kept under, written into
+    /// the buffer the last row gave back with [`Self::give_back_row_key`]: a
+    /// row drawn every frame then builds its key without allocating. A row
+    /// that never gives its key back costs only that allocation.
+    pub(in crate::app) fn row_key(&mut self, tag_key: &str, path: &str) -> String {
+        let mut key = std::mem::take(&mut self.row_key);
+        key.clear();
+        key.push_str(tag_key);
+        key.push('|');
+        key.push_str(path);
+        key
+    }
+
+    /// Keeps `key`'s buffer for the next row's [`Self::row_key`].
+    pub(in crate::app) fn give_back_row_key(&mut self, key: String) {
+        self.row_key = key;
     }
 
     pub(in crate::app) fn draft_mut(&mut self, key: &str, value: &str) -> &mut EditDraft {
@@ -236,6 +263,16 @@ impl EditDrafts {
 
     pub(in crate::app) fn put(&mut self, key: String, draft: EditDraft) {
         self.entries.insert(key, draft);
+    }
+
+    /// Take away the commit the draft at `key`'s row left behind, so nothing
+    /// but the row itself commits its change: for a row whose own commit is
+    /// more than the commit it leaves (the Materials card's shader box writes
+    /// every slot naming the shader, its row only the first).
+    pub(in crate::app) fn forget_commit(&mut self, key: &str) {
+        if let Some(draft) = self.entries.get_mut(key) {
+            draft.commit = None;
+        }
     }
 
     pub(in crate::app) fn insert_clean(&mut self, key: String, value: String) {
@@ -322,6 +359,10 @@ impl EditDrafts {
 /// element compatibility before inserting.
 #[derive(Clone)]
 pub(in crate::app) struct BlockClipboard {
+    /// The game whose definitions laid the copied entries out. Two games can
+    /// share a group, a block path and an element size while their fields (or
+    /// their nested blocks' fields) differ, so a paste is refused across games.
+    pub(in crate::app) game: Option<GameId>,
     pub(in crate::app) group_tag: u32,
     pub(in crate::app) block_path: String,
     /// Human label for the menu, e.g. "initial permutation".
@@ -336,13 +377,41 @@ pub(in crate::app) struct BlockClipboard {
     /// Preserve Copy Entire Block even when the collection contains one entry.
     pub(in crate::app) whole_block: bool,
     /// One entry (Copy Entry) or every entry (Copy Entire Block).
-    pub(in crate::app) elements: Vec<blam_tags::TagBlockElement>,
+    /// Shared with every paste staged from it, which copies none of them.
+    pub(in crate::app) elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     /// Which copy this is, from `BlockClipboard::next_id`: a later copy has
     /// a larger id, so a cut's marks know when it has been replaced.
     pub(in crate::app) id: u64,
 }
 
 impl BlockClipboard {
+    /// Whether these entries can be pasted into the block (or array) at `path`
+    /// in a tag of `group_tag` from `game`, whose elements are `element_size`
+    /// bytes (`None` for an array, which has no struct version). The one rule
+    /// the field tree's block and array headers and the Block Entry Table
+    /// share: same group and block position, the same game, then the same
+    /// struct version.
+    pub(in crate::app) fn paste_gate(
+        &self,
+        game: Option<GameId>,
+        group_tag: u32,
+        path: &str,
+        element_size: Option<usize>,
+    ) -> crate::app::editor::fields::PasteGate {
+        use crate::app::editor::fields::PasteGate;
+        if self.group_tag != group_tag
+            || !blam_tags::field_path::strip_indices_eq(&self.block_path, path, true)
+        {
+            PasteGate::Empty
+        } else if self.game != game {
+            PasteGate::OtherGame
+        } else if self.element_size != element_size {
+            PasteGate::VersionMismatch
+        } else {
+            PasteGate::Ready { count: self.elements.len(), whole_block: self.whole_block }
+        }
+    }
+
     /// What a block copy puts on the system clipboard when its entries have
     /// no names to list: "3 'variants' entries". Some text has to be there,
     /// as in the Strings editor, or Ctrl+V never reaches the Block Entry
@@ -370,13 +439,36 @@ pub(in crate::app) struct BlockConfirm {
     /// The tag's layout stamp when the confirm was raised, stamped with
     /// `kit`. The confirm isn't modal, and its element index names another
     /// element once the block changes shape, so the apply refuses it then.
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) path: String,
     pub(in crate::app) kind: BlockOpKind,
     pub(in crate::app) message: String,
     /// Label for the confirm button (e.g. "Delete", "Replace").
     pub(in crate::app) confirm_label: String,
+}
+
+impl BlockConfirm {
+    /// A confirm raised by a field render: not yet stamped with the pane's
+    /// kit and layout, which the pane does once the render returns, as the
+    /// field renderers are shared and have no kit of their own.
+    pub(in crate::app) fn unstamped(
+        tag_key: &str,
+        path: &str,
+        kind: BlockOpKind,
+        message: String,
+        confirm_label: &str,
+    ) -> Self {
+        Self {
+            kit: None,
+            opened_at: None,
+            tag_key: tag_key.to_owned(),
+            path: path.to_owned(),
+            kind,
+            message,
+            confirm_label: confirm_label.to_owned(),
+        }
+    }
 }
 
 /// A request to open a referenced tag in a new tab (from an "Open" button on
@@ -411,6 +503,10 @@ pub(in crate::app) struct CeSoundRefRequest {
     pub(in crate::app) clip: Option<String>,
     /// Decode it for the clip's waveform rather than play it.
     pub(in crate::app) preview: bool,
+    /// Where a play starts, in seconds: a click on a previewed timeline.
+    /// Carried with the play, as a separate seek would reach the audio queue
+    /// before the play this request becomes, and be lost.
+    pub(in crate::app) start: Option<f64>,
 }
 
 /// Read-only tag catalog exposed to reference pickers for sources whose tags do
@@ -418,6 +514,9 @@ pub(in crate::app) struct CeSoundRefRequest {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct TagReferenceCatalog<'a> {
     pub(in crate::app) entries: &'a [TagEntry],
+    /// The entries' revision (`RevisedEntries::revision`): what the picker's
+    /// cached matches are keyed on.
+    pub(in crate::app) revision: u64,
     pub(in crate::app) group_tree: &'a TagTree,
     pub(in crate::app) expert_mode: bool,
 }
@@ -437,9 +536,8 @@ pub(in crate::app) struct TagReferencePickerState {
 /// check every frame.
 #[derive(Default)]
 pub(in crate::app) struct TagReferencePickerMatches {
-    /// The query, groups, expert mode and catalog (its entries' address and
-    /// count) these are for.
-    pub(in crate::app) key: Option<(String, Vec<u32>, bool, usize, usize)>,
+    /// The query, groups, expert mode and catalog revision these are for.
+    pub(in crate::app) key: Option<(String, Vec<u32>, bool, u64)>,
     /// Each group with matches: its label and its matching entries' indices.
     pub(in crate::app) groups: Vec<(String, Vec<usize>)>,
 }
@@ -511,7 +609,7 @@ pub(in crate::app) struct BlockTableState {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) request: BlockTableRequest,
-    pub(in crate::app) stamp: (u64, u64),
+    pub(in crate::app) stamp: crate::core::document::ContentStamp,
     pub(in crate::app) game: Option<GameId>,
     pub(in crate::app) definitions_root: Option<PathBuf>,
     pub(in crate::app) tag: TagFile,
@@ -557,6 +655,188 @@ pub(in crate::app) struct TsvPasteState {
     pub(in crate::app) element_count: usize,
     pub(in crate::app) text: String,
     pub(in crate::app) status: Option<String>,
+    /// The tag's layout stamp when the dialog opened. `block_path` carries
+    /// the parent elements' indices, which name other elements once the tag
+    /// changes shape, so the paste is refused then. `None` checks nothing.
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
+}
+
+/// The id of a field widget `salt` in the view `view_scope` of the tag
+/// `tag_key`: what [`FieldEditContext::widget_id`] gives, for code that must
+/// reach the same widget's state without a context (restoring a block's
+/// selection after the Block Entry Table saves).
+pub(in crate::app) fn field_widget_id(
+    view_scope: &str,
+    tag_key: &str,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Id {
+    egui::Id::unique(("field_edit", view_scope, tag_key, salt))
+}
+
+/// What a pane's sound players read and ask of the audio layer: playback as
+/// it stands (read once a pane), the language and Campaign Evolved media they
+/// play from, and where their Play/Stop requests go. Only the players read it.
+pub(in crate::app) struct SoundContext<'a> {
+    /// Current playback volume (linear: 1.0 is as recorded, up to the audio
+    /// layer's limit of 10), for the sound-player slider.
+    pub(in crate::app) volume: f32,
+    /// Playback speed (a multiple of the recorded rate), for its slider.
+    pub(in crate::app) speed: f32,
+    /// The sound this pane's tab has loaded (playing, paused or finished), for
+    /// the transport; `None` while the loaded sound, if any, is another tab's.
+    pub(in crate::app) playback: Option<super::audio::PlaybackView>,
+    /// Whether sounds loop, for the transport's loop toggle.
+    pub(in crate::app) looping: bool,
+    /// This tab's preview of its selected clip, for the waveform before it
+    /// plays.
+    pub(in crate::app) preview: Option<super::audio::Preview>,
+    /// Whether this pane is the focused tab, which is where the player's
+    /// keyboard shortcuts act.
+    pub(in crate::app) has_focus: bool,
+    /// Set when the user clicks a Play/Stop control in the sound-player panel;
+    /// the app drains it after rendering to drive FMOD bank playback.
+    /// Each action is stamped with this pane's tab.
+    pub(in crate::app) requests: super::audio::SoundRequests<'a>,
+    /// Last sound-player status line (bank/resolve/playback result), for display.
+    pub(in crate::app) status: Option<&'a Status>,
+    /// Selected localized sound language (`None` = default), for the player's
+    /// language selector + `data_<lang>\` extraction routing.
+    pub(in crate::app) language: Option<&'a str>,
+    /// Campaign Evolved only: the Wwise media this `sound` tag resolves to,
+    /// already walked out through its package imports. `None` for every other
+    /// game; `Some` but empty for a tag that binds to no event.
+    pub(in crate::app) ce: Option<&'a crate::core::source::ce_audio::CeSoundBinding>,
+    /// The container source's `Paks` directory, where the legacy `.pak`
+    /// containers holding Campaign Evolved's Wwise media live.
+    pub(in crate::app) ce_paks_root: Option<&'a Path>,
+    /// The Sound Player's About was pressed.
+    pub(in crate::app) help_requested: bool,
+}
+
+impl<'a> SoundContext<'a> {
+    /// Nothing loaded or playing, as recorded, at full speed, not looping,
+    /// unfocused, in the default language, with no Campaign Evolved media;
+    /// requests go to `requests`.
+    pub(in crate::app) fn idle(requests: super::audio::SoundRequests<'a>) -> Self {
+        Self {
+            volume: 1.0,
+            speed: 1.0,
+            playback: None,
+            looping: false,
+            preview: None,
+            has_focus: false,
+            requests,
+            status: None,
+            language: None,
+            ce: None,
+            ce_paks_root: None,
+            help_requested: false,
+        }
+    }
+}
+
+/// Where a [`FieldEditContext`]'s rows put what they ask of the pane: popups
+/// and windows to open, confirmations, imports and sound extractions. The
+/// pane owns one per draw and acts on what it holds afterwards; a read-only
+/// view's is dropped. A new request is a field here and nowhere else.
+///
+/// The deferred edit ops are not here: they go to the context's `ops`.
+#[derive(Default)]
+pub(in crate::app) struct EditOutputs {
+    /// Set when a block action needs confirming first.
+    pub(in crate::app) block_confirm: Option<BlockConfirm>,
+    /// The movable Campaign Evolved reference-picker window, when a row opened
+    /// it.
+    pub(in crate::app) tag_reference_picker: Option<TagReferencePickerState>,
+    /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
+    /// the app drains it to decode + write the files.
+    pub(in crate::app) sound_extract_request: Option<crate::app::export::sound_extract::ExtractRequest>,
+    /// Set when a player that only holds a `.sound` *reference* (sound_looping,
+    /// dialogue) is asked to play or extract one on a container source. The
+    /// referenced tag carries no audio itself, so the app resolves the
+    /// reference's own Wwise binding after rendering rather than here.
+    pub(in crate::app) ce_sound_ref_request: Option<CeSoundRefRequest>,
+    /// Set when the user clicks "Import" on a geometry tag-reference row.
+    pub(in crate::app) tool_import: Option<ToolImportRequest>,
+    /// Set when the user clicks a color swatch on a value row; the caller hoists
+    /// it into `self.color_popup` after rendering so the shared popup handler
+    /// can show the picker and apply the edit.
+    pub(in crate::app) color_request: Option<MaterialColorPopup>,
+    /// Set when the user clicks a function row; the caller hoists it into
+    /// `self.function_popup` after rendering so the shared popup handler can
+    /// show the graph editor and apply function-data edits.
+    pub(in crate::app) function_request: Option<FunctionPopup>,
+    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
+    /// into `self.tsv_paste` to open the import window.
+    pub(in crate::app) tsv_paste_request: Option<TsvPasteRequest>,
+    /// Set when the user opens a block as a table.
+    pub(in crate::app) block_table_request: Option<BlockTableRequest>,
+    /// Set when the user clicks "Copy element"; the caller hoists it into
+    /// `self.block_clipboard` after rendering.
+    pub(in crate::app) block_clip_request: Option<BlockClipboard>,
+    /// Set when the user clicks "Open" on a tag-reference row.
+    pub(in crate::app) open_request: Option<OpenTagRequest>,
+    /// The String Editor's About was pressed.
+    pub(in crate::app) string_list_help_requested: bool,
+    /// A string-list row copy or paste, which the pane turns into a command
+    /// against its document after the draw.
+    pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
+}
+
+/// What a [`FieldEditContext`]'s string-list editor reads and sets. The
+/// pane fills it from preferences and reads the toggles back after the draw.
+#[derive(Default)]
+pub(in crate::app) struct StringListContext {
+    /// Selection checkboxes shown (the editor's toggle, saved as a preference).
+    pub(in crate::app) checkboxes: bool,
+    /// Cells wrap their text (the editor's toggle, saved as a preference).
+    pub(in crate::app) wrap_text: bool,
+    /// Whether this pane is the focused tab, where the table's shortcuts act.
+    pub(in crate::app) has_focus: bool,
+    /// The document the table's rows are copied from and pasted into, to
+    /// tell a cut in this tag from one in another. `None` outside a tag pane.
+    pub(in crate::app) document: Option<super::string_row_clipboard::RowDocument>,
+}
+
+/// Which of a [`FieldEditContext`]'s rows show, which containers open, and
+/// what the pane marks: Find's filter and scroll-bar marks, a reference
+/// jump, a one-shot expand or collapse, the nesting preference, and the row
+/// heights that let rows out of view be skipped.
+pub(in crate::app) struct RowsView<'a> {
+    /// Find's current visual filter action. While filtering, it keeps matching
+    /// paths visible and their containers open; disabling the filter emits one
+    /// restore-defaults pass.
+    pub(in crate::app) filter: Option<&'a FieldFilterAction>,
+    /// Active reference-jump navigation. When set for this tag, its target
+    /// field's ancestor blocks are force-opened and the field is glowed.
+    pub(in crate::app) nav: Option<&'a FieldNav>,
+    /// One-shot "expand everything" / "collapse everything" for this tag,
+    /// consumed by the pane that draws it. egui remembers each container's
+    /// state, so a single frame of forcing is enough to make it stick.
+    pub(in crate::app) expand_all: Option<bool>,
+    /// How nested containers start out, from preferences.
+    pub(in crate::app) nested_default: NestedDefault,
+    /// The pane's row heights, for skipping rows out of view; `None` draws
+    /// every row.
+    pub(in crate::app) heights: Option<&'a mut RowHeights>,
+    /// Find's matches, marked along the pane's scroll bar while its box
+    /// holds text (not while it filters the fields).
+    pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
+}
+
+impl Default for RowsView<'_> {
+    /// Every row shown and drawn, nothing forced open, nested containers as
+    /// the schema has them, no marks.
+    fn default() -> Self {
+        Self {
+            filter: None,
+            nav: None,
+            expand_all: None,
+            nested_default: NestedDefault::default(),
+            heights: None,
+            find_marks: None,
+        }
+    }
 }
 
 /// Per-frame capability bundle passed through schema-driven field rendering.
@@ -566,6 +846,9 @@ pub(in crate::app) struct TsvPasteState {
 /// inventing source roots, definitions, or writable status.
 pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) view_scope: &'a str,
+    /// The workspace whose tag this view edits, when it is one; a tag
+    /// dragged from another workspace's browser is refused by references.
+    pub(in crate::app) kit: Option<KitId>,
     pub(in crate::app) tag_key: &'a str,
     /// The open document's id and edit revision: a reload (a reimport, say)
     /// gives it a new id, an edit a new revision. Players keep what they
@@ -592,9 +875,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// Populated only for Campaign Evolved container sources. Loose editing
     /// kits continue to use `tags_root` and the native file picker.
     pub(in crate::app) tag_reference_catalog: Option<TagReferenceCatalog<'a>>,
-    /// Shared state for the movable Campaign Evolved reference-picker window.
-    pub(in crate::app) tag_reference_picker: &'a mut Option<TagReferencePickerState>,
-    pub(in crate::app) status: Option<&'a mut String>,
+    pub(in crate::app) status: Option<&'a mut Status>,
     pub(in crate::app) editable: bool,
     /// The kit's open tags, by reference: the shader grid reads a template
     /// open in another tab with its unsaved edits. `None` where there are
@@ -603,125 +884,43 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The tag's writer can only patch values in place: its string_ids,
     /// references and block counts are fixed, even in expert mode.
     pub(in crate::app) structure_locked: bool,
-    pub(in crate::app) index_targets: Option<Result<Arc<blam_tags::index_targets::IndexTargets>, String>>,
+    /// The definitions' block-index targets. `None` draws block-index fields
+    /// as plain numbers: in a secondary view, or when they failed to load, in
+    /// which case whoever built the context has also locked the structure.
+    pub(in crate::app) index_targets: Option<Arc<blam_tags::index_targets::IndexTargets>>,
     /// Expert mode: fields the definitions mark read-only can be edited too.
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) show_block_sizes: bool,
     pub(in crate::app) hud_message_usage: super::hud_messages::HudMessageUsage,
-    pub(in crate::app) string_list_checkboxes: bool,
-    pub(in crate::app) string_list_wrap_text: bool,
     /// Shader pages draw the Classic grid, with Default and Override columns,
     /// rather than the Simplified one. The tabs over a shader page set it.
     pub(in crate::app) shader_grid_classic: bool,
-    pub(in crate::app) string_list_help_requested: bool,
-    /// The Sound Player's About was pressed.
-    pub(in crate::app) sound_help_requested: bool,
-    pub(in crate::app) string_row_document: Option<super::string_row_clipboard::RowDocument>,
-    pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
+    /// What a string-list editor reads and sets (see [`StringListContext`]).
+    pub(in crate::app) string_list: StringListContext,
     pub(in crate::app) buffers: &'a mut EditDrafts,
-    pub(in crate::app) pending: &'a mut Vec<PendingFieldEdit>,
-    pub(in crate::app) block_ops: &'a mut Vec<BlockOp>,
-    pub(in crate::app) block_confirm: &'a mut Option<BlockConfirm>,
-    /// Set when the user clicks "Open" on a tag-reference row.
-    pub(in crate::app) open_request: &'a mut Option<OpenTagRequest>,
-    /// Set when the user clicks a Play/Stop control in the sound-player panel;
-    /// the app drains it after rendering to drive FMOD bank playback.
-    /// Each action is stamped with this pane's tab.
-    pub(in crate::app) sound_play_request: super::audio::SoundRequests<'a>,
-    /// Last sound-player status line (bank/resolve/playback result), for display.
-    pub(in crate::app) sound_status: Option<&'a str>,
-    /// Current playback volume (linear, 0.0..=1.0), for the sound-player slider.
-    pub(in crate::app) sound_volume: f32,
-    /// Playback speed (a multiple of the recorded rate), for its slider.
-    pub(in crate::app) sound_speed: f32,
-    /// The sound this pane's tab has loaded (playing, paused or finished), for
-    /// the transport; `None` while the loaded sound, if any, is another tab's.
-    pub(in crate::app) sound_playback: Option<super::audio::PlaybackView>,
-    /// Whether sounds loop, for the transport's loop toggle.
-    pub(in crate::app) sound_looping: bool,
-    /// This tab's preview of its selected clip, for the waveform before it
-    /// plays.
-    pub(in crate::app) sound_preview: Option<super::audio::Preview>,
-    /// Whether this pane is the focused tab, which is where the player's
-    /// keyboard shortcuts act.
-    pub(in crate::app) sound_has_focus: bool,
-    pub(in crate::app) string_list_has_focus: bool,
-    /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
-    /// the app drains it to decode + write the files.
-    pub(in crate::app) sound_extract_request:
-        &'a mut Option<crate::app::export::sound_extract::ExtractRequest>,
-    /// Selected localized sound language (`None` = default), for the player's
-    /// language selector + `data_<lang>\` extraction routing.
-    pub(in crate::app) sound_language: Option<&'a str>,
-    /// Campaign Evolved only: the Wwise media this `sound` tag resolves to,
-    /// already walked out through its package imports. `None` for every other
-    /// game; `Some` but empty for a tag that binds to no event.
-    pub(in crate::app) ce_sound: Option<&'a crate::core::source::ce_audio::CeSoundBinding>,
-    /// The container source's `Paks` directory, where the legacy `.pak`
-    /// containers holding Campaign Evolved's Wwise media live.
-    pub(in crate::app) ce_paks_root: Option<&'a Path>,
-    /// Set when a player that only holds a `.sound` *reference* (sound_looping,
-    /// dialogue) is asked to play or extract one on a container source. The
-    /// referenced tag carries no audio itself, so the app resolves the
-    /// reference's own Wwise binding after rendering rather than here.
-    pub(in crate::app) ce_sound_ref_request: &'a mut Option<CeSoundRefRequest>,
-    /// Set when the user clicks "Import" on a geometry tag-reference row.
-    pub(in crate::app) tool_import: &'a mut Option<ToolImportRequest>,
-    /// Shader-specific deferred ops (add animated parameter + init).
-    pub(in crate::app) shader_ops: &'a mut Vec<ShaderOp>,
-    /// Shader-specific deferred ops (create parameter entry + set real value).
-    pub(in crate::app) shader_param_ops: &'a mut Vec<ShaderParamOp>,
-    /// H2EK-specific deferred ops (create classic shader parameters/animations).
-    pub(in crate::app) h2_shader_param_ops: &'a mut Vec<H2ShaderParamOp>,
-    /// Model-preview variant edits queued from the render model tab.
-    pub(in crate::app) model_variant_ops: &'a mut Vec<ModelVariantOp>,
-    /// Edits queued from a string list tag's Strings tab.
-    pub(in crate::app) string_list_ops: &'a mut Vec<StringListOp>,
-    /// Set when the user clicks a color swatch on a value row; the caller hoists
-    /// it into `self.color_popup` after rendering so the shared popup handler
-    /// can show the picker and apply the edit.
-    pub(in crate::app) color_request: &'a mut Option<MaterialColorPopup>,
-    /// Set when the user clicks a function row; the caller hoists it into
-    /// `self.function_popup` after rendering so the shared popup handler can
-    /// show the graph editor and apply function-data edits.
-    pub(in crate::app) function_request: &'a mut Option<FunctionPopup>,
+    /// The edits the rows queue: field values, block and shader ops, model
+    /// variants and string-list edits, applied once the pane has drawn.
+    pub(in crate::app) ops: &'a mut DeferredOps,
+    /// What the rows ask of the pane (see [`EditOutputs`]).
+    pub(in crate::app) out: &'a mut EditOutputs,
+    /// What the sound players read and ask of the audio layer.
+    pub(in crate::app) sound: SoundContext<'a>,
     /// Documentation overlay (help/units + explanation blocks) for this tag's
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
     pub(in crate::app) docs: Option<&'a DefDocs>,
-    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
-    /// into `self.tsv_paste` to open the import window.
-    pub(in crate::app) tsv_paste_request: &'a mut Option<TsvPasteRequest>,
-    pub(in crate::app) block_table_request: &'a mut Option<BlockTableRequest>,
     /// The current block clipboard (read), for gating "Paste" in block menus.
     pub(in crate::app) block_clipboard: Option<&'a BlockClipboard>,
-    /// Set when the user clicks "Copy element"; the caller hoists it into
-    /// `self.block_clipboard` after rendering.
-    pub(in crate::app) block_clip_request: &'a mut Option<BlockClipboard>,
-    /// Find's current visual filter action. While filtering, it keeps matching
-    /// paths visible and their containers open; disabling the filter emits one
-    /// restore-defaults pass.
-    pub(in crate::app) field_filter: Option<&'a FieldFilterAction>,
-    /// Active reference-jump navigation. When set for this tag, its target
-    /// field's ancestor blocks are force-opened and the field is glowed.
-    pub(in crate::app) field_nav: Option<&'a FieldNav>,
-    /// One-shot "expand everything" / "collapse everything" for this tag,
-    /// consumed by the pane that draws it. egui remembers each container's
-    /// state, so a single frame of forcing is enough to make it stick.
-    pub(in crate::app) expand_all: Option<bool>,
-    /// How nested containers start out, from preferences.
-    pub(in crate::app) nested_default: NestedDefault,
-    /// The pane's row heights, for skipping rows out of view; `None` draws
-    /// every row.
-    pub(in crate::app) row_heights: Option<&'a mut RowHeights>,
-    /// Find's matches, marked along the pane's scroll bar while its box
-    /// holds text (not while it filters the fields).
-    pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
+    /// Which rows show, open and are marked (see [`RowsView`]).
+    pub(in crate::app) rows: RowsView<'a>,
     /// The tag being drawn, for string editors' menus: the tag itself, its
     /// path in the kit's tags folder (`\`-separated, no extension), a stamp
     /// that changes with every edit to it, and the kit it came from (to open
     /// the other tags a menu reads). `None` outside a tag pane.
     pub(in crate::app) string_editor_tag: Option<super::fields::string_editors::EditedTag<'a>>,
+    /// The definitions lookups the rows share, resolved once per context
+    /// rather than once per row (see [`DefinitionLookups`]).
+    pub(in crate::app) lookups: DefinitionLookups<'a>,
 }
 
 /// What a tag pane's field rows measured when last drawn, so the rows outside
@@ -743,6 +942,10 @@ pub(in crate::app) struct RowHeights {
     rows: HashMap<String, RowSpot>,
     /// Whether rows may be skipped on this pass.
     cull: bool,
+    /// Whether a row drawn on the pass before is drawn again whatever its
+    /// place: set while one of the pane's widgets holds focus (see
+    /// [`Self::keep_drawn_rows`]).
+    keep_drawn: bool,
     /// Counts passes, to tell rows visited this pass from older ones.
     pass: u64,
     /// Where the pane's content starts on screen this pass, once its scroll
@@ -751,6 +954,10 @@ pub(in crate::app) struct RowHeights {
     /// The rows being drawn around the current one, outermost first: each
     /// one's path, top on screen, and whether it was drawn the pass before.
     enclosing: Vec<(String, f32, bool)>,
+    /// Path buffers of rows already closed, reused by [`Self::enter`]: it runs
+    /// for every drawn row every frame, and copying each path into a fresh
+    /// `String` was one allocation per row.
+    spare_paths: Vec<String>,
     /// Changes whenever a row moves, grows, shrinks, appears or goes, so
     /// what is worked out from the rows' places can be kept until it does.
     revision: u64,
@@ -779,9 +986,9 @@ type RowPlace = Option<(f32, f32)>;
 #[derive(Clone, Copy, PartialEq)]
 struct FindMarksKey {
     revision: u64,
-    /// The matches by what they are, not where they are kept: a new list
-    /// can land where an old one was.
-    occurrences: u64,
+    /// The matches' generation: it changes whenever they may have, and a new
+    /// list never takes an old one's.
+    generation: u64,
     content_height: f32,
     track_height: f32,
 }
@@ -791,17 +998,23 @@ struct FindMarksKey {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct FindScrollMarks<'a> {
     pub(in crate::app) occurrences: &'a [crate::app::search::FindOccurrence],
+    /// [`crate::app::search::FindHits::generation`] of `occurrences`: what the
+    /// marks' cache is keyed on.
+    pub(in crate::app) generation: u64,
     pub(in crate::app) active: Option<usize>,
 }
 
 /// See [`RowHeights::measured_under`].
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::app) struct RowHeightsBasis {
-    pub(in crate::app) layout: (u64, u64),
+    pub(in crate::app) layout: crate::core::document::LayoutStamp,
     pub(in crate::app) width: f32,
     pub(in crate::app) pixels_per_point: f32,
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) filtering: bool,
+    /// Which Find filter is applied (its address while it lives), 0 for
+    /// none: a new query shows other rows, so the heights start over.
+    pub(in crate::app) filter: usize,
 }
 
 #[cfg(test)]
@@ -827,13 +1040,26 @@ impl RowHeights {
             self.revision += 1;
         }
         self.cull = cull;
+        self.keep_drawn = false;
         self.pass += 1;
         self.origin = None;
-        self.enclosing.clear();
+        self.spare_paths.extend(self.enclosing.drain(..).map(|(path, _, _)| path));
         #[cfg(test)]
         if ROW_CULLING_OFF.with(std::cell::Cell::get) {
             self.cull = false;
         }
+    }
+
+    /// For this pass, draw again every row drawn on the pass before, while
+    /// still skipping the rows out of view that were skipped then.
+    ///
+    /// For a pane whose field or popup holds focus: the row holding it was
+    /// drawn when the focus began and so stays drawn however far it is
+    /// scrolled, and the edit survives, as when every row was drawn. Drawing
+    /// every row for it drew a whole weapon tag under the HUD message picker
+    /// (16,000 allocations a frame), though only a screenful shows.
+    pub(in crate::app) fn keep_drawn_rows(&mut self) {
+        self.keep_drawn = true;
     }
 
     /// Where the pane's scrolled content starts on screen this pass: row
@@ -850,6 +1076,9 @@ impl RowHeights {
             return None;
         }
         let spot = self.rows.get(path)?;
+        if self.keep_drawn && spot.drawn + 1 >= self.pass {
+            return None;
+        }
         let (height, trailing_gap) = (spot.height, spot.trailing_gap);
         // A row that took no more than the spacing after it drew nothing
         // worth skipping, and can't be stood in for by an allocation.
@@ -869,14 +1098,20 @@ impl RowHeights {
     /// the rows drawn inside it, until [`Self::record`], are its own.
     pub(in crate::app) fn enter(&mut self, path: &str, top: f32) {
         let drawn_before = self.rows.get(path).is_some_and(|spot| spot.drawn + 1 == self.pass);
-        self.enclosing.push((path.to_owned(), top, drawn_before));
+        let mut owned = self.spare_paths.pop().unwrap_or_default();
+        owned.clear();
+        owned.push_str(path);
+        self.enclosing.push((owned, top, drawn_before));
     }
 
     /// Record the height the row at `path` took when drawn, closing what
     /// [`Self::enter`] opened.
     pub(in crate::app) fn record(&mut self, path: &str, height: f32, trailing_gap: f32) {
         let top = match self.enclosing.pop() {
-            Some((entered, top, _)) if entered == path => Some(top),
+            Some((entered, top, _)) if entered == path => {
+                self.spare_paths.push(entered);
+                Some(top)
+            }
             Some(other) => {
                 self.enclosing.push(other);
                 None
@@ -994,25 +1229,15 @@ impl RowHeights {
     pub(in crate::app) fn find_marks(
         &mut self,
         occurrences: &[crate::app::search::FindOccurrence],
+        generation: u64,
         tag_key: &str,
         content_height: f32,
         track_height: f32,
     ) -> &[(f32, f32)] {
-        let key = FindMarksKey {
-            revision: self.revision,
-            occurrences: {
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                for occurrence in occurrences {
-                    occurrence.tag_key.hash(&mut hasher);
-                    occurrence.field_path.hash(&mut hasher);
-                    occurrence.range.hash(&mut hasher);
-                }
-                hasher.finish()
-            },
-            content_height,
-            track_height,
-        };
+        // Keyed on the matches' generation: hashing every match to build the
+        // key cost a pass over all of them each frame, for every pane -- with
+        // an uncapped list, millions -- only to learn nothing had changed.
+        let key = FindMarksKey { revision: self.revision, generation, content_height, track_height };
         if self.marks.as_ref().is_none_or(|(known, _)| *known != key) {
             let mut spans = Vec::new();
             let mut last_path: Option<&str> = None;
@@ -1092,25 +1317,9 @@ pub(in crate::app) fn find_mark_span(top: f32, height: f32, content_height: f32,
 #[derive(Default)]
 pub(in crate::app) struct EditSinks {
     buffers: EditDrafts,
-    pending: Vec<PendingFieldEdit>,
-    block_ops: Vec<BlockOp>,
-    block_confirm: Option<BlockConfirm>,
-    open_request: Option<OpenTagRequest>,
+    ops: DeferredOps,
+    out: EditOutputs,
     sound_play_request: std::collections::VecDeque<super::audio::SoundRequest>,
-    sound_extract_request: Option<crate::app::export::sound_extract::ExtractRequest>,
-    ce_sound_ref_request: Option<CeSoundRefRequest>,
-    tool_import: Option<ToolImportRequest>,
-    shader_ops: Vec<ShaderOp>,
-    shader_param_ops: Vec<ShaderParamOp>,
-    h2_shader_param_ops: Vec<H2ShaderParamOp>,
-    model_variant_ops: Vec<ModelVariantOp>,
-    string_list_ops: Vec<StringListOp>,
-    color_request: Option<MaterialColorPopup>,
-    function_request: Option<FunctionPopup>,
-    tsv_paste_request: Option<TsvPasteRequest>,
-    block_table_request: Option<BlockTableRequest>,
-    block_clip_request: Option<BlockClipboard>,
-    tag_reference_picker: Option<TagReferencePickerState>,
 }
 
 impl<'a> FieldEditContext<'a> {
@@ -1125,6 +1334,7 @@ impl<'a> FieldEditContext<'a> {
     ) -> Self {
         Self {
             view_scope,
+            kit: None,
             tag_key,
             group_tag: 0,
             root: None,
@@ -1135,66 +1345,108 @@ impl<'a> FieldEditContext<'a> {
             kit_layout: None,
             bitmap_hover_entries: None,
             tag_reference_catalog: None,
-            tag_reference_picker: &mut sinks.tag_reference_picker,
             status: None,
             editable: false,
             open_tags: None,
             structure_locked: false,
-            index_targets: Some(Ok(Arc::new(Default::default()))),
+            index_targets: Some(Arc::new(Default::default())),
             expert_mode: false,
             show_block_sizes: false,
             hud_message_usage: Default::default(),
-            string_list_checkboxes: false,
-            string_list_wrap_text: false,
             shader_grid_classic: false,
-            string_list_help_requested: false,
-            sound_help_requested: false,
-            string_row_document: None,
-            string_row_request: None,
+            string_list: StringListContext::default(),
             document_revision: (0, 0),
             buffers: &mut sinks.buffers,
-            pending: &mut sinks.pending,
-            block_ops: &mut sinks.block_ops,
-            block_confirm: &mut sinks.block_confirm,
-            open_request: &mut sinks.open_request,
-            sound_play_request: super::audio::SoundRequests::new(
-                &mut sinks.sound_play_request,
-                None,
-            ),
-            sound_status: None,
-            sound_volume: 1.0,
-            sound_speed: 1.0,
-            sound_playback: None,
-            sound_looping: false,
-            sound_preview: None,
-            sound_has_focus: false,
-            string_list_has_focus: false,
-            sound_extract_request: &mut sinks.sound_extract_request,
-            sound_language: None,
-            ce_sound: None,
-            ce_paks_root: None,
-            ce_sound_ref_request: &mut sinks.ce_sound_ref_request,
-            tool_import: &mut sinks.tool_import,
-            shader_ops: &mut sinks.shader_ops,
-            shader_param_ops: &mut sinks.shader_param_ops,
-            h2_shader_param_ops: &mut sinks.h2_shader_param_ops,
-            model_variant_ops: &mut sinks.model_variant_ops,
-            string_list_ops: &mut sinks.string_list_ops,
-            color_request: &mut sinks.color_request,
-            function_request: &mut sinks.function_request,
+            ops: &mut sinks.ops,
+            out: &mut sinks.out,
+            sound: SoundContext::idle(super::audio::SoundRequests::new(&mut sinks.sound_play_request, None)),
             docs: None,
-            tsv_paste_request: &mut sinks.tsv_paste_request,
-            block_table_request: &mut sinks.block_table_request,
             block_clipboard: None,
-            block_clip_request: &mut sinks.block_clip_request,
-            field_filter: None,
-            field_nav: None,
-            expand_all: None,
-            nested_default: NestedDefault::default(),
-            row_heights: None,
-            find_marks: None,
+            rows: RowsView::default(),
             string_editor_tag: None,
+            lookups: DefinitionLookups::default(),
         }
+    }
+}
+
+/// The game's group hierarchy, block-element label rules and string editors, as a
+/// [`FieldEditContext`]'s rows ask for them: resolved on first use for the
+/// context's definitions folder and game, and reused by every later row while
+/// those stay the same. Each lookup behind them takes a global lock and hashes
+/// the folder's path; a tag page asked once per reference row and once per
+/// block header, every frame (the audit's WP05a-04). String editors too, once
+/// per string-id row.
+#[derive(Default)]
+pub(in crate::app) struct DefinitionLookups<'a> {
+    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<GroupHierarchy>)>>,
+    element_labels: std::cell::RefCell<
+        Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::element_label::ElementLabels>>)>,
+    >,
+    string_editors: std::cell::RefCell<
+        Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::string_editor::StringEditors>>)>,
+    >,
+}
+
+/// What a [`DefinitionLookups`] entry was resolved for.
+type DefinitionsKey<'a> = (Option<&'a Path>, Option<GameId>);
+
+impl<'a> FieldEditContext<'a> {
+    /// The game's group hierarchy (see [`crate::core::group_hierarchy::group_hierarchy`]),
+    /// resolved once for this context's definitions folder and game.
+    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<GroupHierarchy> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.hierarchy.borrow_mut();
+        match &*cached {
+            Some((at, hierarchy)) if *at == key => hierarchy.clone(),
+            _ => {
+                let hierarchy = crate::core::group_hierarchy::group_hierarchy(key.0, key.1);
+                *cached = Some((key, hierarchy.clone()));
+                hierarchy
+            }
+        }
+    }
+
+    /// The game's block-element label rules (see
+    /// [`super::fields::element_labels`]), resolved once for this context's
+    /// definitions folder and game.
+    pub(in crate::app) fn element_labels(
+        &self,
+    ) -> Option<std::sync::Arc<blam_tags::element_label::ElementLabels>> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.element_labels.borrow_mut();
+        match &*cached {
+            Some((at, labels)) if *at == key => labels.clone(),
+            _ => {
+                let labels = super::fields::element_labels(key.0, key.1);
+                *cached = Some((key, labels.clone()));
+                labels
+            }
+        }
+    }
+
+    /// The game's string editors (see
+    /// [`super::fields::string_editors::string_editors`]), resolved once for
+    /// this context's definitions folder and game.
+    pub(in crate::app) fn string_editors(
+        &self,
+    ) -> Option<std::sync::Arc<blam_tags::string_editor::StringEditors>> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.string_editors.borrow_mut();
+        match &*cached {
+            Some((at, editors)) if *at == key => editors.clone(),
+            _ => {
+                let editors = super::fields::string_editors::string_editors(key.0, key.1);
+                *cached = Some((key, editors.clone()));
+                editors
+            }
+        }
+    }
+
+    /// The kit's group names, or none (an empty index) for a context that was
+    /// given none: the one source every field row reads them from.
+    pub(in crate::app) fn names(&self) -> &'a TagNameIndex {
+        static NO_NAMES: std::sync::LazyLock<TagNameIndex> = std::sync::LazyLock::new(TagNameIndex::default);
+        self.names.unwrap_or(&NO_NAMES)
     }
 }
 
@@ -1222,26 +1474,28 @@ impl FieldEditContext<'_> {
         // Function-data writes come only from the function popup, never from
         // a text row.
         debug_assert!(function_data_ops.is_empty());
-        self.pending.extend(pending);
-        self.block_ops.extend(block_ops);
-        self.shader_ops.extend(shader_ops);
-        self.shader_param_ops.extend(shader_param_ops);
-        self.h2_shader_param_ops.extend(h2_shader_param_ops);
-        self.model_variant_ops.extend(model_variant_ops);
-        self.string_list_ops.extend(string_list_ops);
+        self.ops.pending.extend(pending);
+        self.ops.block_ops.extend(block_ops);
+        self.ops.shader_ops.extend(shader_ops);
+        self.ops.shader_param_ops.extend(shader_param_ops);
+        self.ops.h2_shader_param_ops.extend(h2_shader_param_ops);
+        self.ops.model_variant_ops.extend(model_variant_ops);
+        self.ops.string_list_ops.extend(string_list_ops);
+    }
+
+    /// The key a field's text buffers and drafts are kept under: this tag's
+    /// key and the field's path.
+    pub(in crate::app) fn buffer_key(&self, path: &str) -> String {
+        format!("{}|{path}", self.tag_key)
     }
 
     pub(in crate::app) fn widget_id(
         &self,
         salt: impl std::hash::Hash + std::fmt::Debug,
     ) -> egui::Id {
-        egui::Id::unique(("field_edit", self.view_scope, self.tag_key, salt))
+        field_widget_id(self.view_scope, self.tag_key, salt)
     }
 
-    /// Decide the forced open-state for a collapsible node at `node_path`,
-    /// whose normal default is `default_open`. `None` means "leave the node's
-    /// stored state alone" (no filter applied this frame); `Some(open)` forces
-    /// it this frame.
     /// The starting open state for a container whose schema-derived default is
     /// `schema_default`, after the preference is applied.
     ///
@@ -1249,30 +1503,30 @@ impl FieldEditContext<'_> {
     /// a container the user has since opened or closed by hand keeps whatever
     /// they chose — egui only consults a default when it has nothing stored.
     pub(in crate::app) fn default_open(&self, schema_default: bool) -> bool {
-        self.nested_default.applies_to(schema_default)
+        self.rows.nested_default.applies_to(schema_default)
     }
 
+    /// Decide the forced open-state for a collapsible node at `node_path`,
+    /// whose normal default is `default_open`. `None` means "leave the node's
+    /// stored state alone" (no filter applied this frame); `Some(open)` forces
+    /// it this frame.
     pub(in crate::app) fn resolve_open(&self, node_path: &str, default_open: bool) -> Option<bool> {
         // An explicit expand/collapse-all wins over everything: it is a direct
         // instruction about this whole tag, issued this frame. Every container
         // type -- groups, structs, blocks, arrays -- resolves its open state
         // here, so this one line reaches all of them.
-        if self.expand_all.is_some() {
-            return self.expand_all;
+        if self.rows.expand_all.is_some() {
+            return self.rows.expand_all;
         }
         // A reference-jump forces every ancestor of its target field open so the
         // field can be scrolled into view. Takes precedence over the search filter.
-        if let Some(nav) = self.field_nav {
-            if nav.tag_key == self.tag_key
-                && path_is_ancestor(
-                    &strip_node_indices(node_path),
-                    &strip_node_indices(&nav.field_path),
-                )
+        if let Some(nav) = self.rows.nav
+            && nav.tag_key == self.tag_key
+                && path_is_ancestor(node_path, &nav.field_path)
             {
                 return Some(true);
             }
-        }
-        match self.field_filter? {
+        match self.rows.filter? {
             // Query cleared: snap every node back to its normal default.
             FieldFilterAction::RestoreDefaults => Some(default_open),
             FieldFilterAction::Apply(filter) => {
@@ -1280,7 +1534,7 @@ impl FieldEditContext<'_> {
                 // Every rendered container is on a match path (others are hidden
                 // by `field_visible`), so expand it to reveal the match in
                 // context. The implicit root group has no path — always open.
-                if canon.is_empty() || filter.visible_paths.contains(&canon) {
+                if canon.is_empty() || filter.visible_paths.contains(&*canon) {
                     Some(true)
                 } else {
                     Some(false)
@@ -1294,18 +1548,15 @@ impl FieldEditContext<'_> {
     /// path of its own, so it goes by the `field_paths` it holds: open while
     /// Find filters (its matches are inside), and when a jump lands in it.
     pub(in crate::app) fn section_open(&self, field_paths: &[String], default_open: bool) -> Option<bool> {
-        if self.expand_all.is_some() {
-            return self.expand_all;
+        if self.rows.expand_all.is_some() {
+            return self.rows.expand_all;
         }
-        if let Some(nav) = self.field_nav
+        if let Some(nav) = self.rows.nav
             && nav.tag_key == self.tag_key
-        {
-            let target = strip_node_indices(&nav.field_path);
-            if field_paths.iter().any(|path| path_is_ancestor(&strip_node_indices(path), &target)) {
+            && field_paths.iter().any(|path| path_is_ancestor(path, &nav.field_path)) {
                 return Some(true);
             }
-        }
-        match self.field_filter? {
+        match self.rows.filter? {
             FieldFilterAction::RestoreDefaults => Some(default_open),
             FieldFilterAction::Apply(_) => Some(true),
         }
@@ -1315,16 +1566,16 @@ impl FieldEditContext<'_> {
     /// is hiding non-matches. Used to also suppress injected section/explanation
     /// rows so no orphan headers remain.
     pub(in crate::app) fn is_active_filter(&self) -> bool {
-        matches!(self.field_filter, Some(FieldFilterAction::Apply(_)))
+        matches!(self.rows.filter, Some(FieldFilterAction::Apply(_)))
     }
 
     /// Whether `path`'s field should render at all. While a query is active only
     /// matches, their ancestor containers, and name-matched containers' contents
     /// are shown; everything else is hidden. Always visible with no query.
     pub(in crate::app) fn field_visible(&self, path: &str) -> bool {
-        match self.field_filter {
+        match self.rows.filter {
             Some(FieldFilterAction::Apply(filter)) => {
-                filter.visible_paths.contains(&strip_node_indices(path))
+                filter.visible_paths.contains(&*strip_node_indices(path))
             }
             _ => true,
         }
@@ -1333,24 +1584,30 @@ impl FieldEditContext<'_> {
     /// Whether the exact `indexed_path` field is the live reference-jump target
     /// and still within its glow window — used to pulse the landed-on field.
     pub(in crate::app) fn field_nav_glow(&self, indexed_path: &str, now: f64) -> bool {
-        self.field_nav.is_some_and(|nav| {
+        self.rows.nav.is_some_and(|nav| {
             nav.tag_key == self.tag_key && nav.field_path == indexed_path && now < nav.glow_until
         })
     }
 }
 
-/// Whether `ancestor` is `target` itself or an ancestor of it, compared
-/// segment-wise so `"custom references"` is an ancestor of
-/// `"custom references/sounds"` but not of `"custom references extra"`. Both
-/// paths must already be index-stripped (see [`strip_node_indices`]).
+/// A field path's segments with their `#N` ordinals and `[N]` subscripts cut
+/// off, as [`strip_node_indices`] leaves them, without building the string.
+fn canon_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').map(|segment| segment.find(['#', '[']).map_or(segment, |end| &segment[..end]))
+}
+
+/// Whether `ancestor` is `target` itself or an ancestor of it once both are
+/// index-stripped (see [`strip_node_indices`]), compared segment-wise so
+/// `"custom references"` is an ancestor of `"custom references/sounds"` but
+/// not of `"custom references extra"`. An ancestor that strips to nothing is
+/// the root, which holds everything. Takes the paths as drawn: nothing is
+/// allocated, since containers ask once each a frame while a jump is live.
 fn path_is_ancestor(ancestor: &str, target: &str) -> bool {
-    if ancestor.is_empty() {
+    if !ancestor.contains('/') && canon_segments(ancestor).next() == Some("") {
         return true;
     }
-    target == ancestor
-        || (target.len() > ancestor.len()
-            && target.as_bytes()[ancestor.len()] == b'/'
-            && target.starts_with(ancestor))
+    let mut target = canon_segments(target);
+    canon_segments(ancestor).all(|segment| target.next() == Some(segment))
 }
 
 /// What Find filtering should do to the editor's collapse state this frame.
@@ -1369,6 +1626,22 @@ pub(in crate::app) struct AppliedFindFilter {
     pub(in crate::app) signature: String,
     pub(in crate::app) filter: std::sync::Arc<FieldFilter>,
     pub(in crate::app) captured_cells: Option<std::sync::Arc<crate::app::search::FindMatchingCells>>,
+    /// The scopes of the panes that drew the tag filtered and have not yet
+    /// restored their defaults since. Each pane forces its containers under
+    /// its own scope, so each restores once, on its own next unfiltered
+    /// draw, whichever frame that is.
+    pub(in crate::app) panes: std::collections::HashSet<String>,
+}
+
+/// An Expand All or Collapse All asked from a tag tab's menu, for the one
+/// pane that tab shows: the same tag in another tile, or drawn inside a
+/// model's Material Editor, keeps its own collapse state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PendingExpand {
+    /// `true` to expand everything, `false` to collapse it.
+    pub(in crate::app) open: bool,
+    /// The scope of the pane that asked (see `tag_pane_scope`).
+    pub(in crate::app) pane: String,
 }
 
 /// Which collapsible nodes a Find query wants open. Paths are the
@@ -1382,18 +1655,24 @@ pub(in crate::app) struct FieldFilter {
     pub(in crate::app) visible_paths: std::collections::HashSet<String>,
 }
 
-#[derive(Clone)]
+/// `Default` is a bare row: no label, unit, range, help or allowed groups, editable,
+/// not advanced, no slider.
+#[derive(Clone, Default)]
 pub(in crate::app) struct FieldDisplayMeta {
-    pub(in crate::app) label: String,
-    pub(in crate::app) unit: Option<String>,
+    pub(in crate::app) label: std::sync::Arc<str>,
+    /// Shared with the [`crate::app::help::DefEntry`] the row was filled from, not copied
+    /// from it: every one of these four is a definition string that used to be cloned per
+    /// visible row per frame -- four allocations that were thrown away again on the next
+    /// frame, on a tag with a hundred fields, sixty times a second (the audit's WP05a-01).
+    pub(in crate::app) unit: Option<std::sync::Arc<str>>,
     /// A `[min,max]` range/bounds hint (shown after the unit/type), e.g.
     /// `[0,+inf]`. Parsed out of the unit slot or the bare name.
-    pub(in crate::app) range: Option<String>,
-    pub(in crate::app) help: Option<String>,
+    pub(in crate::app) range: Option<std::sync::Arc<str>>,
+    pub(in crate::app) help: Option<std::sync::Arc<str>>,
     /// Tag groups declared by the JSON definition for tag_reference fields.
     /// The runtime blam-tags layout keeps only reference flags, so Baboon
     /// carries this through the docs overlay for display-only affordances.
-    pub(in crate::app) tag_reference_allowed: Vec<u32>,
+    pub(in crate::app) tag_reference_allowed: std::sync::Arc<[u32]>,
     pub(in crate::app) read_only: bool,
     pub(in crate::app) advanced: bool,
     /// The range a slider edits the value over: a `sled` field's from its
@@ -1415,17 +1694,118 @@ pub(in crate::app) struct SliderRange {
 mod tests {
     use super::*;
 
+    /// A context's string editors are the game's, looked up again only when
+    /// its game changes: none without a game.
+    #[test]
+    fn a_context_resolves_its_string_editors_for_its_game() {
+        let mut sinks = EditSinks::default();
+        let mut edit = FieldEditContext::read_only(&mut sinks, "scope", "tag");
+        assert!(edit.string_editors().is_none(), "no game, no editors");
+        edit.game = Some(GameId::CampaignEvolved);
+        let global = super::super::fields::string_editors::string_editors(None, Some(GameId::CampaignEvolved))
+            .expect("bundled Campaign Evolved string editors");
+        let first = edit.string_editors().expect("the game's editors once it has one");
+        assert!(Arc::ptr_eq(&first, &global));
+        assert!(Arc::ptr_eq(&edit.string_editors().unwrap(), &first), "reused");
+    }
+
+    /// A read-only context starts its sound players idle and puts what its
+    /// rows ask for in its sinks' one [`EditOutputs`], where it is dropped.
+    #[test]
+    fn a_read_only_context_starts_idle_and_asks_into_its_outputs() {
+        let mut sinks = EditSinks::default();
+        let edit = FieldEditContext::read_only(&mut sinks, "scope", "tag");
+        assert_eq!((edit.sound.volume, edit.sound.speed), (1.0, 1.0));
+        assert!(edit.sound.status.is_none() && edit.sound.language.is_none() && edit.sound.ce.is_none());
+        assert!(!edit.sound.help_requested && !edit.sound.has_focus);
+        assert!(!edit.string_list.checkboxes && !edit.string_list.wrap_text && !edit.string_list.has_focus);
+        assert!(edit.string_list.document.is_none());
+        assert!(edit.rows.filter.is_none() && edit.rows.nav.is_none() && edit.rows.expand_all.is_none());
+        assert!(edit.rows.heights.is_none() && edit.rows.find_marks.is_none());
+        assert!(!edit.is_active_filter() && edit.field_visible("anything"));
+        edit.out.tsv_paste_request = Some(TsvPasteRequest {
+            block_path: "blocks".to_owned(),
+            block_label: "block".to_owned(),
+            element_count: 2,
+        });
+        edit.out.string_list_help_requested = true;
+        drop(edit);
+        assert_eq!(sinks.out.tsv_paste_request.map(|request| request.element_count), Some(2));
+        assert!(sinks.out.string_list_help_requested, "the String Editor's About asks into the outputs");
+    }
+
+    /// The drawn-path ancestor test agrees with stripping both paths and
+    /// comparing the strings, and still refuses a sibling sharing a prefix.
+    #[test]
+    fn path_is_ancestor_matches_the_stripped_comparison() {
+        fn stripped(ancestor: &str, target: &str) -> bool {
+            let (ancestor, target) = (strip_node_indices(ancestor), strip_node_indices(target));
+            ancestor.is_empty()
+                || target == ancestor
+                || (target.len() > ancestor.len()
+                    && target.as_bytes()[ancestor.len()] == b'/'
+                    && target.starts_with(&*ancestor))
+        }
+        let target = "custom references#4[3]/sounds#1[1]/melee sound#2";
+        for (ancestor, expected) in [
+            ("", true),
+            ("#0", true),
+            ("custom references#4", true),
+            ("custom references#4[0]/sounds#1", true),
+            ("custom references#4[3]/sounds#1[1]/melee sound#2", true),
+            ("custom references extra#5", false),
+            ("custom references#4/sound", false),
+            ("custom references#4/sounds#1/melee sound#2/more", false),
+            ("#1/#2", false),
+        ] {
+            assert_eq!(path_is_ancestor(ancestor, target), expected, "{ancestor:?}");
+            assert_eq!(stripped(ancestor, target), expected, "{ancestor:?} (stripped)");
+        }
+    }
+
+    /// A row's key reads `tag|path` as the `format!` it replaced did, and a
+    /// key given back lends its buffer to the next row instead of a new one.
+    #[test]
+    fn a_row_key_given_back_is_reused_by_the_next_row() {
+        let mut drafts = EditDrafts::default();
+        let key = drafts.row_key("objects\\a.biped", "flags#3");
+        assert_eq!(key, format!("{}|{}", "objects\\a.biped", "flags#3"));
+        let buffer = key.as_ptr();
+        drafts.give_back_row_key(key);
+        let next = drafts.row_key("objects\\b", "x");
+        assert_eq!(next, "objects\\b|x");
+        assert_eq!(next.as_ptr(), buffer, "the given-back buffer is reused");
+        // A key not given back costs the next row one allocation, nothing else.
+        let after = drafts.row_key("t", "p");
+        assert_eq!(after, "t|p");
+    }
+
+    /// A draft whose left-behind commit was taken away is not committed by a
+    /// sweep: only its row commits it.
+    #[test]
+    fn a_draft_whose_commit_was_forgotten_is_not_swept() {
+        let mut drafts = EditDrafts::default();
+        let draft = drafts.draft_mut("tag|path", "old");
+        draft.text = "new".to_owned();
+        draft.changed = true;
+        draft.keep_commit(|| DraftCommit::new("tag", vec!["tag|path".to_owned()], |_| Ok(DeferredOps::default())));
+        drafts.forget_commit("tag|path");
+        assert!(drafts.take_uncommitted(DraftFlush::All).is_empty());
+        assert!(drafts.draft_mut("tag|path", "old").changed, "the change waits for its row");
+    }
+
     /// Rows keep their places below the content's top through scrolling and
     /// through blocks skipped whole; a field in a closed block is found at
     /// the block's row, and one in a block reopened at its own again.
     #[test]
     fn row_places_follow_blocks_opening_closing_and_skipped() {
         let basis = RowHeightsBasis {
-            layout: (1, 1),
+            layout: crate::core::document::LayoutStamp { document: 1, revision: 1 },
             width: 500.0,
             pixels_per_point: 1.0,
             expert_mode: false,
             filtering: false,
+            filter: 0,
         };
         let mut rows = RowHeights::default();
         // `a` open, holding `a/b`; `c` after it. The content starts at 100.
@@ -1466,6 +1846,63 @@ mod tests {
         rows.record("c", 20.0, 0.0);
         assert_eq!(rows.locate("a/b"), Some((10.0, 5.0)));
         assert_eq!(rows.revision, revision, "scrolling moves no row");
+    }
+
+    /// While the pane holds focus, a row drawn the pass before is drawn
+    /// again once it is out of view (the edit in it survives), and one
+    /// skipped the pass before stays skipped; without focus both are skipped.
+    #[test]
+    fn rows_drawn_before_stay_drawn_while_the_pane_holds_focus() {
+        let basis = RowHeightsBasis {
+            layout: crate::core::document::LayoutStamp { document: 1, revision: 1 },
+            width: 500.0,
+            pixels_per_point: 1.0,
+            expert_mode: false,
+            filtering: false,
+            filter: 0,
+        };
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        // `near` in view at the top, `far` well below the 300-point view.
+        let measure = |rows: &mut RowHeights| {
+            rows.begin(basis, false);
+            rows.set_origin(0.0);
+            rows.enter("near", 0.0);
+            rows.record("near", 40.0, 0.0);
+            rows.enter("far", 2000.0);
+            rows.record("far", 40.0, 0.0);
+        };
+        // Asks whether each row is skipped with the content scrolled up by
+        // `scrolled`, so its rows start that far above the view's top.
+        let skipped = |rows: &mut RowHeights, keep: bool, scrolled: f32| -> (bool, bool) {
+            let mut answer = (false, false);
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                rows.begin(basis, true);
+                if keep {
+                    rows.keep_drawn_rows();
+                }
+                ui.add_space(-scrolled);
+                answer.0 = rows.skip(ui, "near").is_some();
+                if !answer.0 {
+                    rows.enter("near", ui.cursor().min.y);
+                    rows.record("near", 40.0, 0.0);
+                }
+                ui.add_space(2000.0 - 40.0);
+                answer.1 = rows.skip(ui, "far").is_some();
+            });
+            answer
+        };
+        let mut rows = RowHeights::default();
+        measure(&mut rows);
+        // Every row was drawn by the measuring pass. Next, `near` in view is
+        // drawn and `far` skipped, focus or not.
+        assert_eq!(skipped(&mut rows, false, 0.0), (false, true));
+        // `far` was skipped, so it stays skipped with focus too.
+        assert_eq!(skipped(&mut rows, true, 0.0), (false, true));
+        // Scrolled `near` out of view: kept with focus, as drawn before...
+        assert!(!skipped(&mut rows, true, 500.0).0, "the focused row was culled");
+        // ...and skipped without it: the disagreeing case.
+        assert!(skipped(&mut rows, false, 500.0).0);
     }
 
     #[test]
@@ -1519,7 +1956,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Expand/collapse-all is a direct instruction about the whole tag, so it
     /// has to win over the rules that otherwise decide a container's open
@@ -1532,10 +1968,10 @@ mod tests {
             // Nothing asked for: the caller's own default stands.
             assert_eq!(edit.resolve_open("some/block", true), None);
 
-            edit.expand_all = Some(true);
+            edit.rows.expand_all = Some(true);
             assert_eq!(edit.resolve_open("some/block", false), Some(true));
 
-            edit.expand_all = Some(false);
+            edit.rows.expand_all = Some(false);
             assert_eq!(edit.resolve_open("some/block", true), Some(false));
         });
     }
@@ -1546,17 +1982,17 @@ mod tests {
     #[test]
     fn nested_default_overrides_only_the_schema_default() {
         with_test_edit_context(|edit| {
-            edit.nested_default = NestedDefault::Schema;
+            edit.rows.nested_default = NestedDefault::Schema;
             assert!(edit.default_open(true));
             assert!(!edit.default_open(false));
 
-            edit.nested_default = NestedDefault::Collapsed;
+            edit.rows.nested_default = NestedDefault::Collapsed;
             assert!(
                 !edit.default_open(true),
                 "collapsed must close a section the schema opens"
             );
 
-            edit.nested_default = NestedDefault::Expanded;
+            edit.rows.nested_default = NestedDefault::Expanded;
             assert!(
                 edit.default_open(false),
                 "expanded must open a section the schema closes"

@@ -3,13 +3,14 @@
 //! way `c_structure_renderer::render_decorators` draws a type: its mesh once
 //! per placement.
 
-use super::super::ModelGpuFrame;
-use super::super::common::camera::{ModelGpuCamera, PERSPECTIVE_FOV_Y, eye_position};
-use super::super::gen3::pipeline::{DEFAULT_PROBE, dominant_light, sh_eval_direction};
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gl::buffer::slice_bytes;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::common::camera::{ModelGpuCamera, PERSPECTIVE_FOV_Y, eye_position};
+use crate::app::model_preview::gen3::pipeline::{DEFAULT_PROBE, dominant_light, sh_eval_direction};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gl::buffer::slice_bytes;
 use super::instances::{INSTANCE_BYTES, InstanceLayout, PackedInstances, pack};
 use super::lod::{self, Block, LevelDraw};
+use crate::app::model_preview::common::lazy::Tried;
 use super::stipple::StippleWriter;
 use super::wind::WindClock;
 use super::{DecoratorSet, Placement};
@@ -26,7 +27,7 @@ struct InstanceInput {
     components: i32,
     kind: u32,
     normalized: bool,
-    /// Fed as an integer (`translate_with_integer_inputs`), its bits intact.
+    /// Fed as an integer (`TranslateOptions::integer_inputs`), its bits intact.
     integer: bool,
     offset: i32,
 }
@@ -123,7 +124,10 @@ fn inputs_of(layout: InstanceLayout) -> &'static [InstanceInput] {
     }
 }
 
-/// The layout `game`'s shader reads; Halo 3's for any other.
+/// The layout `game`'s shader reads; Halo 3's for any other. Halo 2
+/// Anniversary's tools feed their decorator shader no instance stream at
+/// all (each placement is drawn with its own constants), so it takes the
+/// fallback too.
 fn layout_of(game: Option<GameId>) -> InstanceLayout {
     match game {
         Some(GameId::HaloReach) => InstanceLayout::Reach,
@@ -163,8 +167,10 @@ pub(in crate::app::model_preview) struct DecoratorBuffers {
     layout: InstanceLayout,
     /// The main program's `a_position`, `a_texcoord` and `a_normal`.
     locations: [Option<u32>; 3],
-    /// What writes the stipple's pattern, made the first time a fade asks.
-    stipple: Option<StippleWriter>,
+    /// What writes the stipple's pattern, made the first time a fade asks;
+    /// `Failed` once it has failed to link, so it is not tried again every
+    /// frame.
+    stipple: Tried<StippleWriter>,
     /// The wind, run on to the frame being drawn.
     wind: WindClock,
 }
@@ -183,6 +189,10 @@ impl DecoratorBuffers {
     /// attribute locations for `a_position`, `a_texcoord` and `a_normal`,
     /// which a pass links the decorator's `POSITION`, `TEXCOORD0` and
     /// `NORMAL` to.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn sync<'a>(
         held: &'a mut Option<Self>,
         gl: &glow::Context,
@@ -194,17 +204,23 @@ impl DecoratorBuffers {
             .as_ref()
             .is_none_or(|buffers| buffers.mesh_id != frame.mesh_id)
         {
-            let built = match held.take() {
-                Some(mut buffers) => {
-                    unsafe { buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations) }
-                        .then_some(buffers)
-                }
-                None => unsafe { Self::new(gl) }.and_then(|mut buffers| {
-                    unsafe { buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations) }
-                        .then_some(buffers)
-                }),
+            let buffers = match held.take() {
+                Some(buffers) => Some(buffers),
+                None => unsafe { Self::new(gl) },
             };
-            *held = built;
+            // Buffers the program cannot lay out are deleted, not dropped
+            // with their GL objects still alive.
+            *held = buffers.and_then(|mut buffers| {
+                let uploaded = unsafe {
+                    buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations)
+                };
+                if uploaded {
+                    Some(buffers)
+                } else {
+                    unsafe { buffers.destroy(gl) };
+                    None
+                }
+            });
         }
         let buffers = held.as_mut()?;
         if buffers.locations != locations && locations[0].is_some() {
@@ -217,31 +233,56 @@ impl DecoratorBuffers {
         }
         if let (Some(detail), Some(stipple), true) =
             (&set.detail, &set.stipple, set.layout.fade && frame.camera.perspective > 0.0)
-        {
-            if buffers.stipple.is_none() {
-                buffers.stipple = unsafe { StippleWriter::new(gl) };
-            }
-            if let Some(writer) = &mut buffers.stipple {
+            && let Some(writer) = buffers.stipple.get_or_try(|| unsafe { StippleWriter::new(gl) }) {
                 let (test, _) = lod::stipple(detail.rule, 1.0, false);
                 unsafe { writer.write(gl, stipple, test.mask, frame.time) };
             }
-        }
         Some(buffers)
     }
 
+    /// Its vertex array, both buffers and the stipple writer, deleted.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be the context they were made in, and current.
+    pub(in crate::app::model_preview) unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_vertex_array(self.vertex_array);
+            gl.delete_buffer(self.vertex_buffer);
+            gl.delete_buffer(self.instance_buffer);
+            if let Some(stipple) = self.stipple.into_made() {
+                stipple.destroy(gl);
+            }
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn new(gl: &glow::Context) -> Option<Self> {
         unsafe {
+            // What was made before a failure is deleted with it.
+            let vertex_array = gl.create_vertex_array().ok()?;
+            let Ok(vertex_buffer) = gl.create_buffer() else {
+                gl.delete_vertex_array(vertex_array);
+                return None;
+            };
+            let Ok(instance_buffer) = gl.create_buffer() else {
+                gl.delete_buffer(vertex_buffer);
+                gl.delete_vertex_array(vertex_array);
+                return None;
+            };
             Some(Self {
                 mesh_id: 0,
-                vertex_array: gl.create_vertex_array().ok()?,
-                vertex_buffer: gl.create_buffer().ok()?,
-                instance_buffer: gl.create_buffer().ok()?,
+                vertex_array,
+                vertex_buffer,
+                instance_buffer,
                 meshes: Vec::new(),
                 packed: PackedInstances::default(),
                 blocks: Vec::new(),
                 layout: InstanceLayout::Halo3,
                 locations: [None; 3],
-                stipple: None,
+                stipple: Tried::Untried,
                 wind: WindClock::default(),
             })
         }
@@ -250,6 +291,10 @@ impl DecoratorBuffers {
     /// Upload every level's strips and the packed placements, and lay out
     /// the vertex array; whether the main program has the attributes to lay
     /// out.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn upload(
         &mut self,
         gl: &glow::Context,
@@ -329,6 +374,10 @@ impl DecoratorBuffers {
     /// with the Distance card's fade on, each through its stipple; otherwise
     /// the level the card shows, whole. `instance_data` is the program's
     /// uniform of that name, which says how much of a strip draws.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
@@ -340,9 +389,18 @@ impl DecoratorBuffers {
         // Orthographic views have no eye to measure a distance from.
         let eye = (camera.perspective > 0.0).then(|| eye_position(camera));
         let detail = set.detail.as_ref().filter(|_| set.layout.fade).zip(eye);
-        let stippled = set.stipple.is_some();
+        // A pattern only stands in the stencil when the writer linked; with
+        // none, the levels draw whole rather than test a stencil never set.
+        let stippled = set.stipple.is_some() && self.stipple.is_made();
         let mut stenciled = false;
         unsafe {
+            // Each block's placements are packed within its own bounds
+            // ([`PackedInstances::bound`]), which the program bound to draw
+            // them reads from these.
+            let compression = current_program(gl).map(|program| {
+                ["instance_compression_offset", "instance_compression_scale"]
+                    .map(|name| gl.get_uniform_location(program, name))
+            });
             gl.bind_vertex_array(Some(self.vertex_array));
             for block in 0..self.blocks.len().max(1) {
                 let Some((first_instance, instances)) = self.packed.range(block, type_index) else {
@@ -351,16 +409,29 @@ impl DecoratorBuffers {
                 if instances == 0 {
                     continue;
                 }
-                let draws: Vec<(usize, Option<LevelDraw>)> = match (detail, self.blocks.get(block)) {
-                    (Some((detail, eye)), Some(bounds)) => lod::choose(detail, bounds, eye, lens())
-                        .into_iter()
-                        // Without the pattern, only the nearer of two.
-                        .filter(|draw| stippled || !draw.inverse)
-                        .filter_map(|draw| Some((detail.slots[draw.slot].model?, Some(draw))))
-                        .collect(),
-                    _ => vec![(set.shown_level(), None)],
-                };
-                for (model, draw) in draws {
+                if let Some([offset_at, scale_at]) = &compression {
+                    let (offset, scale) = self.packed.bound(block);
+                    gl.uniform_4_f32(offset_at.as_ref(), offset[0], offset[1], offset[2], 1.0);
+                    gl.uniform_4_f32(scale_at.as_ref(), scale[0], scale[1], scale[2], 1.0);
+                }
+                // At most two a block, held in place: this runs per block per
+                // type per frame.
+                let mut draws: [Option<(usize, Option<LevelDraw>)>; 2] = [None; 2];
+                match (detail, self.blocks.get(block)) {
+                    (Some((detail, eye)), Some(bounds)) => {
+                        let chosen = lod::choose(detail, bounds, eye, lens());
+                        let wanted = chosen
+                            .iter()
+                            // Without the pattern, only the nearer of two.
+                            .filter(|draw| stippled || !draw.inverse)
+                            .filter_map(|&draw| Some((detail.slots[draw.slot].model?, Some(draw))));
+                        for (into, draw) in draws.iter_mut().zip(wanted) {
+                            *into = Some(draw);
+                        }
+                    }
+                    _ => draws[0] = Some((set.shown_level(), None)),
+                }
+                for (model, draw) in draws.into_iter().flatten() {
                     let Some(&(first, count)) = self.meshes.get(model).and_then(|level| level.get(type_index))
                     else {
                         continue;
@@ -399,6 +470,10 @@ impl DecoratorBuffers {
     }
 
     /// Read the strips through another program's attribute locations.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn relocate(&mut self, gl: &glow::Context, locations: [Option<u32>; 3]) {
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));
@@ -416,6 +491,10 @@ impl DecoratorBuffers {
     /// Point the vertex array at the strip from vertex `first` and the
     /// instances from `first_instance`: the shader counts each strip's
     /// vertices from 0, as the game's `instance_data` does.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn point(&self, gl: &glow::Context, first: i32, first_instance: usize) {
         let stride = (VERTEX_FLOATS * size_of::<f32>()) as i32;
         let [position, texcoord, normal] = self.locations;
@@ -448,6 +527,16 @@ impl DecoratorBuffers {
     }
 }
 
+/// The program in use, which a caller binds before `draw`.
+///
+/// # Safety
+///
+/// The context must be current on this thread.
+unsafe fn current_program(gl: &glow::Context) -> Option<glow::NativeProgram> {
+    let name = unsafe { gl.get_parameter_i32(glow::CURRENT_PROGRAM) };
+    std::num::NonZeroU32::new(name as u32).map(glow::NativeProgram)
+}
+
 /// What the decorator shader reads of the set, by uniform: its placements'
 /// compression, its own shading values, the sun and the wind. `None` for a
 /// uniform the engine's globals give.
@@ -457,8 +546,9 @@ pub(in crate::app::model_preview) fn decorator_value(
     name: &str,
 ) -> Option<Gen3Value> {
     let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
-    let [offset, scale] =
-        [buffers.packed.offset, buffers.packed.scale].map(|[x, y, z]| [x, y, z, 1.0]);
+    // The first block's: `draw` sets each block's own before its draws.
+    let (offset, scale) = buffers.packed.bound(0);
+    let [offset, scale] = [offset, scale].map(|[x, y, z]| [x, y, z, 1.0]);
     match name {
         "instance_compression_offset" => floats(offset),
         "instance_compression_scale" => floats(scale),
@@ -532,7 +622,7 @@ fn placement_light(placement: &Placement, light: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DecoratorSet, DecoratorShader, Layout};
+    use crate::app::model_preview::decorators::{DecoratorSet, DecoratorShader, Layout};
     use super::lod_constants;
 
     /// Halo 3's fade: whole at its start fade, at the alpha test's 0.3 at

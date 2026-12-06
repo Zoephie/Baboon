@@ -2,25 +2,24 @@
 //! `cheap_light`s an object attaches, each drawn after the static lighting as
 //! a screen-space light (`RenderSSLightInternal`, X360 0x83AE2910) through
 //! `rasterizer_globals`' explicit shader 187 `gobo_specular` (artistic) or
-//! 204 `pointphysicallycorrect`, added into the light. See
-//! `docs/h4-preview-research/lights.md`.
+//! 204 `pointphysicallycorrect`, added into the light.
 
-use super::super::common::time::TICKS_PER_SECOND;
-use std::collections::HashMap;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::has_flag;
-use super::super::common::named_function::{NamedFunction, tag_function_at};
-use super::super::common::view::posed_on;
-use super::super::effects::part_markers;
-use super::super::functions::FunctionValues;
-use super::super::functions::object_value;
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::common::named_function::{NamedFunction, tag_function_at};
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::functions::object_value;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
+use crate::app::model_preview::common::attached::{
+    AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,
+};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
 
@@ -125,7 +124,7 @@ fn read_rgb(holder: TagStruct<'_>, name: &str) -> [f32; 3] {
 }
 
 fn read_light_tag(reader: &TagReader, path: &str) -> Option<H4LightTag> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root().descend("Midnight_Light_Parameters")?;
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let is = |name: &str, option: &str| root.field(name).is_some_and(|field| field.enum_is(option));
@@ -270,6 +269,9 @@ impl H4Light {
         // through `EvaluateFunction` when it names a driver.
         let age = (time * TICKS_PER_SECOND - ATTACHED_CREATION_TICK) / TICKS_PER_SECOND;
         let named = !tag.intensity.input.is_empty() || !tag.intensity.range.is_empty();
+        // `light_update_state` hands `EvaluateIntensity` the light's age, and
+        // `GetFunctionInput` (X360 0x84BCA380) reads an unnamed input as the
+        // game time less that: the creation time, which stays put.
         let mut intensity = if named {
             tag.intensity.evaluate(time, age, 0.5)
         } else {
@@ -453,7 +455,9 @@ impl H4LitLight {
                 .fold(0.0f32, |most, channel| most.max(channel.abs()));
             (1.0, (brightest / PI).sqrt())
         } else {
-            (1.0 / (self.end - self.start), self.end)
+            // A tag whose start is at or past its end has no ramp; held
+            // short of a divide by zero, as Reach's tag lights are.
+            (1.0 / (self.end - self.start).max(SMALLEST), self.end)
         };
         let (outer, inner) = if self.spot {
             (self.outer, self.inner)
@@ -544,64 +548,49 @@ pub(crate) fn read_h4_lights(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
     lone_weapon: bool,
 ) -> (Vec<H4Light>, Vec<H4CheapLight>) {
-    let (mut lights, mut cheap) = (Vec::new(), Vec::new());
-    let light_group = u32::from_be_bytes(*b"ligh");
-    let cheap_group = u32::from_be_bytes(*b"gldf");
-    let mut light_tags: HashMap<String, Option<Arc<H4LightTag>>> = HashMap::new();
-    for attachment in object_attachments(object, &[light_group, cheap_group]) {
-        let ObjectAttachment {
-            group,
-            path,
-            marker: name,
-            scale_by,
-            secondary_by,
-            change_color,
-            force_on,
-        } = attachment;
-        if group == light_group {
-            let tag = light_tags
-                .entry(path.clone())
-                .or_insert_with(|| read_light_tag(reader, &path).map(Arc::new));
-            let Some(tag) = tag.clone().filter(|tag| !tag.first_person_only) else {
-                continue;
-            };
-            for marker in part_markers(markers, &name, false) {
-                let (place, node) = frame(&marker);
-                lights.push(H4Light {
+    read_attached_lights(
+        object,
+        markers,
+        &frame,
+        AttachedLightReaders {
+            read_light: |path: &str| read_light_tag(reader, path),
+            first_person_only: |tag: &H4LightTag| tag.first_person_only,
+            read_cheap: |path: &str| read_cheap_light(reader, path),
+            place_light: |attachment: &ObjectAttachment, placement: Placement, tag: &Arc<H4LightTag>| {
+                let Placement { place, node, only_under } = placement;
+                H4Light {
                     object: owner,
                     node,
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
-                    only_under: marker.only_under.clone(),
-                    scale_by: scale_by.clone(),
-                    force_on,
-                    change_color,
+                    only_under,
+                    scale_by: attachment.scale_by.clone(),
+                    force_on: attachment.force_on,
+                    change_color: attachment.change_color,
                     lone_weapon,
-                    tag: Arc::clone(&tag),
-                });
-            }
-        } else if let Some(read) = read_cheap_light(reader, &path) {
-            for marker in part_markers(markers, &name, false) {
-                let (place, node) = frame(&marker);
-                cheap.push(H4CheapLight {
+                    tag: Arc::clone(tag),
+                }
+            },
+            place_cheap: |attachment: &ObjectAttachment, placement: Placement, read: &H4CheapLight| {
+                let Placement { place, node, only_under } = placement;
+                H4CheapLight {
                     object: owner,
                     node,
                     position: place.position,
-                    only_under: marker.only_under.clone(),
-                    scale_by: scale_by.clone(),
-                    secondary_by: secondary_by.clone(),
-                    change_color,
+                    only_under,
+                    scale_by: attachment.scale_by.clone(),
+                    secondary_by: attachment.secondary_by.clone(),
+                    change_color: attachment.change_color,
                     ..read.clone()
-                });
-            }
-        }
-    }
-    (lights, cheap)
+                }
+            },
+        },
+    )
 }
 
 fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {
-    let tag = reader.load(path, "cheap_light", b"gldf").ok()?;
+    let tag = reader.load(path, "cheap_light", *b"gldf").ok()?;
     let root = tag.root();
     let function = |name: &str| {
         root.descend(name)
@@ -653,6 +642,19 @@ mod tests {
             outer: 60f32.to_radians(),
             inner: 30f32.to_radians(),
         }
+    }
+
+    /// An artistic light whose start is at its end still hands the shader
+    /// finite constants, rather than infinities that turn to NaN there.
+    #[test]
+    fn an_artistic_light_with_no_ramp_has_finite_constants() {
+        let light = H4LitLight {
+            start: 5.0,
+            end: 5.0,
+            ..lit(false, true)
+        };
+        let c = light.constants(&IDENTITY, [0.0; 3], 0.5);
+        assert!(c.iter().flatten().all(|value| value.is_finite()), "{c:?}");
     }
 
     fn attached(tag: H4LightTag) -> H4Light {

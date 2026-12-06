@@ -1,7 +1,9 @@
-//! Structural tag comparison.
-//! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
+//! Structural tag comparison: pairing two tags' fields and block elements
+//! (by identity, then content, then position) and listing what differs, for
+//! Tag Compare, Mod Review and Git Review.
 
 use super::*;
+use blam_tags::TagFieldData;
 
 pub(in crate::app) fn diff_tags(
     a: &TagFile,
@@ -56,8 +58,9 @@ fn align_by_identity(
         .collect();
     let matched_b: HashSet<usize> = matched.values().copied().collect();
 
-    // Walked in the edited tag's order, so the diff reads the way the tag now
-    // does, with removals shown at the point they were taken from.
+    // Walked in the base tag's order (`a` is the base), with each added
+    // element placed just before the first base element that now follows it,
+    // and removals shown at the point they were taken from.
     let mut pairs = Vec::new();
     let mut next_b = 0usize;
     for (ai, _) in a.iter().enumerate() {
@@ -70,7 +73,10 @@ fn align_by_identity(
                     next_b += 1;
                 }
                 pairs.push((Some(ai), Some(bi)));
-                next_b = bi + 1;
+                // A reordered element can match an earlier edited index than
+                // the cursor has already passed. Moving the cursor back would
+                // emit the added elements in between a second time.
+                next_b = next_b.max(bi + 1);
             }
             None => pairs.push((Some(ai), None)),
         }
@@ -141,7 +147,8 @@ fn element_identity(element: Option<TagStruct<'_>>, names: &TagNameIndex) -> Opt
 const FINGERPRINT_DEPTH: usize = 6;
 
 /// A fingerprint of an element's whole contents, for matching elements that
-/// have nothing naming them.
+/// have nothing naming them: its fixed fields, its tag references and string
+/// IDs (which live outside the fixed bytes), its data, and what is nested.
 ///
 /// Nested data is included, and that is the point. `raw()` covers only a
 /// struct's fixed-size fields, and for a good many blocks everything that
@@ -204,6 +211,28 @@ fn hash_struct(
             hash_struct(&inner, hasher, depth + 1);
         } else if let Some(data) = field.as_data() {
             hasher.write(data);
+        } else if matches!(
+            field.field_type(),
+            blam_tags::TagFieldType::TagReference
+                | blam_tags::TagFieldType::StringId
+                | blam_tags::TagFieldType::OldStringId
+        ) {
+            // These values are kept beside the struct, not in `raw()`: left
+            // out, elements told apart only by a reference or a name hashed
+            // alike and were paired with the wrong ones.
+            match field.value() {
+                Some(TagFieldData::TagReference(reference)) => match reference.group_tag_and_name {
+                    Some((group, path)) => {
+                        hasher.write_u32(group);
+                        hasher.write(path.to_ascii_lowercase().as_bytes());
+                    }
+                    None => hasher.write_u8(0),
+                },
+                Some(TagFieldData::StringId(id) | TagFieldData::OldStringId(id)) => {
+                    hasher.write(id.string.as_bytes());
+                }
+                _ => hasher.write_u8(0),
+            }
         }
     }
 }
@@ -281,15 +310,16 @@ fn align_by_content(
             .copied()
             .filter(|index| !paired_to.contains(index))
             .collect();
-        for (from, to) in matched {
-            pairs.push((Some(from), Some(to)));
-        }
         // Whatever is still unaccounted for is paired in order, then reported
-        // as gained or lost.
+        // as gained or lost. The pairs go out in base order, as the identity
+        // aligner's do: finding moves reads them that way, and shallow
+        // matches first made a later element look moved ahead of an earlier
+        // one.
         let zipped = rest_from.len().min(rest_to.len());
-        for index in 0..zipped {
-            pairs.push((Some(rest_from[index]), Some(rest_to[index])));
-        }
+        let mut both: Vec<(usize, usize)> = matched;
+        both.extend((0..zipped).map(|index| (rest_from[index], rest_to[index])));
+        both.sort_unstable_by_key(|&(from, _)| from);
+        pairs.extend(both.into_iter().map(|(from, to)| (Some(from), Some(to))));
         for &index in &rest_from[zipped..] {
             pairs.push((Some(index), None));
         }
@@ -389,6 +419,53 @@ pub(in crate::app) fn pair_block_elements(
     }
 }
 
+/// The fields of `a` and `b` to compare with each other, then those only `a`
+/// has and those only `b` has.
+///
+/// Two tags of one layout pair by position. When the layouts differ, pairing
+/// by position misaligns everything after the first difference, so fields
+/// pair by name instead, the nth field of a name with the nth of that name.
+fn paired_fields<'x, 'y>(
+    a: &TagStruct<'x>,
+    b: &TagStruct<'y>,
+) -> (Vec<(TagField<'x>, TagField<'y>)>, Vec<TagField<'x>>, Vec<TagField<'y>>) {
+    let same_layout = a.fields_all().map(|field| field.name()).eq(b.fields_all().map(|field| field.name()));
+    if same_layout {
+        return (a.fields_all().zip(b.fields_all()).collect(), Vec::new(), Vec::new());
+    }
+    // (name, occurrence) for each field of `b`, to its field.
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut in_b: HashMap<(&str, usize), TagField<'y>> = HashMap::new();
+    for field in b.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        in_b.insert((field.name(), *occurrence), field);
+        *occurrence += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut paired = Vec::new();
+    let mut only_a = Vec::new();
+    for field in a.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        let key = (field.name(), *occurrence);
+        *occurrence += 1;
+        match in_b.remove(&key) {
+            Some(other) => paired.push((field, other)),
+            None => only_a.push(field),
+        }
+    }
+    // What is left of `b`, in its own order.
+    let mut only_b: Vec<TagField<'y>> = Vec::new();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for field in b.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        if in_b.contains_key(&(field.name(), *occurrence)) {
+            only_b.push(field);
+        }
+        *occurrence += 1;
+    }
+    (paired, only_a, only_b)
+}
+
 fn diff_structs(
     a: &TagStruct<'_>,
     b: &TagStruct<'_>,
@@ -398,12 +475,28 @@ fn diff_structs(
     out: &mut Vec<TagFieldDiff>,
     limit: usize,
 ) {
-    for (fa, fb) in a.fields_all().zip(b.fields_all()) {
+    let (paired, only_a, only_b) = paired_fields(a, b);
+    // Fields one layout has and the other does not: a struct version bump,
+    // or an older tool's tag against an upgraded one. Said once each, rather
+    // than read against whatever field happens to sit at their position.
+    for (field, in_base) in only_a.iter().map(|f| (f, true)).chain(only_b.iter().map(|f| (f, false))) {
         if out.len() > limit {
             return;
         }
-        let field_path = append_field_path(path, fa.name());
-        let base_field_path = append_field_path(base_path, fa.name());
+        let (side, other) = ("in this tag's layout", "not in the other tag's layout");
+        out.push(TagFieldDiff {
+            path: append_field_path(path, &field.clean_name()),
+            base_path: in_base.then(|| append_field_path(base_path, &field.clean_name())),
+            a: if in_base { side } else { other }.to_owned(),
+            b: if in_base { other } else { side }.to_owned(),
+        });
+    }
+    for (fa, fb) in paired {
+        if out.len() > limit {
+            return;
+        }
+        let field_path = append_field_path(path, &fa.clean_name());
+        let base_field_path = append_field_path(base_path, &fa.clean_name());
         if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
             let BlockPairs {
                 pairs,
@@ -482,10 +575,10 @@ fn diff_structs(
                             dump_struct(
                                 &element,
                                 &format!("{field_path}[{bi}]"),
+                                None,
                                 names,
                                 out,
                                 limit,
-                                true,
                             );
                         }
                     }
@@ -498,13 +591,16 @@ fn diff_structs(
                             b: String::new(),
                         });
                         if let Some(element) = ba.element(ai) {
+                            // The edited side's ancestors may sit at other
+                            // indices than the shipped side's, so the removed
+                            // contents are named by the shipped path too.
                             dump_struct(
                                 &element,
                                 &format!("{field_path}[{ai}]"),
+                                Some(&format!("{base_field_path}[{ai}]")),
                                 names,
                                 out,
                                 limit,
-                                false,
                             );
                         }
                     }
@@ -547,18 +643,60 @@ fn diff_structs(
                     },
                 });
             }
-        } else if let (Some(va), Some(vb)) = (fa.value(), fb.value()) {
-            let ta = crate::app::editor::fields::format_foundation_scalar_value(names, &va);
-            let tb = crate::app::editor::fields::format_foundation_scalar_value(names, &vb);
-            if ta != tb {
-                out.push(TagFieldDiff {
-                    path: field_path,
-                    base_path: Some(base_field_path),
-                    a: ta,
-                    b: tb,
-                });
-            }
+        } else if let (Some(va), Some(vb)) = (fa.value(), fb.value())
+            && stored_values_differ(&va, &vb)
+        {
+            let (ta, tb) = changed_value_texts(names, &va, &vb);
+            out.push(TagFieldDiff {
+                path: field_path,
+                base_path: Some(base_field_path),
+                a: ta,
+                b: tb,
+            });
         }
+    }
+}
+
+/// Whether two decoded field values store different bits.
+///
+/// The display text can't decide this: an angle shows in degrees to six
+/// significant digits and a real folds `-0` into `0`, so a field can change
+/// in the tag and still read the same. `TagFieldData`'s `PartialEq` compares
+/// reals by value, which differs from the stored bits in exactly two places:
+/// `-0 == 0`, and a NaN is not equal to itself. Its `Debug` text prints every
+/// real so it reads back exactly, keeps the sign of zero and names a NaN, so
+/// comparing that settles both (NaN payloads aside, which no editor writes).
+pub(in crate::app) fn stored_values_differ(a: &TagFieldData, b: &TagFieldData) -> bool {
+    format!("{a:?}") != format!("{b:?}")
+}
+
+/// The two texts a changed value is shown with: as the field editor shows
+/// it, or, when that rounds both sides to the same text, the stored value
+/// read back exactly (an angle's radians), so a reported change never reads
+/// as no change.
+pub(in crate::app) fn changed_value_texts(
+    names: &TagNameIndex,
+    a: &TagFieldData,
+    b: &TagFieldData,
+) -> (String, String) {
+    let ta = crate::app::editor::fields::format_foundation_scalar_value(names, a);
+    let tb = crate::app::editor::fields::format_foundation_scalar_value(names, b);
+    if ta != tb {
+        return (ta, tb);
+    }
+    (exact_value_text(a), exact_value_text(b))
+}
+
+/// A value as stored, every digit kept: a real with Rust's round-trip
+/// formatting (an angle in radians, as the tag holds it), anything else as
+/// its decoded form.
+fn exact_value_text(value: &TagFieldData) -> String {
+    match value {
+        TagFieldData::Angle(radians) => format!("{radians:?} rad"),
+        TagFieldData::Real(real) | TagFieldData::RealSlider(real) | TagFieldData::RealFraction(real) => {
+            format!("{real:?}")
+        }
+        other => format!("{other:?}"),
     }
 }
 
@@ -574,7 +712,7 @@ pub(in crate::app) fn describe_tag(
     limit: usize,
 ) -> (Vec<TagFieldDiff>, bool) {
     let mut out = Vec::new();
-    dump_struct(&tag.root(), "", names, &mut out, limit, true);
+    dump_struct(&tag.root(), "", None, names, &mut out, limit);
     let truncated = out.len() > limit;
     out.truncate(limit);
     (out, truncated)
@@ -582,29 +720,34 @@ pub(in crate::app) fn describe_tag(
 
 /// Emit every scalar in a struct that has no counterpart, so an added or
 /// removed element shows what it actually contains.
+///
+/// `base_path` is the struct's path in the shipped tag for removed contents,
+/// and `None` for added ones, which exist only on the edited side.
 fn dump_struct(
     st: &TagStruct<'_>,
     path: &str,
+    base_path: Option<&str>,
     names: &TagNameIndex,
     out: &mut Vec<TagFieldDiff>,
     limit: usize,
-    added: bool,
 ) {
+    let added = base_path.is_none();
     for field in st.fields_all() {
         if out.len() > limit {
             return;
         }
-        let field_path = append_field_path(path, field.name());
+        let field_path = append_field_path(path, &field.clean_name());
+        let base_field_path = base_path.map(|base| append_field_path(base, &field.clean_name()));
         if let Some(block) = field.as_block() {
             for i in 0..block.len() {
                 if let Some(element) = block.element(i) {
                     dump_struct(
                         &element,
                         &format!("{field_path}[{i}]"),
+                        base_field_path.as_ref().map(|base| format!("{base}[{i}]")).as_deref(),
                         names,
                         out,
                         limit,
-                        added,
                     );
                 }
             }
@@ -614,20 +757,31 @@ fn dump_struct(
                     dump_struct(
                         &element,
                         &format!("{field_path}[{i}]"),
+                        base_field_path.as_ref().map(|base| format!("{base}[{i}]")).as_deref(),
                         names,
                         out,
                         limit,
-                        added,
                     );
                 }
             }
         } else if let Some(inner) = field.as_struct() {
-            dump_struct(&inner, &field_path, names, out, limit, added);
+            dump_struct(&inner, &field_path, base_field_path.as_deref(), names, out, limit);
+        } else if let Some(data) = field.as_data() {
+            // Function curves and shader source have no readable form here,
+            // but an added element that seems to hold none of them is worse
+            // than one that says how much it holds, as the modified rows do.
+            let text = format!("{} bytes", data.len());
+            out.push(TagFieldDiff {
+                path: field_path,
+                base_path: base_field_path,
+                a: if added { String::new() } else { text.clone() },
+                b: if added { text } else { String::new() },
+            });
         } else if let Some(value) = field.value() {
             let text = crate::app::editor::fields::format_foundation_scalar_value(names, &value);
             out.push(TagFieldDiff {
-                path: field_path.clone(),
-                base_path: (!added).then_some(field_path),
+                path: field_path,
+                base_path: base_field_path,
                 a: if added { String::new() } else { text.clone() },
                 b: if added { text } else { String::new() },
             });
@@ -702,6 +856,24 @@ mod tests {
             pairs.iter().all(|(x, y)| x.is_some() && y.is_some()),
             "a pure reorder adds and removes nothing: {pairs:?}"
         );
+    }
+
+    /// A reorder together with an insertion must still list the added element
+    /// once: a later base element matching an earlier edited index may not
+    /// move the cursor back over additions already emitted.
+    #[test]
+    fn a_reorder_with_an_insertion_lists_the_added_element_once() {
+        let a = ids(&["a", "b"]);
+        let b = ids(&["b", "c", "a"]);
+        let pairs = align_by_identity(&a, &b).expect("aligns");
+        let added: Vec<_> = pairs.iter().filter(|p| p.0.is_none()).collect();
+        assert_eq!(added, vec![&(None, Some(1))], "{pairs:?}");
+        let mut matched: Vec<(usize, usize)> = pairs
+            .iter()
+            .filter_map(|(x, y)| Some(((*x)?, (*y)?)))
+            .collect();
+        matched.sort();
+        assert_eq!(matched, vec![(0, 2), (1, 0)]);
     }
 
     /// Identities have to be trustworthy on both sides. Anonymous or repeated
@@ -826,8 +998,8 @@ mod tests {
     #[test]
     fn a_diff_row_knows_both_sides_paths() {
         let names = TagNameIndex::default();
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
         let (rows, _) = diff_tags(&a, &b, &names, 5000);
         assert!(!rows.is_empty());
@@ -839,8 +1011,187 @@ mod tests {
         );
     }
 
+    /// A matched row below a deletion carries both paths: its edited-side
+    /// index, and the shipped index one higher.
+    #[test]
+    fn a_shifted_row_knows_its_shipped_path() {
+        let names = TagNameIndex::default();
+        let mut dirty = Dirty::default();
+        let mut three_classes = || {
+            let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+            for priority in ["1", "2", "3"] {
+                let index = add_block_element(&mut tag, "sound classes").unwrap();
+                let applied = crate::core::document::apply::apply_pending_edits(
+                    &mut tag,
+                    vec![PendingFieldEdit {
+                        path: format!("sound classes[{index}]/priority"),
+                        input: priority.to_owned(),
+                    }],
+                    &mut dirty,
+                    None,
+                );
+                assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+            }
+            tag
+        };
+        let a = three_classes();
+        let mut b = three_classes();
+        crate::core::document::apply::apply_block_ops(
+            &mut b,
+            vec![BlockOp {
+                path: "sound classes".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        // Shipped element 2 is now element 1.
+        let applied = crate::core::document::apply::apply_pending_edits(
+            &mut b,
+            vec![PendingFieldEdit {
+                path: "sound classes[1]/priority".to_owned(),
+                input: "9".to_owned(),
+            }],
+            &mut dirty,
+            None,
+        );
+        assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+
+        let (rows, _) = diff_tags(&a, &b, &names, 5000);
+        let modified: Vec<&TagFieldDiff> = rows
+            .iter()
+            .filter(|row| !row.a.is_empty() && !row.b.is_empty())
+            .collect();
+        assert_eq!(modified.len(), 1, "{rows:?}");
+        assert!(modified[0].path.starts_with("sound classes[1]/"), "{rows:?}");
+        assert!(
+            modified[0].base_path.as_deref().is_some_and(|path| path.starts_with("sound classes[2]/")),
+            "{rows:?}"
+        );
+    }
+
+    /// A data field has no readable form, but an added element's function
+    /// curves or shader source are still part of what it ships.
+    #[test]
+    fn a_new_tag_lists_its_data_fields() {
+        let names = TagNameIndex::default();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/hlsl_include.json")).unwrap();
+        let (rows, _) = describe_tag(&tag, &names, 5000);
+        assert!(
+            rows.iter()
+                .any(|row| row.path.starts_with("include file") && row.b.ends_with("bytes")),
+            "the include file data should be listed: {rows:?}"
+        );
+    }
+
+    /// A removed element's contents are named in the shipped tag. When an
+    /// ancestor shifted (shipped region 1 is edited region 0), the shipped
+    /// path has to carry the shipped index, or a side-by-side view reads the
+    /// wrong region.
+    #[test]
+    fn removed_contents_under_a_shifted_ancestor_name_the_shipped_element() {
+        let names = TagNameIndex::default();
+        let mut base = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/render_model.json")).unwrap();
+        add_block_element(&mut base, "regions").unwrap();
+        add_block_element(&mut base, "regions").unwrap();
+        add_block_element(&mut base, "regions[1]/permutations").unwrap();
+        let mut dirty = Dirty::default();
+        let applied = crate::core::document::apply::apply_pending_edits(
+            &mut base,
+            vec![
+                PendingFieldEdit {
+                    path: "regions[0]/name".to_owned(),
+                    input: "alpha".to_owned(),
+                },
+                PendingFieldEdit {
+                    path: "regions[1]/name".to_owned(),
+                    input: "beta".to_owned(),
+                },
+            ],
+            &mut dirty,
+            None,
+        );
+        assert!(applied.status.is_some(), "the names have to land to give the regions identities");
+        let bytes = base.write_to_bytes().expect("serialize");
+        let mut edited = TagFile::read_from_bytes(&bytes).expect("read back");
+        crate::core::document::apply::apply_block_ops(
+            &mut edited,
+            vec![BlockOp {
+                path: "regions".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        crate::core::document::apply::apply_block_ops(
+            &mut edited,
+            vec![BlockOp {
+                path: "regions[0]/permutations".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        let (rows, _) = diff_tags(&base, &edited, &names, 5000);
+        let inside: Vec<&TagFieldDiff> = rows
+            .iter()
+            .filter(|row| row.path.contains("permutations") && row.base_path.is_some())
+            .collect();
+        assert!(!inside.is_empty(), "the removed permutation should be reported: {rows:?}");
+        for row in inside {
+            let base_path = row.base_path.as_deref().unwrap_or_default();
+            let region = base_path.split('/').next().unwrap_or_default();
+            assert!(
+                region.ends_with("[1]"),
+                "a removed permutation of shipped region 1 named as {base_path}"
+            );
+        }
+    }
+
+    /// Content alignment hands its pairs to the move finder in base order:
+    /// two leftovers matched on different grounds (one by its fixed fields,
+    /// one zipped) used to come out reversed and read as a move.
+    #[test]
+    fn content_aligned_leftovers_report_no_move() {
+        // Elements 3 and 4 both edited: 3 in a fixed field (so only zipping
+        // pairs it), 4 below (so its fixed fields still match).
+        let a = distinct(6);
+        let mut b = distinct(6);
+        b[3] = 900;
+        b[4] = 901;
+        let a_shallow: Vec<u64> = (0..6).collect();
+        let mut b_shallow: Vec<u64> = (0..6).collect();
+        b_shallow[3] = 800;
+        let pairs = align_by_content(&a, &b, &a_shallow, &b_shallow).expect("aligns");
+        let matched: Vec<(usize, usize)> = pairs
+            .iter()
+            .filter_map(|pair| match *pair {
+                (Some(ai), Some(bi)) => Some((ai, bi)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(matched, (0..6).map(|i| (i, i)).collect::<Vec<_>>());
+        assert!(moved_pairs(&matched).is_empty(), "nothing moved");
+    }
+
+    /// Elements told apart only by a string ID fingerprint apart.
+    #[test]
+    fn a_string_id_tells_elements_apart_in_the_fingerprint() {
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/render_model.json")).unwrap();
+        add_block_element(&mut tag, "regions").unwrap();
+        add_block_element(&mut tag, "regions").unwrap();
+        let mut dirty = Dirty::default();
+        crate::core::document::apply::apply_pending_edits(
+            &mut tag,
+            vec![PendingFieldEdit { path: "regions[0]/name".to_owned(), input: "alpha".to_owned() }],
+            &mut dirty,
+            None,
+        );
+        let regions = tag.root().field_path("regions").and_then(|field| field.as_block()).expect("regions");
+        let (first, second) = (regions.element(0), regions.element(1));
+        assert_eq!(shallow_fingerprint(first), shallow_fingerprint(second), "the name is not in the fixed bytes");
+        assert_ne!(element_fingerprint(first), element_fingerprint(second));
+    }
+
     static PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     fn read_a15() -> Option<TagFile> {
         if !std::path::Path::new(*PAKS).exists() {
@@ -916,7 +1267,9 @@ mod tests {
         let removed = &removals[0].path;
         let strays: Vec<&String> = rows
             .iter()
-            .filter(|row| !row.path.starts_with(removed.as_str()))
+            .filter(|row| {
+                row.path != *removed && !row.path.starts_with(&format!("{removed}/"))
+            })
             .map(|row| &row.path)
             .collect();
         assert!(
@@ -958,10 +1311,13 @@ mod tests {
                 input: "12345".to_owned(),
             }],
             &mut dirty,
+            None,
         );
+        // `status` is set on failure too, so the outcome is what says it landed.
         assert!(
-            applied.status.is_some(),
-            "the edit has to land for this to test anything"
+            applied.outcomes.len() == 1 && applied.outcomes.iter().all(|outcome| outcome.result.is_ok()),
+            "the edit has to land for this to test anything: {:?}",
+            applied.status
         );
 
         let (rows, _) = diff_tags(&base, &edited, &names, 5000);
@@ -1036,14 +1392,11 @@ mod tests {
         );
     }
 
-    // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
-
     #[test]
     fn diff_detects_value_and_block_count_changes() {
         let names = TagNameIndex::default();
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         // Two freshly-created identical tags must report no differences.
         let (diffs, truncated) = diff_tags(&a, &b, &names, 5000);
         assert!(diffs.is_empty(), "identical tags should have no diffs");
@@ -1077,5 +1430,68 @@ mod tests {
                 .all(|d| d.a.is_empty()),
             "an added element has no previous value: {diffs:?}"
         );
+    }
+
+    /// A change below what the editor's text shows is still a change: an
+    /// angle rounds to six significant digits in degrees, so two angles a
+    /// few hundred-millionths of a radian apart read the same, and a real
+    /// folds `-0` into `0`. The rows show the stored values instead.
+    #[test]
+    fn a_change_the_display_rounds_away_is_still_reported() {
+        let names = TagNameIndex::default();
+        let (a, b) = (TagFieldData::Angle(0.349_065_85), TagFieldData::Angle(0.349_065_88));
+        assert_eq!(
+            crate::app::editor::fields::format_foundation_scalar_value(&names, &a),
+            crate::app::editor::fields::format_foundation_scalar_value(&names, &b),
+            "the premise: both angles show the same text"
+        );
+        assert!(stored_values_differ(&a, &b));
+        let (ta, tb) = changed_value_texts(&names, &a, &b);
+        assert_ne!(ta, tb, "the texts must show the difference");
+        assert!(ta.ends_with(" rad"), "an angle's exact text is its stored radians: {ta}");
+
+        assert!(stored_values_differ(&TagFieldData::Real(0.0), &TagFieldData::Real(-0.0)));
+        let (ta, tb) = changed_value_texts(&names, &TagFieldData::Real(0.0), &TagFieldData::Real(-0.0));
+        assert_ne!(ta, tb);
+
+        // The same bits are no change, a NaN included, although a NaN is not
+        // equal to itself by value.
+        assert!(!stored_values_differ(&TagFieldData::Real(f32::NAN), &TagFieldData::Real(f32::NAN)));
+        assert!(!stored_values_differ(&TagFieldData::Angle(0.5), &TagFieldData::Angle(0.5)));
+        // A change the text shows keeps the editor's text.
+        let (ta, tb) = changed_value_texts(&names, &TagFieldData::ShortInteger(1), &TagFieldData::ShortInteger(2));
+        assert_eq!((ta.as_str(), tb.as_str()), ("1", "2"));
+    }
+
+    /// A diff row names a field the way the editor's tree does, by its clean
+    /// name. A layout name can keep markup (`frame rate [0,30]` holds a range
+    /// hint), and Mod Review filters the editor with the rows' paths: a raw
+    /// name matched no editor path and the changed field was hidden in its own
+    /// section. A classic (Halo 2) layout, because a Gen3 one stores each name
+    /// cut at the engine's delimiters, `&` included, so it keeps little markup.
+    #[test]
+    fn a_diff_row_path_is_the_editors_path_for_a_field_with_markup() {
+        let names = TagNameIndex::default();
+        let definition = crate::core::test_kits::test_definition_path("halo2_mcc/weapon_hud_interface.json");
+        let a = TagFile::new(&definition).unwrap();
+        let mut b = TagFile::new(&definition).unwrap();
+        b.root_mut()
+            .field_mut("frame rate")
+            .expect("the field is in the layout")
+            .set(TagFieldData::CharInteger(1))
+            .unwrap();
+        let (rows, _) = diff_tags(&a, &b, &names, 5000);
+        let field = b.root().field("frame rate").unwrap();
+        assert!(field.name().contains('['), "the premise: the layout name carries markup");
+        let editor_path = crate::app::editor::fields::strip_node_indices(
+            &crate::core::document::value::append_field_path_for("", &field),
+        )
+        .into_owned();
+        assert_eq!(
+            rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+            vec![editor_path.as_str()],
+            "one row, at the editor's path"
+        );
+        assert_eq!(rows[0].base_path.as_deref(), Some(editor_path.as_str()));
     }
 }

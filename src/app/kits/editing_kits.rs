@@ -23,38 +23,25 @@ pub(in crate::app) enum EditingKitPathStatus {
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::app) struct EditingKitValidationCache {
-    built_ins: HashMap<String, EditingKitPathStatus>,
     custom_layouts: HashMap<String, Result<EditingKitLayout, String>>,
     custom_icon_errors: HashMap<String, Option<String>>,
+    /// Moves on every refresh, so what a draw derives from the cache (Tag
+    /// Compare's list of other kits) can be kept until it does.
+    generation: u64,
 }
 
 impl EditingKitValidationCache {
-    pub(in crate::app) fn new(
-        paths: &HashMap<String, PathBuf>,
-        profiles: &[CustomEditingKitProfile],
-    ) -> Self {
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(in crate::app) fn new(profiles: &[CustomEditingKitProfile]) -> Self {
         let mut cache = Self::default();
-        cache.refresh(paths, profiles);
+        cache.refresh(profiles);
         cache
     }
 
-    pub(in crate::app) fn refresh(
-        &mut self,
-        paths: &HashMap<String, PathBuf>,
-        profiles: &[CustomEditingKitProfile],
-    ) {
-        self.built_ins = EDITING_KIT_SHORTCUTS
-            .into_iter()
-            .map(|shortcut| {
-                (
-                    shortcut.game.as_str().to_owned(),
-                    validate_builtin_editing_kit(
-                        shortcut,
-                        paths.get(shortcut.game.as_str()).map(PathBuf::as_path),
-                    ),
-                )
-            })
-            .collect();
+    pub(in crate::app) fn refresh(&mut self, profiles: &[CustomEditingKitProfile]) {
         self.custom_layouts = profiles
             .iter()
             .map(|profile| {
@@ -68,17 +55,7 @@ impl EditingKitValidationCache {
             .iter()
             .map(|profile| (profile.id.clone(), custom_profile_icon_error(profile)))
             .collect();
-    }
-
-    pub(in crate::app) fn refresh_builtin(
-        &mut self,
-        shortcut: EditingKitShortcut,
-        configured: Option<&Path>,
-    ) -> EditingKitPathStatus {
-        let status = validate_builtin_editing_kit(shortcut, configured);
-        self.built_ins
-            .insert(shortcut.game.as_str().to_owned(), status.clone());
-        status
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(in crate::app) fn refresh_custom(
@@ -90,17 +67,32 @@ impl EditingKitValidationCache {
             .insert(profile.id.clone(), status.clone());
         self.custom_icon_errors
             .insert(profile.id.clone(), custom_profile_icon_error(profile));
+        self.generation = self.generation.wrapping_add(1);
         status
     }
 
-    pub(in crate::app) fn builtin(&self, shortcut: EditingKitShortcut) -> EditingKitPathStatus {
-        self.built_ins
-            .get(shortcut.game.as_str())
-            .cloned()
-            .unwrap_or(EditingKitPathStatus::Unconfigured)
+    /// The cached status of one profile, borrowed: what a kit list shows is whether the
+    /// kit validated, its paths, and the error text -- none of which needs a copy of the
+    /// layout. `custom` clones three `PathBuf`s per call, and the callers below are draws
+    /// that ask once per profile per frame (WP02c-01's allocation part, and the same
+    /// mistake in the welcome screen's kit cards and the shell's kit menu).
+    ///
+    /// `None` layout with `Some` error means the same thing `custom` returns as its
+    /// `Err("Editing-kit status has not been refreshed")`.
+    pub(in crate::app) fn custom_status(
+        &self,
+        profile_id: &str,
+    ) -> (Option<&EditingKitLayout>, Option<&str>) {
+        const NOT_REFRESHED: &str = "Editing-kit status has not been refreshed";
+        match self.custom_layouts.get(profile_id) {
+            None => (None, Some(NOT_REFRESHED)),
+            Some(Ok(layout)) => (Some(layout), None),
+            Some(Err(error)) => (None, Some(error.as_str())),
+        }
     }
 
     pub(in crate::app) fn custom(&self, profile_id: &str) -> Result<EditingKitLayout, String> {
+        note_layout_clone();
         self.custom_layouts
             .get(profile_id)
             .cloned()
@@ -116,24 +108,10 @@ impl EditingKitValidationCache {
 
 impl Baboon {
     pub(in crate::app) fn refresh_editing_kit_validation(&mut self) {
-        self.kit_tools.editing_kit_validation.refresh(
-            &self.model.prefs.editing_kit_paths,
-            &self.model.prefs.custom_editing_kit_profiles,
-        );
+        self.kit_tools
+            .editing_kit_validation
+            .refresh(&self.model.prefs.custom_editing_kit_profiles);
         self.shell.artwork.retry_custom_editing_kits();
-    }
-
-    pub(in crate::app) fn refresh_builtin_editing_kit_validation(
-        &mut self,
-        shortcut: EditingKitShortcut,
-    ) -> EditingKitPathStatus {
-        self.kit_tools.editing_kit_validation.refresh_builtin(
-            shortcut,
-            self.model.prefs
-                .editing_kit_paths
-                .get(shortcut.game.as_str())
-                .map(PathBuf::as_path),
-        )
     }
 }
 
@@ -174,23 +152,18 @@ pub(in crate::app) fn validate_builtin_editing_kit(
             )),
         };
     }
-    validate_loose_editing_kit_layout(path, false)
+    validate_loose_editing_kit_layout(path)
         .map(EditingKitPathStatus::Ready)
         .unwrap_or_else(EditingKitPathStatus::Invalid)
 }
 
-#[cfg(test)]
-pub(in crate::app) fn validate_custom_editing_kit_layout(path: &Path) -> Result<EditingKitLayout, String> {
-    validate_loose_editing_kit_layout(path, true)
-}
-
 pub(in crate::app) fn validate_editing_kit_profile_layout(
     path: &Path,
-    game: &str,
+    game: GameId,
 ) -> Result<EditingKitLayout, String> {
     let shortcut = EDITING_KIT_SHORTCUTS
         .into_iter()
-        .find(|shortcut| shortcut.game.as_str() == game)
+        .find(|shortcut| shortcut.game == game)
         .ok_or_else(|| "Choose a supported editing-kit engine".to_owned())?;
     match validate_builtin_editing_kit(shortcut, Some(path)) {
         EditingKitPathStatus::Ready(layout) => Ok(layout),
@@ -198,10 +171,10 @@ pub(in crate::app) fn validate_editing_kit_profile_layout(
     }
 }
 
-fn validate_loose_editing_kit_layout(
-    selected: &Path,
-    require_data: bool,
-) -> Result<EditingKitLayout, String> {
+/// The editing kit at or under `selected`: a folder holding `tags` (a `data`
+/// beside it is recorded when present), found at `selected` itself, as the
+/// parent of a picked `tags` or `data`, or up to three levels down.
+fn validate_loose_editing_kit_layout(selected: &Path) -> Result<EditingKitLayout, String> {
     if !selected.is_dir() {
         return Err(format!("Folder not found: {}", selected.display()));
     }
@@ -210,11 +183,11 @@ fn validate_loose_editing_kit_layout(
     let mut candidates = Vec::new();
     if is_named_dir(&selected, "tags") || is_named_dir(&selected, "data") {
         if let Some(parent) = selected.parent() {
-            push_layout_candidate(&mut candidates, parent, require_data);
+            push_layout_candidate(&mut candidates, parent);
         }
-        return finish_layout_candidates(candidates, &selected, require_data);
+        return finish_layout_candidates(candidates, &selected);
     } else {
-        push_layout_candidate(&mut candidates, &selected, require_data);
+        push_layout_candidate(&mut candidates, &selected);
         if candidates.len() == 1 {
             return Ok(candidates.remove(0));
         }
@@ -226,17 +199,16 @@ fn validate_loose_editing_kit_layout(
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_dir())
         {
-            push_layout_candidate(&mut candidates, entry.path(), require_data);
+            push_layout_candidate(&mut candidates, entry.path());
         }
     }
 
-    finish_layout_candidates(candidates, &selected, require_data)
+    finish_layout_candidates(candidates, &selected)
 }
 
 fn finish_layout_candidates(
     mut candidates: Vec<EditingKitLayout>,
     selected: &Path,
-    require_data: bool,
 ) -> Result<EditingKitLayout, String> {
     candidates.sort_by(|a, b| a.root.cmp(&b.root));
     candidates.dedup_by(|a, b| same_recent_path(&a.root, &b.root));
@@ -246,55 +218,18 @@ fn finish_layout_candidates(
             "Multiple editing-kit layouts were found under {}; select the specific kit root",
             selected.display()
         )),
-        _ => {
-            let tags = find_first_named_directory(&selected, "tags");
-            if tags.is_none() {
-                Err(format!(
-                    "Required tags directory was not found under {}",
-                    selected.display()
-                ))
-            } else if require_data {
-                Err(format!(
-                    "Required data directory was not found beside {}",
-                    tags.unwrap().display()
-                ))
-            } else {
-                Err(format!(
-                    "Required tags directory was not found under {}",
-                    selected.display()
-                ))
-            }
-        }
+        _ => Err(format!(
+            "Required tags directory was not found under {}",
+            selected.display()
+        )),
     }
 }
 
-fn find_first_named_directory(root: &Path, expected: &str) -> Option<PathBuf> {
-    find_named_child(root, expected).or_else(|| {
-        WalkDir::new(root)
-            .min_depth(1)
-            .max_depth(4)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-            .find(|entry| {
-                entry.file_type().is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
-            })
-            .map(|entry| entry.into_path())
-    })
-}
-
-fn push_layout_candidate(candidates: &mut Vec<EditingKitLayout>, root: &Path, require_data: bool) {
+fn push_layout_candidate(candidates: &mut Vec<EditingKitLayout>, root: &Path) {
     let Some(tags) = find_named_child(root, "tags") else {
         return;
     };
     let data = find_named_child(root, "data");
-    if require_data && data.is_none() {
-        return;
-    }
     candidates.push(EditingKitLayout {
         root: canonical_or_clean(root),
         tags: canonical_or_clean(&tags),
@@ -323,7 +258,7 @@ fn is_named_dir(path: &Path, expected: &str) -> bool {
 }
 
 pub(in crate::app) fn canonical_or_clean(path: &Path) -> PathBuf {
-    clean_recent_path(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    clean_recent_path(&fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 /// A profile's layout: its chosen tags and data folders when it has them (see
@@ -333,10 +268,53 @@ pub(in crate::app) fn validate_profile_layout(
 ) -> Result<EditingKitLayout, String> {
     validate_kit_layout(
         &profile.root,
-        &profile.game,
+        profile.game,
         profile.tags_folder.as_deref(),
         profile.data_folder.as_deref(),
     )
+}
+
+// How many kit layouts were really walked, under `cfg(test)` only -- the same
+// cumulative-counter shape as `core::bundled`'s probe count: what is being asserted
+// is that a draw did this *zero* times, not that it did it slowly.
+// Counted per thread, like the frame harness's work counters: what a draw-path test
+// asserts is that *its own* frames walked nothing, and a process-wide tally would be
+// moved by whatever else a parallel test is doing.
+#[cfg(test)]
+thread_local! {
+    static LAYOUT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn layout_validations() -> usize {
+    LAYOUT_VALIDATIONS.with(std::cell::Cell::get)
+}
+
+// How many kit layouts were cloned out of the cache, per thread, under `cfg(test)` only:
+// the callers this change moved to `custom_status` are draws, so what is asserted is that
+// a frame clones none.
+#[cfg(test)]
+thread_local! {
+    static LAYOUT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn kit_layout_clones() -> usize {
+    LAYOUT_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn note_layout_clone() {
+    LAYOUT_CLONES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_layout_clone() {}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_layout_validation() {
+    #[cfg(test)]
+    LAYOUT_VALIDATIONS.with(|walked| walked.set(walked.get() + 1));
 }
 
 /// The layout of a kit at `root` that may name its own tags and data folders,
@@ -348,10 +326,11 @@ pub(in crate::app) fn validate_profile_layout(
 /// one falls back to the root's own `tags`/`data`.
 pub(in crate::app) fn validate_kit_layout(
     root: &Path,
-    game: &str,
+    game: GameId,
     tags_folder: Option<&Path>,
     data_folder: Option<&Path>,
 ) -> Result<EditingKitLayout, String> {
+    note_layout_validation();
     if !kit_folders_are_choosable(game) || (tags_folder.is_none() && data_folder.is_none()) {
         return validate_editing_kit_profile_layout(root, game);
     }
@@ -391,10 +370,49 @@ pub(in crate::app) fn validate_kit_layout(
     })
 }
 
+/// Each game's configured editing-kit root, for whoever needs "the kit for
+/// this game": the root of the first profile of that game. A path typed in
+/// the first-run wizard becomes a profile when the wizard finishes, and the
+/// legacy per-game `editing_kit_paths` setting became profiles on load.
+/// Sorted by game, so a caller that takes the first is stable.
+pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(GameId, PathBuf)> {
+    let mut roots: Vec<(GameId, PathBuf)> = Vec::new();
+    for profile in &prefs.custom_editing_kit_profiles {
+        if !roots.iter().any(|(game, _)| *game == profile.game) {
+            roots.push((profile.game, profile.root.clone()));
+        }
+    }
+    // In id order, as when the games were id strings.
+    roots.sort_by(|(a, a_root), (b, b_root)| (a.as_str(), a_root).cmp(&(b.as_str(), b_root)));
+    roots
+}
+
+/// Each game's configured **tags** folder, keyed by game id: what a
+/// conversion routed through another game reads that game's templates from.
+/// The own tags folder of the first profile of that game, as
+/// [`configured_kit_roots`] picks them.
+pub(in crate::app) fn configured_tags_roots(prefs: &GuiPrefs) -> HashMap<String, PathBuf> {
+    let mut roots: HashMap<String, PathBuf> = HashMap::new();
+    for profile in &prefs.custom_editing_kit_profiles {
+        roots
+            .entry(profile.game.as_str().to_owned())
+            .or_insert_with(|| profile_tags_folder_unchecked(profile));
+    }
+    roots
+}
+
 /// The tags folder that identifies a profile's kit: two profiles may share a
 /// root, but not a tags folder. A profile that doesn't validate is identified
 /// by where its tags folder would be.
-pub(in crate::app) fn profile_tags_folder(profile: &CustomEditingKitProfile) -> PathBuf {
+///
+/// **This touches the disk**: `is_dir`, `canonicalize` and a `read_dir`, and on a
+/// root with no `tags` folder a `WalkDir` to depth three. It is for the places that need the
+/// checked answer for one profile -- a command-line launch resolving which kit a path
+/// belongs to, the import of legacy preferences that have to be told apart by their
+/// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
+/// answer, from the validation the app already ran) or
+/// [`profile_tags_folder_unchecked`] (what the profile says, at no cost).
+pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProfile) -> PathBuf {
     validate_profile_layout(profile)
         .map(|layout| layout.tags)
         .unwrap_or_else(|_| {
@@ -402,20 +420,44 @@ pub(in crate::app) fn profile_tags_folder(profile: &CustomEditingKitProfile) -> 
                 profile
                     .tags_folder
                     .as_deref()
-                    .filter(|_| kit_folders_are_choosable(&profile.game))
+                    .filter(|_| kit_folders_are_choosable(profile.game))
                     .unwrap_or(Path::new("tags")),
             )
         })
 }
 
 /// Where a profile's tags folder is, worked out without touching the disk,
-/// for lists drawn every frame. [`profile_tags_folder`] is the checked one.
+/// for lists drawn every frame. [`profile_tags_folder_checked`] is the checked one.
+/// Where a profile's tags folder is, from the kit validation the app has already
+/// run -- the canonicalized layout, and no disk.
+///
+/// `refresh_editing_kit_validation` walks every profile's layout to produce the status
+/// the welcome screen shows beside it, so asking the checked function again while
+/// drawing repeats work that is sitting in the cache. Before that first refresh there
+/// is no cached layout, and the unchecked composition answers: it is what the profile
+/// holds when it doesn't choose a folder of its own, which is every kit that has never
+/// been renamed.
+///
+/// The welcome screen needs this because it paints a game icon per recent path per
+/// frame, and the checked call turned that into a directory walk of every installed
+/// profile, sixty times a second (the audit's WP11a-01).
+pub(in crate::app) fn profile_tags_folder_cached(
+    profile: &CustomEditingKitProfile,
+    validation: &EditingKitValidationCache,
+) -> PathBuf {
+    validation
+        .custom_status(&profile.id)
+        .0
+        .map(|layout| layout.tags.clone())
+        .unwrap_or_else(|| profile_tags_folder_unchecked(profile))
+}
+
 pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitProfile) -> PathBuf {
     profile.root.join(
         profile
             .tags_folder
             .as_deref()
-            .filter(|_| kit_folders_are_choosable(&profile.game))
+            .filter(|_| kit_folders_are_choosable(profile.game))
             .unwrap_or(Path::new("tags")),
     )
 }
@@ -424,7 +466,8 @@ pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitPr
 /// `tags` or `data`): nothing when it is the root's own folder of that name, so
 /// a kit left on its defaults saves as it always did and passes its tools no
 /// folder options; otherwise the folder relative to the root when it is
-/// inside it, or absolute.
+/// inside it (`.` for the root itself, as an empty path reads back as "not
+/// chosen" and would become the root's own folder of that name), or absolute.
 pub(in crate::app) fn folder_to_store(
     root: &Path,
     folder: Option<&Path>,
@@ -438,12 +481,11 @@ pub(in crate::app) fn folder_to_store(
     {
         return None;
     }
-    Some(
-        folder
-            .strip_prefix(root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| folder.to_path_buf()),
-    )
+    Some(match folder.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => PathBuf::from("."),
+        Ok(relative) => relative.to_path_buf(),
+        Err(_) => folder.to_path_buf(),
+    })
 }
 
 /// The child folders of `root` whose names contain `needle` (`tags` or
@@ -622,13 +664,8 @@ fn copy_custom_icon_at(
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create editing kit icon folder: {error}"))?;
     if !destination.is_file() {
-        let temporary = parent.join(format!(".icon-{}.tmp", &hash[..12]));
-        fs::write(&temporary, &bytes)
+        crate::core::fs_atomic::write_atomic(&destination, &bytes)
             .map_err(|error| format!("Could not write editing kit icon: {error}"))?;
-        fs::rename(&temporary, &destination).map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            format!("Could not finish writing the custom icon: {error}")
-        })?;
     }
     Ok(relative)
 }
@@ -698,25 +735,11 @@ pub(in crate::app) fn safe_custom_icon_relative_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
 }
 
-/// Whether Windows reserves `name` for a device, so no file or folder can
-/// have it: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, in
-/// any case. The reservation covers the part before the first dot, so
-/// `nul.wav` is the device too, and ignores trailing spaces there.
-pub(in crate::app) fn is_windows_reserved_name(name: &str) -> bool {
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    let base = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
-    RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(base))
-}
-
 pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
     let mut output = String::new();
     let mut previous_separator = false;
     for ch in name.trim().chars() {
-        let invalid =
-            ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        let invalid = ch.is_control() || crate::core::tag_path::is_windows_invalid_file_char(ch);
         let mapped = if invalid || ch.is_whitespace() {
             '-'
         } else {
@@ -736,7 +759,7 @@ pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
         }
     }
     let output = output.trim_matches([' ', '.', '-']).to_owned();
-    if output.is_empty() || is_windows_reserved_name(&output) {
+    if output.is_empty() || blam_tags::paths::is_windows_reserved_name(&output) {
         "project".to_owned()
     } else {
         output
@@ -746,6 +769,53 @@ pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kits live only in profiles; the first of each game is the one
+    /// configured for it.
+    #[test]
+    fn configured_kit_roots_come_from_profiles_after_a_restart() {
+        let mut prefs = GuiPrefs {
+            custom_editing_kit_profiles: vec![
+                profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None),
+                profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None),
+                profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
+            ],
+            ..GuiPrefs::default()
+        };
+        assert_eq!(
+            configured_kit_roots(&prefs),
+            [
+                (GameId::Halo3, PathBuf::from("K/H3EK")),
+                (GameId::HaloReach, PathBuf::from("K/HREK")),
+            ]
+        );
+        // Reordered, the other Halo 3 profile is the one taken.
+        prefs.custom_editing_kit_profiles.swap(1, 2);
+        assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/H3EK-2"));
+    }
+
+    /// A conversion's per-game tags folders come from the profiles after a
+    /// restart, each its own tags folder, and the first profile of a game is
+    /// the one taken.
+    #[test]
+    fn configured_tags_roots_come_from_profiles_after_a_restart() {
+        let mut prefs = GuiPrefs::default();
+        let reach = profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None);
+        let h3 = profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None);
+        prefs.custom_editing_kit_profiles = vec![
+            reach.clone(),
+            h3.clone(),
+            profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
+        ];
+        let roots = configured_tags_roots(&prefs);
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots["haloreach_mcc"], profile_tags_folder_unchecked(&reach));
+        assert_eq!(roots["halo3_mcc"], profile_tags_folder_unchecked(&h3));
+
+        // One that names its own tags folder is read there, not under its root.
+        prefs.custom_editing_kit_profiles.push(profile("h2", "halo2_mcc", Path::new("K/H2EK"), Some("tags_mod"), None));
+        assert!(configured_tags_roots(&prefs)["halo2_mcc"].ends_with("tags_mod"));
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         crate::core::test_kits::unique_temp_dir(&format!("editing-kits-{label}"))
@@ -804,16 +874,16 @@ mod tests {
     }
 
     #[test]
-    fn custom_layout_accepts_direct_selected_and_nested_roots() {
+    fn layout_accepts_direct_selected_and_nested_roots() {
         let direct = temp_dir("direct");
         fs::create_dir_all(direct.join("tags")).unwrap();
         fs::create_dir_all(direct.join("data")).unwrap();
         fs::create_dir_all(direct.join("archive").join("tags")).unwrap();
         fs::create_dir_all(direct.join("archive").join("data")).unwrap();
-        let layout = validate_custom_editing_kit_layout(&direct).unwrap();
+        let layout = validate_loose_editing_kit_layout(&direct).unwrap();
         assert_eq!(layout.root, canonical_or_clean(&direct));
         assert_eq!(
-            validate_custom_editing_kit_layout(&direct.join("tags"))
+            validate_loose_editing_kit_layout(&direct.join("tags"))
                 .unwrap()
                 .root,
             layout.root
@@ -824,7 +894,7 @@ mod tests {
         fs::create_dir_all(nested.join("tags")).unwrap();
         fs::create_dir_all(nested.join("data")).unwrap();
         assert_eq!(
-            validate_custom_editing_kit_layout(&outer).unwrap().root,
+            validate_loose_editing_kit_layout(&outer).unwrap().root,
             canonical_or_clean(&nested)
         );
         let _ = fs::remove_dir_all(direct);
@@ -835,39 +905,26 @@ mod tests {
     fn validation_cache_changes_only_when_refreshed() {
         let root = temp_dir("cached");
         fs::create_dir_all(root.join("tags")).unwrap();
-        let shortcut = EDITING_KIT_SHORTCUTS
-            .into_iter()
-            .find(|shortcut| shortcut.game == GameId::Halo3)
-            .unwrap();
-        let paths = HashMap::from([(shortcut.game.as_str().to_owned(), root.clone())]);
-        let mut cache = EditingKitValidationCache::new(&paths, &[]);
-        assert!(cache.builtin(shortcut).layout().is_some());
+        let profiles = vec![profile("h3", "halo3_mcc", &root, None, None)];
+        let mut cache = EditingKitValidationCache::new(&profiles);
+        assert!(cache.custom_status("h3").0.is_some());
 
         fs::remove_dir_all(root.join("tags")).unwrap();
-        assert!(cache.builtin(shortcut).layout().is_some());
-        cache.refresh(&paths, &[]);
-        assert!(matches!(
-            cache.builtin(shortcut),
-            EditingKitPathStatus::Invalid(_)
-        ));
+        assert!(cache.custom_status("h3").0.is_some());
+        cache.refresh(&profiles);
+        assert!(cache.custom_status("h3").1.is_some());
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn custom_layout_reports_missing_data_and_ambiguous_projects() {
-        let missing = temp_dir("missing-data");
-        fs::create_dir_all(missing.join("tags")).unwrap();
-        let error = validate_custom_editing_kit_layout(&missing).unwrap_err();
-        assert!(error.contains("data directory"), "{error}");
-
+    fn layout_reports_ambiguous_projects() {
         let ambiguous = temp_dir("ambiguous");
         for name in ["one", "two"] {
             fs::create_dir_all(ambiguous.join(name).join("tags")).unwrap();
             fs::create_dir_all(ambiguous.join(name).join("data")).unwrap();
         }
-        let error = validate_custom_editing_kit_layout(&ambiguous).unwrap_err();
+        let error = validate_loose_editing_kit_layout(&ambiguous).unwrap_err();
         assert!(error.contains("Multiple editing-kit layouts"), "{error}");
-        let _ = fs::remove_dir_all(missing);
         let _ = fs::remove_dir_all(ambiguous);
     }
 
@@ -880,7 +937,7 @@ mod tests {
             .find(|shortcut| shortcut.game == GameId::Halo3)
             .unwrap();
         let status = validate_builtin_editing_kit(shortcut, Some(&root));
-        assert!(validate_editing_kit_profile_layout(&root, shortcut.game.as_str()).is_ok());
+        assert!(validate_editing_kit_profile_layout(&root, shortcut.game).is_ok());
         // Read on Windows only, but the `expect` is the check everywhere.
         #[cfg_attr(not(windows), allow(unused_variables))]
         let layout = status.layout().expect("built-in layout should be ready");
@@ -911,7 +968,7 @@ mod tests {
             validate_builtin_editing_kit(shortcut, Some(&root)),
             EditingKitPathStatus::Ready(_)
         ));
-        assert!(validate_editing_kit_profile_layout(&root, shortcut.game.as_str()).is_ok());
+        assert!(validate_editing_kit_profile_layout(&root, shortcut.game).is_ok());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -921,18 +978,7 @@ mod tests {
         let root = outer.join("kit");
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
-        let profiles = vec![CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "existing".to_owned(),
-            name: "Existing".to_owned(),
-            game: "halo3_mcc".to_owned(),
-            root: root.clone(),
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        }];
+        let profiles = vec![profile("existing", "halo3_mcc", &root, None, None)];
         assert!(custom_profile_tags_conflicts(
             &profiles,
             None,
@@ -978,16 +1024,8 @@ mod tests {
         );
 
         let referencing_profile = CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "profile".to_owned(),
-            name: "Profile".to_owned(),
-            game: "halo3_mcc".to_owned(),
-            root: base.clone(),
             icon: Some(relative.clone()),
-            tags_folder: None,
-            data_folder: None,
+            ..profile("profile", "halo3_mcc", &base, None, None)
         };
         remove_unreferenced_custom_icon_at(
             &base,
@@ -1041,7 +1079,7 @@ mod tests {
             git_tracked: false,
             id: id.to_owned(),
             name: id.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: root.to_path_buf(),
             icon: None,
             tags_folder: tags.map(PathBuf::from),
@@ -1054,23 +1092,23 @@ mod tests {
         let (outer, root) = kit_with_two_folder_sets("chosen-folders");
         let chosen = validate_kit_layout(
             &root,
-            "halo2_mcc",
+            GameId::Halo2,
             Some(Path::new("tags_moda")),
             Some(Path::new("data_moda")),
         )
         .unwrap();
         // Only one named: the other is the root's own.
         let tags_only =
-            validate_kit_layout(&root, "haloce_mcc", Some(Path::new("tags_moda")), None).unwrap();
+            validate_kit_layout(&root, GameId::HaloCe, Some(Path::new("tags_moda")), None).unwrap();
         // Absolute folders stand on their own.
         let absolute =
-            validate_kit_layout(&root, "halo2_mcc", Some(&root.join("tags_moda")), None).unwrap();
-        let missing = validate_kit_layout(&root, "halo2_mcc", Some(Path::new("tags_modb")), None)
+            validate_kit_layout(&root, GameId::Halo2, Some(&root.join("tags_moda")), None).unwrap();
+        let missing = validate_kit_layout(&root, GameId::Halo2, Some(Path::new("tags_modb")), None)
             .unwrap_err();
         // An engine whose tools can't follow them ignores them.
         let halo3 = validate_kit_layout(
             &root,
-            "halo3_mcc",
+            GameId::Halo3,
             Some(Path::new("tags_moda")),
             Some(Path::new("data_moda")),
         )
@@ -1096,10 +1134,12 @@ mod tests {
         let own = folder_to_store(&root, Some(&root.join("tags")), "tags");
         let inside = folder_to_store(&root, Some(&root.join("tags_moda")), "tags");
         let outside = folder_to_store(&root, Some(&elsewhere), "tags");
+        let itself = folder_to_store(&root, Some(&root), "tags");
         let _ = fs::remove_dir_all(outer);
         assert_eq!(own, None);
         assert_eq!(inside, Some(PathBuf::from("tags_moda")));
         assert_eq!(outside, Some(elsewhere));
+        assert_eq!(itself, Some(PathBuf::from(".")), "the root itself is stored as `.`, not an empty path");
     }
 
     /// Kits may share a root; they may not share a tags folder.
@@ -1118,7 +1158,7 @@ mod tests {
             Some("tags_moda"),
             Some("data_moda"),
         );
-        let identity = profile_tags_folder(&moda);
+        let identity = profile_tags_folder_checked(&moda);
         let _ = fs::remove_dir_all(outer);
         assert!(conflicts_with_stock);
         assert!(!conflicts_with_moda);
@@ -1137,13 +1177,14 @@ mod tests {
         assert_eq!(default_tags.as_deref(), Some("tags"));
     }
 
-    /// A command-line launch into a kit configured as a profile leaves that
-    /// game's built-in kit as it was. It used to record the profile's root
-    /// as the built-in's status, so the menu listed a built-in kit with no
-    /// path configured, and drawing it panicked on the first frame.
+    /// A command-line launch into a kit configured as a profile lists that
+    /// profile in the kit menu, once, and nothing else. It used to record the
+    /// profile's root as a built-in kit's status, so the menu listed a
+    /// built-in kit with no path configured, and drawing it panicked on the
+    /// first frame. With no profile, the disagreeing case, nothing is listed
+    /// and the launch asks for the kit.
     #[test]
-    fn a_launch_into_a_profile_does_not_configure_the_built_in_kit() {
-        use crate::app::shell::frame::{EditingKitMenuEntry, visible_editing_kit_menu_entries};
+    fn a_launch_into_a_profile_lists_only_that_profile() {
         use crate::app::shell::launch::CommandLineLaunch;
         let base = temp_dir("launch-into-profile");
         let root = base.join("HCEEK");
@@ -1155,34 +1196,29 @@ mod tests {
             kit_label: "HCEEK",
             tag_paths: vec![tag.clone()],
         };
-        let built_in_listed = |app: &Baboon| {
-            visible_editing_kit_menu_entries(
-                &app.model.prefs.custom_editing_kit_profiles,
-                &app.kit_tools.editing_kit_validation,
-            )
-            .iter()
-            .any(|entry| {
-                matches!(entry, EditingKitMenuEntry::BuiltIn(shortcut) if shortcut.game == GameId::HaloCe)
-            })
+        let listed = |app: &mut Baboon, ctx: &egui::Context| -> Vec<String> {
+            app.menu_state(ctx)
+                .editing_kit_ids()
         };
         let ctx = egui::Context::default();
+        // The rows are only built while the menu is open; open it.
+        // The pass is read first: asking the context inside its own data
+        // closure deadlocks.
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
 
         let mut app = Baboon::for_test();
         app.model.prefs.custom_editing_kit_profiles =
             vec![profile("ce", "haloce_mcc", &root, None, None)];
+        app.refresh_editing_kit_validation();
         app.begin_command_line_launch(launch(), ctx.clone());
-        assert!(!built_in_listed(&app), "the profile's root became the built-in kit's");
-        app.menu_state(&ctx);
+        assert_eq!(listed(&mut app, &ctx), ["ce"]);
 
-        // A built-in kit whose path is configured is still checked and listed.
         let mut app = Baboon::for_test();
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert("haloce_mcc".to_owned(), root.clone());
+        app.model.prefs.custom_editing_kit_profiles.clear();
         app.begin_command_line_launch(launch(), ctx.clone());
-        assert!(built_in_listed(&app));
-        app.menu_state(&ctx);
+        assert!(listed(&mut app, &ctx).is_empty());
+        assert!(app.model.status.text().contains("HCEEK"), "{}", app.model.status);
 
         let _ = fs::remove_dir_all(base);
     }

@@ -3,8 +3,10 @@
 use super::definition::TracerDefinition;
 use super::draw::TracerFrame;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};
-use super::properties::{MOST_PROFILES, TracerState};
+use super::properties::{MOST_PROFILES, OPACITY_FROM_SCALE_A, TracerState};
 use super::read::H4TracerAt;
+use crate::app::model_preview::common::clock::SimClock;
+use crate::app::model_preview::particles::SimFrame;
 use super::{EffectOnsets, FunctionValues, attached, high16_over_65535, lcg_step, length};
 
 /// `TracerGpu::k_profilesPerRow`.
@@ -18,8 +20,6 @@ const SPAWNED_PER_FRAME_CONSTRAINED: usize = 2;
 
 const SPAWN_CONSTRAINT_THRESHOLD: usize = 25;
 
-/// `tracerAppearanceFlags`: `profile opacity from scale a`.
-const OPACITY_FROM_SCALE_A: u32 = 1 << 2;
 
 /// What `Tracer::Extend` and `PlaceProfilesToPoint` take for no distance.
 const PLACE_EPSILON: f32 = 1e-4;
@@ -213,8 +213,13 @@ impl RunningTracer {
     /// the rest age, move and take their properties (`tracer_update.fx`),
     /// each by its buffer slot's place.
     pub(super) fn update(&mut self, tracer: &TracerDefinition, state: &TracerState, dt: f32) {
+        // Lifespans can fall over time, so the newest row, which holds the
+        // temporary leading profile, may run out before an older one. With
+        // it gone the newest slot left is a real profile, which a temporary
+        // must not be written over.
+        let newest_expires = self.rows.last().is_some_and(|row| row.timer < 0.0);
         self.rows.retain(|row| row.timer >= 0.0);
-        if self.rows.is_empty() {
+        if newest_expires || self.rows.is_empty() {
             self.leading_temporary = false;
         }
         let count = self.count();
@@ -232,7 +237,7 @@ impl RunningTracer {
                     ..*state
                 };
                 profile.age += dt / profile.lifespan;
-                let acceleration = tracer.acceleration.vector(&before);
+                let acceleration = tracer.acceleration.around(&before);
                 let moving = profile.position.iter_mut().zip(&mut profile.velocity);
                 for ((place, velocity), push) in moving.zip(acceleration) {
                     *place += *velocity * dt;
@@ -253,34 +258,31 @@ impl RunningTracer {
 /// What a slot keeps of its trailing tracers from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H4TracerField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningTracer>,
 }
 
 impl H4TracerField {
-    /// Run the trailing tracers up to `time`, their locations where `bones`
-    /// has them: `PulseAll`, then each one's update.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn advance(
+    /// Run the trailing tracers up to `to.time`, their locations where
+    /// `to.bones` has them: `PulseAll`, then each one's update.
+    pub(crate) fn advance<'v>(
         &mut self,
         tracers: &[H4TracerAt],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
+        to: SimFrame<'_>,
     ) {
-        if self.running.len() != tracers.len() || self.time.is_none_or(|last| time < last) {
+        let SimFrame { bones, eye, time, load } = to;
+        if self.clock.needs_reset(time, load) {
             self.running = (0..tracers.len())
                 .map(|at| RunningTracer {
                     random: (at as u32).wrapping_mul(977) | 1,
                     ..Default::default()
                 })
                 .collect();
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let dt = time - self.time.unwrap_or(time);
-        self.time = Some(time);
+        let dt = self.clock.gap(time);
         if dt <= 0.0 {
             return;
         }
@@ -299,32 +301,30 @@ impl H4TracerField {
                 length(std::array::from_fn(|axis| last[axis] - at[axis])) / dt
             });
             let values = values(tracer.object);
-            let onset = onsets.of(tracer.object, &tracer.scale_by, values.as_ref(), time);
+            let onset = onsets.of(tracer.object, &tracer.scale_by, values, time);
             let TracerFrame {
                 mut state, live, ..
-            } = tracer.frame(values.as_ref(), at, eye, time, onset);
+            } = tracer.frame(values, at, eye, time, onset);
             state.speed = running.speed;
             state.length = running.length;
             if live {
-                running.place_to(&tracer.definition, &state, at, &mut spawned);
+                running.place_to(&tracer.definition.tracer, &state, at, &mut spawned);
             }
-            running.update(&tracer.definition, &state, dt);
+            running.update(&tracer.definition.tracer, &state, dt);
         }
     }
 
     /// The trailing tracer at `index`'s frame, or none while it has one
     /// profile or fewer (`TracerGpu::Render`).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
         index: usize,
         tracer: &H4TracerAt,
         values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
+        at: SimFrame<'_>,
         onset: f32,
     ) -> Option<H4TracerDraw> {
+        let SimFrame { bones, eye, time, .. } = at;
         let running = self.running.get(index)?;
         if running.count() <= 1 {
             return None;
@@ -336,8 +336,8 @@ impl H4TracerField {
         state.speed = running.speed;
         state.length = running.length;
         let definition = &*tracer.definition;
-        let step = percentile_step(running.length, definition.density.scalar(&state));
-        let offset = definition.offset.scalar(&state);
+        let step = percentile_step(running.length, definition.tracer.density.scalar(&state));
+        let offset = definition.tracer.offset.scalar(&state);
         let states = running
             .rows
             .iter()

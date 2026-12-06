@@ -19,12 +19,24 @@ pub(in crate::app::model_preview) enum StateCall {
     UseProgram(Option<glow::NativeProgram>),
     BindVertexArray(Option<glow::NativeVertexArray>),
     BindBuffer(u32, Option<glow::NativeBuffer>),
-    ActiveTexture(u32),
+    ActiveTexture(TextureUnit),
     BindTexture(u32, Option<glow::NativeTexture>),
     PolygonOffset(f32, f32),
     BlendColor([f32; 4]),
     /// A sampler's unit, set on the program in use.
     Uniform1i(Option<glow::NativeUniformLocation>, i32),
+}
+
+/// A texture unit, counted from 0: `TEXTURE0` and on. `glActiveTexture`
+/// takes the enum, a sampler uniform the count; this keeps the two apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) struct TextureUnit(pub(in crate::app::model_preview) u32);
+
+impl TextureUnit {
+    /// The unit as `glActiveTexture` takes it.
+    pub(in crate::app::model_preview) fn gl(self) -> u32 {
+        glow::TEXTURE0 + self.0
+    }
 }
 
 /// The state a pass hands over: only the calls it makes, in its order. Built
@@ -106,7 +118,7 @@ impl PassState {
         self.with(StateCall::BindBuffer(target, Some(buffer)))
     }
 
-    pub(in crate::app::model_preview) fn active_texture(self, unit: u32) -> Self {
+    pub(in crate::app::model_preview) fn active_texture(self, unit: TextureUnit) -> Self {
         self.with(StateCall::ActiveTexture(unit))
     }
 
@@ -141,32 +153,32 @@ impl PassState {
         self.with(StateCall::Uniform1i(location, value))
     }
 
-    /// A sampler: `texture` bound to `target` on unit `unit` (counted from
-    /// `TEXTURE0`), and the program's sampler at `location` set to it, in
-    /// that order. The unit stays active.
+    /// A sampler: `texture` bound to `target` on unit `unit`, and the
+    /// program's sampler at `location` set to it, in that order. The unit
+    /// stays active.
     pub(in crate::app::model_preview) fn sampler(
         self,
-        unit: u32,
+        unit: TextureUnit,
         target: u32,
         texture: Option<glow::NativeTexture>,
         location: Option<glow::NativeUniformLocation>,
     ) -> Self {
-        self.active_texture(glow::TEXTURE0 + unit)
+        self.active_texture(unit)
             .bind_texture(target, texture)
-            .uniform_1_i32(location, unit as i32)
+            .uniform_1_i32(location, unit.0 as i32)
     }
 
     /// `texture` bound to `target` on `unit`, then unit 0 active again: how
     /// a pass binds a map beside the one on unit 0.
     pub(in crate::app::model_preview) fn texture_on(
         self,
-        unit: u32,
+        unit: TextureUnit,
         target: u32,
         texture: Option<glow::NativeTexture>,
     ) -> Self {
         self.active_texture(unit)
             .bind_texture(target, texture)
-            .active_texture(glow::TEXTURE0)
+            .active_texture(TextureUnit(0))
     }
 
     /// Faces culled as the model shows them, the back face named: off with
@@ -197,8 +209,13 @@ impl PassState {
     }
 
     /// Make the calls, in order.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn apply(&self, gl: &glow::Context) {
         for call in &self.calls {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 match *call {
                     StateCall::Enable(capability) => gl.enable(capability),
@@ -222,7 +239,7 @@ impl PassState {
                     StateCall::UseProgram(program) => gl.use_program(program),
                     StateCall::BindVertexArray(array) => gl.bind_vertex_array(array),
                     StateCall::BindBuffer(target, buffer) => gl.bind_buffer(target, buffer),
-                    StateCall::ActiveTexture(unit) => gl.active_texture(unit),
+                    StateCall::ActiveTexture(unit) => gl.active_texture(unit.gl()),
                     StateCall::BindTexture(target, texture) => gl.bind_texture(target, texture),
                     StateCall::PolygonOffset(factor, units) => gl.polygon_offset(factor, units),
                     StateCall::BlendColor([red, green, blue, alpha]) => {
@@ -269,10 +286,10 @@ mod tests {
     fn a_sampler_binds_its_texture_then_sets_its_unit() {
         assert_eq!(
             PassState::new()
-                .sampler(3, glow::TEXTURE_3D, None, None)
+                .sampler(TextureUnit(3), glow::TEXTURE_3D, None, None)
                 .calls(),
             [
-                StateCall::ActiveTexture(glow::TEXTURE3),
+                StateCall::ActiveTexture(TextureUnit(3)),
                 StateCall::BindTexture(glow::TEXTURE_3D, None),
                 StateCall::Uniform1i(None, 3),
             ]
@@ -283,12 +300,12 @@ mod tests {
     fn a_texture_on_another_unit_leaves_unit_0_active() {
         assert_eq!(
             PassState::new()
-                .texture_on(glow::TEXTURE2, glow::TEXTURE_3D, None)
+                .texture_on(TextureUnit(2), glow::TEXTURE_3D, None)
                 .calls(),
             [
-                StateCall::ActiveTexture(glow::TEXTURE2),
+                StateCall::ActiveTexture(TextureUnit(2)),
                 StateCall::BindTexture(glow::TEXTURE_3D, None),
-                StateCall::ActiveTexture(glow::TEXTURE0),
+                StateCall::ActiveTexture(TextureUnit(0)),
             ]
         );
     }

@@ -3,9 +3,10 @@
 
 use super::dx9::passes::Dx9Layer;
 use super::functions::change_colors_for;
-use super::{
-    MaterialTextures, ModelGpuCamera, ModelPreviewData, ModelPreviewLayer, ModelPreviewState,
-    ModelRenderMode, PreviewCamera, RenderModelPreview, animation_skinning_rows, ce, common,
+use crate::app::model_preview::{
+    materials::MaterialTextures, common::{self, camera::{ModelGpuCamera, PreviewCamera}},
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview},
+    state::{ModelPreviewState, ModelRenderMode}, animation::animation_skinning_rows, ce,
 };
 use eframe::egui;
 use eframe::egui::Ui;
@@ -16,21 +17,6 @@ pub(in crate::app::model_preview) use visibility::*;
 mod functions;
 pub(in crate::app::model_preview) use functions::*;
 
-/// The batches the current toggles and region selections draw.
-///
-/// The overlay toggles are draw-time filters: the collision and physics
-/// layers sit merged in the geometry from the moment the worker delivers
-/// them, and showing or hiding them costs one batch-list rebuild — not the
-/// tag re-reads that froze the frame when the toggles re-merged the preview.
-/// Gated on `overlays_loaded` so a standalone collision/physics tag — whose
-/// MAIN content uses these region names — is never filtered.
-///
-/// An overlay region shares its selection with the render region of the same
-/// name, so it follows the variant when its permutations are named like the
-/// render model's. When they aren't — a Halo CE gbxmodel names its monitor
-/// permutations `monitor`/`lightning-100` while the collision model's only
-/// one is `__base` — the selected name matches no overlay batch, and the
-/// overlay draws its region's first permutation instead of vanishing.
 /// The frame `state` shows of `data` in `rect` at `time` over `background`,
 /// with `forced` exports set over what the functions make. The app and the
 /// headless harness both build their frames here.
@@ -56,6 +42,10 @@ pub(in crate::app::model_preview) fn build_frame(
     );
     let skinning_rows = animation_skinning_rows(data, state);
     let mut function_values = function_values_for(data, &state.function_inputs, time);
+    // Made once and read twice: by the shaders, and for whether anything
+    // runs on by itself.
+    let attached = attached_values(data, time);
+    let functions_move = object_functions_move(data, function_values.as_ref(), &attached);
     // What a function exports, which its inputs cannot reach: a scripted
     // value, say. Only the harness forces any.
     if let Some(values) = function_values.as_mut() {
@@ -66,6 +56,7 @@ pub(in crate::app::model_preview) fn build_frame(
     let mut frame = ModelGpuFrame {
         preview,
         geometry_id: data.geometry_id,
+        ui_frame: 0,
         mesh_id: data.mesh_id,
         textures_id: data.textures_id,
         visible_batches,
@@ -82,7 +73,7 @@ pub(in crate::app::model_preview) fn build_frame(
             .uses_textures()
             .then(|| data.textures.clone())
             .flatten(),
-        bones: skinning_rows.clone().map(Arc::new),
+        bones: skinning_rows.map(Arc::new),
         game_shaders: state.game_shaders,
         default_lights: state.default_lights,
         active_camo: state.active_camo,
@@ -93,9 +84,9 @@ pub(in crate::app::model_preview) fn build_frame(
         time,
         h2: Default::default(),
         ce: Default::default(),
-        object_moves: object_moves(data, &state.function_inputs, time, function_values.as_ref()),
+        object_moves: object_moves(data, functions_move, function_values.as_ref()),
         function_values,
-        attached_values: attached_values(data, time),
+        attached_values: attached,
         attached_colors: attached_colors(data),
         shown: common::features::FeatureShown::of(&data.preview, &state.region_selections),
         change_colors: change_colors_for(
@@ -115,7 +106,7 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
     let Some(hovered) = state.material_editor.as_ref().and_then(|editor| editor.hovered.as_ref()) else {
         return Vec::new();
     };
-    let materials = super::material_editor::editor_materials(&data.preview);
+    let materials = super::material_editor::editor_materials_of(data);
     let Some(material) = materials.iter().find(|material| &material.key == hovered) else {
         return Vec::new();
     };
@@ -141,6 +132,10 @@ fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) 
 pub(in crate::app::model_preview) struct ModelGpuFrame {
     pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
     pub(in crate::app::model_preview) geometry_id: u64,
+    /// The UI frame it is drawn in (`egui::Context::cumulative_frame_nr`),
+    /// which says which models are on screen and keep their GPU slots; 0
+    /// where no UI draws it (the harness).
+    pub(in crate::app::model_preview) ui_frame: u64,
     /// See `ModelPreviewData::mesh_id`.
     pub(in crate::app::model_preview) mesh_id: u64,
     /// What `textures` belongs to; see `ModelPreviewData::textures_id`.
@@ -204,6 +199,31 @@ pub(in crate::app::model_preview) fn preview_clock(ui: &Ui) -> f32 {
 }
 
 impl ModelGpuFrame {
+    /// Whether the picture culls the back faces of batch `batch`: not with
+    /// Render Backfaces on, not for collision and physics (drawn both sides
+    /// over the model), and not where the material's own passes draw both
+    /// sides ([`MaterialTextures::draws_both_sides`]). Inspect picks by this,
+    /// so the back of a two-sided face names that face.
+    pub(in crate::app::model_preview) fn batch_culls_back(&self, batch: usize) -> bool {
+        if self.show_backfaces {
+            return false;
+        }
+        let Some(batch) = self.preview.batches.get(batch) else {
+            return true;
+        };
+        if matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics) {
+            return false;
+        }
+        let material = usize::from(batch.material_index);
+        let group = self.preview.materials.get(material).map(|known| known.shader_group);
+        let decorators_two_sided = self.preview.decorators.as_ref().is_some_and(|set| set.two_sided);
+        !self
+            .textures
+            .as_ref()
+            .and_then(|textures| textures.get(material))
+            .is_some_and(|textures| textures.draws_both_sides(self.game_shaders, group, decorators_two_sided))
+    }
+
     /// The outputs of the object that owns `material`.
     pub(in crate::app::model_preview) fn outputs_of(&self, material: usize) -> [f32; 4] {
         let object = self
@@ -297,9 +317,9 @@ impl ModelGpuFrame {
                         .filter(|layer| self.dx9_draws(**layer))
                         .flat_map(|layer| &material.dx9_layers[*layer as usize])
                         .any(|pass| {
-                            let outputs = self.outputs_of(batch.material_index as usize);
+                            // The kept answer first; the outputs only when it is no.
                             pass.moves()
-                                || pass.moves_with(&outputs)
+                                || pass.moves_with(&self.outputs_of(batch.material_index as usize))
                                 || (self.object_moves && pass.reads_outputs())
                         })
                 })
@@ -309,13 +329,80 @@ impl ModelGpuFrame {
 
 #[cfg(test)]
 mod tests {
-    use super::super::material_editor::MaterialKey;
+    use crate::app::model_preview::material_editor::MaterialKey;
     use super::*;
 
     fn frame_of(state: &ModelPreviewState) -> ModelGpuFrame {
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
         build_frame(data, state, rect, 0.0, [0.0; 3], &[])
+    }
+
+    /// A Halo 2 overshield shader draws only while `object_overshield_amount`
+    /// is above 0, so the object offers it as an input, and a slider.
+    #[test]
+    fn a_halo_2_overshield_material_offers_its_amount() {
+        let mut state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\elite.render_model",
+            &[(b"shad", "shaders\\overshield")],
+        );
+        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
+        let overshield = crate::app::model_preview::gen3::pipeline::OVERSHIELD.to_owned();
+        assert!(!shader_input_names(data, 0).contains(&overshield));
+        let mut preview = (*data.preview).clone();
+        preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
+        data.preview = Arc::new(preview);
+        assert!(shader_input_names(data, 0).contains(&overshield));
+    }
+
+    /// A material whose game passes draw both sides (Halo CE's `two-sided`,
+    /// a pass culling nothing) is not back-culled, so Inspect picks its back;
+    /// a single-sided one is, and with Game Shaders off every material is.
+    #[test]
+    fn only_a_two_sided_materials_batches_keep_their_backs() {
+        use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
+        use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+        let state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\leaves.render_model",
+            &[(b"soso", "shaders\\leaf"), (b"soso", "shaders\\bark")],
+        );
+        let mut frame = frame_of(&state);
+        let depth = Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true };
+        let mut both = Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth);
+        both.cull = Dx9Cull::None;
+        let mut leaf = MaterialTextures::default();
+        leaf.dx9_layers[0].push(both);
+        let mut bark = MaterialTextures::default();
+        bark.dx9_layers[0].push(Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth));
+        frame.textures = Some(Arc::new(vec![leaf, bark]));
+        frame.show_backfaces = false;
+        frame.game_shaders = true;
+        let batch_of = |material: u16| {
+            frame.preview.batches.iter().position(|batch| batch.material_index == material).expect("a batch per material")
+        };
+        let (leaf_batch, bark_batch) = (batch_of(0), batch_of(1));
+        assert!(!frame.batch_culls_back(leaf_batch), "a two-sided material's back was culled");
+        assert!(frame.batch_culls_back(bark_batch), "a single-sided material's back was kept");
+        frame.game_shaders = false;
+        assert!(frame.batch_culls_back(leaf_batch), "the slots' own draw culls every material");
+    }
+
+    /// The names the sliders and shaders read are found once for a preview
+    /// and its textures, and found again when either is replaced.
+    #[test]
+    fn shader_inputs_are_found_once_per_preview_and_textures() {
+        let mut state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\elite.render_model",
+            &[(b"shad", "shaders\\overshield")],
+        );
+        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
+        let first = shader_input_names(data, 0);
+        assert!(Arc::ptr_eq(&first, &shader_input_names(data, 0)), "found again for the same preview");
+        assert!(data.set_textures(vec![MaterialTextures::default()], false));
+        assert!(!Arc::ptr_eq(&first, &shader_input_names(data, 0)), "kept over new textures");
+        let textured = shader_input_names(data, 0);
+        data.preview = Arc::new((*data.preview).clone());
+        assert!(!Arc::ptr_eq(&textured, &shader_input_names(data, 0)), "kept over a new preview");
     }
 
     /// The Material Editor's hovered material lights the parts it draws,
@@ -330,7 +417,7 @@ mod tests {
         // As a load picks it.
         state.region_selections.insert(
             "body".to_owned(),
-            super::super::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+            crate::app::model_preview::state::ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
         );
         assert_eq!(frame_of(&state).visible_batches, [0, 1]);
         assert!(frame_of(&state).highlight.is_empty(), "nothing hovered");
@@ -342,7 +429,7 @@ mod tests {
         // Its region hidden, it has no part to light.
         state.region_selections.insert(
             "body".to_owned(),
-            super::super::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
+            crate::app::model_preview::state::ModelRegionSelection { enabled: false, permutation: "base".to_owned() },
         );
         assert!(frame_of(&state).highlight.is_empty(), "hidden parts stay dark");
     }

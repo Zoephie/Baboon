@@ -7,6 +7,19 @@ pub(in crate::app) enum StringIdGroup {
     Prefix { prefix: String, indices: Vec<usize> },
 }
 
+/// An id split at its first underscore, when the parts on both sides are
+/// nonempty: its group prefix and the rest.
+pub(in crate::app) fn split_id_prefix(id: &str) -> Option<(&str, &str)> {
+    id.split_once('_')
+        .filter(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
+}
+
+/// An id's group prefix: its first underscore part, when that and the rest
+/// are both nonempty.
+pub(in crate::app) fn id_prefix(id: &str) -> Option<&str> {
+    split_id_prefix(id).map(|(prefix, _)| prefix)
+}
+
 /// Repeated, nonempty first underscore parts form one level of groups.
 /// Singleton prefixes and IDs without a usable prefix/suffix remain entries.
 /// Indices always address the original input; labels and children sort by ID.
@@ -14,18 +27,16 @@ pub(in crate::app) fn group_string_ids<'a>(
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Vec<StringIdGroup> {
     let ids: Vec<_> = ids.into_iter().collect();
-    let prefix = |id: &'a str| {
-        id.split_once('_')
-            .filter(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
-            .map(|(prefix, _)| prefix)
-    };
+    let prefix = |id: &'a str| id_prefix(id);
     let mut members: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, id) in ids.iter().enumerate() {
         if let Some(prefix) = prefix(id) {
             members.entry(prefix).or_default().push(index);
         }
     }
-    let mut groups = Vec::new();
+    // Sorted by keys that borrow the ids: a label is built only for a
+    // prefix group, which needs one anyway.
+    let mut groups: Vec<(&str, StringIdGroup)> = Vec::new();
     for (prefix, indices) in &members {
         if indices.len() < 2 {
             continue;
@@ -33,7 +44,7 @@ pub(in crate::app) fn group_string_ids<'a>(
         let mut indices = indices.clone();
         indices.sort_by(|a, b| ids[*a].cmp(ids[*b]));
         groups.push((
-            (*prefix).to_owned(),
+            *prefix,
             StringIdGroup::Prefix {
                 prefix: (*prefix).to_owned(),
                 indices,
@@ -47,9 +58,9 @@ pub(in crate::app) fn group_string_ids<'a>(
         {
             continue;
         }
-        groups.push(((*id).to_owned(), StringIdGroup::Entry(index)));
+        groups.push((*id, StringIdGroup::Entry(index)));
     }
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    groups.sort_by_key(|group| group.0);
     groups.into_iter().map(|(_, group)| group).collect()
 }
 

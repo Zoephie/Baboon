@@ -4,6 +4,7 @@ use super::animation::Gen3Animation;
 use super::dialect::{Gen3Dialect, RenderMethodDialect};
 use super::pass::{Gen3Blend, Gen3Pass};
 use super::{Image, ImageTexels, Sampler};
+use crate::app::model_preview::common::extension::Extension;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,12 +22,38 @@ pub(crate) struct Gen3Texture {
     pub(crate) texels: ImageTexels,
     /// The levels past `image`, as the bitmap stores them (none for one
     /// built without mips); `None` to generate them.
-    pub(crate) mips: Option<Arc<Vec<Image>>>,
+    pub(crate) mips: Option<Arc<[Image]>>,
     /// What the tag asks of the sampler; none for the engine's own textures.
     pub(crate) sampler: Option<Sampler>,
     /// The bitmap's other images, in order with `image` standing at its index,
     /// for a `FrameIndex` animation to choose among. Empty without one.
     pub(crate) frames: Vec<Arc<Image>>,
+}
+
+impl Gen3Texture {
+    /// One of the engine's own textures: `image` as it is, linear, its mips
+    /// generated, no sampler asked for and no frames.
+    pub(crate) fn plain(uniform: impl Into<String>, image: Arc<Image>) -> Self {
+        Self::sampled(uniform, image, ImageTexels::Linear, None, None)
+    }
+
+    /// A texture without frames to choose among.
+    pub(crate) fn sampled(
+        uniform: impl Into<String>,
+        image: Arc<Image>,
+        texels: ImageTexels,
+        mips: Option<Arc<[Image]>>,
+        sampler: Option<Sampler>,
+    ) -> Self {
+        Self {
+            uniform: uniform.into(),
+            image,
+            texels,
+            mips,
+            sampler,
+            frames: Vec::new(),
+        }
+    }
 }
 
 /// A shader's passes and everything they read.
@@ -50,7 +77,7 @@ pub(crate) struct Gen3Material {
     pub(crate) decal_modulates_specular: bool,
     pub(crate) after_lighting: bool,
     /// `sort layer`, for what blends.
-    pub(crate) sort_layer: i32,
+    pub(crate) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
     /// `static_prt_ambient`, `_linear` and `_quadratic`.
     pub(crate) prt: [Option<Arc<Gen3Pass>>; 3],
     pub(crate) camo: Option<Arc<Gen3Pass>>,
@@ -79,18 +106,15 @@ pub(crate) enum Gen3MaterialDialect {
 }
 
 /// What a game's materials carry past the shared ones, as the shared
-/// pipeline reads it.
-pub(crate) trait Gen3MaterialExtension:
-    std::fmt::Debug + Send + Sync + std::any::Any
-{
-    fn as_any(&self) -> &dyn std::any::Any;
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+/// pipeline reads it. [`Extension`] reads it back as the game's own type, on
+/// the `dyn` value rather than the `Arc` that holds it.
+pub(crate) trait Gen3MaterialExtension: Extension {
     /// Which of `uniform`'s images draws for an object at `values` and
     /// `time`, owned by its object `owner`, if the extension picks it.
     fn frame(
         &self,
         uniform: &str,
-        values: Option<&super::super::super::functions::FunctionValues>,
+        values: Option<&crate::app::model_preview::functions::FunctionValues>,
         time: f32,
         owner: u8,
     ) -> Option<usize>;
@@ -121,6 +145,32 @@ impl Gen3Material {
         }
     }
 
+    /// Whether the game draws this material's own passes with no face culled,
+    /// for a material of shader group `group`: Reach's foliage (see
+    /// `reach_draws_two_sided`), and a decorator set's when the set renders
+    /// two-sided (`decorators_two_sided`). The renderer's cull and Inspect's
+    /// pick both follow this, so a face drawn from behind is picked from
+    /// behind.
+    pub(crate) fn draws_both_sides(&self, group: Option<u32>, decorators_two_sided: bool) -> bool {
+        let foliage = group == Some(u32::from_be_bytes(*b"rmfl"));
+        (self.dialect() == Gen3Dialect::Reach && foliage) || (self.decorator && decorators_two_sided)
+    }
+
+    /// Whether a pass it draws among the transparents reads the scene behind
+    /// it: `scene_ldr_texture` (Cortana, water) or one of ODST's screen maps.
+    /// The frame copies the scene for such a material before its
+    /// transparents draw, as the game resolves it then.
+    pub(crate) fn samples_scene_behind(&self) -> bool {
+        std::iter::once(&self.lit)
+            .chain(self.fringe.as_ref())
+            .any(|pass| {
+                pass.textures.iter().any(|(name, _)| {
+                    name == SCENE_LDR_TEXTURE
+                        || self.screen_maps.iter().any(|map| name.ends_with(map.as_str()))
+                })
+            })
+    }
+
     /// The game's own extension, if its materials carry one.
     pub(crate) fn extension(&self) -> Option<&dyn Gen3MaterialExtension> {
         match &self.dialect {
@@ -139,6 +189,9 @@ impl Gen3Material {
     }
 }
 
+/// The sampler a pass reads the scene behind it through.
+pub(crate) const SCENE_LDR_TEXTURE: &str = "GlobalTexture_scene_ldr_texture";
+
 /// Uniform values by name. Ordered only so the loader's snapshot prints them
 /// the same every run; everything here looks them up.
 pub(crate) type Gen3Values = std::collections::BTreeMap<String, Gen3Value>;
@@ -152,6 +205,91 @@ pub(crate) struct Gen3Shield {
     pub(crate) settings: Arc<Gen3ShieldSettings>,
 }
 
+/// What one Halo 3 or ODST object's render info gives its shield impact
+/// (Ares `visibility_render_objects.cpp` 485-509, `render_objects.cpp`
+/// 790-793, 919-922, 1848): whether it is a unit (`_object_mask_unit`:
+/// biped, vehicle or giant), whose shield readings alone are kept, whether its
+/// own model sets `has shield impact effect`, and its model's `shield impact
+/// parameter override`, if any.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Gen3ObjectShield {
+    pub(crate) object: u8,
+    pub(crate) unit: bool,
+    pub(crate) impact_effect: bool,
+    pub(crate) settings: Option<Arc<Gen3ShieldSettings>>,
+    /// Its bounding sphere, which the shield impact reads as `bound_sphere`;
+    /// none for what is no object tag (a `.model` opened alone).
+    pub(crate) bound: Option<Gen3BoundSphere>,
+}
+
+/// An object's bounding sphere at rest, as
+/// `object_compute_bounding_sphere_recursive` (halo3.dll 0x1807E47B0; Ares
+/// `objects/objects.cpp` 9663-9713) makes it: the definition's `bounding
+/// offset` through node 0's matrix, and its `bounding radius` (the preview's
+/// objects are unscaled). `center` is in the preview's rest space, carried by
+/// `node`, which the pose moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Gen3BoundSphere {
+    pub(crate) center: [f32; 3],
+    pub(crate) node: usize,
+    pub(crate) radius: f32,
+}
+
+impl Gen3BoundSphere {
+    /// `object`'s sphere, its node 0 placed by `frame` (the object's own
+    /// rest space for the opened object, where attaching puts it for an
+    /// attached one).
+    pub(in crate::app::model_preview) fn read(
+        object: &blam_tags::TagFile,
+        frame: &dyn Fn(
+            &crate::app::model_preview::data::RenderModelPreviewMarker,
+        ) -> (crate::app::model_preview::common::marker::MarkerFrame, usize),
+    ) -> Option<Self> {
+        let fields = crate::app::editor::object_struct(object)?;
+        let offset = fields.read_point3d("bounding offset");
+        let origin = crate::app::model_preview::data::RenderModelPreviewMarker {
+            name: String::new(),
+            node_index: 0,
+            position: [offset.x, offset.y, offset.z],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: None,
+        };
+        let (place, node) = frame(&origin);
+        Some(Self {
+            center: place.position,
+            node,
+            radius: fields.read_real("bounding radius").unwrap_or(0.0),
+        })
+    }
+}
+
+impl Gen3ObjectShield {
+    /// `object`'s, from its tag and its `.model`: `group` is the object
+    /// tag's group, `override_settings` its model's override as read.
+    pub(crate) fn read(
+        object: u8,
+        group: [u8; 4],
+        model: Option<blam_tags::TagStruct<'_>>,
+        override_settings: Option<Arc<Gen3ShieldSettings>>,
+        bound: Option<Gen3BoundSphere>,
+    ) -> Self {
+        Self {
+            object,
+            unit: matches!(&group, b"bipd" | b"vehi" | b"gint"),
+            impact_effect: model.is_some_and(|model| {
+                crate::app::model_preview::common::fields::has_flag(
+                    model,
+                    "flags",
+                    "has shield impact effect",
+                )
+            }),
+            settings: override_settings,
+            bound,
+        }
+    }
+}
+
 /// A `shield_impact` tag, as constants and its two noise maps by uniform suffix.
 #[derive(Debug)]
 pub(crate) struct Gen3ShieldSettings {
@@ -161,161 +299,53 @@ pub(crate) struct Gen3ShieldSettings {
 }
 
 #[cfg(test)]
-mod texel_tests {
-    use super::super::*;
-    use blam_tags::bitmap::BitmapFormat;
+mod scene_tests {
+    use crate::app::model_preview::gen3::shaders::*;
+    use crate::core::hlsl::parse::TextureKind;
+    use std::sync::Arc;
 
-    fn animation(input: &str, range: &str) -> Gen3Animation {
-        Gen3Animation {
-            uniform: String::new(),
-            writes: Gen3Animated::First,
-            function: blam_tags::TagFunction::parse(&[0; 32]).unwrap(),
-            input: input.to_owned(),
-            range: range.to_owned(),
-            period: 1.0,
-            clock: Gen3Clock::IndexShift,
+    fn material(textures: &[&str], screen_maps: &[&str]) -> Gen3Material {
+        let pass = Arc::new(Gen3Pass {
+            fullscreen: false,
+            vertex: String::new(),
+            pixel: String::new(),
+            uniforms: Vec::new(),
+            textures: textures
+                .iter()
+                .map(|name| ((*name).to_owned(), TextureKind::Flat))
+                .collect(),
+        });
+        Gen3Material {
+            dialect: Gen3MaterialDialect::Reach,
+            albedo: None,
+            lit: pass,
+            screen_maps: screen_maps.iter().map(|map| (*map).to_owned()).collect(),
+            decal: false,
+            decal_modulates_specular: false,
+            after_lighting: false,
+            sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
+            prt: [None, None, None],
+            camo: None,
+            shadow_generate: None,
+            dynamic_light: None,
+            blend: Gen3Blend::AlphaBlend,
+            values: Default::default(),
+            textures: Vec::new(),
+            change_colors: Vec::new(),
+            animations: Vec::new(),
+            shield: None,
+            fringe: None,
+            decorator: false,
         }
     }
 
     #[test]
-    fn an_empty_name_beside_a_named_one_reads_full() {
-        let values = FunctionValues::from([("power".to_owned(), 0.25), ("heat".to_owned(), 0.5)]);
-        let values = Some(&values);
-        assert_eq!(animation("power", "").sample(0.0, 0, values), (0.25, 1.0));
-        assert_eq!(animation("", "heat").sample(0.0, 0, values), (1.0, 0.5));
-        assert_eq!(
-            animation("power", "heat").sample(0.0, 0, values),
-            (0.25, 0.5)
+    fn a_material_reading_the_scene_ldr_texture_or_a_screen_map_wants_the_scene_copied() {
+        assert!(material(&[SCENE_LDR_TEXTURE], &[]).samples_scene_behind());
+        assert!(material(&["p_lighting_screen_map"], &["screen_map"]).samples_scene_behind());
+        assert!(
+            !material(&["base_map", "albedo_texture"], &[]).samples_scene_behind(),
+            "a material reading only its own maps needs no copy"
         );
-        assert_eq!(animation("missing", "").sample(0.0, 0, values), (0.0, 1.0));
-    }
-
-    #[test]
-    fn render_time_is_the_clock_only_in_odst_screen_shaders() {
-        let values = FunctionValues::new();
-        let mut timed = animation("render_time", "");
-        assert_eq!(
-            timed.sample(0.25, 0, Some(&values)),
-            (0.0, 1.0),
-            "an object function, and none is set"
-        );
-        timed.clock = Gen3Clock::ScaledIndexShift;
-        assert_eq!(timed.sample(0.25, 0, Some(&values)), (0.0, 1.0));
-        timed.clock = Gen3Clock::ScaledIndexScreen;
-        assert_eq!(timed.sample(0.25, 0, Some(&values)), (0.25, 0.0));
-    }
-
-    #[test]
-    fn unique_id_runs_each_object_out_of_step() {
-        let mut unique = animation("unique_id", "");
-        unique.period = 4.0;
-        assert_eq!(unique.sample(1.0, 0, None), (0.25, 0.0));
-        assert_eq!(
-            unique.sample(1.0, 2, None),
-            (0.75, 0.0),
-            "Halo 3: time plus the object's index"
-        );
-        unique.clock = Gen3Clock::ScaledIndexShift;
-        assert_eq!(unique.sample(1.0, 2, None).0, (1.0 + 2.0 * 1.37317) / 4.0);
-    }
-
-    #[test]
-    fn reachs_unique_id_holds_still_unless_the_function_is_periodic() {
-        let mut unique = animation("unique_id", "");
-        unique.period = 4.0;
-        unique.clock = Gen3Clock::PeriodicIndexShift;
-        let held = (2.0f32 * 1.37317).rem_euclid(1.0);
-        assert_eq!(unique.sample(1.0, 2, None), (held, 0.0));
-        assert_eq!(unique.sample(3.0, 2, None), (held, 0.0), "no time in it");
-        unique.clock = Gen3Clock::ScaledIndexShift;
-        assert_ne!(
-            unique.sample(1.0, 2, None),
-            unique.sample(3.0, 2, None),
-            "ODST's runs on"
-        );
-    }
-
-    #[test]
-    fn nothing_named_runs_on_time() {
-        assert_eq!(animation("", "").sample(0.25, 0, None), (0.25, 0.0));
-    }
-
-    #[test]
-    fn the_dxgi_tables_signed_formats_read_signed_whatever_the_curve() {
-        for format in [
-            BitmapFormat::DxnSnorm,
-            BitmapFormat::V8u8,
-            BitmapFormat::Q8w8v8u8,
-            BitmapFormat::V16u16,
-        ] {
-            assert_eq!(ImageTexels::of(format, false), ImageTexels::Signed);
-            assert_eq!(ImageTexels::of(format, true), ImageTexels::Signed);
-        }
-    }
-
-    #[test]
-    fn unsigned_formats_follow_the_curve() {
-        assert_eq!(
-            ImageTexels::of(BitmapFormat::A8r8g8b8, true),
-            ImageTexels::Srgb
-        );
-        assert_eq!(
-            ImageTexels::of(BitmapFormat::A8r8g8b8, false),
-            ImageTexels::Linear
-        );
-        assert_eq!(
-            ImageTexels::of(BitmapFormat::Dxn, false),
-            ImageTexels::Linear
-        );
-    }
-
-    #[test]
-    fn halo4_reads_srgb_only_through_formats_with_an_srgb_twin() {
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt1, 5),
-            ImageTexels::Srgb
-        );
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::A8r8g8b8, 0),
-            ImageTexels::Srgb,
-            "unknown curve, colour format"
-        );
-        // Halo 3's rule would read these sRGB; Halo 4 has no sRGB view for them.
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5a, 5),
-            ImageTexels::Linear
-        );
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::A4r4g4b4, 1),
-            ImageTexels::Linear
-        );
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5, 2),
-            ImageTexels::Linear,
-            "gamma 2.0 is never sRGB"
-        );
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5, 3),
-            ImageTexels::Linear,
-            "nor linear"
-        );
-        assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxn, 0),
-            ImageTexels::Signed,
-            "dxn is BC5_SNORM"
-        );
-        assert_eq!(
-            ImageTexels::of(BitmapFormat::Dxn, false),
-            ImageTexels::Linear,
-            "Halo 3 reads its `dxn` differently"
-        );
-    }
-
-    #[test]
-    fn an_unknown_curve_falls_back_on_the_format() {
-        assert!(ImageTexels::default_srgb(BitmapFormat::Dxt1));
-        assert!(ImageTexels::default_srgb(BitmapFormat::A8r8g8b8));
-        assert!(!ImageTexels::default_srgb(BitmapFormat::DxnSnorm));
-        assert!(!ImageTexels::default_srgb(BitmapFormat::Abgrfp16));
     }
 }

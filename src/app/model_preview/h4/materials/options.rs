@@ -1,10 +1,11 @@
 //! A Halo 4 shader's entry points, blend and sampler options, as read off the tag.
 
-use super::super::super::{ResolveCaches, TagReader};
+use crate::app::model_preview::{materials::ResolveCaches, load::TagReader};
 use super::{
-    Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Stage, elements, translate_pass,
+    Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Sampler, Stage, elements,
+    translate_pass,
 };
-use blam_tags::material::MaterialShader;
+use blam_tags::material::{MaterialAlphaBlendMode, MaterialShader};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,33 +31,43 @@ pub(in crate::app::model_preview) struct H4Shader {
 /// opaque, alpha_blend, additive, opaque_alpha_blend, pre_multiplied_alpha,
 /// add_src_times_srcalpha, multiply, inv_alpha_blend, alpha_blend_max and
 /// maximum (`materials.md` §2.3).
-pub(in crate::app::model_preview) fn h4_blend(mode: u8) -> Gen3Blend {
+pub(in crate::app::model_preview) fn h4_blend(mode: MaterialAlphaBlendMode) -> Gen3Blend {
+    use MaterialAlphaBlendMode as Mode;
     match mode {
-        1 | 24 => Gen3Blend::Additive,
-        2 => Gen3Blend::Multiply,
+        Mode::Additive | Mode::AlphaBlendAdditiveTransparent => Gen3Blend::Additive,
+        Mode::Multiply => Gen3Blend::Multiply,
         // `alpha_blend_max` differs only in its alpha's MAX, which the preview
         // reads as coverage. One kit material uses it.
-        3 | 14 | 22 => Gen3Blend::AlphaBlend,
-        4 => Gen3Blend::DoubleMultiply,
-        5 => Gen3Blend::PreMultiplied,
-        6 => Gen3Blend::Maximum,
-        7 => Gen3Blend::MultiplyAdd,
-        8 => Gen3Blend::AddSrcTimesDstAlpha,
-        9 => Gen3Blend::AddSrcTimesSrcAlpha,
-        10 => Gen3Blend::InvAlphaBlend,
-        11 => Gen3Blend::MotionBlurStatic,
-        12 => Gen3Blend::MotionBlurInhibit,
+        Mode::AlphaBlend | Mode::AlphaBlendConstant | Mode::AlphaBlendMax => Gen3Blend::AlphaBlend,
+        Mode::DoubleMultiply => Gen3Blend::DoubleMultiply,
+        Mode::PreMultipliedAlpha => Gen3Blend::PreMultiplied,
+        Mode::Maximum => Gen3Blend::Maximum,
+        Mode::MultiplyAdd => Gen3Blend::MultiplyAdd,
+        Mode::AddSrcTimesDstAlpha => Gen3Blend::AddSrcTimesDstAlpha,
+        Mode::AddSrcTimesSrcAlpha => Gen3Blend::AddSrcTimesSrcAlpha,
+        Mode::InvAlphaBlend => Gen3Blend::InvAlphaBlend,
+        Mode::MotionBlurStatic => Gen3Blend::MotionBlurStatic,
+        Mode::MotionBlurInhibit => Gen3Blend::MotionBlurInhibit,
         // `opaque_alpha_blend` counts as opaque (`GetIsOpaque`, X360
         // 0x82A9EA18), and the engine draws it with blending off
         // (0x82BCCEC8). The rest are screen and shadow-mask modes and
         // `minimum`/`revsubtract`, which no object's material uses; effects
         // draw those through `effect_blend`.
-        _ => Gen3Blend::Opaque,
+        Mode::Opaque
+        | Mode::OpaqueAlphaBlend
+        | Mode::ApplyShadowIntoShadowMask
+        | Mode::OverdrawApply
+        | Mode::WetScreenEffect
+        | Mode::Minimum
+        | Mode::RevSubtract
+        | Mode::ForgeLightmap
+        | Mode::ForgeLightmapInv
+        | Mode::ReplaceAllChannels => Gen3Blend::Opaque,
     }
 }
 
 /// `bitmap_filter_mode` as stored, onto the shared enum's meanings.
-pub(super) fn h4_filter(filter: u8) -> BitmapFilterMode {
+fn h4_filter(filter: u8) -> BitmapFilterMode {
     match filter {
         1 => BitmapFilterMode::Point,
         2 => BitmapFilterMode::Bilinear,
@@ -67,8 +78,16 @@ pub(super) fn h4_filter(filter: u8) -> BitmapFilterMode {
     }
 }
 
-pub(super) fn h4_address(address: u8) -> BitmapAddressMode {
+fn h4_address(address: u8) -> BitmapAddressMode {
     BitmapAddressMode::from_index(i128::from(address)).unwrap_or_default()
+}
+
+/// The sampler a baked texture's stored address modes and filter give it.
+pub(super) fn h4_sampler(texture: &blam_tags::material::BakedTexture) -> Sampler {
+    Sampler {
+        address: [h4_address(texture.address_u), h4_address(texture.address_v)],
+        filter: h4_filter(texture.filter),
+    }
 }
 
 /// Whether a bitmap tag exists, and whether its first image is a cube.
@@ -80,7 +99,7 @@ pub(super) fn bitmap_kind(
     if let Some(known) = caches.h4.bitmap_kinds.get(path) {
         return *known;
     }
-    let found = reader.load(path, "bitmap", b"bitm").ok().map(|tag| {
+    let found = reader.load(path, "bitmap", *b"bitm").ok().map(|tag| {
         elements(tag.root(), "bitmaps*")
             .first()
             .and_then(|image| image.field("type"))
@@ -92,7 +111,7 @@ pub(super) fn bitmap_kind(
 
 pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, String> {
     let tag = reader
-        .load(path, "material_shader", b"mats")
+        .load(path, "material_shader", *b"mats")
         .map_err(|error| error.to_string())?;
     let program = H4ShaderSource::read(reader, path)?.program(&H4_DEFINES)?;
     Ok(H4Shader {
@@ -131,7 +150,7 @@ impl H4Shader {
                     }
                     Err(_) => return None,
                 };
-                Some(Arc::new(super::super::super::gen3::shaders::pass_of(
+                Some(Arc::new(crate::app::model_preview::gen3::shaders::pass_of(
                     vertex, pixel,
                 )))
             })

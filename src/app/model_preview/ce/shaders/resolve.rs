@@ -1,28 +1,36 @@
 //! Halo CE's shaders resolved to the textures and passes the preview draws.
 
-use super::super::super::ce::shaders::{
+use super::{
     CeNumeric, ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
 };
-use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer};
-use super::super::super::materials::{
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, Dx9TextureSource};
+use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_image,
 };
-use super::super::super::{TagFile, TagReader};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::common::image::Image;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::TagReader;
+use crate::core::shader_translate::SamplerKind;
+use crate::app::model_preview::common::fields::scale_or_one;
+use super::options::{CeDetailFunction, CeDetailMask};
+use crate::app::model_preview::ce::options::CeOption;
+use blam_tags::TagStruct;
 use std::collections::HashMap;
 
 /// What a resolve keeps of Halo CE's across a model's materials.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct CeResolveCaches {
     /// The camouflage, read once.
-    pub(in crate::app::model_preview) camo: Option<Option<super::CeCamoSettings>>,
+    pub(in crate::app::model_preview) camo: Option<Result<super::CeCamoSettings, String>>,
     /// How many images a bitmap holds.
     pub(in crate::app::model_preview) image_counts: HashMap<String, usize>,
     /// The kit's model shader as GLSL, or why it could not be read, read
     /// once. `None` until asked for.
     pub(in crate::app::model_preview) model_common:
         Option<Result<super::CeModelCommon, String>>,
+    /// The kit's pass shaders, each file and defines translated once.
+    pub(in crate::app::model_preview) translated: super::CeTranslated,
 }
 use std::sync::Arc;
 
@@ -53,39 +61,36 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     caches: &mut ResolveCaches,
 ) -> MaterialTextures {
     let root = shader.root();
-    let flags = super::super::super::ce::shaders::ShaderFlags::of(root);
+    let flags = super::ShaderFlags::of(root);
     let has = |flag: &str| flags.has(flag);
-    // Both scale fields store 0 for "unset"; a 0 at runtime would collapse
-    // every texel to one (the cyborg ships `detail map v-scale` 0), so it can
-    // only mean 1.
-    let factor = |value: Option<f32>| value.filter(|v| v.is_finite() && *v != 0.0).unwrap_or(1.0);
+    // Both scale fields store 0 for "unset" (the cyborg ships `detail map
+    // v-scale` 0): `scale_or_one` reads that as 1.
     let mut bind = |path: Option<String>, scale: [f32; 2]| {
         let path = path.filter(|path| !path.is_empty())?;
         let image_index = ce_image_index(reader, &path, permutation, &mut caches.ce.image_counts);
         let binding = SlotBitmap {
             path,
-            image_index: image_index as i16,
+            image_index: i16::try_from(image_index).unwrap_or(i16::MAX),
             repeat_x: true,
             repeat_y: true,
             scale,
         };
         cached_bitmap(reader, &binding, caches)
     };
-    let detail_function = |name: Option<String>| match name.as_deref() {
-        Some("multiply") => DetailFunction::Multiply,
-        Some("double/biased add") => DetailFunction::BiasedAdd,
-        _ => DetailFunction::BiasedMultiply,
+    let detail_function = |field: &str| match CeDetailFunction::read(root, field).unwrap_or_default() {
+        CeDetailFunction::Multiply => DetailFunction::Multiply,
+        CeDetailFunction::DoubleBiasedAdd => DetailFunction::BiasedAdd,
+        CeDetailFunction::DoubleBiasedMultiply => DetailFunction::BiasedMultiply,
     };
 
     let mut textures = MaterialTextures::default();
     match &group {
         b"soso" => {
-            let map = [
-                factor(root.read_real("map u-scale")),
-                factor(root.read_real("map v-scale")),
-            ];
-            let detail = factor(root.read_real("detail map scale"));
-            let detail_v = factor(root.read_real("detail map v-scale"));
+            let SosoScales {
+                map,
+                detail,
+                detail_v,
+            } = SosoScales::of(root);
             textures.slots[TextureSlot::Base as usize] =
                 bind(root.read_tag_ref_path("base map"), map);
             textures.slots[TextureSlot::Multipurpose as usize] =
@@ -95,16 +100,13 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 [map[0] * detail, map[1] * detail * detail_v],
             );
             textures.detail = DetailComposition {
-                function: detail_function(root.read_enum_option("detail function")),
-                mask: CE_DETAIL_MASKS
-                    .iter()
-                    .position(|name| root.read_enum_option("detail mask").as_deref() == Some(*name))
-                    .unwrap_or(0) as u8,
+                function: detail_function("detail function"),
+                mask: CeDetailMask::read(root, "detail mask").unwrap_or_default().number() as u8,
                 xbox_channel_order: has("multipurpose map uses OG Xbox channel order"),
             };
             if !has("not alpha-tested") && !has("alpha-blended decal") {
-                textures.slots[TextureSlot::AlphaTest as usize] =
-                    textures.slots[TextureSlot::Base as usize].clone();
+                let base = textures.slots[TextureSlot::Base as usize].clone();
+                textures.slots[TextureSlot::AlphaTest as usize] = base;
             }
         }
         b"senv" => {
@@ -112,10 +114,10 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 bind(root.read_tag_ref_path("base map"), [1.0; 2]);
             textures.slots[TextureSlot::Detail as usize] = bind(
                 root.read_tag_ref_path("primary detail map"),
-                [factor(root.read_real("primary detail map scale")); 2],
+                [scale_or_one(root.read_real("primary detail map scale")); 2],
             );
             textures.detail = DetailComposition {
-                function: detail_function(root.read_enum_option("detail map function")),
+                function: detail_function("detail map function"),
                 ..Default::default()
             };
             if has("alpha-tested") {
@@ -128,39 +130,54 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     let mut common = caches.ce.model_common.take();
     let mut bitmap = |path: &str, kind: SamplerKind| {
         let image = ce_image_index(reader, path, permutation, &mut caches.ce.image_counts);
-        let key = (path.to_owned(), kind, image);
-        if let Some(cached) = caches.dx9_images.get(&key) {
-            return cached.clone();
-        }
-        let decoded = decode_image(reader, path, kind, image).map(Arc::new);
-        caches.dx9_images.insert(key, decoded.clone());
-        decoded
+        cached_dx9_image(reader, &mut caches.dx9_images, path, kind, image)
     };
     // Without the kit's shader source the material draws as with Game
     // Shaders off: no texture animation, nothing reading its functions. Said
     // in the preview's footer, or it just looks as it would anyway.
     let mut source_error = None;
     textures.dx9_layers[Dx9Layer::Lightmap as usize] =
-        ce_model_passes(reader, root, &group, &flags, &mut common, &mut bitmap)
+        ce_model_passes(reader, root, group, &flags, &mut common, &mut bitmap)
             .unwrap_or_else(|error| {
                 source_error = Some(error);
                 Vec::new()
             });
-    let transparent = ce_transparent_passes(reader, root, &group, &mut bitmap)
+    let mut layer_errors = Vec::new();
+    let transparent = ce_transparent_passes(
+        reader,
+        root,
+        group,
+        &mut bitmap,
+        &mut caches.ce.translated,
+        &mut layer_errors,
+    )
         .unwrap_or_else(|error| {
             source_error.get_or_insert(error);
             Vec::new()
         });
-    textures.game_shaders_error = source_error.clone();
+    // An extra layer left out still draws the rest, so it is said in the
+    // footer rather than failing the material.
+    layer_errors.dedup();
+    if source_error.is_none() && !layer_errors.is_empty() {
+        source_error = Some(format!("extra layers left out: {}", layer_errors.join("; ")));
+    }
+    textures.game_shaders_error.clone_from(&source_error);
     if matches!(&group, b"soso" | b"senv") {
         let settings = caches
             .ce
             .camo
             .get_or_insert_with(|| read_ce_camo_settings(reader));
-        if let Some(settings) = settings {
-            let two_sided = flags.has("two-sided");
-            textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
-                vec![ce_camo_pass(settings, two_sided, &mut bitmap)];
+        match settings {
+            Ok(settings) => {
+                let two_sided = flags.has("two-sided");
+                textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
+                    vec![ce_camo_pass(settings, two_sided, &mut bitmap)];
+            }
+            // Active Camo then draws the plain model; the footer says why,
+            // unless the shader's own passes already did.
+            Err(error) => {
+                textures.game_shaders_error.get_or_insert_with(|| error.clone());
+            }
         }
     }
     textures.dx9_layers[Dx9Layer::Transparent as usize] =
@@ -197,39 +214,23 @@ fn expand_ce_digits(
 ) -> Vec<Dx9DrawPass> {
     let mut expanded = Vec::with_capacity(passes.len());
     for pass in passes {
-        let Some(numeric) = CeNumeric::of(&pass.numeric).cloned() else {
+        let Some(numeric) = CeNumeric::of(pass.numeric.as_ref()).cloned() else {
             expanded.push(pass);
             continue;
         };
-        // `ce_image_index` wraps at the count, so this is the count itself.
-        let count = caches
-            .ce
-            .image_counts
-            .get(&numeric.map)
-            .copied()
-            .unwrap_or_else(|| {
-                reader
-                    .load(&numeric.map, "bitmap", b"bitm")
-                    .ok()
-                    .and_then(|tag| {
-                        blam_tags::bitmap::Bitmap::new(&tag)
-                            .ok()
-                            .map(|bitmap| bitmap.len())
-                    })
-                    .unwrap_or(1)
-            });
+        // A bitmap with no images makes no digit passes.
+        let count = ce_bitmap_count(reader, &numeric.map, &mut caches.ce.image_counts);
         for digit in 0..count {
-            let key = (numeric.map.clone(), SamplerKind::Texture2D, digit);
-            let image = caches
-                .dx9_images
-                .entry(key)
-                .or_insert_with(|| {
-                    decode_image(reader, &numeric.map, SamplerKind::Texture2D, digit).map(Arc::new)
-                })
-                .clone();
+            let image = cached_dx9_image(
+                reader,
+                &mut caches.dx9_images,
+                &numeric.map,
+                SamplerKind::Texture2D,
+                digit,
+            );
             let mut pass = pass.clone();
             if let Some(first) = pass.textures.first_mut() {
-                first.image = image;
+                first.source = Dx9TextureSource::Image(image);
             }
             pass.numeric = Some(Arc::new(CeNumeric {
                 count,
@@ -243,20 +244,6 @@ fn expand_ce_digits(
     expanded
 }
 
-/// Halo CE `detail mask` options in order; the index is what the fragment
-/// shader decodes (see [`DetailComposition::mask`]).
-pub(in crate::app::model_preview) const CE_DETAIL_MASKS: [&str; 9] = [
-    "none",
-    "reflection mask inverse",
-    "reflection mask",
-    "self-illumination mask inverse",
-    "self-illumination mask",
-    "change-color mask inverse",
-    "change-color mask",
-    "multipurpose map alpha inverse",
-    "multipurpose map alpha",
-];
-
 /// The image a Halo CE permutation picks of a bitmap: `rasterizer_set_texture`
 /// wraps it at the bitmap's count.
 fn ce_image_index(
@@ -268,9 +255,15 @@ fn ce_image_index(
     if permutation == 0 {
         return 0;
     }
-    let count = *counts.entry(path.to_owned()).or_insert_with(|| {
+    permutation % ce_bitmap_count(reader, path, counts).max(1)
+}
+
+/// How many images the bitmap at `path` holds, read once into `counts`; 1
+/// for one that won't load.
+fn ce_bitmap_count(reader: &TagReader, path: &str, counts: &mut HashMap<String, usize>) -> usize {
+    *counts.entry(path.to_owned()).or_insert_with(|| {
         reader
-            .load(path, "bitmap", b"bitm")
+            .load(path, "bitmap", *b"bitm")
             .ok()
             .and_then(|tag| {
                 blam_tags::bitmap::Bitmap::new(&tag)
@@ -278,6 +271,89 @@ fn ce_image_index(
                     .map(|bitmap| bitmap.len())
             })
             .unwrap_or(1)
-    });
-    permutation % count.max(1)
+    })
+}
+
+/// Image `index` of the bitmap at `path`, decoded in `kind`'s shape once into
+/// `images`.
+fn cached_dx9_image(
+    reader: &TagReader,
+    images: &mut HashMap<(String, SamplerKind, usize), Option<Arc<Image>>>,
+    path: &str,
+    kind: SamplerKind,
+    index: usize,
+) -> Option<Arc<Image>> {
+    images
+        .entry((path.to_owned(), kind, index))
+        .or_insert_with(|| decode_image(reader, path, kind, index).map(Arc::new))
+        .clone()
+}
+
+/// A `shader_model`'s map scales, each 0 read as 1 ([`scale_or_one`]):
+/// `map u-scale`/`map v-scale`, `detail map scale` and `detail map v-scale`.
+pub(super) struct SosoScales {
+    pub(super) map: [f32; 2],
+    pub(super) detail: f32,
+    pub(super) detail_v: f32,
+}
+
+impl SosoScales {
+    pub(super) fn of(root: TagStruct<'_>) -> Self {
+        Self {
+            map: [
+                scale_or_one(root.read_real("map u-scale")),
+                scale_or_one(root.read_real("map v-scale")),
+            ],
+            detail: scale_or_one(root.read_real("detail map scale")),
+            detail_v: scale_or_one(root.read_real("detail map v-scale")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::model_preview::dx9::passes::{Dx9Compare, Dx9Depth};
+    use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+
+    /// With `BLAM_TEST_HCEEK`: a numeric pass splits into a pass per image
+    /// of its bitmap, and keeps the bitmap's count, so the next resolve of
+    /// a numeric shader reads no tag for it. It used to load the bitmap
+    /// again on every resolve.
+    #[test]
+    fn a_numeric_pass_keeps_its_bitmaps_count() {
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let map = "weapons\\assault rifle\\fp\\bitmaps\\numbers_plate".to_owned();
+        let mut pass = Dx9DrawPass::new(
+            Dx9VertexStage::CeTransparent,
+            String::new(),
+            Dx9Depth {
+                compare: Some(Dx9Compare::LessOrEqual),
+                write: false,
+            },
+        );
+        pass.numeric = Some(Arc::new(CeNumeric {
+            map: map.clone(),
+            count: 0,
+            limit: 0,
+            digit: 0,
+            place: 0,
+            timer: false,
+        }));
+        let mut caches = ResolveCaches::default();
+        let expanded = expand_ce_digits(&reader, vec![pass], 0, &mut caches);
+        let count = caches.ce.image_counts.get(&map).copied();
+        assert!(count.is_some_and(|count| count > 1), "{count:?}");
+        assert_eq!(Some(expanded.len()), count, "a pass per digit");
+        assert!(
+            (0..expanded.len())
+                .all(|digit| caches.dx9_images.contains_key(&(map.clone(), SamplerKind::Texture2D, digit))),
+            "each digit's image is kept"
+        );
+    }
 }

@@ -3,13 +3,13 @@
 //! from their corner table (`c15` to `c18`: across −½ to ½, up 0 to 1) and
 //! their type's size (`c19 + type`: the sprite's texels times `size`).
 
-use super::super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::super::{
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use crate::app::model_preview::data::{
     RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
-use super::super::bake::{PERMUTATION, type_name};
-use super::super::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
+use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
 use super::HaloCeCollection;
 
 /// The corners, across then up, and the triangles of each face.

@@ -1,13 +1,13 @@
 //! An effect's parts: which run, for whom, and what each makes.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::events::{NO_NODE, WORLD_AXES};
 use super::object::{ObjectEffect, object_effects};
-use super::placement::marker_name;
 use super::times::{
     AIR, ANYWHERE, DISABLED, EffectTimes, ONLY_FIRST_PERSON, ONLY_NONVIOLENT, PART_SCALE,
 };
 use super::{MarkerFrame, elements, has_flag};
+use crate::app::model_preview::common::view::PartFollow;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
 
@@ -64,7 +64,9 @@ pub(in crate::app::model_preview) fn part_runs_by(
             TagFieldData::CharEnum { name, .. }
             | TagFieldData::ShortEnum { name, .. }
             | TagFieldData::LongEnum { name, .. },
-        ) => name.unwrap_or_default(),
+        ) => name.map_or_else(String::new, |name| {
+            blam_tags::option_display_name(&name).into_owned()
+        }),
         _ => String::new(),
     };
     let environment = named(environment);
@@ -76,7 +78,7 @@ pub(in crate::app::model_preview) fn part_runs_by(
 
 /// `disabled for debugging`, which the cache build's `s_effect_scrubber::scrub`
 /// drops.
-fn part_disabled(part: TagStruct<'_>) -> bool {
+pub(super) fn part_disabled(part: TagStruct<'_>) -> bool {
     has_flag(part, "flags", DISABLED)
 }
 
@@ -96,74 +98,137 @@ pub(super) fn part_made(group: u32, generated: bool, disabled: bool) -> bool {
     }
 }
 
+/// Whether the effect part `part`, of `group`, is made: [`part_made`] on
+/// what the part says. One place, for every reader of an effect's parts.
+pub(in crate::app::model_preview) fn part_is_made(part: TagStruct<'_>, group: u32) -> bool {
+    part_made(group, part_runs(part), part_disabled(part))
+}
+
+/// One effect an object attaches, held open: its root, its locations, its
+/// events' times and whether it keeps world orientation, as every walk of
+/// its parts and particle systems reads them.
+pub(in crate::app::model_preview) struct OpenEffect<'a> {
+    pub(in crate::app::model_preview) effect: &'a ObjectEffect,
+    pub(in crate::app::model_preview) root: TagStruct<'a>,
+    pub(in crate::app::model_preview) locations: Vec<TagStruct<'a>>,
+    pub(in crate::app::model_preview) times: Arc<EffectTimes>,
+    /// `use parent position but world orientation`.
+    pub(in crate::app::model_preview) world_oriented: bool,
+}
+
+impl<'a> OpenEffect<'a> {
+    /// Its events, each with its index.
+    pub(in crate::app::model_preview) fn events(&self) -> impl Iterator<Item = (usize, TagStruct<'a>)> {
+        elements(self.root, "events").into_iter().enumerate()
+    }
+
+    /// The location an element's `field` names, if it names one.
+    pub(in crate::app::model_preview) fn location(&self, element: TagStruct<'_>, field: &str) -> Option<TagStruct<'a>> {
+        let at = usize::try_from(element.read_block_index(field)).ok()?;
+        self.locations.get(at).copied()
+    }
+}
+
+/// Every effect `object` attaches that loads, held open.
+pub(in crate::app::model_preview) fn for_each_attached_effect(
+    reader: &TagReader,
+    object: &TagFile,
+    mut visit: impl for<'a> FnMut(&OpenEffect<'a>),
+) {
+    for object_effect in object_effects(reader, object) {
+        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
+            continue;
+        };
+        let root = effect.root();
+        let baked = reader.rules().particles.bakes_event_durations;
+        visit(&OpenEffect {
+            effect: &object_effect,
+            root,
+            locations: elements(root, "locations"),
+            times: Arc::new(object_effect.times_of(root, baked)),
+            world_oriented: ObjectEffect::world_oriented(root),
+        });
+    }
+}
+
 /// Every part of every effect `object` attaches, with its effect held open.
 pub(in crate::app::model_preview) fn for_each_attached_part(
     reader: &TagReader,
     object: &TagFile,
     mut visit: impl for<'a> FnMut(EffectPart<'a>),
 ) {
-    for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", b"effe") else {
-            continue;
-        };
-        let locations = elements(effect.root(), "locations");
-        let times = Arc::new(object_effect.times_of(effect.root()));
-        let world_oriented = ObjectEffect::world_oriented(effect.root());
-        for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+    for_each_attached_effect(reader, object, |open| {
+        let object_effect = open.effect;
+        for (at, event) in open.events() {
             for part in elements(event, "parts") {
                 let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                     continue;
                 };
-                let location = usize::try_from(part.read_block_index("location")).ok();
-                let location = location.and_then(|location| locations.get(location));
-                let made = part_made(group, part_runs(part), part_disabled(part));
+                let location = open.location(part, "location");
+                let made = part_is_made(part, group);
                 let (false, Some(location), true) = (path.is_empty(), location, made) else {
                     continue;
                 };
-                let marker = object_effect.marker_of(*location);
-                let secondary =
-                    usize::try_from(part.read_block_index("secondary location (beams)")).ok();
-                let secondary_marker = secondary
-                    .and_then(|at| locations.get(at))
-                    .map(|at| marker_name(*at, "marker name"));
+                let marker = object_effect.marker_of(location);
+                let secondary_marker = open
+                    .location(part, "secondary location (beams)")
+                    .map(|at| object_effect.marker_of(at));
                 let unattached = has_flag(part, "flags", "never attached to object");
                 let scaled = has_flag(part, "A scales values", PART_SCALE);
                 let b_scaled = has_flag(part, "B scales values", PART_SCALE);
-                let times = Arc::clone(&times);
                 visit(EffectPart {
-                    effect: &object_effect,
+                    effect: object_effect,
                     part,
                     group,
                     path,
                     marker,
                     secondary_marker,
-                    world_oriented,
+                    world_oriented: open.world_oriented,
                     unattached,
                     scaled,
                     b_scaled,
-                    times,
+                    times: Arc::clone(&open.times),
                     event: at,
                 });
             }
         }
-    }
+    });
 }
 
 impl EffectPart<'_> {
-    /// Where a marker puts this part: its frame and the node it follows.
+    /// Where a marker puts this part: its frame, the node it follows and how
+    /// it follows it. A `use parent position but world orientation` part
+    /// whose marker carries its node's bind ([`MarkerFrame::unturned`], a
+    /// Reach object's own) is laid out as `effect_get_part_to_world` (Reach
+    /// 0x82ea9258) lays it: the node's origin with no turn, times the
+    /// location's node-local frame. One without (an attached object's
+    /// markers, mapped rigidly onto the parent's node) keeps the posed marker
+    /// place on world axes.
     pub(in crate::app::model_preview) fn placed(
         &self,
         place: MarkerFrame,
         node: usize,
-    ) -> (MarkerFrame, usize) {
-        let place = if self.world_oriented {
-            MarkerFrame {
-                axes: WORLD_AXES,
-                ..place
-            }
-        } else {
-            place
-        };
-        (place, if self.unattached { NO_NODE } else { node })
+    ) -> (MarkerFrame, usize, PartFollow) {
+        let node = if self.unattached { NO_NODE } else { node };
+        if !self.world_oriented {
+            return (place, node, PartFollow::Turned);
+        }
+        match place.unturned() {
+            Some((unturned, anchor)) => (
+                unturned,
+                node,
+                PartFollow::World {
+                    anchor: Some(anchor),
+                },
+            ),
+            None => (
+                MarkerFrame {
+                    axes: WORLD_AXES,
+                    ..place
+                },
+                node,
+                PartFollow::World { anchor: None },
+            ),
+        }
     }
 }

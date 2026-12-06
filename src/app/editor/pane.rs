@@ -2,15 +2,15 @@
 //! It owns one document's presentation and deferred-op application; layout of panes and source I/O belong elsewhere.
 
 use super::*;
-use crate::app::shell::frame::PANE_HEADER_ACTION_GAP;
-use crate::app::shell::frame::PANE_HEADER_BOTTOM_SPACE;
-use crate::app::shell::frame::pane_header_breadcrumbs;
-use crate::app::shell::frame::PANE_HEADER_ICON_TEXT_GAP;
-use crate::app::shell::frame::pane_header_path_parts;
-use crate::app::shell::frame::PANE_HEADER_ICON_SIZE;
-use crate::app::shell::frame::pane_header_inline_left_width;
-use crate::app::shell::frame::PANE_HEADER_COMMON_ACTIONS_WIDTH;
-use crate::app::shell::frame::PANE_HEADER_SECTION_GAP;
+use crate::app::shell::frame::pane_header::PANE_HEADER_ACTION_GAP;
+use crate::app::shell::frame::pane_header::PANE_HEADER_BOTTOM_SPACE;
+use crate::app::shell::frame::pane_header::pane_header_breadcrumbs;
+use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_TEXT_GAP;
+use crate::app::shell::frame::pane_header::pane_header_path_parts;
+use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_SIZE;
+use crate::app::shell::frame::pane_header::pane_header_inline_left_width;
+use crate::app::shell::frame::pane_header::PANE_HEADER_COMMON_ACTIONS_WIDTH;
+use crate::app::shell::frame::pane_header::PANE_HEADER_SECTION_GAP;
 
 pub(in crate::app) const TAG_HEADER_KEYWORDS_INLINE_BREAKPOINT: f32 = 1160.0;
 const TAG_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT: f32 = 1180.0;
@@ -26,7 +26,7 @@ pub(in crate::app) struct PaneInputs<'a> {
     pub(in crate::app) find: &'a FindDialogState,
     pub(in crate::app) field_nav: Option<&'a FieldNav>,
     pub(in crate::app) audio: &'a audio::AudioState,
-    pub(in crate::app) def_docs: Option<Rc<DefDocs>>,
+    pub(in crate::app) def_docs: Option<std::sync::Arc<DefDocs>>,
     pub(in crate::app) ce_sound: Option<Arc<crate::core::source::ce_audio::CeSoundBinding>>,
     /// Drawn by a Model Preview's Material Editor, for the preview of this
     /// tag: the colour and function pickers it opens show live there.
@@ -71,9 +71,25 @@ impl Baboon {
         // none, which is why a pane sends this every frame.
         if row_command.as_ref().is_some_and(|command| command.revision.is_some_and(|revision| self.model.kits[kit_index].parsed_tags.get(&key).is_none_or(|doc| doc.id != command.document.id || doc.dirty.revision() != revision))) {
             row_command = None;
-            self.model.status = "The string list changed. Select the destination and paste again.".to_owned();
+            self.model.info("The string list changed. Select the destination and paste again.");
         }
-        self.apply_doc_ops(kit_index, &key, "Edit", ops, UndoStep::Coalesce);
+        // One tag can be drawn by several panes in a pass (split tiles, a
+        // popped-out window, the Material Editor card), and each sends its
+        // own batch. The idle pane's empty batch must not split the busy
+        // pane's drag into one undo step per frame, whichever order the two
+        // arrive in.
+        let window_id = pane_undo_window_id(kit, &key);
+        let pass = ctx.cumulative_pass_nr();
+        let mut window: PaneUndoWindow = ctx.data(|data| data.get_temp(window_id)).unwrap_or_default();
+        let skip = if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
+            window.before_batch(&mut doc.journal, pass, ops.is_empty())
+        } else {
+            false
+        };
+        ctx.data_mut(|data| data.insert_temp(window_id, window));
+        if !skip {
+            self.apply_doc_ops(kit_index, &key, "Edit", ops, UndoStep::Coalesce);
+        }
         if let Some(command) = &mut row_command {
             command.revision = self.model.kits[kit_index].parsed_tags.get(&key).map(|doc| doc.dirty.revision());
         }
@@ -106,7 +122,7 @@ impl Baboon {
         if let Some(block_path) = find_filter_block_jump {
             // The pane's own workspace: side by side, it need not be active.
             self.navigate_to_field_in(ctx, kit, &key, &block_path);
-            ctx.data_mut(|data| data.insert_temp(jump_target_id(), block_path));
+            ctx.data_mut(|data| data.insert_temp(jump_target_id(&key), block_path));
             changed = true;
         }
         // Model preview work starts only after the pane has drawn its shell,
@@ -122,6 +138,68 @@ impl Baboon {
         changed |= self.maybe_request_model_animations(kit_index, &key, ctx);
         changed |= self.maybe_request_model_animation_decode(kit_index, &key, ctx);
         changed
+    }
+}
+
+/// Where a tag's undo window stands across the panes drawing it this pass.
+#[derive(Clone, Copy, Default, Debug)]
+struct PaneUndoWindow {
+    /// The last pass in which some pane sent this tag edits.
+    ops_pass: Option<u64>,
+    /// The pass in which an idle pane closed an open window, and the
+    /// journal's revision when it did.
+    closed: Option<(u64, u64)>,
+}
+
+impl PaneUndoWindow {
+    /// Settle the window before one pane's batch is applied, returning
+    /// whether to skip applying it. An empty batch after another pane's
+    /// edits this pass is skipped, so it does not close their window. An
+    /// edit batch after an idle pane closed the window this pass reopens
+    /// it, when nothing has touched the journal since.
+    fn before_batch(&mut self, journal: &mut crate::core::document::journal::EditJournal, pass: u64, empty: bool) -> bool {
+        if empty {
+            if self.ops_pass == Some(pass) {
+                return true;
+            }
+            if journal.is_coalescing() {
+                self.closed = Some((pass, journal.revision()));
+            }
+            return false;
+        }
+        if self.closed == Some((pass, journal.revision())) && self.ops_pass.is_some_and(|last| last + 1 >= pass) {
+            journal.resume_edit_window();
+        }
+        self.closed = None;
+        self.ops_pass = Some(pass);
+        false
+    }
+}
+
+fn pane_undo_window_id(kit: KitId, key: &str) -> egui::Id {
+    egui::Id::unique(("pane_undo_window", kit, key))
+}
+
+/// The layout stamp a colour picker opened this frame holds. The stamp was
+/// read before this frame's edits are applied. A string list colour picker
+/// opened on a cell with typed text sends that text to the tag in the same
+/// frame, so its OK lands on it; applying that text moves the stamp by one,
+/// and the picker holds the stamp it will find. Only when the frame's edits
+/// are nothing but string text: anything else may really move a row.
+/// `text_write` says the picker writes a string list colour into a kit that
+/// accepts edits.
+pub(super) fn colour_popup_layout_stamp(stamp: crate::core::document::LayoutStamp, ops: &DeferredOps, text_write: bool) -> crate::core::document::LayoutStamp {
+    let only_string_text = !ops.string_list_ops.is_empty()
+        && ops.string_list_ops.iter().all(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::SetText { .. }))
+        && ops.block_ops.is_empty()
+        && ops.shader_ops.is_empty()
+        && ops.shader_param_ops.is_empty()
+        && ops.h2_shader_param_ops.is_empty()
+        && ops.model_variant_ops.is_empty();
+    if text_write && only_string_text {
+        crate::core::document::LayoutStamp { document: stamp.document, revision: stamp.revision.wrapping_add(1) }
+    } else {
+        stamp
     }
 }
 
@@ -141,25 +219,29 @@ impl Baboon {
 /// one too, since applying no ops is what closes the undo coalescing
 /// window. A caller that renders a chrome row of its own (a dock button, a
 /// tile tab bar) draws it before calling.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_tag_pane(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    entry: &TagEntry,
-    scope: &str,
+    tag: PaneTag<'_>,
     show_keyword_bar: bool,
     inputs: PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
+    let PaneTag { kit_index, entry, scope } = tag;
     let ctx = cx.egui;
-    if string_row_clipboard::refresh_cut(cx.model, ctx) {
-        cx.set_status("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.".to_owned());
-    }
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) { string_row_clipboard::dismiss(ctx); }
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && string_row_clipboard::escape_dismisses(ctx) { string_row_clipboard::dismiss(ctx); }
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
-    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar);
+    // The header's tag menu reads its own kit's facts, not the last
+    // browser's drawn.
+    let menu_context = crate::app::browser::TagMenuContext::for_kit(
+        ctx,
+        cx.model,
+        kit_index,
+        std::sync::Arc::clone(&view.browser.deletable_keys),
+        inputs.audio.language.as_deref(),
+    );
+    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar, &menu_context);
     disk_banner::draw_disk_banner(cx, ui, kit_index, entry);
     if kit_read_only {
         ui.label(
@@ -168,7 +250,16 @@ pub(in crate::app) fn draw_tag_pane(
                 .color(subtle_dark()),
         );
     }
-    draw_tag_body(cx, ui, kit_index, entry, scope, inputs, view, editor);
+    draw_tag_body(cx, ui, PaneTag { kit_index, entry, scope }, inputs, view, editor);
+}
+
+/// The tag a pane draws: its kit's index, its browser entry, and the pane's
+/// scope, which stamps the pane's widget ids and popups.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PaneTag<'a> {
+    pub(in crate::app) kit_index: usize,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) scope: &'a str,
 }
 
 /// The body of a tag pane: everything under its header, as
@@ -176,23 +267,21 @@ pub(in crate::app) fn draw_tag_pane(
 /// Model Preview's Material Editor, for a shader) draws this under a header
 /// of its own, with a `scope` of its own, so the document is drawn, edited
 /// and undone exactly as in its tab, and its popups are stamped the same way.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_tag_body(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    entry: &TagEntry,
-    scope: &str,
+    pane: PaneTag<'_>,
     inputs: PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
+    let PaneTag { kit_index, entry, scope } = pane;
     let ctx = cx.egui;
     let key = entry.key.clone();
     let window_inputs = inputs.clone();
     let hud_message_usage = if entry.group_tag == blam_tags::string_list::HUD_GROUP {
         let kit = &cx.model.kits[kit_index];
-        kit.source.as_ref().map_or(hud_messages::HudMessageUsage::Unknown, |source| hud_messages::usage(source, &key, &kit.parsed_tags))
+        kit.source.as_ref().map_or(hud_messages::HudMessageUsage::Unknown, |source| hud_messages::cached_usage(ctx, kit.id, kit.generation, source, &key, &kit.parsed_tags))
     } else { hud_messages::HudMessageUsage::Unknown };
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
 
@@ -207,8 +296,7 @@ pub(in crate::app) fn draw_tag_body(
     );
 
     // Filled by the field renderers, which open these by assigning them.
-    let mut tag_reference_picker = None;
-    let mut block_confirm = None;
+    let mut outputs = EditOutputs::default();
     let PaneInputs {
         find,
         field_nav,
@@ -239,7 +327,7 @@ pub(in crate::app) fn draw_tag_body(
         let kit = &cx.model.kits[kit_index];
         if let Some(definitions_root) = layout_definitions_root(kit) {
             let preview = FieldPreview {
-                tag: &doc.tag,
+                tag: doc.tag(),
                 names: &kit.names,
                 group_tag: entry.group_tag,
                 definitions_root,
@@ -247,7 +335,7 @@ pub(in crate::app) fn draw_tag_body(
                 expert_mode: cx.model.prefs.expert_mode,
                 game,
             };
-            draw_layout_diff_window(ctx, &key, &title, &report, game, &preview);
+            draw_layout_diff_window(ctx, kit.id, &key, &title, &report, game, &preview);
         }
     }
 
@@ -281,43 +369,51 @@ pub(in crate::app) fn draw_tag_body(
             filter_query.whole_word,
             doc.content_stamp(),
         );
-        let cached = view
-            .find_filter_applied
-            .get(&key)
-            .filter(|applied| applied.signature == signature && match (&applied.captured_cells, &captured_cells) {
+        let cached = view.find_filter_applied.get_mut(&key).and_then(|applied| {
+            // This pane now holds collapse states the filter forced, to
+            // restore once it stops applying.
+            if !applied.panes.contains(scope) {
+                applied.panes.insert(scope.to_owned());
+            }
+            let same = applied.signature == signature && match (&applied.captured_cells, &captured_cells) {
                 (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
                 (None, None) => true,
                 _ => false,
-            })
-            .map(|applied| applied.filter.clone());
+            };
+            same.then(|| applied.filter.clone())
+        });
         let filter = cached.unwrap_or_else(|| {
             let filter = std::sync::Arc::new(if let Some(cells) = &captured_cells {
                 captured_find_field_filter(cells, &key)
             } else { compute_find_field_filter(
-                &doc.tag,
-                cx.model.names(),
+                doc.tag(),
+                // This pane's kit's names, not the active kit's: a reference
+                // reads with its own game's group extensions.
+                &cx.model.kits[kit_index].names,
                 def_docs.as_deref(),
                 &filter_query.text,
                 filter_query.look_in,
                 filter_query.match_case,
                 filter_query.whole_word,
             ) });
+            // The panes that drew the old filter still hold what it forced.
+            let mut panes = view.find_filter_applied.remove(&key).map(|old| old.panes).unwrap_or_default();
+            panes.insert(scope.to_owned());
             view.find_filter_applied.insert(
                 key.clone(),
                 AppliedFindFilter {
                     signature,
                     filter: filter.clone(),
                     captured_cells,
+                    panes,
                 },
             );
             filter
         });
         Some(FieldFilterAction::Apply(filter))
     } else {
-        view
-            .find_filter_applied
-            .remove(&key)
-            .map(|_| FieldFilterAction::RestoreDefaults)
+        take_find_filter_restore(&mut view.find_filter_applied, &key, scope)
+            .then_some(FieldFilterAction::RestoreDefaults)
     };
 
     // Where the sound player's keyboard shortcuts act: the focused tab.
@@ -331,8 +427,6 @@ pub(in crate::app) fn draw_tag_body(
     let names = &kit.names;
 
     let mut ops = DeferredOps::default();
-    let mut color_request = None;
-    let mut function_request = None;
     // What the shader and material grids open. They write a popup
     // directly rather than through `edit_context`, so they get their own
     // sinks here instead of the shared popups: written straight into
@@ -340,23 +434,16 @@ pub(in crate::app) fn draw_tag_body(
     // one applied to whichever kit had last opened a popup.
     let mut grid_color_popup = None;
     let mut grid_function_popup = None;
-    let mut block_clip_request = None;
-    let mut tsv_paste_request = None;
-    let mut block_table_request = None;
-    let mut ce_sound_ref_request = None;
     // What the fields ask of other features, collected here and sent once
     // the pane has drawn.
     let mut status = cx.model.status.clone();
-    let mut open_request = None;
     let mut sound_queue = std::collections::VecDeque::new();
-    let mut sound_extract_request = None;
-    let mut tool_import = None;
     let mut model_setup_width = cx.model.prefs.model_setup_width;
 
     // Taken rather than read: it is a one-shot, and egui remembers the
     // state each container lands in, so forcing it for a single frame is
     // what makes it stick.
-    let expand_all = view.pending_expand.remove(&key);
+    let expand_all = take_pending_expand(&mut view.pending_expand, &key, scope);
     let sound_volume = audio.volume();
     let sound_speed = audio.speed();
     let sound_owner = crate::app::audio::SoundOwner {
@@ -378,17 +465,25 @@ pub(in crate::app) fn draw_tag_body(
     // Drafts the rows below touch are stamped as drawn this pass; the sweep
     // after the UI commits the changed ones that weren't.
     view.edit_buffers.begin_pass(ui.ctx().cumulative_pass_nr());
-    // Rows out of view are skipped, except while a text box has focus (a row
-    // scrolled away mid-edit would end the edit), while a jump is heading
-    // for a field (it has to be drawn to be scrolled to), on the frame that
-    // expands or collapses everything, and while Find filters the fields.
+    // Rows out of view are skipped. While a text box or popup of the pane has
+    // focus, the rows drawn the frame before are drawn again (a row scrolled
+    // away mid-edit would end the edit). None are skipped while a jump is heading
+    // for a field (it has to be drawn to be scrolled to), or on the frame that
+    // expands or collapses everything. While Find filters, rows are skipped
+    // too, by heights measured under that filter: drawing every match of
+    // "name" in a scenario took 30,000 allocations a frame.
     let filtering = matches!(field_filter, Some(FieldFilterAction::Apply(_)));
     // A jump needs every row only until it has scrolled to its field, which
     // takes the target; the glow that follows (2.5 s, renewed by each Find
     // keystroke) is drawn where the field already is.
+    // Asked by key, so the waiting target is not copied out every frame
+    // only to see that it is there.
+    let has_jump_target = |id: egui::Id| {
+        ui.ctx().data(|data| data.get_temp_raw(egui::util::id_type_map::RawKey::new::<String>(id)).is_some())
+    };
     let navigating = (field_nav.is_some_and(|nav| nav.kit == kit_id && nav.tag_key == key)
-        && ui.ctx().data(|data| data.get_temp::<String>(field_jump_target_id()).is_some()))
-        || ui.ctx().data(|data| data.get_temp::<String>(parent_block_jump_id(scope, &key)).is_some());
+        && has_jump_target(field_jump_target_id(&key)))
+        || has_jump_target(parent_block_jump_id(scope, &key));
     let editing = pane_has_focus(ui);
     let row_heights = view.row_heights.entry(format!("{scope}\u{1f}{key}")).or_default();
     row_heights.begin(
@@ -398,9 +493,16 @@ pub(in crate::app) fn draw_tag_body(
             pixels_per_point: ui.ctx().pixels_per_point(),
             expert_mode,
             filtering,
+            filter: match &field_filter {
+                Some(FieldFilterAction::Apply(filter)) => std::sync::Arc::as_ptr(filter) as usize,
+                _ => 0,
+            },
         },
-        !(editing || navigating || filtering || expand_all.is_some()),
+        !(navigating || expand_all.is_some()),
     );
+    if editing {
+        row_heights.keep_drawn_rows();
+    }
     let open_documents = source.and_then(|source| match &source.source {
         TagSource::LooseFolder { root, .. } => Some(OpenDocuments {
             documents: &cx.model.kits[kit_index].parsed_tags,
@@ -408,12 +510,27 @@ pub(in crate::app) fn draw_tag_body(
         }),
         _ => None,
     });
+    // Block-index targets are loaded once for the whole draw. When they fail
+    // to load, every block-index field falls back to a number and the tag's
+    // structure is locked from the first field on, with the reason shown once.
+    let (index_targets, structure_locked) = match crate::core::index_targets::load(
+        source.and_then(|source| source.source.definitions_root()),
+        source.and_then(|source| source.game),
+        doc.tag().is_halo5(),
+    ) {
+        Ok(targets) => (Some(targets), doc.tag().is_halo5()),
+        Err(error) => {
+            status = Status::error(error);
+            (None, true)
+        }
+    };
     let mut edit_context = FieldEditContext {
         view_scope: scope,
+        kit: Some(kit_id),
         tag_key: &key,
         document_revision: (doc.id, doc.dirty.revision()),
         group_tag: entry.group_tag,
-        root: Some(doc.tag.root()),
+        root: Some(doc.tag().root()),
         game: source.and_then(|source| source.game),
         definitions_root: source.and_then(|source| match &source.source {
             TagSource::LooseFolder {
@@ -422,86 +539,73 @@ pub(in crate::app) fn draw_tag_body(
             _ => None,
         }),
         names: Some(names),
-        tags_root: source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-            _ => None,
-        }),
+        tags_root: source.and_then(|source| source.source.loose_root()),
         kit_layout: kit_layout.as_ref(),
         bitmap_hover_entries: source.map(LoadedSourceData::full_entry_set),
         tag_reference_catalog: source
             .and_then(|source| tag_reference_catalog_for_source(source, expert_mode)),
-        tag_reference_picker: &mut tag_reference_picker,
         status: Some(&mut status),
-        editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry, &doc.tag),
+        editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry),
         open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
-        structure_locked: doc.tag.is_halo5(),
-        index_targets: Some(crate::core::index_targets::load(source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-            _ => None,
-        }), source.and_then(|source| source.game), doc.tag.is_halo5())),
+        structure_locked,
+        index_targets,
         expert_mode,
         show_block_sizes: cx.model.prefs.show_block_sizes,
-        string_list_checkboxes: cx.model.prefs.string_list_checkboxes,
-        string_list_wrap_text: cx.model.prefs.string_list_wrap_text,
         shader_grid_classic: cx.model.prefs.shader_grid_classic,
-        string_list_help_requested: false,
-        sound_help_requested: false,
-        string_row_document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
-        string_row_request: None,
+        string_list: StringListContext {
+            checkboxes: cx.model.prefs.string_list_checkboxes,
+            wrap_text: cx.model.prefs.string_list_wrap_text,
+            has_focus: sound_has_focus,
+            document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
+        },
         buffers: &mut view.edit_buffers,
-        pending: &mut ops.pending,
-        block_ops: &mut ops.block_ops,
-        block_confirm: &mut block_confirm,
-        open_request: &mut open_request,
-        sound_play_request: crate::app::audio::SoundRequests::new(
-            &mut sound_queue,
-            Some(sound_owner.clone()),
-        ),
-        sound_status: audio.status.as_deref().filter(|_| sound_status_shown),
-        sound_volume,
-        sound_speed,
-        sound_playback,
-        sound_looping,
-        sound_preview,
-        sound_has_focus,
-        string_list_has_focus: sound_has_focus,
-        sound_extract_request: &mut sound_extract_request,
-        sound_language: audio.language.as_deref(),
-        ce_sound: ce_sound.as_deref(),
-        ce_sound_ref_request: &mut ce_sound_ref_request,
-        ce_paks_root,
-        tool_import: &mut tool_import,
-        shader_ops: &mut ops.shader_ops,
-        shader_param_ops: &mut ops.shader_param_ops,
-        h2_shader_param_ops: &mut ops.h2_shader_param_ops,
-        model_variant_ops: &mut ops.model_variant_ops,
-        string_list_ops: &mut ops.string_list_ops,
-        color_request: &mut color_request,
-        function_request: &mut function_request,
+        ops: &mut ops,
+        out: &mut outputs,
+        sound: SoundContext {
+            volume: sound_volume,
+            speed: sound_speed,
+            playback: sound_playback,
+            looping: sound_looping,
+            preview: sound_preview,
+            has_focus: sound_has_focus,
+            requests: crate::app::audio::SoundRequests::new(&mut sound_queue, Some(sound_owner.clone())),
+            status: audio.status.as_ref().filter(|_| sound_status_shown),
+            language: audio.language.as_deref(),
+            ce: ce_sound.as_deref(),
+            ce_paks_root,
+            help_requested: false,
+        },
         docs: def_docs.as_deref(),
-        tsv_paste_request: &mut tsv_paste_request,
-        block_table_request: &mut block_table_request,
         block_clipboard: editor.block_clipboard.as_ref(),
-        block_clip_request: &mut block_clip_request,
-        field_filter: field_filter.as_ref(),
-        // Only the pane being navigated to sees the request. The scroll
-        // gate downstream matches on the field path alone, so an unfiltered
-        // nav scrolled every pane whose tag happened to have a field at the
-        // same path — which, between two tags of the same group, is most of
-        // them. Splitting a tag view is what exposed this.
-        field_nav: field_nav.filter(|nav| nav.kit == kit_id && nav.tag_key == key),
-        expand_all,
-        nested_default: cx.model.prefs.nested_default,
-        row_heights: Some(row_heights),
-        find_marks: (find.open && !find.query.is_empty() && !find.filter_results)
-            .then_some(FindScrollMarks { occurrences: &find.occurrences, active: find.active }),
+        rows: RowsView {
+            filter: field_filter.as_ref(),
+            // Only the pane being navigated to sees the request. The scroll
+            // gate downstream matches on the field path alone, so an
+            // unfiltered nav scrolled every pane whose tag happened to have a
+            // field at the same path — which, between two tags of the same
+            // group, is most of them. Splitting a tag view is what exposed
+            // this.
+            nav: field_nav.filter(|nav| nav.kit == kit_id && nav.tag_key == key),
+            expand_all,
+            nested_default: cx.model.prefs.nested_default,
+            heights: Some(row_heights),
+            // Matches name tags by key alone: a pane of another kit showing
+            // the same key is not marked with this kit's matches.
+            find_marks: (find.open && !find.query.text.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
+                .then_some(FindScrollMarks {
+                    occurrences: &find.occurrences,
+                    generation: find.occurrences.generation(),
+                    active: find.active,
+                }),
+        },
         hud_message_usage,
         string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {
-            tag: &doc.tag,
+            tag: doc.tag(),
             entry,
             stamp: (doc.id, doc.dirty.revision()),
             source,
         }),
+        lookups: crate::app::editor::state::DefinitionLookups::default(),
     };
 
     if is_bitmap_tag(entry) {
@@ -511,14 +615,10 @@ pub(in crate::app) fn draw_tag_body(
         draw_bitmap_tag(
             ui,
             ctx,
-            &doc.tag,
-            entry,
-            names,
-            &mut grid_color_popup,
+            BitmapPage { tag: doc.tag(), entry, names, stamp: (doc.id, doc.dirty.revision()) },
             preview,
             cx.model.prefs.expert_mode,
             &mut edit_context,
-            (doc.id, doc.dirty.revision()),
         );
         if std::mem::take(&mut preview.refresh_clicked) {
             cx.send(crate::app::editor::EditorCommand::RefreshBitmap { kit: kit_id, key: key.clone() });
@@ -560,16 +660,16 @@ pub(in crate::app) fn draw_tag_body(
         let open_render_methods = cx.model.kits[kit_index]
             .parsed_tags
             .values()
-            .filter(|open| crate::app::kits::is_render_method_group(open.tag.header.group_tag, game))
+            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
             .fold(0u64, |sum, open| {
                 sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
             });
-        let document_revision = (
-            doc.id,
-            doc.dirty.revision(),
-            kit.generation,
-            view.caches.render_method_epoch.wrapping_add(open_render_methods),
-        );
+        let document_revision = DrawRevision {
+            document: doc.id,
+            edit: doc.dirty.revision(),
+            kit_generation: kit.generation,
+            render_method_epoch: view.caches.render_method_epoch.wrapping_add(open_render_methods),
+        };
         // The Material Editor draws a shader in the Model Preview's sidebar,
         // always Simplified, and leaves the shader pages' choice alone.
         let own_pane = live_preview.is_none();
@@ -579,38 +679,39 @@ pub(in crate::app) fn draw_tag_body(
         }
         draw_tag(
             ui,
-            &doc.tag,
-            document_revision,
-            entry,
-            names,
-            source.map(|source| &source.source),
-            source.and_then(|source| source.game),
-            &mut view.caches.rmdf_cache,
-            &mut view.caches.rmop_cache,
-            &mut view.caches.shader_templates,
-            &mut view.caches.h2_templates,
-            &mut grid_color_popup,
-            &mut grid_function_popup,
+            DrawnTag {
+                tag: doc.tag(),
+                revision: document_revision,
+                entry,
+                names,
+                source: source.map(|source| &source.source),
+                source_game: source.and_then(|source| source.game),
+            },
+            &mut ShaderPageState {
+                shader_models: &mut view.caches.shader_models,
+                render_methods: &mut view.caches.render_methods,
+                color_popup: &mut grid_color_popup,
+                function_popup: &mut grid_function_popup,
+            },
             model_preview,
             &mut model_setup_width,
-            cx.model.prefs.expert_mode,
-            own_pane,
+            TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
             &mut edit_context,
         );
         if !own_pane {
             edit_context.shader_grid_classic = shader_grid_classic;
         }
         if crate::app::editor::string_list::supports_group(entry.group_tag) {
-            if edit_context.string_list_help_requested {
+            if edit_context.out.string_list_help_requested {
                 cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::STRING_EDITOR_HELP_SECTION));
             }
             string_list::publish_find_context(ui, kit_id, &edit_context);
-            if edit_context.string_list_checkboxes != cx.model.prefs.string_list_checkboxes {
-                let checked = edit_context.string_list_checkboxes;
+            if edit_context.string_list.checkboxes != cx.model.prefs.string_list_checkboxes {
+                let checked = edit_context.string_list.checkboxes;
                 cx.edit_prefs(move |prefs| prefs.string_list_checkboxes = checked);
             }
-            if edit_context.string_list_wrap_text != cx.model.prefs.string_list_wrap_text {
-                let wrap = edit_context.string_list_wrap_text;
+            if edit_context.string_list.wrap_text != cx.model.prefs.string_list_wrap_text {
+                let wrap = edit_context.string_list.wrap_text;
                 cx.edit_prefs(move |prefs| prefs.string_list_wrap_text = wrap);
             }
         }
@@ -627,7 +728,7 @@ pub(in crate::app) fn draw_tag_body(
             model_preview.reads_changed = true;
             cx.edit_prefs(move |prefs| prefs.model_preview_unsaved_edits = unsaved_edits);
         }
-        if edit_context.sound_help_requested {
+        if edit_context.sound.help_requested {
             cx.send(crate::app::help::HelpCommand::ShowDocSection(
                 crate::app::help::SOUND_PLAYER_HELP_SECTION,
             ));
@@ -654,7 +755,7 @@ pub(in crate::app) fn draw_tag_body(
         }
     }
 
-    let row_command = edit_context.string_row_request.take().map(|request| string_row_clipboard::RowCommand {
+    let row_command = edit_context.out.string_row_request.take().map(|request| string_row_clipboard::RowCommand {
         document: string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id },
         revision: Some(doc.dirty.revision()), request, confirmed: false, cut_token: None,
     });
@@ -665,6 +766,22 @@ pub(in crate::app) fn draw_tag_body(
         request
     });
 
+    let EditOutputs {
+        block_confirm,
+        tag_reference_picker,
+        sound_extract_request,
+        ce_sound_ref_request,
+        tool_import,
+        color_request,
+        function_request,
+        tsv_paste_request,
+        block_table_request,
+        block_clip_request,
+        open_request,
+        // Read off the context above, while the document was at hand.
+        string_list_help_requested: _,
+        string_row_request: _,
+    } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);
     }
@@ -672,7 +789,7 @@ pub(in crate::app) fn draw_tag_body(
         cx.set_status(status);
     }
     if let Some(request) = open_request {
-        cx.send(ReferencesCommand::Open(request));
+        cx.send(ReferencesCommand::Open { kit: kit_id, request });
     }
     if !sound_queue.is_empty() {
         cx.send(AudioCommand::Queue(sound_queue));
@@ -689,21 +806,22 @@ pub(in crate::app) fn draw_tag_body(
     // records the kit it was opened from, so confirming it later edits
     // this document rather than whichever kit is active by then.
     if let Some(popup) = grid_color_popup.or(color_request) {
+        let opened_at = colour_popup_layout_stamp(layout_stamp, &ops, !kit_read_only && popup.writes_string_list_colour());
         cx.open_dialog(ColorPopupWindow {
             popup: Some(popup),
             kit: kit_id,
-            opened_at: Some(layout_stamp),
+            opened_at: Some(opened_at),
             live: live_preview.as_deref().map(LivePreviewTarget::new),
         });
     }
     if let Some(popup) = grid_function_popup.or(function_request) {
-        let definitions_root = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-            _ => None,
-        });
+        let definitions_root = source.and_then(|source| source.source.definitions_root());
         let inputs = fields::string_editors::string_editors(definitions_root, source.and_then(|source| source.game))
             .and_then(|editors| editors.built_in_function_menu());
         let popup = popup.with_function_inputs(inputs);
+        // This editor replaces any open one, whose colour picker would
+        // otherwise send its pick to this editor's draft.
+        cx.send(EditorCommand::CloseFunctionDraftColorPicker);
         cx.open_dialog(FunctionPopupWindow {
             popup: Some(popup),
             kit: kit_id,
@@ -715,13 +833,13 @@ pub(in crate::app) fn draw_tag_body(
     // is stamped with this kit because resolving it needs that kit's
     // containers, not whichever one happens to be active by the drain.
     if let Some(request) = ce_sound_ref_request {
-        editor.pending_ce_sound_ref = Some((kit_id, key.clone(), request));
+        queue_ce_sound_ref(&mut editor.pending_ce_sound_ref, (kit_id, key.clone(), request));
     }
     // The reference picker and a block confirmation are opened from inside
     // the field renderers, which are shared by every pane and know no kit:
     // they are stamped with this pane's here.
     if let Some(state) = tag_reference_picker {
-        cx.open_dialog(TagReferencePickerWindow { state, kit: kit_id, shader_switch: None });
+        cx.open_dialog(TagReferencePickerWindow { state, kit: kit_id, shader_switch: None, opened_at: Some(layout_stamp) });
     }
     if let Some(mut confirm) = block_confirm {
         confirm.kit = Some(kit_id);
@@ -731,7 +849,7 @@ pub(in crate::app) fn draw_tag_body(
     // Element(s) were copied: stash them on the clipboard, with text on the
     // system clipboard too, so Ctrl+V reaches the Block Entry Table.
     if let Some(clip) = block_clip_request {
-        cx.set_status(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label));
+        cx.set_status(Status::info(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label)));
         cx.egui.copy_text(clip.summary_text());
         editor.block_clipboard = Some(clip);
     }
@@ -745,18 +863,19 @@ pub(in crate::app) fn draw_tag_body(
             element_count: req.element_count,
             text: String::new(),
             status: None,
+            opened_at: Some(layout_stamp),
         });
     }
     // "Reorganize…" was chosen: open the block table on a copy of the tag.
     if let Some(request) = block_table_request {
         match block_table_for(kit_id, &key, doc, source, names, request) {
             Ok(table) => cx.open_dialog(table),
-            Err(error) => cx.set_status(format!("Could not open block table: {error}")),
+            Err(error) => cx.set_status(Status::error(format!("Could not open block table: {error}"))),
         }
     }
     // New entries may not match Find. Reveal them so the requested scroll/focus
     // can reach the actual rows rather than leaving an invisible selection.
-    if find.filter_results && find.strings.as_ref().is_some_and(|options| !options.selected_rows)
+    if find.filter_results && find.query.strings.as_ref().is_some_and(|options| !options.selected_rows)
         && find.string_context.as_ref().is_some_and(|context| context.kit == kit_id && context.tag_key == key && context.scope == scope)
         && ops.string_list_ops.iter().any(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::Insert { .. })) {
         cx.send(SearchCommand::FindFilter(false));
@@ -772,14 +891,46 @@ pub(in crate::app) fn draw_tag_body(
     })));
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
-    draw_material_editor_section(cx, ui, kit_index, entry, scope, window_inputs, view, editor);
+    draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);
 }
 
-/// The definitions a kit's tags are compared with: a loose kit's own, else
-/// the bundled ones.
+/// The Expand All or Collapse All asked for `key`'s pane `scope`, taken
+/// once that pane draws. A request for another pane of the tag (another tile,
+/// or the tag drawn inside a Material Editor) stays for that pane.
+fn take_pending_expand(
+    pending: &mut HashMap<String, PendingExpand>,
+    key: &str,
+    scope: &str,
+) -> Option<bool> {
+    if pending.get(key)?.pane != scope {
+        return None;
+    }
+    pending.remove(key).map(|pending| pending.open)
+}
+
+/// Whether pane `scope` of `key` drew the tag filtered and has not restored
+/// its defaults since, forgetting that it did. Each pane restores once, on
+/// its own next unfiltered draw: a pane not drawn the frame the filter turned
+/// off restores when it next is. The tag's cached filter goes once no pane
+/// holds its states.
+fn take_find_filter_restore(
+    applied: &mut HashMap<String, AppliedFindFilter>,
+    key: &str,
+    scope: &str,
+) -> bool {
+    let Some(entry) = applied.get_mut(key) else {
+        return false;
+    };
+    let restore = entry.panes.remove(scope);
+    if entry.panes.is_empty() {
+        applied.remove(key);
+    }
+    restore
+}
+
 /// Whether the focused widget is one of this pane's own (a field being
-/// edited, or a popup it opened), which keeps every row drawn so the edit
-/// survives being scrolled away. A text box anywhere else (Find's query,
+/// edited, or a popup it opened), which keeps the rows already drawn drawn,
+/// so the edit survives being scrolled away. A text box anywhere else (Find's query,
 /// another window, the browser's search) leaves rows out of view skipped:
 /// with Find open on a scenario, drawing all of them cost 30 ms a frame.
 fn pane_has_focus(ui: &Ui) -> bool {
@@ -801,12 +952,10 @@ fn pane_has_focus(ui: &Ui) -> bool {
     }
 }
 
+/// The definitions a kit's tags are compared with: a loose kit's own, else
+/// the bundled ones.
 fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
-    static BUNDLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    Some(match &kit.source.as_ref()?.source {
-        TagSource::LooseFolder { definitions_root, .. } => definitions_root.as_path(),
-        _ => BUNDLED.get_or_init(crate::core::bundled::locate_definitions_root).as_path(),
-    })
+    Some(kit.source.as_ref()?.source.definitions_root().unwrap_or_else(|| crate::core::bundled::definitions_root()))
 }
 
 /// How the open tag's layout differs from its game's definitions, if it does.
@@ -820,7 +969,7 @@ fn tag_layout_diff(
     let game = kit.source.as_ref()?.game?;
     let definitions_root = layout_definitions_root(kit)?;
     let group_name = kit.names.name_for(entry.group_tag)?;
-    document_layout_diff(doc.layout_stamp().0, &doc.tag, definitions_root, game, group_name)
+    document_layout_diff(doc.layout_stamp().document, doc.tag(), definitions_root, game, group_name)
         .map(|diff| (diff, game))
 }
 
@@ -830,7 +979,11 @@ fn draw_responsive_tag_header(
     kit_index: usize,
     entry: &TagEntry,
     show_keyword_bar: bool,
+    menu_context: &crate::app::browser::TagMenuContext,
 ) {
+    // Taken before the layout branches on width, so the keyword bar keeps its
+    // draft and focus whichever spot it lands in.
+    let keyword_pane = ui.scope_id();
     let available = ui.available_width();
     let keywords_inline = available >= TAG_HEADER_KEYWORDS_INLINE_BREAKPOINT;
     let actions_single_row = available >= TAG_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT;
@@ -896,7 +1049,7 @@ fn draw_responsive_tag_header(
                             icon_rect,
                         );
                         if let Some((report, game)) = &layout_diff {
-                            draw_layout_badge(ui, icon_rect, &key, &report.diff, *game);
+                            draw_layout_badge(ui, icon_rect, cx.model.kits[kit_index].id, &key, &report.diff, *game);
                         }
 
                         ui.vertical(|ui| {
@@ -919,11 +1072,11 @@ fn draw_responsive_tag_header(
                     });
 
                     if keywords_inline && show_keyword_bar {
-                        draw_keyword_bar(cx, ui, kit_index, &key);
+                        draw_keyword_bar(cx, ui, kit_index, &key, keyword_pane);
                     }
                 });
                 if !keywords_inline && show_keyword_bar {
-                    draw_keyword_bar(cx, ui, kit_index, &key);
+                    draw_keyword_bar(cx, ui, kit_index, &key, keyword_pane);
                 }
             },
         );
@@ -955,13 +1108,13 @@ fn draw_responsive_tag_header(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     draw_tag_header_common_actions(
-                                        cx, ui, kit_index, entry,
+                                        cx, ui, kit_index, entry, menu_context,
                                     );
                                 },
                             );
                         });
                     } else {
-                        draw_tag_header_common_actions(cx, ui, kit_index, entry);
+                        draw_tag_header_common_actions(cx, ui, kit_index, entry, menu_context);
                         if has_dynamic_actions {
                             draw_tag_header_specific_actions(cx, ui, kit_index, entry);
                         }
@@ -983,7 +1136,7 @@ fn draw_responsive_tag_header(
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), BUTTON_HEIGHT),
             egui::Layout::right_to_left(egui::Align::Center),
-            |ui| draw_tag_header_common_actions(cx, ui, kit_index, entry),
+            |ui| draw_tag_header_common_actions(cx, ui, kit_index, entry, menu_context),
         );
     }
     ui.add_space(PANE_HEADER_BOTTOM_SPACE);
@@ -1098,7 +1251,13 @@ fn draw_script_tag_buttons(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry: &TagE
     }
 }
 
-fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry: &TagEntry) {
+fn draw_tag_header_common_actions(
+    cx: &Ctx,
+    ui: &mut Ui,
+    kit_index: usize,
+    entry: &TagEntry,
+    menu_context: &crate::app::browser::TagMenuContext,
+) {
     let key = entry.key.clone();
     let kit = cx.model.kits[kit_index].id;
     let is_favorite = cx.model.kits[kit_index].active_favorite_entries
@@ -1115,6 +1274,7 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
             "Other tag actions",
             CONTEXT_MENU_WIDTH,
             |ui| {
+                menu_context.publish(ui);
                 if let Some(menu_action) = draw_tag_context_menu_contents(ui, entry, None, true, true)
                 {
                     action = Some(menu_action);
@@ -1147,9 +1307,148 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
     }
 }
 
+/// Put a pane's referenced-sound request in the one slot drained after every
+/// pane has drawn. Panes draw in turn, so a later pane's waveform preview
+/// must not replace an earlier pane's click (a play or an extract): a click
+/// is kept over a preview, and anything else is replaced by the newer one.
+fn queue_ce_sound_ref(
+    slot: &mut Option<(KitId, String, CeSoundRefRequest)>,
+    request: (KitId, String, CeSoundRefRequest),
+) {
+    let held_click = slot.as_ref().is_some_and(|(_, _, held)| !held.preview);
+    if held_click && request.2.preview {
+        return;
+    }
+    *slot = Some(request);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Expand All asked from one tile's tab reaches that tile's pane only:
+    /// another tile of the tag, or the tag drawn in a Material Editor, leaves
+    /// it waiting, and the asking pane takes it whenever it next draws.
+    #[test]
+    fn an_expand_all_reaches_only_the_pane_whose_tab_asked() {
+        let mut pending = HashMap::from([(
+            "tag".to_owned(),
+            PendingExpand { open: false, pane: "kit1_tile2".to_owned() },
+        )]);
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile1"), None, "another tile's pane");
+        assert_eq!(
+            take_pending_expand(&mut pending, "tag", "kit1_tile2\u{1f}material_editor"),
+            None,
+            "the tag drawn inside the asking tile's Material Editor",
+        );
+        assert_eq!(take_pending_expand(&mut pending, "other", "kit1_tile2"), None, "another tag");
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile2"), Some(false), "the asking pane");
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile2"), None, "once");
+    }
+
+    /// Every pane that drew the tag filtered restores its defaults once, on its
+    /// own next unfiltered draw, whatever frame that is; a pane that never drew
+    /// it filtered restores nothing; the cached filter goes with the last.
+    #[test]
+    fn each_filtered_pane_restores_its_defaults_once() {
+        let mut applied = HashMap::from([(
+            "tag".to_owned(),
+            AppliedFindFilter {
+                signature: String::new(),
+                filter: Default::default(),
+                captured_cells: None,
+                panes: ["kit1_tile1".to_owned(), "kit1_tile2".to_owned()].into(),
+            },
+        )]);
+        assert!(!take_find_filter_restore(&mut applied, "tag", "kit1_tile3"), "never filtered");
+        assert!(take_find_filter_restore(&mut applied, "tag", "kit1_tile1"));
+        assert!(!take_find_filter_restore(&mut applied, "tag", "kit1_tile1"), "once");
+        assert!(applied.contains_key("tag"), "tile 2 has yet to restore");
+        // Tile 2 was not drawn the frame the filter turned off; it restores
+        // when it is.
+        assert!(take_find_filter_restore(&mut applied, "tag", "kit1_tile2"));
+        assert!(!applied.contains_key("tag"));
+        assert!(!take_find_filter_restore(&mut applied, "other", "kit1_tile1"));
+    }
+
+    /// One pane's play and a later pane's preview in the same frame: the
+    /// play is the one processed, and a play replaces a preview.
+    #[test]
+    fn a_later_panes_preview_does_not_replace_an_earlier_panes_play() {
+        let request = |reference: &str, preview: bool| {
+            (KitId(1), "tab".to_owned(), CeSoundRefRequest {
+                start: None,
+                group_tag: u32::from_be_bytes(*b"snd!"),
+                reference: reference.to_owned(),
+                label: String::new(),
+                extract: false,
+                clip: None,
+                preview,
+            })
+        };
+        let mut slot = None;
+        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
+        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
+        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
+        let mut slot = None;
+        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
+        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
+        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
+    }
+
+    /// Two panes drawing one tag each pass, one dragging (edits every pass)
+    /// and one idle (an empty batch), in the order given. Returns how many
+    /// undo steps the drag took.
+    fn drag_steps_with_two_panes(idle_first: bool) -> usize {
+        let tag = std::sync::Arc::new(blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap());
+        let mut journal = crate::core::document::journal::EditJournal::default();
+        let mut window = PaneUndoWindow::default();
+        // What `apply_deferred_ops` does with each batch it is given.
+        let apply = |journal: &mut crate::core::document::journal::EditJournal, window: &mut PaneUndoWindow, pass: u64, empty: bool| {
+            if window.before_batch(journal, pass, empty) {
+                return;
+            }
+            if empty {
+                journal.end_edit_window();
+            } else {
+                journal.begin_edit(&tag, "Edit");
+            }
+        };
+        for pass in 10..13 {
+            if idle_first {
+                apply(&mut journal, &mut window, pass, true);
+                apply(&mut journal, &mut window, pass, false);
+            } else {
+                apply(&mut journal, &mut window, pass, false);
+                apply(&mut journal, &mut window, pass, true);
+            }
+        }
+        journal.stacks().0.len()
+    }
+
+    #[test]
+    fn a_drag_in_one_pane_is_one_undo_step_while_another_pane_shows_the_tag() {
+        assert_eq!(drag_steps_with_two_panes(false), 1, "idle pane drawn after the dragging one");
+        assert_eq!(drag_steps_with_two_panes(true), 1, "idle pane drawn before the dragging one");
+    }
+
+    #[test]
+    fn a_pass_with_no_edits_from_any_pane_still_ends_the_undo_step() {
+        let tag = std::sync::Arc::new(blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap());
+        let mut journal = crate::core::document::journal::EditJournal::default();
+        let mut window = PaneUndoWindow::default();
+        assert!(!window.before_batch(&mut journal, 1, false));
+        journal.begin_edit(&tag, "Edit");
+        // Pass 2: both panes idle.
+        for _ in 0..2 {
+            if !window.before_batch(&mut journal, 2, true) {
+                journal.end_edit_window();
+            }
+        }
+        assert!(!window.before_batch(&mut journal, 3, false));
+        journal.begin_edit(&tag, "Edit");
+        assert_eq!(journal.stacks().0.len(), 2);
+    }
 
     /// What `pane_has_focus` says from a pane in the central panel, with a
     /// text box focused in that pane or in a window over it (as Find is).

@@ -70,12 +70,19 @@ pub(in crate::app) struct BlamUiState {
     /// An import is running on a worker thread; the Import button is held
     /// down until its result message lands.
     pub(in crate::app) running: bool,
+    /// The kit's `source_session` when the running import started. The
+    /// worker writes tags to disk whatever happens on the UI side, so its
+    /// result is applied unless the source itself was replaced; a moved
+    /// generation (a refresh, a new tag) does not make it stale.
+    pub(in crate::app) run_session: u64,
     /// Shown in the panel's status bar: the current step while an import
     /// runs, a short tally once it lands.
     pub(in crate::app) status: String,
     /// The pane's log window: every step of the current (or last) import,
     /// cleared when a new one starts.
-    pub(in crate::app) log: Vec<BlamLogLine>,
+    /// Oldest first, capped at `BLAM_LOG_CAP`; a deque so dropping the
+    /// oldest line is not a shift of every line after it.
+    pub(in crate::app) log: std::collections::VecDeque<BlamLogLine>,
 }
 
 impl Default for BlamUiState {
@@ -91,8 +98,9 @@ impl Default for BlamUiState {
             // PRT rides along with a render import whenever one runs.
             import_prt: true,
             running: false,
+            run_session: 0,
             status: "Ready".to_owned(),
-            log: Vec::new(),
+            log: std::collections::VecDeque::new(),
         }
     }
 }
@@ -116,9 +124,9 @@ impl BlamUiState {
 
     pub(in crate::app) fn push_log(&mut self, kind: BlamLogKind, text: String) {
         if self.log.len() >= BLAM_LOG_CAP {
-            self.log.remove(0);
+            self.log.pop_front();
         }
-        self.log.push(BlamLogLine { kind, text });
+        self.log.push_back(BlamLogLine { kind, text });
     }
 }
 
@@ -167,9 +175,11 @@ mod tests {
         let root = unique_temp_dir("blam-rescan");
         std::fs::create_dir_all(root.join("collision")).unwrap();
 
-        let mut state = BlamUiState::default();
-        state.import_render = true;
-        state.asset_path = "objects\\test".to_owned();
+        let mut state = BlamUiState {
+            import_render: true,
+            asset_path: "objects\\test".to_owned(),
+            ..Default::default()
+        };
         state.rescan(&root);
 
         assert!(!state.import_render, "missing render folder must untick");

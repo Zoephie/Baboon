@@ -160,14 +160,7 @@ mod tests {
     /// second entry, under a key the browser never uses.
     #[test]
     fn a_launched_tag_is_keyed_like_the_folder_scan() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-launch-key-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::guarded_temp_dir("launch-key");
         std::fs::create_dir_all(root.join("objects")).unwrap();
         let mut header = [0u8; 64];
         header[48..52].copy_from_slice(&u32::from_be_bytes(*b"hlmt").to_le_bytes());
@@ -180,32 +173,18 @@ mod tests {
         let scanned =
             crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
 
-        std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(launched.entries.len(), 1, "{:?}", launched.errors);
         assert_eq!(launched.entries[0].key, scanned[0].key);
         assert_eq!(launched.entries[0].display_path, scanned[0].display_path);
     }
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
     }
 
-    fn unique_test_dir(label: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "baboon-command-line-{label}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    fn write_classic_tag(path: &Path, group: &[u8; 4]) {
+    fn write_classic_tag(path: &Path, group: [u8; 4]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut bytes = [0u8; 64];
-        bytes[36..40].copy_from_slice(group);
+        bytes[36..40].copy_from_slice(&group);
         bytes[60..64].copy_from_slice(b"blam");
         fs::write(path, bytes).unwrap();
     }
@@ -271,7 +250,7 @@ mod tests {
 
     #[test]
     fn paths_resolve_under_root_deduplicate_and_reject_outside_files() {
-        let base = unique_test_dir("paths");
+        let base = crate::core::test_kits::guarded_temp_dir("command-line-paths");
         let tags = base.join("tags");
         let outside = base.join("outside.weapon");
         let relative = PathBuf::from("objects")
@@ -285,9 +264,9 @@ mod tests {
         let resolved = resolve_launch_tag_paths(
             &tags,
             &[
-                relative.clone(),
+                relative,
                 inside.clone(),
-                outside.clone(),
+                outside,
                 PathBuf::from("../outside.weapon"),
                 PathBuf::from("missing.weapon"),
             ],
@@ -308,12 +287,11 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("missing.weapon"))
         );
-        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
     fn forward_slash_relative_paths_resolve() {
-        let base = unique_test_dir("slashes");
+        let base = crate::core::test_kits::guarded_temp_dir("command-line-slashes");
         let tags = base.join("tags");
         let inside = tags.join("objects").join("weapon.weapon");
         fs::create_dir_all(inside.parent().unwrap()).unwrap();
@@ -323,18 +301,17 @@ mod tests {
             resolve_launch_tag_paths(&tags, &[PathBuf::from("objects/weapon.weapon")]).unwrap();
 
         assert_eq!(resolved.paths, [fs::canonicalize(&inside).unwrap()]);
-        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
     fn supported_entries_keep_argument_order_and_invalid_files_do_not_block_them() {
-        let base = unique_test_dir("entries");
+        let base = crate::core::test_kits::guarded_temp_dir("command-line-entries");
         let tags = base.join("tags");
         let first = tags.join("objects").join("first.weapon");
         let second = tags.join("objects").join("second.weapon");
         let unsupported = tags.join("objects").join("notes.txt");
-        write_classic_tag(&first, b"weap");
-        write_classic_tag(&second, b"weap");
+        write_classic_tag(&first, *b"weap");
+        write_classic_tag(&second, *b"weap");
         fs::write(&unsupported, b"not a tag").unwrap();
 
         let resolved = resolve_launch_tag_entries(
@@ -360,9 +337,8 @@ mod tests {
         // Spelled on the root the kit holds, as the folder scan spells them.
         // This used to expect canonical paths, which is what gave launched
         // tags keys the browser never uses.
-        assert_eq!(entry_paths, [first.clone(), second.clone()]);
+        assert_eq!(entry_paths, [first, second]);
         assert_eq!(resolved.errors.len(), 1);
         assert!(resolved.errors[0].contains("not a supported tag"));
-        let _ = fs::remove_dir_all(base);
     }
 }

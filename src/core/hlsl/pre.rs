@@ -50,7 +50,19 @@ fn logical_lines(source: &str) -> Vec<String> {
         } else if byte == b'"' {
             quoted = true;
         } else if byte == b'/' && bytes.get(at + 1) == Some(&b'/') {
+            // Lines are spliced before comments go, so a `//` comment
+            // ending in a backslash swallows the next line too.
             while at < bytes.len() && bytes[at] != b'\n' {
+                if bytes[at] == b'\\' {
+                    let mut next = at + 1;
+                    while bytes.get(next).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r')) {
+                        next += 1;
+                    }
+                    if bytes.get(next) == Some(&b'\n') {
+                        at = next + 1;
+                        continue;
+                    }
+                }
                 at += 1;
             }
             continue;
@@ -278,6 +290,10 @@ impl<'a> Preprocessor<'a> {
                 _ => {}
             }
         }
+        // An open conditional would quietly drop the rest of the file.
+        if !conditionals.is_empty() {
+            return Err(format!("#if never closes in {}", if path.is_empty() { "the source" } else { path }));
+        }
         self.flush(&mut pending)
     }
 
@@ -316,7 +332,14 @@ impl<'a> Preprocessor<'a> {
     }
 
     /// Prosser's algorithm: each token remembers which macros made it.
-    fn expand(&self, mut input: VecDeque<Painted>) -> Result<Vec<Token>, String> {
+    fn expand(&self, input: VecDeque<Painted>) -> Result<Vec<Token>, String> {
+        Ok(self.expand_painted(input)?.into_iter().map(|painted| painted.token).collect())
+    }
+
+    /// [`Self::expand`], each token keeping the macros that made it, so an
+    /// argument expanded on its own keeps them inside the macro it is passed
+    /// to: a self-referential macro passed as an argument expands once.
+    fn expand_painted(&self, mut input: VecDeque<Painted>) -> Result<Vec<Painted>, String> {
         let mut output = Vec::with_capacity(input.len());
         while let Some(next) = input.pop_front() {
             let name = &next.token.text;
@@ -325,26 +348,33 @@ impl<'a> Preprocessor<'a> {
             .then(|| self.macros.get(name))
             .flatten();
             let Some(definition) = definition else {
-                output.push(next.token);
+                output.push(next);
                 continue;
             };
             let mut hidden = (*next.hidden).clone();
             hidden.push(name.clone());
             let hidden = Arc::new(hidden);
             let body = match &definition.parameters {
-                None => paste(definition.body.clone()),
+                None => paste(
+                    definition
+                        .body
+                        .iter()
+                        .map(|token| Painted { token: token.clone(), hidden: Arc::clone(&hidden) })
+                        .collect(),
+                ),
                 Some(parameters) => {
                     if !input.front().is_some_and(|front| front.token.is("(")) {
-                        output.push(next.token);
+                        output.push(next);
                         continue;
                     }
                     input.pop_front();
-                    let arguments = collect_arguments(&mut input, name)?;
-                    self.substitute(definition, parameters, &arguments, name)?
+                    let name = name.clone();
+                    let arguments = collect_arguments(&mut input, &name)?;
+                    self.substitute(definition, parameters, &arguments, &name, &hidden)?
                 }
             };
             for token in body.into_iter().rev() {
-                input.push_front(Painted { token, hidden: Arc::clone(&hidden) });
+                input.push_front(token);
             }
         }
         Ok(output)
@@ -356,9 +386,13 @@ impl<'a> Preprocessor<'a> {
         parameters: &[Arc<str>],
         arguments: &[Vec<Painted>],
         name: &str,
-    ) -> Result<Vec<Token>, String> {
+        hidden: &Arc<Vec<Arc<str>>>,
+    ) -> Result<Vec<Painted>, String> {
         if arguments.len() < parameters.len() && !(parameters.len() == 1 && arguments.is_empty()) {
             return Err(format!("{name} takes {} arguments", parameters.len()));
+        }
+        if arguments.len() > parameters.len() {
+            return Err(format!("{name} takes {} arguments, given {}", parameters.len(), arguments.len()));
         }
         let mut body = Vec::with_capacity(definition.body.len());
         for token in &definition.body {
@@ -366,15 +400,29 @@ impl<'a> Preprocessor<'a> {
                 .then(|| parameters.iter().position(|parameter| *parameter == token.text))
                 .flatten();
             let Some(position) = position else {
-                body.push(token.clone());
+                body.push(Painted { token: token.clone(), hidden: Arc::clone(hidden) });
                 continue;
             };
             let argument = arguments.get(position).map_or(&[][..], Vec::as_slice);
             // fxc expands an argument even beside `##`, unlike C, and the
             // kit relies on it: `CALC_MATERIAL(material_type)`.
-            body.extend(self.expand(argument.iter().cloned().collect())?);
-            if argument.is_empty() {
-                body.push(Token::new(TokenKind::Text, ""));
+            // An argument that expands to nothing still keeps its
+            // neighbours apart: they must not paste together.
+            let expanded = self.expand_painted(argument.iter().cloned().collect())?;
+            if expanded.is_empty() {
+                body.push(Painted { token: Token::new(TokenKind::Text, ""), hidden: Arc::clone(hidden) });
+            } else {
+                // The argument's own macros stay hidden in it beside this one.
+                body.extend(expanded.into_iter().map(|painted| {
+                    let hidden = if painted.hidden.is_empty() {
+                        Arc::clone(hidden)
+                    } else {
+                        let mut union = (**hidden).clone();
+                        union.extend(painted.hidden.iter().filter(|name| !hidden.contains(name)).cloned());
+                        Arc::new(union)
+                    };
+                    Painted { token: painted.token, hidden }
+                }));
             }
         }
         Ok(paste(body))
@@ -398,7 +446,11 @@ impl<'a> Preprocessor<'a> {
         }
         let expanded = self.expand(painted(&resolved))?;
         let mut reader = ConditionReader { tokens: &expanded, at: 0 };
-        Ok(reader.ternary()? != 0)
+        let value = reader.ternary()?;
+        if reader.at < expanded.len() {
+            return Err(format!("#if {} has more after its expression", text.trim()));
+        }
+        Ok(value != 0)
     }
 }
 
@@ -429,26 +481,28 @@ fn collect_arguments(input: &mut VecDeque<Painted>, name: &str) -> Result<Vec<Ve
 }
 
 /// Apply `##`. An empty argument leaves an empty text token to join.
-fn paste(tokens: Vec<Token>) -> Vec<Token> {
-    let mut output: Vec<Token> = Vec::with_capacity(tokens.len());
+fn paste(tokens: Vec<Painted>) -> Vec<Painted> {
+    let mut output: Vec<Painted> = Vec::with_capacity(tokens.len());
     let mut joining = false;
-    for token in tokens {
-        if token.is("##") {
+    for painted in tokens {
+        if painted.token.is("##") {
             joining = true;
         } else if joining {
             joining = false;
             match output.pop() {
                 Some(last) => {
-                    let text = format!("{}{}", last.text, token.text);
-                    output.extend(tokenize(&text));
+                    let text = format!("{}{}", last.token.text, painted.token.text);
+                    output.extend(
+                        tokenize(&text).into_iter().map(|token| Painted { token, hidden: Arc::clone(&last.hidden) }),
+                    );
                 }
-                None => output.push(token),
+                None => output.push(painted),
             }
         } else {
-            output.push(token);
+            output.push(painted);
         }
     }
-    output.retain(|token| !(token.kind == TokenKind::Text && token.text.is_empty()));
+    output.retain(|painted| !(painted.token.kind == TokenKind::Text && painted.token.text.is_empty()));
     output
 }
 
@@ -483,13 +537,15 @@ impl ConditionReader<'_> {
     }
 
     fn binary(&mut self, level: usize) -> Result<i64, String> {
-        const LEVELS: [&[&str]; 8] = [
+        const LEVELS: [&[&str]; 10] = [
             &["||"],
             &["&&"],
             &["|"],
+            &["^"],
             &["&"],
             &["==", "!="],
             &["<", ">", "<=", ">="],
+            &["<<", ">>"],
             &["+", "-"],
             &["*", "/", "%"],
         ];
@@ -506,6 +562,7 @@ impl ConditionReader<'_> {
                 "||" => i64::from(left != 0 || right != 0),
                 "&&" => i64::from(left != 0 && right != 0),
                 "|" => left | right,
+                "^" => left ^ right,
                 "&" => left & right,
                 "==" => i64::from(left == right),
                 "!=" => i64::from(left != right),
@@ -513,9 +570,13 @@ impl ConditionReader<'_> {
                 ">" => i64::from(left > right),
                 "<=" => i64::from(left <= right),
                 ">=" => i64::from(left >= right),
-                "+" => left + right,
-                "-" => left - right,
-                "*" => left * right,
+                // Kit source can hold any value: arithmetic wraps rather
+                // than panics, and a shift out of range is an error.
+                "<<" => u32::try_from(right).ok().and_then(|shift| left.checked_shl(shift)).ok_or("#if shifts too far")?,
+                ">>" => u32::try_from(right).ok().and_then(|shift| left.checked_shr(shift)).ok_or("#if shifts too far")?,
+                "+" => left.wrapping_add(right),
+                "-" => left.wrapping_sub(right),
+                "*" => left.wrapping_mul(right),
                 "/" => left.checked_div(right).ok_or("#if divides by zero")?,
                 _ => left.checked_rem(right).ok_or("#if divides by zero")?,
             };
@@ -528,7 +589,13 @@ impl ConditionReader<'_> {
             return Ok(i64::from(self.unary()? == 0));
         }
         if self.eat("-") {
-            return Ok(-self.unary()?);
+            return Ok(self.unary()?.wrapping_neg());
+        }
+        if self.eat("+") {
+            return self.unary();
+        }
+        if self.eat("~") {
+            return Ok(!self.unary()?);
         }
         if self.eat("(") {
             let value = self.ternary()?;
@@ -540,6 +607,7 @@ impl ConditionReader<'_> {
         let token = self.peek().ok_or("#if ends early")?;
         let value = match token.kind {
             TokenKind::Number => number_value(&token.text).unwrap_or(0),
+            TokenKind::Punctuation => return Err(format!("#if has a stray {}", token.text)),
             _ => 0,
         };
         self.at += 1;
@@ -552,6 +620,8 @@ pub(crate) fn number_value(text: &str) -> Option<i64> {
     let digits = text.trim_end_matches(['u', 'U', 'l', 'L']);
     match digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
         Some(hex) => i64::from_str_radix(hex, 16).ok(),
+        // As in C and fxc, a leading zero makes the rest octal.
+        None if digits.len() > 1 && digits.starts_with('0') => i64::from_str_radix(&digits[1..], 8).ok(),
         None => digits.parse().ok(),
     }
 }
@@ -586,6 +656,11 @@ mod tests {
     }
 
     #[test]
+    fn a_self_referential_macro_passed_as_an_argument_expands_once() {
+        assert_eq!(text("#define f(x) f(x + 1)\n#define g(y) y\ng(f(2))\n", &[]), "f ( 2 + 1 )");
+    }
+
+    #[test]
     fn a_function_macro_can_find_its_bracket_after_the_expansion() {
         let source = "#define CALL(t) calc_##t\n#define calc_a(x) real(x)\nCALL(a)(1)\n";
         assert_eq!(text(source, &[]), "real ( 1 )");
@@ -617,6 +692,60 @@ mod tests {
     fn comments_and_continuations_vanish() {
         let source = "#define A 1 \\\n 2 // gone\nA /* also\n gone */ 3\n";
         assert_eq!(text(source, &[]), "1 2 3");
+    }
+
+    fn attempt(source: &str) -> Result<Vec<Token>, String> {
+        let mut include = |_: &str, _: &str| None;
+        Preprocessor::new(&[], &mut include).run(source)
+    }
+
+    #[test]
+    fn an_if_that_never_closes_is_refused_rather_than_dropping_the_rest() {
+        assert!(attempt("#if 0\nhidden\n").is_err());
+        assert!(attempt("#ifdef nothing\n#else\nshown\n").is_err());
+    }
+
+    #[test]
+    fn a_macro_given_too_many_arguments_is_refused() {
+        assert!(attempt("#define f(x) x\nf(1, 2)\n").is_err());
+    }
+
+    #[test]
+    fn if_arithmetic_wraps_rather_than_panicking() {
+        assert_eq!(text("#if 9223372036854775807 + 1 < 0\nwrapped\n#endif\n", &[]), "wrapped");
+        assert_eq!(text("#if -(-9223372036854775807 - 1) < 0\nwrapped\n#endif\n", &[]), "wrapped");
+    }
+
+    #[test]
+    fn if_reads_shifts_exclusive_or_and_complement() {
+        assert_eq!(text("#define A 2\n#if A << 2 == 8\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if (6 ^ 3) == 5\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if ~0 == -1\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if 16 >> 2 == 4\nyes\n#else\nno\n#endif\n", &[]), "yes");
+    }
+
+    #[test]
+    fn an_if_with_tokens_left_over_or_a_stray_mark_is_refused() {
+        assert!(attempt("#if 1 2\n#endif\n").is_err());
+        assert!(attempt("#if * 1\n#endif\n").is_err());
+    }
+
+    #[test]
+    fn a_leading_zero_reads_as_octal() {
+        assert_eq!(number_value("010"), Some(8));
+        assert_eq!(number_value("0"), Some(0));
+        assert_eq!(text("#if 010 == 8\nyes\n#else\nno\n#endif\n", &[]), "yes");
+    }
+
+    #[test]
+    fn an_argument_that_expands_to_nothing_keeps_its_neighbours_apart() {
+        let source = "#define EMPTY\n#define C(a, b, c) a ## b c\nC(x, EMPTY, y)\n";
+        assert_eq!(text(source, &[]), "x y");
+    }
+
+    #[test]
+    fn a_line_comment_ending_in_a_backslash_swallows_the_next_line() {
+        assert_eq!(text("a // note \\\nhidden\nb\n", &[]), "a b");
     }
 
     #[test]

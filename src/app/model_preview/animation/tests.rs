@@ -3,19 +3,23 @@
 //! identical to the bind pose must skin every vertex to exactly where the tag
 //! put it — any drift there deforms the model just by pressing play.
 
-use super::super::super::{TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key};
-use super::super::ce::animation::{
+use crate::core::format::TagNameIndexExt as _;
+use crate::app::{TagEntry, TagNameIndex, TagSource};
+use crate::app::model_preview::ce::animation::{
     ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
 };
-use super::super::{
-    MAX_PREVIEW_BONES, ModelPreviewData, ModelPreviewState, ModelVariantPreview,
-    RenderModelPreview, RenderModelPreviewNode, build_render_preview, compute_variant_selection,
-    load_referenced_tag_from_source, model_preview_data, object_reference, preview_skeleton_nodes,
+use crate::app::{
+    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelPreviewData, ModelVariantPreview, RenderModelPreview, RenderModelPreviewNode, model_preview_data}, state::ModelPreviewState, load::{build_render_preview, preview_skeleton_nodes}, selection::compute_variant_selection},
+    export::load_referenced_tag_from_source, editor::object_reference,
 };
 use super::decode::decode_model_animation;
 use super::graph::list_model_animations;
 use super::*;
-use crate::app::model_preview::harness::kit::kit_root;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::harness::kit::{kit_entry, kit_root, kit_source_at, kit_tag};
+
+/// The chief's model in a gen3 kit, without its extension.
+const CHIEF_MODEL: &str = "objects/characters/masterchief/masterchief";
 use crate::core::game::GameId;
 use blam_tags::animation::classic::CeAnimations;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
@@ -62,7 +66,7 @@ fn halo_4_pelican_variant_reads_its_muted_nodes() {
     let path = std::path::Path::new(&root)
         .join("objects/vehicles/human/storm_pelican/storm_pelican.model");
     let variants =
-        super::super::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
+        crate::app::model_preview::load::read_model_variants(&blam_tags::TagFile::read(path).unwrap());
     let cockpit = variants
         .iter()
         .find(|variant| variant.name == "m70_gunship_opaque_cockpit")
@@ -161,6 +165,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -170,7 +175,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ];
-    for (node, chunk) in rows.chunks_exact(3).enumerate() {
+    for (node, chunk) in rows.as_chunks::<3>().0.iter().enumerate() {
         for (row, expected) in chunk.iter().zip(identity) {
             for (value, want) in row.iter().zip(expected) {
                 assert!(
@@ -194,6 +199,7 @@ fn a_translated_root_moves_the_skin_by_the_delta() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -219,6 +225,7 @@ fn armature_positions_follow_the_current_animation_pose() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
     let animated = armature_node_positions(&data, &state);
 
@@ -250,6 +257,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
     let unmuted = armature_node_positions(&data, &state);
     state.selected_variant = Some(0);
@@ -283,9 +291,6 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     }
 }
 
-/// Halfway between two frames, the pose is a blend of them; with
-/// interpolation off it is the first frame exactly, which is how an
-/// overlay animation is read frame by frame.
 /// The game plays a looping clip to its last frame, holds it, then
 /// continues from the loop frame (0 restarts it); the preview blended the
 /// last frame into frame 0 and always restarted at 0.
@@ -304,10 +309,10 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     let mut state = ModelPreviewState::default();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         loop_frame: 1,
-        ..PreviewAnimationPose::new(0, frames)
+        ..PreviewAnimationPose::new(0, frames, &data.preview.nodes)
     }));
     let offset_at = |state: &mut ModelPreviewState, frames: f32| {
-        state.animation.time = frames / ANIMATION_FRAME_RATE;
+        state.animation.time = frames / TICKS_PER_SECOND;
         armature_node_positions(&data, state)[0][0] - bind[0][0]
     };
 
@@ -326,7 +331,9 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
 
     let restarting = state.animation.pose.as_ref().unwrap().frames.clone();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
-        0, restarting,
+        0,
+        restarting,
+        &data.preview.nodes,
     )));
     assert!(
         (offset_at(&mut state, 3.25) - 0.25).abs() < 1e-4,
@@ -334,6 +341,9 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     );
 }
 
+/// Halfway between two frames, the pose is a blend of them; with
+/// interpolation off it is the first frame exactly, which is how an
+/// overlay animation is read frame by frame.
 #[test]
 fn without_interpolation_the_pose_holds_each_frame() {
     let nodes = test_nodes();
@@ -346,9 +356,10 @@ fn without_interpolation_the_pose_holds_each_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![first, second],
+        &data.preview.nodes,
     )));
     state.animation.looped = false;
-    state.animation.time = 0.5 / ANIMATION_FRAME_RATE;
+    state.animation.time = 0.5 / TICKS_PER_SECOND;
 
     let blended = armature_node_positions(&data, &state);
     assert!(
@@ -364,7 +375,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
     );
     assert_eq!(playback_frame_position(&state.animation, 2), 0.0);
 
-    state.animation.time = 1.0 / ANIMATION_FRAME_RATE;
+    state.animation.time = 1.0 / TICKS_PER_SECOND;
     let next = armature_node_positions(&data, &state);
     assert!(
         (next[0][0] - bind[0][0] - 1.0).abs() < 1e-4,
@@ -387,6 +398,7 @@ fn stop_restores_bind_pose_without_unloading_the_animation() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         2,
         vec![frame],
+        &data.preview.nodes,
     )));
     state.animation.stopped = true;
 
@@ -407,38 +419,30 @@ fn a_node_missing_from_the_pose_stays_at_bind() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
     assert!(
         (rows[3][0] - 1.0).abs() < 1e-4,
         "child rotation row: {:?}",
-        &rows[3]
+        rows[3]
     );
-    assert!(rows[3][3].abs() < 1e-4, "child translation: {:?}", &rows[3]);
+    assert!(rows[3][3].abs() < 1e-4, "child translation: {:?}", rows[3]);
 }
 
-/// Point `BABOON_REACH_KIT` at a Reach kit's `tags` folder to prove big
-/// Reach skeletons play: mule (99 nodes) and halsey (163) both blew the old
-/// 96-bone budget and silently showed no animation strip at all. Absent, this
-/// self-skips.
+/// Big Reach skeletons play: mule (99 nodes) and halsey (163) both blew the
+/// old 96-bone budget and silently showed no animation strip at all.
+/// `BLAM_TEST_HREK` names the kit's `tags` folder.
 #[test]
 fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
-    let Some(tags_root) = std::env::var_os("BABOON_REACH_KIT").map(std::path::PathBuf::from) else {
-        eprintln!("skipping: set BABOON_REACH_KIT to a Reach editing kit's tags folder");
+    let Some(tags_root) = kit_root(GameId::HaloReach) else {
         return;
     };
-    let source = TagSource::LooseFolder {
-        root: tags_root.clone(),
-        game: Some(GameId::HaloReach),
-        definitions_root: std::path::PathBuf::new(),
-    };
-    let entry_for = |rel: &str| TagEntry {
-        key: file_entry_key(&tags_root.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(tags_root.join(rel)),
+    let source = kit_source_at(tags_root.clone(), GameId::HaloReach);
+    let entry_for = |rel: &str| {
+        let path = rel.strip_suffix(".model").expect("a model");
+        kit_entry(&tags_root, path, "model", *b"hlmt")
     };
 
     for rel in [
@@ -456,9 +460,9 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
             .read_tag_ref_with_group("render model")
             .expect("render model ref");
         let preview =
-            load_referenced_tag_from_source(&source, &render_rel, "render_model", b"mode")
+            load_referenced_tag_from_source(&source, &render_rel, "render_model", *b"mode")
                 .map_err(|error| error.to_string())
-                .and_then(|tag| build_render_preview(&tag))
+                .and_then(|tag| build_render_preview(&tag, None))
                 .expect("render preview");
         assert!(
             !preview.nodes.is_empty() && preview.nodes.len() <= MAX_PREVIEW_BONES,
@@ -505,8 +509,6 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
     }
 }
 
-/// Point `BABOON_MODEL_KIT` at an H3-family kit's `tags` folder to decode a
-/// real animation end to end; absent, this self-skips.
 /// The game retargets a Halo 3 replacement's object-space entries onto
 /// the named node's animated children only, so every bone the
 /// animation doesn't animate stays on the base pose. The export
@@ -514,8 +516,7 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
 /// included.
 #[test]
 fn a_halo3_replacement_leaves_unanimated_bones_on_the_base() {
-    let Some(tags_root) = std::env::var_os("BABOON_MODEL_KIT").map(std::path::PathBuf::from) else {
-        eprintln!("skipping: set BABOON_MODEL_KIT to an editing kit's tags folder");
+    let Some(tags_root) = kit_root(GameId::Halo3) else {
         return;
     };
     let folder = tags_root.join("objects/characters/masterchief");
@@ -558,18 +559,8 @@ fn a_halo3_replacement_leaves_unanimated_bones_on_the_base() {
         .unwrap_or_else(|| defaults.clone());
     let flags = group.decode().unwrap().node_flags.expect("node flags");
 
-    let source = TagSource::LooseFolder {
-        root: tags_root,
-        game: Some(GameId::Halo3),
-        definitions_root: std::path::PathBuf::new(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&model_path),
-        display_path: "objects/characters/masterchief/masterchief.model".to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(model_path),
-    };
+    let entry = kit_entry(&tags_root, CHIEF_MODEL, "model", *b"hlmt");
+    let source = kit_source_at(tags_root, GameId::Halo3);
     let decoded = decode_model_animation(&source, &entry, group.index).expect("decode");
 
     let mut unanimated = 0;
@@ -592,10 +583,11 @@ fn a_halo3_replacement_leaves_unanimated_bones_on_the_base() {
     assert!(unanimated > 0, "{name} animates every bone");
 }
 
+/// A real animation decodes end to end. `BLAM_TEST_H3EK` names a Halo 3
+/// kit's `tags` folder.
 #[test]
 fn a_real_kits_animation_decodes_into_frames() {
-    let Some(tags_root) = std::env::var_os("BABOON_MODEL_KIT").map(std::path::PathBuf::from) else {
-        eprintln!("skipping: set BABOON_MODEL_KIT to an editing kit's tags folder");
+    let Some(tags_root) = kit_root(GameId::Halo3) else {
         return;
     };
     let model_path = tags_root.join("objects/characters/masterchief/masterchief.model");
@@ -606,18 +598,8 @@ fn a_real_kits_animation_decodes_into_frames() {
         );
         return;
     }
-    let source = TagSource::LooseFolder {
-        root: tags_root,
-        game: Some(GameId::Halo3),
-        definitions_root: std::path::PathBuf::new(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&model_path),
-        display_path: "objects/characters/masterchief/masterchief.model".to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(model_path),
-    };
+    let entry = kit_entry(&tags_root, CHIEF_MODEL, "model", *b"hlmt");
+    let source = kit_source_at(tags_root, GameId::Halo3);
 
     let list = list_model_animations(&source, &entry).expect("animation list");
     assert!(!list.is_empty(), "the chief's graph lists no animations");
@@ -668,8 +650,8 @@ fn rotation_angle(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// preview node, and an idle's first frame sits closer to the bind pose in the
 /// rotation convention the decode picked than in the opposite one. That last
 /// check is the one a wrong conjugation fails.
-fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &str) {
-    let tag = crate::core::source::read_entry(&source, &entry).expect("tag reads");
+fn plays_a_classic_idle(source: &TagSource, entry: &TagEntry, game: &str, idle: &str) {
+    let tag = crate::core::source::read_entry(source, entry).expect("tag reads");
     let names = TagNameIndex::load_game(
         crate::core::test_kits::definitions(),
         GameId::from_id(game).unwrap(),
@@ -677,9 +659,9 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
     .expect("tag names");
     let data = crate::app::model_preview::load::load_model_preview(
         &tag,
-        &entry,
+        entry,
         &names,
-        Some(&source),
+        Some(source),
         &Default::default(),
     )
     .expect("preview loads");
@@ -706,7 +688,7 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
         nodes.len()
     );
 
-    let list = list_model_animations(&source, &entry).expect("animation list");
+    let list = list_model_animations(source, entry).expect("animation list");
     let index = list
         .iter()
         .position(|animation| animation.name == idle)
@@ -718,7 +700,7 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
             )
         });
     assert!(list[index].playable);
-    let decoded = decode_model_animation(&source, &entry, index).expect("decode");
+    let decoded = decode_model_animation(source, entry, index).expect("decode");
     assert_eq!(decoded.frames.len(), list[index].frame_count as usize);
 
     let by_name: HashMap<&str, &RenderModelPreviewNode> = nodes
@@ -758,23 +740,10 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
 /// `model_animations` both. `BLAM_TEST_HCEEK` names the kit's `tags` folder.
 #[test]
 fn a_halo_ce_biped_plays_its_idle() {
-    let Some(tags) = kit_root(GameId::HaloCe) else {
+    let Some((source, entry)) = kit_tag(GameId::HaloCe, "characters/cyborg/cyborg.biped", *b"bipd") else {
         return;
     };
-    let rel = "characters/cyborg/cyborg.biped";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::HaloCe),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
-    };
-    plays_a_classic_idle(source, entry, "haloce_mcc", "stand rifle idle");
+    plays_a_classic_idle(&source, &entry, "haloce_mcc", "stand rifle idle");
 }
 
 /// A Halo CE graph that lists no nodes of its own animates its gbxmodel's,
@@ -784,21 +753,8 @@ fn a_halo_ce_biped_plays_its_idle() {
 /// `tags` folder.
 #[test]
 fn a_halo_ce_vehicle_animates_its_gbxmodels_nodes() {
-    let Some(tags) = kit_root(GameId::HaloCe) else {
+    let Some((source, entry)) = kit_tag(GameId::HaloCe, "vehicles/warthog/warthog.vehicle", *b"vehi") else {
         return;
-    };
-    let rel = "vehicles/warthog/warthog.vehicle";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::HaloCe),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"vehi"),
-        group_name: Some("vehicle".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
     let list = list_model_animations(&source, &entry).expect("animation list");
     let index = list
@@ -819,21 +775,8 @@ fn a_halo_ce_vehicle_animates_its_gbxmodels_nodes() {
 /// reversing the order. `BLAM_TEST_HCEEK` names the kit's `tags` folder.
 #[test]
 fn a_halo_ce_overlay_is_applied_in_the_games_order() {
-    let Some(tags) = kit_root(GameId::HaloCe) else {
+    let Some((source, entry)) = kit_tag(GameId::HaloCe, "characters/cyborg/cyborg.biped", *b"bipd") else {
         return;
-    };
-    let rel = "characters/cyborg/cyborg.biped";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::HaloCe),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
     let name = "stand rifle aim-still";
     let list = list_model_animations(&source, &entry).expect("animation list");
@@ -853,7 +796,7 @@ fn a_halo_ce_overlay_is_applied_in_the_games_order() {
         "{name} is not an overlay"
     );
     let gbxmodel = object_reference(&object, "model").and_then(|reference| {
-        load_referenced_tag_from_source(&source, &reference, "gbxmodel", b"mod2").ok()
+        load_referenced_tag_from_source(&source, &reference, "gbxmodel", *b"mod2").ok()
     });
     let skeleton =
         blam_tags::extract::animation::ce_skeleton(&animations, &antr, gbxmodel.as_ref());
@@ -896,44 +839,18 @@ fn a_halo_ce_overlay_is_applied_in_the_games_order() {
 /// `BLAM_TEST_H2EK` names a Halo 2 kit's `tags` folder.
 #[test]
 fn a_halo_2_model_plays_its_idle() {
-    let Some(tags) = kit_root(GameId::Halo2) else {
+    let Some((source, entry)) = kit_tag(GameId::Halo2, "objects/characters/masterchief/masterchief.model", *b"hlmt") else {
         return;
     };
-    let rel = "objects/characters/masterchief/masterchief.model";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::Halo2),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
-    };
-    plays_a_classic_idle(source, entry, "halo2_mcc", "combat:rifle:idle");
+    plays_a_classic_idle(&source, &entry, "halo2_mcc", "combat:rifle:idle");
 }
 
 /// `BLAM_TEST_H2EK`: Miranda's own graph holds four animations, and
 /// everything else she plays comes from the marine's.
 #[test]
 fn a_model_lists_and_plays_what_its_graph_inherits() {
-    let Some(tags) = kit_root(GameId::Halo2) else {
+    let Some((source, entry)) = kit_tag(GameId::Halo2, "objects/characters/miranda/miranda.model", *b"hlmt") else {
         return;
-    };
-    let rel = "objects/characters/miranda/miranda.model";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::Halo2),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
     let list = list_model_animations(&source, &entry).expect("animation list");
     assert_eq!(list.len(), 642);
@@ -962,31 +879,18 @@ fn a_model_lists_and_plays_what_its_graph_inherits() {
 /// `.model` it names, and the `.model` is what holds what it draws.
 #[test]
 fn an_object_previews_through_its_model() {
-    let Some(tags) = kit_root(GameId::Halo2) else {
+    let Some((source, entry)) = kit_tag(GameId::Halo2, "objects/vehicles/pelican/pelican.vehicle", *b"vehi") else {
         return;
-    };
-    let rel = "objects/vehicles/pelican/pelican.vehicle";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::Halo2),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"vehi"),
-        group_name: Some("vehicle".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
     let tag = crate::core::source::read_entry(&source, &entry).unwrap();
     let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
     let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
-    let data = super::super::load::load_model_preview(
+    let data = crate::app::model_preview::load::load_model_preview(
         &tag,
         &entry,
         &names,
         Some(&source),
-        &super::super::load::PreviewLoadSettings::default(),
+        &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .expect("the vehicle's model loads");
     assert!(!data.preview.batches.is_empty());
@@ -999,31 +903,18 @@ fn an_object_previews_through_its_model() {
 /// called `ultra` that no variant uses must not take its place.
 #[test]
 fn a_variant_shows_the_permutation_it_names() {
-    let Some(tags) = kit_root(GameId::Halo2) else {
+    let Some((source, entry)) = kit_tag(GameId::Halo2, "objects/characters/elite/elite.model", *b"hlmt") else {
         return;
-    };
-    let rel = "objects/characters/elite/elite.model";
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(GameId::Halo2),
-        definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-    };
-    let entry = TagEntry {
-        key: file_entry_key(&tags.join(rel)),
-        display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"hlmt"),
-        group_name: Some("model".to_owned()),
-        location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
     let tag = crate::core::source::read_entry(&source, &entry).unwrap();
     let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
     let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
-    let data = super::super::load::load_model_preview(
+    let data = crate::app::model_preview::load::load_model_preview(
         &tag,
         &entry,
         &names,
         Some(&source),
-        &super::super::load::PreviewLoadSettings::default(),
+        &crate::app::model_preview::load::PreviewLoadSettings::default(),
     )
     .unwrap();
     let helmet = |variant: &str| {
@@ -1046,10 +937,11 @@ fn a_variant_shows_the_permutation_it_names() {
 }
 
 /// The depth window must cover an animation's travel: the reach bound is
-/// at least the largest per-frame chain length, and an empty pose adds
-/// nothing.
+/// at least the farthest node of any frame, down its parent chain, and an
+/// empty pose adds nothing.
 #[test]
 fn pose_reach_covers_the_travelling_frame() {
+    let nodes = test_nodes();
     let frame = |x: f32| {
         vec![
             PreviewNodeTransform {
@@ -1064,13 +956,87 @@ fn pose_reach_covers_the_travelling_frame() {
             },
         ]
     };
-    let pose = PreviewAnimationPose::new(0, vec![frame(0.0), frame(3.0)]);
+    let pose = PreviewAnimationPose::new(0, vec![frame(0.0), frame(3.0)], &nodes);
     let reach = pose.reach;
     let travelled = (3.0f32 * 3.0 + 0.9 * 0.9).sqrt() + 0.25;
     assert!(
         reach >= travelled - 1e-4,
         "reach {reach} misses the travelled frame {travelled}"
     );
-    let empty = PreviewAnimationPose::new(0, Vec::new());
+    assert!((reach - travelled).abs() < 1e-4, "no looser than the chain: {reach}");
+    let empty = PreviewAnimationPose::new(0, Vec::new(), &nodes);
     assert_eq!(empty.reach, 0.0);
+}
+
+/// Scale compounds down the parent chain, as the world pose does: under
+/// nested scales of 2 and 2, a grandchild's link reaches 4 times out, which
+/// the largest scale alone (2) missed. Siblings add nothing to each other.
+#[test]
+fn pose_reach_compounds_scale_down_the_chain() {
+    let node = |name: &str, parent: i16| RenderModelPreviewNode {
+        name: name.into(),
+        parent,
+        bind_rotation: [0.0, 0.0, 0.0, 1.0],
+        bind_translation: [0.0; 3],
+        inverse_bind: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+    };
+    let nodes = [node("root", -1), node("child", 0), node("grandchild", 1), node("sibling", 0)];
+    let at = |translation: [f32; 3], scale: f32| PreviewNodeTransform {
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        translation,
+        scale,
+    };
+    let frame = vec![
+        at([0.0; 3], 2.0),
+        at([1.0, 0.0, 0.0], 2.0),
+        at([1.0, 0.0, 0.0], 1.0),
+        at([0.0, 2.0, 0.0], 1.0),
+    ];
+    let pose = PreviewAnimationPose::new(0, vec![frame], &nodes);
+    // The child 2 out (its link under the root's 2), the grandchild 4 more
+    // (its link under 2 × 2); the sibling only 4 out, on its own chain.
+    assert!((pose.reach - 6.0).abs() < 1e-5, "{}", pose.reach);
+}
+
+#[test]
+fn a_node_a_clip_scales_to_zero_stays_hidden() {
+    let hidden = blam_tags::NodeTransform { scale: 0.0, ..blam_tags::NodeTransform::IDENTITY };
+    assert_eq!(PreviewNodeTransform::from_node_transform(&hidden).scale, 0.0);
+    let junk = blam_tags::NodeTransform { scale: f32::NAN, ..blam_tags::NodeTransform::IDENTITY };
+    assert_eq!(PreviewNodeTransform::from_node_transform(&junk).scale, 1.0);
+}
+
+#[test]
+fn a_clip_whose_decode_failed_is_not_decoded_again() {
+    let mut playback = PreviewAnimationPlayback {
+        selected: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), Some(3));
+    playback.error = Some("decode failed".to_owned());
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), None);
+    // A new pick clears the error, and the clip is asked for again.
+    playback.error = None;
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), Some(3));
+}
+
+/// A weapon layer from another graph of the chain reaches the base clip's
+/// skeleton by node name, whatever order its own graph lists them in; a node
+/// the base does not have reaches nothing rather than another node.
+#[test]
+fn a_layer_from_another_graph_reaches_the_base_skeleton_by_name() {
+    let skeleton = |names: &[&str]| blam_tags::Skeleton {
+        nodes: names
+            .iter()
+            .map(|name| blam_tags::SkeletonNode {
+                name: (*name).to_owned(),
+                first_child: -1,
+                next_sibling: -1,
+                parent: -1,
+            })
+            .collect(),
+    };
+    let base = skeleton(&["pelvis", "spine", "l_hand", "r_hand"]);
+    let layer = skeleton(&["r_hand", "pelvis", "gun"]);
+    assert_eq!(super::decode::nodes_by_name(&layer, &base), [Some(3), Some(0), None]);
 }

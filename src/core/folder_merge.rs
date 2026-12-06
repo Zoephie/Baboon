@@ -2,7 +2,7 @@
 //! writes; callers supply review decisions and recovery-copy destinations.
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -22,16 +22,19 @@ pub(crate) struct Fingerprint {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub readonly: bool,
-    digest: Vec<u8>,
+    /// The file's SHA-256, for a fingerprint taken with contents; `None`
+    /// for a metadata-only one, which can't say two files match.
+    digest: Option<[u8; 32]>,
 }
 
 impl Fingerprint {
     /// Whether two files hold the same bytes, whenever each was written.
-    /// Only meaningful for fingerprints taken with contents.
+    /// False unless both fingerprints were taken with contents.
     pub fn same_contents(&self, other: &Fingerprint) -> bool {
         !self.directory
             && !other.directory
             && self.size == other.size
+            && self.digest.is_some()
             && self.digest == other.digest
     }
 }
@@ -66,8 +69,9 @@ fn fingerprint_inner(
             path.display()
         ));
     }
-    let mut digest = Sha256::new();
+    let mut digest = None;
     if contents && meta.is_file() {
+        let mut hasher = Sha256::new();
         let mut file =
             fs::File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         let mut buffer = [0; 65536];
@@ -79,15 +83,16 @@ fn fingerprint_inner(
             if n == 0 {
                 break;
             }
-            digest.update(&buffer[..n]);
+            hasher.update(&buffer[..n]);
         }
+        digest = Some(hasher.finalize().into());
     }
     Ok(Fingerprint {
         directory: meta.is_dir(),
         size: meta.len(),
         modified: meta.modified().ok(),
         readonly: meta.permissions().readonly(),
-        digest: digest.finalize().to_vec(),
+        digest,
     })
 }
 
@@ -147,6 +152,21 @@ fn tree(
     path: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<PathBuf, Fingerprint>, String> {
+    tree_inner(path, true, cancelled)
+}
+
+/// [`tree`] without content digests, for walks that only need the shape of
+/// the tree and each file's flags: hashing every file to read its read-only
+/// bit costs a full read of the folder.
+fn metadata_tree(path: &Path) -> Result<BTreeMap<PathBuf, Fingerprint>, String> {
+    tree_inner(path, false, &|| false)
+}
+
+fn tree_inner(
+    path: &Path,
+    contents: bool,
+    cancelled: &impl Fn() -> bool,
+) -> Result<BTreeMap<PathBuf, Fingerprint>, String> {
     let mut items = BTreeMap::new();
     let mut names = HashSet::new();
     if !path.try_exists().map_err(|e| e.to_string())? {
@@ -168,7 +188,7 @@ fn tree(
         }
         items.insert(
             item.path().to_owned(),
-            fingerprint_cancellable(item.path(), cancelled)?,
+            fingerprint_inner(item.path(), contents, cancelled)?,
         );
     }
     Ok(items)
@@ -177,32 +197,68 @@ fn tree(
 /// Tag paths are case insensitive even on a case-sensitive host. Ambiguous
 /// siblings are rejected rather than arbitrarily overwriting one of them.
 pub(crate) fn matching_path(path: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(parent) = path.parent() else {
-        return Ok(None);
-    };
-    if !parent.exists() {
-        return Ok(None);
-    }
-    let leaf = path
-        .file_name()
-        .ok_or("Path has no leaf")?
-        .to_string_lossy();
-    let matches = fs::read_dir(parent)
-        .map_err(|e| e.to_string())?
-        .map(|e| e.map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf))
-        .map(|e| e.path())
-        .collect::<Vec<_>>();
-    if matches.len() > 1 {
-        return Err(format!(
-            "Ambiguous names differing only in case: {}",
-            path.display()
-        ));
-    }
-    Ok(matches.into_iter().next())
+    FolderListings::default().matching_path(path)
 }
+
+/// Folder listings read once and kept for one pass that does not write, so
+/// [`matching_path`] questions about many siblings cost one directory read
+/// per folder instead of one per question. A plan over thousands of files
+/// into a folder of thousands would otherwise read millions of entries.
+#[derive(Default)]
+pub(crate) struct FolderListings {
+    /// Each folder's entries by ASCII-lowercased name; `None` when the folder
+    /// does not exist.
+    folders: HashMap<PathBuf, Option<HashMap<String, Vec<PathBuf>>>>,
+}
+
+impl FolderListings {
+    /// [`matching_path`], answered from the cached listing of `path`'s parent.
+    pub(crate) fn matching_path(&mut self, path: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        let leaf = path
+            .file_name()
+            .ok_or("Path has no leaf")?
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !self.folders.contains_key(parent) {
+            let listing = Self::list(parent)?;
+            self.folders.insert(parent.to_owned(), listing);
+        }
+        let Some(Some(listing)) = self.folders.get(parent) else {
+            return Ok(None);
+        };
+        match listing.get(&leaf).map(Vec::as_slice) {
+            None | Some([]) => Ok(None),
+            Some([only]) => Ok(Some(only.clone())),
+            Some(_) => Err(format!(
+                "Ambiguous names differing only in case: {}",
+                path.display()
+            )),
+        }
+    }
+
+    fn list(parent: &Path) -> Result<Option<HashMap<String, Vec<PathBuf>>>, String> {
+        if !parent.exists() {
+            return Ok(None);
+        }
+        let mut listing: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            listing
+                .entry(entry.file_name().to_string_lossy().to_ascii_lowercase())
+                .or_default()
+                .push(entry.path());
+        }
+        Ok(Some(listing))
+    }
+}
+
+/// How a complete rollback's message ends, so a caller can tell a rollback
+/// that put every file back from one that could not, without its own copy of
+/// the wording drifting away from this one.
+pub(crate) const ROLLBACK_COMPLETE: &str = "Recovery copies were retained.";
 
 impl Inventory {
     #[cfg(test)]
@@ -265,34 +321,31 @@ impl Inventory {
         mut decide: impl FnMut(Conflict) -> Result<Choice, String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Plan, String> {
-        let mut plan = Plan {
-            files: Vec::new(),
-            directories: Vec::new(),
-            source_directories: Vec::new(),
-            new_directories: HashSet::new(),
+        let mut planning = Planning {
+            plan: Plan {
+                files: Vec::new(),
+                directories: Vec::new(),
+                source_directories: Vec::new(),
+                new_directories: HashSet::new(),
+            },
+            reserved: HashSet::new(),
+            // Planning writes nothing, so one listing per folder serves it all.
+            listings: FolderListings::default(),
         };
-        let mut reserved = HashSet::new();
         for (source, destination) in &self.roots {
-            self.plan_item(
-                source,
-                destination,
-                &mut plan,
-                &mut reserved,
-                &mut decide,
-                cancelled,
-            )?;
+            self.plan_item(source, destination, &mut planning, &mut decide, cancelled)?;
         }
-        Ok(plan)
+        Ok(planning.plan)
     }
     fn plan_item(
         &self,
         source: &Path,
         requested: &Path,
-        plan: &mut Plan,
-        reserved: &mut HashSet<String>,
+        planning: &mut Planning,
         decide: &mut impl FnMut(Conflict) -> Result<Choice, String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
+        let Planning { plan, reserved, listings } = &mut *planning;
         if cancelled() {
             return Err("Folder operation cancelled; no files changed".into());
         }
@@ -300,25 +353,32 @@ impl Inventory {
             .source_items
             .get(source)
             .ok_or("Source changed during review")?;
-        let existing = matching_path(requested)?;
+        let existing = listings.matching_path(requested)?;
         let mut target = existing.clone().unwrap_or_else(|| requested.to_owned());
         let mut replace = false;
         // Reserve unsuffixed sibling names too, even if their source files have
         // not been visited yet. Keep Both must not steal an incoming filename.
-        let occupied = || {
-            let mut occupied = reserved.clone();
-            occupied.extend(self.roots.iter().map(|(_, target)| path_key(target)));
+        // Only these few are collected; `reserved`, which holds every item
+        // planned so far, is consulted in place rather than copied.
+        let also_occupied = || {
+            let mut occupied: HashSet<String> = self.roots.iter().map(|(_, target)| path_key(target)).collect();
             if let Some(siblings) = source.parent().and_then(|parent| self.children.get(parent)) {
                 occupied.extend(
                     siblings
                         .iter()
-                        .map(|p| path_key(&requested.with_file_name(p.file_name().unwrap()))),
+                        .filter_map(|p| p.file_name())
+                        .map(|name| path_key(&requested.with_file_name(name))),
                 );
             }
             occupied
         };
         if let Some(existing) = existing {
-            let other = fingerprint(&existing)?;
+            // The scan already fingerprinted, with contents, every file in the
+            // destination trees; only a match outside them needs reading.
+            let other = match self.destination_items.get(&existing) {
+                Some(info) => info.clone(),
+                None => fingerprint(&existing)?,
+            };
             if !info.directory || !other.directory {
                 let conflict = Conflict {
                     incoming: source.to_owned(),
@@ -333,12 +393,16 @@ impl Inventory {
                         return Err("A file/folder mismatch cannot be replaced".into());
                     }
                     Choice::KeepBoth => {
-                        target = unused_name(requested, info.directory, &occupied())?
+                        let also = also_occupied();
+                        let taken = |key: &str| reserved.contains(key) || also.contains(key);
+                        target = unused_name_in(requested, info.directory, &taken, listings)?
                     }
                 }
             }
         } else if reserved.contains(&path_key(&target)) {
-            target = unused_name(&target, info.directory, &occupied())?;
+            let also = also_occupied();
+            let taken = |key: &str| reserved.contains(key) || also.contains(key);
+            target = unused_name_in(&target, info.directory, &taken, listings)?;
         }
         reserved.insert(path_key(&target));
         if info.directory {
@@ -352,8 +416,7 @@ impl Inventory {
                     self.plan_item(
                         child,
                         &target.join(child.file_name().unwrap()),
-                        plan,
-                        reserved,
+                        planning,
                         decide,
                         cancelled,
                     )?;
@@ -368,6 +431,14 @@ impl Inventory {
         }
         Ok(())
     }
+}
+
+/// A plan as it is built: what it holds so far, every target name it has
+/// reserved, and the destination listings read along the way.
+struct Planning {
+    plan: Plan,
+    reserved: HashSet<String>,
+    listings: FolderListings,
 }
 
 use crate::core::tag_key::path_identity as path_key;
@@ -387,6 +458,16 @@ pub(crate) fn unused_name(
     directory: bool,
     reserved: &HashSet<String>,
 ) -> Result<PathBuf, String> {
+    unused_name_in(path, directory, &|key| reserved.contains(key), &mut FolderListings::default())
+}
+
+/// [`unused_name`], probing candidates through `listings`.
+fn unused_name_in(
+    path: &Path,
+    directory: bool,
+    taken: &dyn Fn(&str) -> bool,
+    listings: &mut FolderListings,
+) -> Result<PathBuf, String> {
     let leaf = path.file_name().ok_or("Path has no leaf")?;
     let (stem, extension) = if directory {
         (leaf, None)
@@ -401,7 +482,7 @@ pub(crate) fn unused_name(
             name.push(ext);
         }
         let candidate = path.with_file_name(name);
-        if !reserved.contains(&path_key(&candidate)) && matching_path(&candidate)?.is_none() {
+        if !taken(&path_key(&candidate)) && listings.matching_path(&candidate)?.is_none() {
             return Ok(candidate);
         }
     }
@@ -438,12 +519,14 @@ impl Plan {
             .map(|index| self.directories[index].as_path())
     }
     pub fn vacant_targets(&self) -> Result<bool, String> {
+        // Read fresh from disk, but each folder only once for this check.
+        let mut listings = FolderListings::default();
         for path in self
             .new_directories
             .iter()
             .chain(self.files.iter().filter(|f| !f.replace).map(|f| &f.target))
         {
-            if matching_path(path)?.is_some() {
+            if listings.matching_path(path)?.is_some() {
                 return Ok(false);
             }
         }
@@ -475,13 +558,14 @@ impl Transaction {
         roots: &[PathBuf],
         mut preserve: impl FnMut(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Deleting needs each item's kind and read-only bit, not its digest.
         let mut items = BTreeMap::new();
         for root in roots {
-            items.extend(tree(root, &|| false)?);
+            items.extend(metadata_tree(root)?);
         }
         // Read-only files refuse before anything changes.
         for (path, info) in &items {
-            if !info.directory && fingerprint(path)?.readonly {
+            if !info.directory && info.readonly {
                 return Err(format!("File is read-only: {}", path.display()));
             }
         }
@@ -547,7 +631,7 @@ impl Transaction {
             return Ok(());
         }
         let original = if path.try_exists().map_err(|e| e.to_string())? {
-            if fingerprint(path)?.readonly {
+            if metadata_fingerprint(path)?.readonly {
                 return Err(format!("File is read-only: {}", path.display()));
             }
             let backup = self.directory.join(self.originals.len().to_string());
@@ -568,7 +652,7 @@ impl Transaction {
     /// (free on the same drive), or copied and deleted when that fails.
     fn take(&mut self, path: &Path) -> Result<(), String> {
         if !self.originals.contains_key(path) {
-            if fingerprint(path)?.readonly {
+            if metadata_fingerprint(path)?.readonly {
                 return Err(format!("File is read-only: {}", path.display()));
             }
             let backup = self.directory.join(self.originals.len().to_string());
@@ -658,7 +742,7 @@ impl Transaction {
     }
     pub fn remove_sources(&mut self, plan: &Plan) -> Result<(), String> {
         for item in &plan.files {
-            if fingerprint(&item.source)?.readonly {
+            if metadata_fingerprint(&item.source)?.readonly {
                 return Err(format!("File is read-only: {}", item.source.display()));
             }
         }
@@ -681,11 +765,11 @@ impl Transaction {
         }
         Ok(())
     }
-    pub fn rollback(&mut self, error: String) -> String {
+    pub fn rollback(&mut self, error: &str) -> String {
         let failed = self.restore();
         if failed.is_empty() {
             self.remove_directory();
-            format!("{error}; changes rolled back. Recovery copies were retained.")
+            format!("{error}; changes rolled back. {ROLLBACK_COMPLETE}")
         } else {
             format!(
                 "{error}; could not restore: {}. Rollback copies retained at {}",
@@ -871,7 +955,7 @@ impl Drop for Undoable {
 impl Drop for Transaction {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.rollback("Folder operation interrupted".into());
+            let _ = self.rollback("Folder operation interrupted");
         }
     }
 }
@@ -879,6 +963,20 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_only_fingerprints_never_claim_the_same_contents() {
+        let dir = crate::core::test_kits::unique_temp_dir("merge-fingerprint");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"one").unwrap();
+        fs::write(&b, b"two").unwrap();
+        let (meta_a, meta_b) = (metadata_fingerprint(&a).unwrap(), metadata_fingerprint(&b).unwrap());
+        assert!(!meta_a.same_contents(&meta_b), "equal sizes alone say nothing");
+        assert!(!fingerprint(&a).unwrap().same_contents(&fingerprint(&b).unwrap()));
+        assert!(fingerprint(&a).unwrap().same_contents(&fingerprint(&a).unwrap()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     struct Tree(PathBuf);
     impl Tree {
         fn new() -> Self {
@@ -919,7 +1017,7 @@ mod tests {
             }
         });
         assert!(result.is_err());
-        journal.rollback("failed".into());
+        journal.rollback("failed");
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"a");
         assert_eq!(fs::read(tree.0.join("target/b")).unwrap(), b"b");
     }
@@ -948,7 +1046,7 @@ mod tests {
             tree.0.join(JOURNAL_FOLDER).is_dir(),
             "the journal sits beside the tags folder"
         );
-        let message = journal.rollback("the refresh failed".into());
+        let message = journal.rollback("the refresh failed");
         assert!(message.contains("rolled back"), "{message}");
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"a");
         assert_eq!(fs::read(tree.0.join("source/sub/b")).unwrap(), b"b");
@@ -995,7 +1093,7 @@ mod tests {
             "`a` went before `b` failed"
         );
         drop(lock);
-        journal.rollback("locked".into());
+        journal.rollback("locked");
         for name in ["a", "b", "c"] {
             assert_eq!(
                 fs::read(tree.0.join(format!("source/{name}"))).unwrap(),
@@ -1124,7 +1222,7 @@ mod tests {
                 .apply(&plan, |_| Err("recovery disk unavailable".into()))
                 .is_err()
         );
-        transaction.rollback("failed".into());
+        transaction.rollback("failed");
         assert_eq!(
             fs::metadata(tree.0.join("target/a"))
                 .unwrap()
@@ -1158,7 +1256,7 @@ mod tests {
         transaction.apply(&plan, |_| Ok(())).unwrap();
         transaction.remove_sources(&plan).unwrap();
         tree.write("referrer", b"new reference");
-        let result = transaction.rollback("reference rewrite failed".into());
+        let result = transaction.rollback("reference rewrite failed");
         assert!(result.contains("changes rolled back"));
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"incoming");
         assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");
@@ -1227,5 +1325,76 @@ mod tests {
         assert!(!tree.0.join("target/new/deeper").exists(), "an emptied folder still goes");
         assert_eq!(fs::read(tree.0.join("target/new/saved since")).unwrap(), b"the user's");
         assert!(!journal.exists(), "the journal goes once undone");
+    }
+
+    /// A delete still refuses a read-only file before anything moves, though
+    /// it no longer hashes the files to learn that.
+    #[test]
+    fn a_delete_refuses_a_read_only_file_without_moving_anything() {
+        let tree = Tree::new();
+        tree.write("source/a", b"a");
+        tree.write("source/b", b"b");
+        let path = tree.0.join("source/b");
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let mut journal = Transaction::new().unwrap();
+        let result = journal.delete_items(&[tree.0.join("source")], |_| Ok(()));
+        assert!(result.unwrap_err().contains("read-only"));
+        assert!(tree.0.join("source/a").is_file(), "nothing was taken");
+        journal.commit();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+
+    /// The scan's fingerprint of a destination file is what a conflict
+    /// reports, rather than a second read of the file during planning. A
+    /// change after the scan is caught by `unchanged` before anything is
+    /// written, not by the plan.
+    #[test]
+    fn a_conflict_reports_the_destination_fingerprint_the_scan_took() {
+        let tree = Tree::new();
+        tree.write("source/a", b"new");
+        tree.write("target/a", b"old");
+        let inventory = tree.scan();
+        tree.write("target/a", b"changed after the scan");
+        let mut seen = None;
+        inventory
+            .plan(
+                |conflict| {
+                    seen = Some(conflict.existing_info.size);
+                    Ok(Choice::Skip)
+                },
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(seen, Some(3));
+        assert!(!inventory.unchanged(&|| false).unwrap());
+    }
+
+    /// One listing per folder answers every question in a pass, case
+    /// insensitively, and still refuses names differing only in case.
+    #[test]
+    fn folder_listings_answer_from_one_read_of_each_folder() {
+        let tree = Tree::new();
+        tree.write("target/Alpha.txt", b"a");
+        let mut listings = FolderListings::default();
+        assert_eq!(
+            listings.matching_path(&tree.0.join("target/alpha.TXT")).unwrap(),
+            Some(tree.0.join("target/Alpha.txt"))
+        );
+        // Written after the folder was listed: the pass keeps its listing.
+        tree.write("target/beta.txt", b"b");
+        assert_eq!(listings.matching_path(&tree.0.join("target/beta.txt")).unwrap(), None);
+        assert!(matching_path(&tree.0.join("target/BETA.txt")).unwrap().is_some());
+        assert_eq!(listings.matching_path(&tree.0.join("missing/x")).unwrap(), None);
+        tree.write("target/gamma", b"g");
+        if fs::write(tree.0.join("target/GAMMA"), b"G").is_ok()
+            && fs::read_dir(tree.0.join("target")).unwrap().count() == 4
+        {
+            // A case-sensitive host: two names for one tag path.
+            assert!(FolderListings::default().matching_path(&tree.0.join("target/gamma")).is_err());
+        }
     }
 }

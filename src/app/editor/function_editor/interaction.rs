@@ -42,22 +42,16 @@ pub(super) fn set_function_exclusion_bounds(
     if editor.function().as_blob().is_none() || !min.is_finite() || !max.is_finite() {
         return false;
     }
-    let mut bytes = editor.to_bytes();
     let min = min.clamp(0.0, 1.0);
     let max = max.clamp(min, 1.0);
-    bytes[20..24].copy_from_slice(&min.to_le_bytes());
-    bytes[24..28].copy_from_slice(&max.to_le_bytes());
-    let Ok(draft) = TagFunctionEditor::parse(&bytes) else {
-        return false;
-    };
-    let changed = bytes != editor.to_bytes();
-    *editor = draft;
-    changed
+    let before = editor.to_bytes();
+    editor.set_exclusion_bounds(min, max).is_ok() && editor.to_bytes() != before
 }
 
-/// Toggle the wrapper without rebuilding the authored primary graph. The
-/// engine supplies the default second graph; existing compact/editor bytes
-/// are retained verbatim, including variable-length multipart compacts.
+/// Toggle the wrapper without rebuilding the authored primary graph: the
+/// engine keeps graph 0 (and an optimized function stays optimized) and
+/// supplies the default second graph. A cyclic function's new second graph
+/// ends where it starts, which is the editor's own rule.
 pub(in crate::app) fn set_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) -> bool {
     if editor.is_ranged() == ranged {
         return false;
@@ -66,105 +60,19 @@ pub(in crate::app) fn set_function_ranged(editor: &mut TagFunctionEditor, ranged
     if draft.set_ranged(ranged).is_err() {
         return false;
     }
-    if editor.function().as_h2().is_some()
-        || matches!(
-            editor.function_type(),
-            FunctionType::Constant | FunctionType::Identity
-        )
-    {
-        *editor = draft;
-        return true;
-    }
-    let source = editor.to_bytes();
-    let defaults = draft.to_bytes();
-    if source[0] != defaults[0] {
-        return false;
-    }
-    let total = i32::from_le_bytes(source[28..32].try_into().unwrap());
-    let Ok(total) = usize::try_from(total) else {
-        return false;
-    };
-    let first = if !editor.is_ranged() {
-        total
-    } else if editor.function_type() == FunctionType::MultiSpline {
-        let Some(count_bytes) = source.get(32..36) else {
-            return false;
-        };
-        let count = i32::from_le_bytes(count_bytes.try_into().unwrap());
-        if !(1..=4).contains(&count) {
-            return false;
-        }
-        let mut offset = 4;
-        for _ in 0..count {
-            offset += match source.get(32 + offset) {
-                Some(4) => 16,
-                Some(7) => 24,
-                Some(10) => 36,
-                _ => return false,
-            };
-        }
-        offset
-    } else {
-        total / 2
-    };
-    let Some(primary) = source.get(32..32 + first) else {
-        return false;
-    };
-    let Some(trailer) = source.get(32 + total..) else {
-        return false;
-    };
-    let primary_trailer = if editor.is_ranged() {
-        &trailer[..trailer.len() / 2]
-    } else {
-        trailer
-    };
-    let default_total = i32::from_le_bytes(defaults[28..32].try_into().unwrap());
-    let Ok(default_total) = usize::try_from(default_total) else {
-        return false;
-    };
-    let secondary_size = if ranged { default_total / 2 } else { 0 };
-    let Some(secondary) = defaults.get(32 + secondary_size..32 + secondary_size * 2) else {
-        return false;
-    };
-    let mut bytes = source[..32].to_vec();
-    if ranged {
-        bytes[1] |= FunctionFlags::RANGE;
-    } else {
-        bytes[1] &= !FunctionFlags::RANGE;
-    }
-    bytes[28..32].copy_from_slice(&((first + secondary.len()) as i32).to_le_bytes());
-    bytes.extend_from_slice(primary);
-    bytes.extend_from_slice(secondary);
-    if !primary_trailer.is_empty() {
-        bytes[1] &= !FunctionFlags::OPTIMIZED;
-        bytes.extend_from_slice(primary_trailer);
-        if ranged {
-            let Some(default_trailer) = defaults.get(32 + default_total..) else {
-                return false;
-            };
-            bytes.extend_from_slice(&default_trailer[default_trailer.len() / 2..]);
-        }
-    } else {
-        bytes[1] |= FunctionFlags::OPTIMIZED;
-    }
-    let Ok(mut rebuilt) = TagFunctionEditor::parse(&bytes) else {
-        return false;
-    };
     if ranged
-        && rebuilt.is_cyclic()
-        && let Some(count) = rebuilt.curve_control_point_count(1)
+        && draft.function().as_h2().is_none()
+        && draft.is_cyclic()
+        && let Some(count) = draft.curve_control_point_count(1)
         && count >= 2
     {
-        let (_, y) = rebuilt.curve_control_point(1, 0).unwrap();
-        let (x, _) = rebuilt.curve_control_point(1, count - 1).unwrap();
-        if rebuilt
-            .set_curve_control_point(1, count - 1, (x, y))
-            .is_err()
-        {
+        let (_, y) = draft.curve_control_point(1, 0).unwrap();
+        let (x, _) = draft.curve_control_point(1, count - 1).unwrap();
+        if draft.set_curve_control_point(1, count - 1, (x, y)).is_err() {
             return false;
         }
     }
-    *editor = rebuilt;
+    *editor = draft;
     true
 }
 
@@ -187,7 +95,12 @@ pub(super) fn set_function_cyclic(editor: &mut TagFunctionEditor, cyclic: bool) 
             let Some((x, _)) = editor.curve_control_point(graph, count - 1) else {
                 continue;
             };
-            let _ = editor.set_curve_control_point(graph, count - 1, (x, y));
+            // The last point only takes the first's height, which the editor
+            // has no reason to refuse; if it ever does, the graph keeps its
+            // old end and the log says why.
+            if let Err(error) = editor.set_curve_control_point(graph, count - 1, (x, y)) {
+                eprintln!("could not join a cyclic function's ends on graph {graph}: {error}");
+            }
         }
     }
 }
@@ -264,11 +177,9 @@ pub(super) fn delete_function_point(
         ] {
             if new_join > 0
                 && let Some(mode) = editor.curve_join_mode(graph, old_join)
-            {
-                if draft.set_curve_join_mode(graph, new_join, mode).is_err() {
+                && draft.set_curve_join_mode(graph, new_join, mode).is_err() {
                     return false;
                 }
-            }
         }
     }
     *editor = draft;
@@ -293,7 +204,7 @@ fn fit_function_span(
         let h1 = t * t * (t - 1.0);
         let base =
             (2.0 * t * t * t - 3.0 * t * t + 1.0) * a.1 + (-2.0 * t * t * t + 3.0 * t * t) * b.1;
-        let residual = source.evaluate_shape(a.0 + width * t, graph as f32) - base;
+        let residual = source.evaluate_legacy(a.0 + width * t, graph as f32) - base;
         aa += h0 * h0;
         ab += h0 * h1;
         bb += h1 * h1;
@@ -378,27 +289,6 @@ fn attached_handles(editor: &TagFunctionEditor, graph: usize, point: usize) -> V
         }
     }
     handles
-}
-
-#[cfg(test)]
-fn move_function_point(
-    editor: &mut TagFunctionEditor,
-    graph: usize,
-    point: usize,
-    value: (f32, f32),
-    snap: bool,
-) -> bool {
-    move_function_point_with_modifiers(
-        editor,
-        graph,
-        point,
-        value,
-        if snap {
-            egui::Modifiers::CTRL
-        } else {
-            egui::Modifiers::NONE
-        },
-    )
 }
 
 pub(super) fn set_function_segment_type(
@@ -577,17 +467,6 @@ pub(super) fn set_function_join_mode(
     changed
 }
 
-#[cfg(test)]
-pub(super) fn move_function_point_with_modifiers(
-    editor: &mut TagFunctionEditor,
-    graph: usize,
-    point: usize,
-    value: (f32, f32),
-    modifiers: egui::Modifiers,
-) -> bool {
-    move_function_point_with_grid(editor, graph, point, value, modifiers, FunctionGrid::Ten)
-}
-
 pub(super) fn move_function_point_with_grid(
     editor: &mut TagFunctionEditor,
     graph: usize,
@@ -704,8 +583,8 @@ pub(super) fn move_function_point_with_grid(
             } else {
                 None
             };
-            if let Some(scale) = scale {
-                if draft
+            if let Some(scale) = scale
+                && draft
                     .set_curve_control_point(
                         graph,
                         other,
@@ -715,7 +594,6 @@ pub(super) fn move_function_point_with_grid(
                 {
                     return false;
                 }
-            }
             if modifiers.shift
                 && draft
                     .set_curve_join_mode(graph, segment, CurvePointMode::Smooth)
@@ -827,7 +705,11 @@ pub(super) fn move_function_point_in_view(
         );
     }
     let mut draft = editor.clone();
-    move_function_point_with_grid(&mut draft, graph, point, value, modifiers, view.grid);
+    // A move the editor refused leaves the draft as it was; there is
+    // nothing for the handle passes below to tidy.
+    if !move_function_point_with_grid(&mut draft, graph, point, value, modifiers, view.grid) {
+        return false;
+    }
     if modifiers.shift
         && !modifiers.alt
         && let Some((anchor, other, _)) = paired_function_handle(&draft, graph, point)
@@ -867,8 +749,8 @@ pub(super) fn move_function_point_in_view(
             continue;
         };
         let scale = visible_handle_scale(origin, target, bounds);
-        if scale < 1.0 {
-            if draft
+        if scale < 1.0
+            && draft
                 .set_curve_control_point(
                     graph,
                     handle,
@@ -881,7 +763,6 @@ pub(super) fn move_function_point_in_view(
             {
                 return false;
             }
-        }
     }
     for handle in 0..draft.curve_control_point_count(graph).unwrap_or(0) {
         if function_point_is_on_curve(&draft, graph, handle) {
@@ -963,7 +844,7 @@ pub(super) fn insert_function_point(
         *editor = draft;
         return Some(start + 1);
     }
-    let middle = (x, source.evaluate_shape(x, graph as f32));
+    let middle = (x, source.evaluate_legacy(x, graph as f32));
     // A graph point cannot be placed beyond the unit grid, even if its
     // unclamped spline overshoots between endpoints.
     if !(0.0..=1.0).contains(&middle.1) {
@@ -993,6 +874,37 @@ pub(super) fn insert_function_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::PeriodicParams;
+
+    fn move_function_point(
+        editor: &mut TagFunctionEditor,
+        graph: usize,
+        point: usize,
+        value: (f32, f32),
+        snap: bool,
+    ) -> bool {
+        move_function_point_with_modifiers(
+            editor,
+            graph,
+            point,
+            value,
+            if snap {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        )
+    }
+
+    fn move_function_point_with_modifiers(
+        editor: &mut TagFunctionEditor,
+        graph: usize,
+        point: usize,
+        value: (f32, f32),
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        move_function_point_with_grid(editor, graph, point, value, modifiers, FunctionGrid::Ten)
+    }
 
     fn curve(kind: CurveSegmentType) -> TagFunctionEditor {
         let function =
@@ -1052,7 +964,7 @@ mod tests {
             }
             let saved = TagFunction::parse(&editor.to_bytes()).unwrap();
             for sample in 0..=100 {
-                assert!(saved.evaluate_shape(sample as f32 / 100.0, 0.0).is_finite());
+                assert!(saved.evaluate_legacy(sample as f32 / 100.0, 0.0).is_finite());
             }
         }
     }
@@ -1223,8 +1135,8 @@ mod tests {
         for step in 0..=100 {
             let x = step as f32 / 100.0;
             assert!(
-                (editor.function().evaluate_shape(x, 0.0)
-                    - before.function().evaluate_shape(x, 0.0))
+                (editor.function().evaluate_legacy(x, 0.0)
+                    - before.function().evaluate_legacy(x, 0.0))
                 .abs()
                     < 0.000001
             );
@@ -1538,12 +1450,12 @@ mod tests {
             for step in 0..=100 {
                 let x = step as f32 / 100.0;
                 assert!(
-                    (before.evaluate_shape(x, 0.0) - reparsed.function().evaluate_shape(x, 0.0))
+                    (before.evaluate_legacy(x, 0.0) - reparsed.function().evaluate_legacy(x, 0.0))
                         .abs()
                         < 0.025
                 );
                 assert!(
-                    (before.evaluate_shape(x, 1.0) - reparsed.function().evaluate_shape(x, 1.0))
+                    (before.evaluate_legacy(x, 1.0) - reparsed.function().evaluate_legacy(x, 1.0))
                         .abs()
                         < 0.000001
                 );
@@ -1685,12 +1597,12 @@ mod tests {
             );
             for sample in 0..=100 {
                 let x = sample as f32 / 100.0;
-                let error = (before.evaluate_shape(x, 0.0)
-                    - reparsed.function().evaluate_shape(x, 0.0))
+                let error = (before.evaluate_legacy(x, 0.0)
+                    - reparsed.function().evaluate_legacy(x, 0.0))
                 .abs();
                 assert!(error < 0.025, "{kind:?}: error {error} at {x}");
                 assert!(
-                    (before.evaluate_shape(x, 1.0) - reparsed.function().evaluate_shape(x, 1.0))
+                    (before.evaluate_legacy(x, 1.0) - reparsed.function().evaluate_legacy(x, 1.0))
                         .abs()
                         < 0.000001
                 );

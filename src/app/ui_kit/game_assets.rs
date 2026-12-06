@@ -1,9 +1,9 @@
-//! Game display names and embedded banner/emblem asset mappings.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
+//! Game display names and embedded banner asset mappings.
 
 use crate::core::game::{GameFacts, GameId};
 
-/// The banner for a game, or Halo CE's for a game id this build does not know.
+/// The banner for a game, or Halo CE's for a game id this build does not know
+/// or a game without banner artwork (Halo 5).
 pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u8] {
     let Some(game) = game else {
         return include_root_bytes!("assets/Game Icons/ce.png");
@@ -19,28 +19,14 @@ pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u
         GameId::CampaignEvolved => {
             include_root_bytes!("assets/Game Icons/campaignevolved.png")
         }
-    }
-}
-
-/// Compact engine emblems used by editing-kit links on the welcome screen.
-/// These intentionally remain separate from the larger game banner artwork.
-pub(in crate::app) fn get_game_emblem_bytes(game: GameId) -> &'static [u8] {
-    match game {
-        GameId::HaloCe => include_root_bytes!("assets/Game Icons/emblems/h1.png"),
-        GameId::Halo2 => include_root_bytes!("assets/Game Icons/emblems/h2.png"),
-        GameId::Halo2Amp => include_root_bytes!("assets/Game Icons/emblems/h2a.png"),
-        GameId::Halo3 => include_root_bytes!("assets/Game Icons/emblems/h3.png"),
-        GameId::Halo3Odst => include_root_bytes!("assets/Game Icons/emblems/h3odst.png"),
-        GameId::HaloReach => include_root_bytes!("assets/Game Icons/emblems/hreach.png"),
-        GameId::Halo4 => include_root_bytes!("assets/Game Icons/emblems/h4.png"),
-        GameId::CampaignEvolved => include_root_bytes!("assets/Game Icons/emblems/campaignevolved.png"),
+        GameId::Halo5 => include_root_bytes!("assets/Game Icons/ce.png"),
     }
 }
 
 /// A game's tiny engine icon, drawn `size` points wide in the theme's text
 /// colour on its own disc: dark in dark themes, white in light ones. Halo 3:
 /// ODST keeps its green disc and white eyes; only its ring follows the
-/// theme. `None` for a game without one yet (Campaign Evolved).
+/// theme. `None` for a game without one yet (Campaign Evolved, Halo 5).
 pub(in crate::app) fn tiny_game_icon(
     ctx: &egui::Context,
     game: GameId,
@@ -54,40 +40,30 @@ pub(in crate::app) fn tiny_game_icon(
         GameId::Halo3Odst => ("odst", include_root_str!("assets/Game Icons/tiny/ODST.svg")),
         GameId::HaloReach => ("reach", include_root_str!("assets/Game Icons/tiny/Reach.svg")),
         GameId::Halo4 => ("h4", include_root_str!("assets/Game Icons/tiny/Halo 4.svg")),
-        GameId::CampaignEvolved => return None,
+        GameId::CampaignEvolved | GameId::Halo5 => return None,
     };
     // fixed: light themes draw a white disc, a different picture chosen by appearance
     let dark = super::style::is_dark_mode();
-    let [r, g, b, _] = super::style::text_dark().to_array();
-    let bytes = tiny_icon_svg(svg, [r, g, b], dark);
-    let pixels = (size * ctx.pixels_per_point()).round() as u32;
-    let uri = format!(
-        "bytes://tiny-game-icon-{name}-{r:02x}{g:02x}{b:02x}-{}-{pixels}px.svg",
-        if dark { "dark" } else { "light" }
-    );
-    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)))
+    let (ink, alpha) = super::button_icons::icon_ink(super::style::text_dark());
+    let [r, g, b, _] = ink.to_array();
+    let id = super::icon_cache::IconId::TinyGame { name, dark };
+    Some(
+        super::icon_cache::icon_image(ctx, id, ink, size, || tiny_icon_svg(svg, [r, g, b], dark))
+            .fit_to_exact_size(egui::vec2(size, size))
+            .tint(alpha),
+    )
 }
 
 /// A tiny icon's artwork with `currentColor` in `color`, and its disc white
-/// in light themes. Each colouring is made once.
-fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Arc<[u8]> {
-    type Made = std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>;
-    thread_local! {
-        static MADE: std::cell::RefCell<Made> = Default::default();
+/// in light themes.
+fn tiny_icon_svg(svg: &str, color: [u8; 3], dark: bool) -> String {
+    let [r, g, b] = color;
+    let svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
+    if dark {
+        svg
+    } else {
+        svg.replace(r#"fill="black" fill-opacity="0.5""#, r#"fill="white""#)
     }
-    MADE.with(|made| {
-        made.borrow_mut()
-            .entry((svg.as_ptr() as usize, color, dark))
-            .or_insert_with(|| {
-                let [r, g, b] = color;
-                let mut svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
-                if !dark {
-                    svg = svg.replace(r#"fill="black" fill-opacity="0.5""#, r#"fill="white""#);
-                }
-                svg.into_bytes().into()
-            })
-            .clone()
-    })
 }
 
 /// The display name for a saved game id, which may be one this build does not
@@ -110,15 +86,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_emblems_are_separate_from_game_banners() {
-        // Every game has an emblem, distinct from its banner and from the others.
-        let emblems: std::collections::HashSet<_> =
-            GameId::ALL.iter().map(|game| get_game_emblem_bytes(*game)).collect();
-        assert_eq!(emblems.len(), GameId::ALL.len());
-        assert_ne!(
-            get_game_emblem_bytes(GameId::HaloCe),
-            get_game_banner_bytes(Some(GameId::HaloCe))
-        );
+    fn game_banners_fall_back_to_halo_ces() {
         assert_ne!(
             get_game_banner_bytes(Some(GameId::CampaignEvolved)),
             get_game_banner_bytes(Some(GameId::HaloCe))
@@ -130,12 +98,12 @@ mod tests {
     #[test]
     fn tiny_engine_icons_follow_the_theme_but_odst_keeps_its_green() {
         let ce = include_root_str!("assets/Game Icons/tiny/Halo CE.svg");
-        let dark = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], true).to_vec()).unwrap();
+        let dark = tiny_icon_svg(ce, [1, 2, 3], true);
         assert!(dark.contains("#010203") && dark.contains(r#"fill="black""#));
-        let light = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], false).to_vec()).unwrap();
+        let light = tiny_icon_svg(ce, [1, 2, 3], false);
         assert!(light.contains("#010203") && !light.contains("black"));
         let odst = include_root_str!("assets/Game Icons/tiny/ODST.svg");
-        let light = String::from_utf8(tiny_icon_svg(odst, [1, 2, 3], false).to_vec()).unwrap();
+        let light = tiny_icon_svg(odst, [1, 2, 3], false);
         assert!(light.contains("#337326") && light.contains(r#"fill="white""#));
         assert_eq!(light.matches("#010203").count(), 1, "only ODST's ring follows the theme");
     }

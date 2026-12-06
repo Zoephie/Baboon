@@ -13,6 +13,64 @@ unsafe extern "system" {
 
 /// Start the application and run it until its window closes.
 pub(crate) fn run() -> Result<()> {
+    install_panic_report();
+    let result = run_window();
+    if let Err(error) = &result {
+        report_failure(&format!("Baboon could not start: {error:#}"), true);
+    }
+    result
+}
+
+/// A release build on Windows has no console when started from Explorer, so
+/// a startup failure or a panic used to end the app with nothing said
+/// anywhere. Each is now appended to `crash.log` in Baboon's data folder, and
+/// one that ends the app is also shown in a message box there.
+fn install_panic_report() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Workers catch their panics and carry on, so only one on the main
+        // thread, which ends the app, gets a message box.
+        let fatal = std::thread::current().name() == Some("main");
+        report_failure(&format!("Baboon panicked: {info}"), fatal);
+        previous(info);
+    }));
+}
+
+/// Stderr already gets the message (the default panic hook, and `main`'s
+/// error return); this keeps it where a GUI launch can find it.
+fn report_failure(message: &str, fatal: bool) {
+    let log = crate::core::storage::data_path("crash.log");
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{message}");
+    }
+    if fatal {
+        show_failure(message, &log);
+    }
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn show_failure(message: &str, log: &std::path::Path) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+    let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let text = wide(&format!("{message}\n\nThis was also written to {}.", log.display()));
+    let caption = wide("Baboon");
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the
+    // call, and no owner window is passed.
+    unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(caption.as_ptr()), MB_OK | MB_ICONERROR);
+    }
+}
+
+/// Elsewhere stderr reaches the user: a console, or the log a launcher keeps.
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn show_failure(_message: &str, _log: &std::path::Path) {}
+
+fn run_window() -> Result<()> {
     set_windows_app_user_model_id();
     let startup_arguments = parse_startup_arguments(std::env::args_os().skip(1));
     let window_state::StartupWindowState { restored, tracker } = window_state::load_startup_state();
@@ -62,6 +120,8 @@ fn set_windows_app_user_model_id() {
         .collect::<Vec<_>>();
     // A stable process identity keeps debug, release and portable launches in
     // Baboon's own taskbar group instead of inheriting a generic launcher icon.
+    // SAFETY: `app_id` is a NUL-terminated UTF-16 string that outlives the
+    // call, which copies it.
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr()) };
 }
 

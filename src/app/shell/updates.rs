@@ -1,7 +1,10 @@
-//! Release lookup and version-comparison helpers for the update check.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
+//! The update check: starting the background release lookup, the curl and
+//! PowerShell fetchers it runs, comparing what they find with the running
+//! build, and applying the result to the status line and status bar.
 
 use super::*;
+#[cfg(not(target_os = "windows"))]
+use std::process::Command;
 
 impl Baboon {
     /// Applies `WorkerMessage::UpdateCheckFinished` to the application status.
@@ -11,33 +14,39 @@ impl Baboon {
     /// still has to clear the "Checking for updates..." it put there. Only news
     /// that has nowhere else to go, like "up to date" or a failure, is written
     /// here, and a `silent` startup check does not write even that.
+    ///
+    /// `channel` is the channel the check asked about. A check started before
+    /// the channel changed lands after the switch forgot the old verdict, so it
+    /// is dropped rather than announce a release for a channel no longer
+    /// chosen.
     pub(in crate::app) fn handle_update_check_finished(
         &mut self,
         silent: bool,
+        channel: UpdateChannel,
         result: Result<UpdateCheckResult, String>,
-    ) -> bool {
+    ) {
+        if channel != self.model.prefs.update_channel {
+            return;
+        }
         match result {
             Ok(result) => {
                 let outdated = is_update_available(&result);
                 if !silent {
-                    self.model.status = if outdated {
-                        String::new()
+                    if outdated {
+                        self.model.clear_status();
                     } else {
-                        update_check_status(&result)
-                    };
+                        self.model.info(update_check_status(&result));
+                    }
                 }
-                self.shell.available_update = outdated.then(|| result.clone());
                 self.shell.last_update_check = Some(result);
             }
             Err(error) => {
-                self.shell.available_update = None;
                 self.shell.last_update_check = None;
                 if !silent {
-                    self.model.status = update_check_error_status(self.model.prefs.update_channel, &error);
+                    self.model.error(update_check_error_status(channel, &error));
                 }
             }
         }
-        false
     }
 
 }
@@ -68,6 +77,10 @@ pub(in crate::app) fn fetch_latest_release(channel: UpdateChannel) -> Result<Upd
     }
 }
 
+/// How long either fetcher waits for GitHub before giving up, in seconds. A
+/// string because both hand it straight to a command line.
+const UPDATE_CHECK_TIMEOUT_SECONDS: &str = "15";
+
 /// Sentinel returned by the fetchers when the channel's release does not exist
 /// (HTTP 404). The handler turns it into channel-specific wording.
 pub(in crate::app) const NO_PUBLIC_RELEASE_MESSAGE: &str = "__baboon_no_release__";
@@ -81,7 +94,7 @@ fn fetch_latest_release_powershell(
         "$ErrorActionPreference = 'Stop'; \
          $headers = @{{ 'User-Agent' = 'Baboon' }}; \
          try {{ \
-             $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri '{api_url}'; \
+             $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec {UPDATE_CHECK_TIMEOUT_SECONDS} -Headers $headers -Uri '{api_url}'; \
              [Console]::Out.WriteLine($release.tag_name); \
              [Console]::Out.WriteLine($release.html_url); \
              [Console]::Out.WriteLine($release.target_commitish); \
@@ -124,6 +137,10 @@ fn fetch_latest_release_curl(
     let output = Command::new("curl")
         .args([
             "-sSL",
+            // A black-holed network would otherwise leave the worker, and
+            // "Checking for updates...", waiting forever.
+            "--max-time",
+            UPDATE_CHECK_TIMEOUT_SECONDS,
             "-w",
             "\n%{http_code}",
             "-H",
@@ -294,28 +311,91 @@ pub(in crate::app) fn update_check_error_status(channel: UpdateChannel, error: &
     }
 }
 
+/// Whether release `latest` is newer than `current`, by semantic-version
+/// precedence: the numbers first, then, at equal numbers, a pre-release
+/// (`1.0.0-rc.1`) comes before the release it leads up to (`1.0.0`).
+/// Pre-releases of the same numbers are not ranked against each other.
 fn is_newer_release(latest: &str, current: &str) -> bool {
-    let latest = version_numbers(latest);
-    let current = version_numbers(current);
-    let max_len = latest.len().max(current.len());
+    let (latest_numbers, latest_pre) = version_numbers(latest);
+    let (current_numbers, current_pre) = version_numbers(current);
+    let max_len = latest_numbers.len().max(current_numbers.len());
     for index in 0..max_len {
-        let latest_part = latest.get(index).copied().unwrap_or(0);
-        let current_part = current.get(index).copied().unwrap_or(0);
+        let latest_part = latest_numbers.get(index).copied().unwrap_or(0);
+        let current_part = current_numbers.get(index).copied().unwrap_or(0);
         if latest_part != current_part {
             return latest_part > current_part;
         }
     }
-    false
+    current_pre && !latest_pre
 }
 
-fn version_numbers(version: &str) -> Vec<u64> {
-    version
-        .trim()
-        .trim_start_matches(['v', 'V'])
+/// A version's numeric parts, and whether it carries a pre-release suffix.
+/// Everything after the first `-` or `+` is the suffix, so its own numbers
+/// (`rc.1`) never pass for extra version parts.
+fn version_numbers(version: &str) -> (Vec<u64>, bool) {
+    let version = version.trim().trim_start_matches(['v', 'V']);
+    let (core, suffix) = match version.find(['-', '+']) {
+        Some(at) => (&version[..at], Some(&version[at..])),
+        None => (version, None),
+    };
+    let numbers = core
         .split(|ch: char| !ch.is_ascii_digit())
         .filter(|part| !part.is_empty())
         .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
+        .collect();
+    // Build metadata (`+abc`) does not make a pre-release.
+    (numbers, suffix.is_some_and(|suffix| suffix.starts_with('-')))
+}
+
+impl Baboon {
+    /// Starts the non-blocking release lookup and returns its result through `WorkerMessage`.
+    ///
+    /// A `silent` check announces neither its start nor an uneventful result —
+    /// that is the automatic startup check, which must not spend the status
+    /// line on "up to date" or on a failure the user never asked about.
+    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: &egui::Context, silent: bool) {
+        if !silent {
+            self.model.info("Checking for updates...");
+        }
+        let channel = self.model.prefs.update_channel;
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || WorkerMessage::UpdateCheckFinished { silent, channel, result: fetch_latest_release(channel) },
+            move |error| WorkerMessage::UpdateCheckFinished {
+                silent,
+                channel,
+                result: Err(format!("The update check crashed: {error}")),
+            },
+        );
+    }
+
+
+}
+
+impl Model {
+    /// Whether the automatic startup check should run.
+    pub(in crate::app) fn should_check_updates_on_startup(&self) -> bool {
+        self.prefs.check_updates_on_startup
+    }
+}
+
+impl ShellFeature {
+    /// The last check's result while it is actually an update. The status
+    /// line expires on a timer, so this is what keeps the news reachable after
+    /// a silent startup check.
+    pub(in crate::app) fn available_update(&self) -> Option<&UpdateCheckResult> {
+        self.last_update_check.as_ref().filter(|result| is_update_available(result))
+    }
+
+    /// One sentence on where this build stands: the last check's verdict when
+    /// there has been one, otherwise a description of what is running.
+    pub(in crate::app) fn update_check_summary(&self) -> String {
+        match self.last_update_check.as_ref() {
+            Some(result) => update_check_status(result),
+            None => format!("This build: {}", running_build_description()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +429,42 @@ mod tests {
             "v0.0.1",
             ""
         )));
+    }
+
+    #[test]
+    fn a_final_release_is_newer_than_its_own_pre_release_and_not_the_reverse() {
+        assert!(is_newer_release("v1.0.0", "1.0.0-rc.1"));
+        assert!(is_newer_release("v1.0.0", "1.0.0-beta.2"));
+        assert!(!is_newer_release("v1.0.0-rc.1", "1.0.0"));
+        assert!(!is_newer_release("v1.0.0", "1.0.0"));
+        assert!(!is_newer_release("v1.0.0+build.5", "1.0.0"));
+        assert!(is_newer_release("v1.0.1-rc.1", "1.0.0"));
+    }
+
+    #[test]
+    fn a_check_for_a_channel_no_longer_chosen_is_dropped() {
+        let mut app = crate::app::loose_fixture::app();
+        app.model.prefs.update_channel = UpdateChannel::Stable;
+        app.model.info("Checking for updates...");
+        app.handle_update_check_finished(
+            false,
+            UpdateChannel::Development,
+            Ok(release(UpdateChannel::Development, "dev", "0123456789abcdef")),
+        );
+        assert!(app.shell.available_update().is_none());
+        assert!(app.shell.last_update_check.is_none());
+
+        // A failure is worded for the channel it checked.
+        app.model.prefs.update_channel = UpdateChannel::Development;
+        app.handle_update_check_finished(
+            false,
+            UpdateChannel::Development,
+            Err(NO_PUBLIC_RELEASE_MESSAGE.to_owned()),
+        );
+        assert_eq!(
+            app.model.status,
+            update_check_error_status(UpdateChannel::Development, NO_PUBLIC_RELEASE_MESSAGE)
+        );
     }
 
     #[test]
@@ -480,48 +596,5 @@ mod tests {
             parse("", "", false).unwrap_err(),
             "command exited without an error message"
         );
-    }
-}
-
-impl Baboon {
-    /// Starts the non-blocking release lookup and returns its result through `WorkerMessage`.
-    ///
-    /// A `silent` check announces neither its start nor an uneventful result —
-    /// that is the automatic startup check, which must not spend the status
-    /// line on "up to date" or on a failure the user never asked about.
-    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: egui::Context, silent: bool) {
-        if !silent {
-            self.model.status = "Checking for updates...".to_owned();
-        }
-        let channel = self.model.prefs.update_channel;
-        spawn_worker(
-            &self.tx,
-            &ctx,
-            move || WorkerMessage::UpdateCheckFinished { silent, result: fetch_latest_release(channel) },
-            move |error| WorkerMessage::UpdateCheckFinished {
-                silent,
-                result: Err(format!("The update check crashed: {error}")),
-            },
-        );
-    }
-
-
-}
-
-impl Model {
-    /// Whether the automatic startup check should run.
-    pub(in crate::app) fn should_check_updates_on_startup(&self) -> bool {
-        self.prefs.check_updates_on_startup
-    }
-}
-
-impl ShellFeature {
-    /// One sentence on where this build stands: the last check's verdict when
-    /// there has been one, otherwise a description of what is running.
-    pub(in crate::app) fn update_check_summary(&self) -> String {
-        match self.last_update_check.as_ref() {
-            Some(result) => update_check_status(result),
-            None => format!("This build: {}", running_build_description()),
-        }
     }
 }

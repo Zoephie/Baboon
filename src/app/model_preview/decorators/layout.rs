@@ -12,7 +12,8 @@
 //! `rotate x axis down`, which turns the model's x down the ground's slope.
 //! Reach's and Halo 4's `align random` turns up to a random direction.
 
-use super::super::particles::Random;
+use crate::app::model_preview::common::math::cross;
+use crate::app::model_preview::common::random::Random;
 use super::{DecoratorSet, Placement};
 
 /// What the patch is filled with, and how its stand-ins for a level draw it.
@@ -53,6 +54,48 @@ impl Default for Layout {
 /// another of its type is drawn again.
 const TRIES: usize = 30;
 
+/// The spots each type has taken, filed by a grid of its own spacing, so a
+/// candidate is checked against the nine cells around it rather than every
+/// placement of its type: anything nearer than the spacing is in one of them.
+/// Answers exactly what checking them all answered, so a seed lays the same
+/// patch; it was O(count²) per type, run in the panel's draw.
+#[derive(Default)]
+struct Spacing {
+    cells: std::collections::HashMap<(usize, i64, i64), Vec<[f32; 2]>>,
+}
+
+impl Spacing {
+    fn cell(spacing: f32, spot: [f32; 2]) -> (i64, i64) {
+        ((spot[0] / spacing).floor() as i64, (spot[1] / spacing).floor() as i64)
+    }
+
+    /// Whether `spot` keeps `spacing` from every spot its type has taken. No
+    /// spacing keeps every spot clear, and files nothing.
+    fn clear(&self, type_index: usize, spacing: f32, spot: [f32; 2]) -> bool {
+        if spacing <= 0.0 {
+            return true;
+        }
+        let (cx, cy) = Self::cell(spacing, spot);
+        (cx - 1..=cx + 1).all(|x| {
+            (cy - 1..=cy + 1).all(|y| {
+                self.cells.get(&(type_index, x, y)).is_none_or(|spots| {
+                    spots.iter().all(|other| {
+                        let [dx, dy] = [other[0] - spot[0], other[1] - spot[1]];
+                        dx * dx + dy * dy >= spacing * spacing
+                    })
+                })
+            })
+        })
+    }
+
+    fn take(&mut self, type_index: usize, spacing: f32, spot: [f32; 2]) {
+        if spacing > 0.0 {
+            let (x, y) = Self::cell(spacing, spot);
+            self.cells.entry((type_index, x, y)).or_default().push(spot);
+        }
+    }
+}
+
 /// The placements `layout` asks for: each a type picked by its placement
 /// weight (evenly where the types have none), kept `minimum distance between
 /// decorators` from the others of its type.
@@ -65,6 +108,7 @@ pub(in crate::app::model_preview) fn scatter(set: &DecoratorSet, layout: Layout)
     let total: f32 = weights.iter().sum();
     let mut random = Random(layout.seed);
     let mut placements: Vec<Placement> = Vec::with_capacity(layout.count);
+    let mut taken = Spacing::default();
     let half = layout.size * 0.5;
     for _ in 0..layout.count {
         let type_index = pick(&weights, total, &mut random);
@@ -72,18 +116,12 @@ pub(in crate::app::model_preview) fn scatter(set: &DecoratorSet, layout: Layout)
         let spacing = kind.minimum_distance.max(0.0);
         let spot = (0..TRIES).find_map(|_| {
             let spot = [random.range(-half, half), random.range(-half, half)];
-            let clear = placements
-                .iter()
-                .filter(|other| other.type_index == type_index)
-                .all(|other| {
-                    let [dx, dy] = [other.position[0] - spot[0], other.position[1] - spot[1]];
-                    dx * dx + dy * dy >= spacing * spacing
-                });
-            clear.then_some(spot)
+            taken.clear(type_index, spacing, spot).then_some(spot)
         });
         let Some([x, y]) = spot else {
             continue;
         };
+        taken.take(type_index, spacing, [x, y]);
         let hover = random.range(kind.hover[0], kind.hover[1]);
         let spin = if kind.random_rotation {
             random.range(0.0, std::f32::consts::TAU)
@@ -99,7 +137,7 @@ pub(in crate::app::model_preview) fn scatter(set: &DecoratorSet, layout: Layout)
         // Then up turned to the ground's normal (on flat ground, up), or to
         // a random direction.
         if kind.align_random {
-            rotation = multiply(up_to(random_direction(&mut random)), rotation);
+            rotation = multiply(up_to(random.direction()), rotation);
         }
         let scale = random.range(kind.scale[0], kind.scale[1]);
         let motion = random.range(kind.wind[0], kind.wind[1]);
@@ -148,14 +186,6 @@ fn mix(colors: [[f32; 3]; 3], random: &mut Random) -> [f32; 3] {
     })
 }
 
-/// A direction picked evenly over the sphere (`_random_direction3d`).
-fn random_direction(random: &mut Random) -> [f32; 3] {
-    let z = random.range(-1.0, 1.0);
-    let around = random.range(0.0, std::f32::consts::TAU);
-    let ring = (1.0 - z * z).max(0.0).sqrt();
-    [ring * around.cos(), ring * around.sin(), z]
-}
-
 /// The least turn of up onto the unit `direction`
 /// (`quaternion_from_unit_vectors`); straight down, half a turn about x.
 fn up_to(direction: [f32; 3]) -> [f32; 4] {
@@ -195,13 +225,6 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 pub(super) fn rotate(rotation: [f32; 4], vector: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = rotation;
     let q = [x, y, z];
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let t = cross(q, vector).map(|value| value * 2.0);
     let u = cross(q, t);
     std::array::from_fn(|axis| vector[axis] + w * t[axis] + u[axis])
@@ -238,9 +261,38 @@ mod tests {
         }
     }
 
+    /// The grid answers what checking every taken spot of the type answers,
+    /// for spots on cell edges and either side of zero, at several spacings.
+    #[test]
+    fn the_spacing_grid_answers_as_checking_every_spot_does() {
+        let mut random = Random(11);
+        for spacing in [0.0, 0.05, 0.5, 1.0, 3.0] {
+            let mut grid = Spacing::default();
+            let mut all: Vec<(usize, [f32; 2])> = Vec::new();
+            for step in 0..2000 {
+                let type_index = step % 2;
+                let spot = if step % 7 == 0 {
+                    // On a cell edge.
+                    [spacing * (step % 5) as f32 - 2.0 * spacing, -spacing]
+                } else {
+                    [random.range(-4.0, 4.0), random.range(-4.0, 4.0)]
+                };
+                let brute = all.iter().filter(|(kind, _)| *kind == type_index).all(|(_, other)| {
+                    let [dx, dy] = [other[0] - spot[0], other[1] - spot[1]];
+                    dx * dx + dy * dy >= spacing * spacing
+                });
+                assert_eq!(grid.clear(type_index, spacing, spot), brute, "spacing {spacing}, {spot:?}");
+                if brute {
+                    grid.take(type_index, spacing, spot);
+                    all.push((type_index, spot));
+                }
+            }
+        }
+    }
+
     #[test]
     fn types_are_picked_by_weight_and_kept_apart() {
-        use super::super::DecoratorType;
+        use crate::app::model_preview::decorators::DecoratorType;
         let kind = |weight: f32, spacing: f32| DecoratorType {
             scale: [1.0, 1.0],
             minimum_distance: spacing,
@@ -290,7 +342,7 @@ mod tests {
     fn up_turns_onto_any_direction() {
         let mut random = Random(5);
         for _ in 0..50 {
-            let direction = random_direction(&mut random);
+            let direction = random.direction();
             let length = direction
                 .iter()
                 .map(|value| value * value)

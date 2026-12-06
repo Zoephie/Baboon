@@ -6,7 +6,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::core::keyword_catalog::{keyword_key, keywords_match};
 use crate::core::tag_key::key_identity;
+
+/// Whether the keyword form of `stored` contains `typed`, where `typed` is already what
+/// [`crate::core::keyword_catalog::keyword_key`] would make of it and `stored` may be
+/// spelled any way the user typed it. Equal to `keyword_key(stored).contains(typed)`:
+/// `to_ascii_lowercase` touches only `A-Z`, which is exactly what this folds byte for byte,
+/// and a needle taken from well-formed text cannot line up with a run of bytes that starts
+/// inside another character, so the scan cannot find what `contains` would miss.
+fn folded_contains(stored: &str, typed: &str) -> bool {
+    let stored = stored.trim().as_bytes();
+    if typed.is_empty() {
+        return true;
+    }
+    let typed = typed.as_bytes();
+    stored.len() >= typed.len()
+        && (0..=stored.len() - typed.len()).any(|at| {
+            stored[at..at + typed.len()]
+                .iter()
+                .zip(typed)
+                .all(|(found, want)| found.eq_ignore_ascii_case(want))
+        })
+}
 
 /// `by_tag` keyed by [`key_identity`], each list the union of every spelling.
 fn by_identity(by_tag: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
@@ -73,7 +95,16 @@ pub(crate) struct KeywordStore {
     touched: BTreeSet<String>,
     /// A problem with the sidecar the user has not been told about yet.
     notice: Option<String>,
+    /// The last save failure the user was told about. The shell takes
+    /// `notice` every frame, so telling only once has to compare with this.
+    last_failure: Option<String>,
+    /// When a failed save may next touch the disk, so a failing disk isn't
+    /// hit on every frame.
+    retry_at: Option<std::time::Instant>,
 }
+
+/// How long a failed keyword save waits before trying the disk again.
+const SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl KeywordStore {
     /// Load the sidecar for `game` (clears state for `None` / non-folder sources).
@@ -108,6 +139,16 @@ impl KeywordStore {
             .filter(|key| key_identity(key) == identity)
             .cloned()
             .collect()
+    }
+
+    /// Every stored key, under the identity it compares by: one pass over
+    /// the sidecar for a whole batch, instead of one per tag.
+    fn spellings_index(&self) -> std::collections::HashMap<String, Vec<String>> {
+        let mut index: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for key in self.by_tag.keys() {
+            index.entry(key_identity(key)).or_default().push(key.clone());
+        }
+        index
     }
 
     /// The latest sidecar problem, once; the shell shows it in the status line.
@@ -145,6 +186,9 @@ impl KeywordStore {
 
     /// Takes `keyword` off the tag under every spelling of its key.
     pub(crate) fn remove(&mut self, tag_key: &str, keyword: &str) {
+        // Stored keywords are trimmed and lowercase, as `add` makes them.
+        let keyword = keyword_key(keyword);
+        let keyword = keyword.as_str();
         if !self.keywords(tag_key).iter().any(|existing| existing == keyword) {
             return;
         }
@@ -171,14 +215,17 @@ impl KeywordStore {
         self.forget_tags([tag_key]);
     }
 
-    /// [`Self::forget_tag`] for many tags, reindexing once.
+    /// [`Self::forget_tag`] for many tags: one pass over the sidecar to find
+    /// their spellings, and one reindex.
     pub(crate) fn forget_tags<'a>(&mut self, tag_keys: impl IntoIterator<Item = &'a str>) {
+        let index = self.spellings_index();
         let mut removed = false;
         for tag_key in tag_keys {
-            for key in self.spellings(tag_key) {
-                Arc::make_mut(&mut self.by_tag).remove(&key);
-                self.touched.insert(key);
-                removed = true;
+            for key in index.get(&key_identity(tag_key)).into_iter().flatten() {
+                if Arc::make_mut(&mut self.by_tag).remove(key).is_some() {
+                    self.touched.insert(key.clone());
+                    removed = true;
+                }
             }
         }
         if removed {
@@ -186,43 +233,66 @@ impl KeywordStore {
         }
     }
 
-    /// Carry a tag's keywords to its new key after a rename.
+    /// Carry tags' keywords to their new keys after renames, in order.
     ///
     /// The sidecar outlives the session, so a rename that skipped this would
     /// leave the keywords filed under a key nothing resolves any more — the tag
     /// would silently lose them, and keyword browsing would list a path that no
-    /// longer exists. Any keywords already at `new_key` are merged rather than
+    /// longer exists. Any keywords already at a new key are merged rather than
     /// replaced, because the destination may be a path that was in use before.
-    pub(crate) fn rekey_tag(&mut self, old_key: &str, new_key: &str) {
-        if old_key == new_key {
-            return;
-        }
-        // Every spelling of the old key, but not the new key itself when
-        // only its letter case or separators change.
-        let from: Vec<String> = self
-            .spellings(old_key)
-            .into_iter()
-            .filter(|key| key != new_key)
-            .collect();
-        if from.is_empty() {
-            return;
-        }
-        let by_tag = Arc::make_mut(&mut self.by_tag);
-        for key in from {
-            let Some(moved) = by_tag.remove(&key) else {
+    ///
+    /// One pass over the sidecar finds every rename's spellings, and there is
+    /// one reindex: a folder move renames every tag in it, and doing each
+    /// alone scanned the whole sidecar and rebuilt its index once per tag.
+    pub(crate) fn rekey_tags<'a>(&mut self, moves: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        let mut index = self.spellings_index();
+        let mut changed = false;
+        for (old_key, new_key) in moves {
+            if old_key == new_key {
                 continue;
-            };
-            let list = by_tag.entry(new_key.to_owned()).or_default();
-            for keyword in moved {
-                if !list.iter().any(|existing| existing == &keyword) {
-                    list.push(keyword);
-                }
             }
-            list.sort();
-            self.touched.insert(key);
+            // Every spelling of the old key, but not the new key itself when
+            // only its letter case or separators change.
+            let old_identity = key_identity(old_key);
+            let from: Vec<String> = index
+                .get(&old_identity)
+                .into_iter()
+                .flatten()
+                .filter(|key| *key != new_key)
+                .cloned()
+                .collect();
+            if from.is_empty() {
+                continue;
+            }
+            let by_tag = Arc::make_mut(&mut self.by_tag);
+            for key in &from {
+                let Some(moved) = by_tag.remove(key) else {
+                    continue;
+                };
+                let list = by_tag.entry(new_key.to_owned()).or_default();
+                for keyword in moved {
+                    if !list.iter().any(|existing| existing == &keyword) {
+                        list.push(keyword);
+                    }
+                }
+                list.sort();
+                self.touched.insert(key.clone());
+            }
+            // Kept in step, so a later rename in the batch finds the tag
+            // where this one put it.
+            if let Some(keys) = index.get_mut(&old_identity) {
+                keys.retain(|key| !from.contains(key));
+            }
+            let spellings = index.entry(key_identity(new_key)).or_default();
+            if !spellings.iter().any(|key| key == new_key) {
+                spellings.push(new_key.to_owned());
+            }
+            self.touched.insert(new_key.to_owned());
+            changed = true;
         }
-        self.touched.insert(new_key.to_owned());
-        self.reindex();
+        if changed {
+            self.reindex();
+        }
     }
 
     /// Carry a folder's keywords, and those of every folder inside it, to its
@@ -248,9 +318,7 @@ impl KeywordStore {
                 Some((key.clone(), format!("{new_key}{rest}")))
             })
             .collect();
-        for (from, to) in moving {
-            self.rekey_tag(&from, &to);
-        }
+        self.rekey_tags(moving.iter().map(|(from, to)| (from.as_str(), to.as_str())));
     }
 
     /// Drop the keywords of a deleted folder and every folder inside it.
@@ -293,23 +361,59 @@ impl KeywordStore {
         except: &[String],
         limit: usize,
     ) -> Vec<(String, usize)> {
-        self.suggestions_with(typed, except, limit, &[])
+        self.suggestions_with(typed, except, limit, std::iter::empty::<&str>())
     }
 
-    /// [`Self::suggestions`], also offering `elsewhere`, keywords used in
-    /// other games (lowercase), at a count of 0 when this kit has none.
-    pub(crate) fn suggestions_with(
+    /// Whether `typed` names some keyword -- one of this store's, or one of `elsewhere`,
+    /// spelled as the shared list has it -- that `except` does not already hold. The same
+    /// test [`Self::suggestions`] applies, without counting, cloning, merging or sorting
+    /// anything, because a search box only asks whether the word being typed could become
+    /// a pill. Asking `suggestions` instead walked every tagged identity, cloned every
+    /// keyword into a `BTreeMap`, merged in the whole shared catalog and sorted the
+    /// result, then threw it away on `is_empty`, per frame, per word boundary in the box
+    /// (the audit's WP02b-02).
+    pub(crate) fn any_match<'a>(
+        &self,
+        typed: &str,
+        except: &[String],
+        elsewhere: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let typed = keyword_key(typed);
+        // Both halves compare exactly as `suggestions_with` does: this store's keywords are
+        // stored lowercase, so an exact comparison against the pill list is what the list
+        // does; the shared catalog keeps the user's spelling, so there the same test is the
+        // case-insensitive one.
+        if self.by_identity.values().flatten().any(|keyword| {
+            keyword.contains(&typed) && !except.iter().any(|pill| pill == keyword)
+        }) {
+            return true;
+        }
+        elsewhere.into_iter().any(|keyword| {
+            folded_contains(keyword, &typed)
+                && !except.iter().any(|pill| keywords_match(pill, keyword))
+        })
+    }
+
+    /// [`Self::suggestions`], also offering `elsewhere`: keywords used in other
+    /// games, spelled as the shared list has them, at a count of 0 when this kit
+    /// has none. Borrowed, and converted to the sidecars' lowercase only for the ones
+    /// that match, since the caller hands over the whole catalog per frame.
+    pub(crate) fn suggestions_with<'a>(
         &self,
         typed: &str,
         except: &[String],
         limit: usize,
-        elsewhere: &[String],
+        elsewhere: impl IntoIterator<Item = &'a str>,
     ) -> Vec<(String, usize)> {
-        let typed = typed.trim().to_ascii_lowercase();
+        let typed = keyword_key(typed);
         let mut all = self.all_keywords();
         for keyword in elsewhere {
-            if !all.iter().any(|(existing, _)| existing == keyword) {
-                all.push((keyword.clone(), 0));
+            if !folded_contains(keyword, &typed) {
+                continue;
+            }
+            let key = keyword_key(keyword);
+            if !all.iter().any(|(existing, _)| *existing == key) {
+                all.push((key, 0));
             }
         }
         let mut matches: Vec<(bool, String, usize)> = all
@@ -362,6 +466,27 @@ impl KeywordStore {
             .iter()
             .filter(|(key, keywords)| keywords.contains(&keyword) && key_is_in_kit(key, root))
             .count()
+    }
+
+    /// [`Self::count_in_kit`] for every keyword at once, in one pass over the
+    /// sidecar, keyed by the stored (lowercase) keyword. For a list of every
+    /// keyword: asking each one in turn walked the whole sidecar per row.
+    pub(crate) fn counts_in_kit(&self, root: Option<&std::path::Path>) -> std::collections::HashMap<String, usize> {
+        let root = root.map(crate::core::tag_key::path_identity);
+        let root = root.as_deref().map(|root| root.trim_end_matches('\\'));
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (key, keywords) in self.by_identity.iter() {
+            if !key_is_in_kit(key, root) {
+                continue;
+            }
+            for (index, keyword) in keywords.iter().enumerate() {
+                // Once per tag, as `count_in_kit` counts tags.
+                if !keywords[..index].contains(keyword) {
+                    *counts.entry(keyword.clone()).or_default() += 1;
+                }
+            }
+        }
+        counts
     }
 
     /// Rename `old` to `new` on every tag and folder carrying it (`new`
@@ -423,6 +548,9 @@ impl KeywordStore {
         if self.touched.is_empty() {
             return;
         }
+        if self.retry_at.is_some_and(|at| std::time::Instant::now() < at) {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             self.touched.clear();
             return;
@@ -435,13 +563,10 @@ impl KeywordStore {
                 // Possibly transient (a sharing violation, a permission
                 // change): keep the changes and try again on a later frame,
                 // telling the user once.
-                let message = format!(
+                self.note_save_failure(format!(
                     "Keywords not saved: could not read {}: {error}",
                     path.display()
-                );
-                if self.notice.as_deref() != Some(message.as_str()) {
-                    self.notice = Some(message);
-                }
+                ));
                 return;
             }
             Err(SidecarError::Unparseable(error)) => match set_aside(&path) {
@@ -451,10 +576,12 @@ impl KeywordStore {
                         path.display(),
                         kept.display()
                     ));
-                    BTreeMap::new()
+                    // The new file starts from what this kit holds, so the
+                    // tags it didn't change this time aren't dropped from it.
+                    (*self.by_tag).clone()
                 }
                 Err(move_error) => {
-                    self.notice = Some(format!(
+                    self.note_save_failure(format!(
                         "Keywords not saved: {} could not be parsed ({error}) or moved aside ({move_error}).",
                         path.display()
                     ));
@@ -462,30 +589,43 @@ impl KeywordStore {
                 }
             },
         };
-        let touched = std::mem::take(&mut self.touched);
-        for key in touched {
-            match self.by_tag.get(&key) {
+        // The changes stay pending until the write succeeds: a failed write
+        // (a sharing violation, a full disk) is retried on a later frame
+        // rather than dropping them for good.
+        for key in &self.touched {
+            match self.by_tag.get(key) {
                 Some(keywords) => {
-                    merged.insert(key, keywords.clone());
+                    merged.insert(key.clone(), keywords.clone());
                 }
                 None => {
-                    merged.remove(&key);
+                    merged.remove(key);
                 }
             }
         }
         self.by_tag = Arc::new(merged);
         self.reindex();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let result = serde_json::to_string_pretty(&self.by_tag)
             .map_err(|error| error.to_string())
-            .and_then(|text| write_atomic(&path, &text));
-        if let Err(error) = result {
-            self.notice = Some(format!(
-                "Keywords not saved to {}: {error}",
-                path.display()
-            ));
+            .and_then(|text| crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| error.to_string()));
+        match result {
+            Ok(()) => {
+                self.touched.clear();
+                self.last_failure = None;
+                self.retry_at = None;
+            }
+            Err(error) => {
+                self.note_save_failure(format!("Keywords not saved to {}: {error}", path.display()));
+            }
+        }
+    }
+
+    /// Hold the next save off a while, and tell the user about `message`
+    /// unless it's the failure they were last told about.
+    fn note_save_failure(&mut self, message: String) {
+        self.retry_at = Some(std::time::Instant::now() + SAVE_RETRY);
+        if self.last_failure.as_deref() != Some(message.as_str()) {
+            self.notice = Some(message.clone());
+            self.last_failure = Some(message);
         }
     }
 }
@@ -563,7 +703,7 @@ fn read_sidecar(path: &std::path::Path) -> Result<BTreeMap<String, Vec<String>>,
 }
 
 /// Rename an unparseable sidecar to a free `.unreadable` name beside it.
-fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -584,28 +724,161 @@ fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     unreachable!("an unbounded range always yields")
 }
 
-/// Replace `path` with `text` so a crash leaves either the old file or the
-/// new one, never a truncated one.
-pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    let mut file =
-        atomic_write_file::AtomicWriteFile::open(path).map_err(|error| error.to_string())?;
-    file.write_all(text.as_bytes())
-        .map_err(|error| error.to_string())?;
-    file.commit().map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     //! Unit tests for keyword-store normalization and lookup.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
 
     use super::*;
     use serde_json::{Value, json};
     use crate::core::test_kits::{compat_json, compat_samples, unique_temp_dir};
 
+    #[test]
+    fn an_unreadable_sidecar_is_reported_once_and_not_reread_every_frame() {
+        let dir = unique_temp_dir("keywords-unreadable");
+        // A folder where the file should be reads as an error, not as empty.
+        let path = dir.join("keywords.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut store = KeywordStore::default();
+        store.load_at(Some(path));
+        let _ = store.take_notice();
+        store.add("file:a", "rock");
+        store.save_if_dirty();
+        assert!(store.take_notice().is_some());
+        assert!(store.retry_at.is_some(), "a failure holds the next attempt off");
+        store.retry_at = None;
+        store.save_if_dirty();
+        assert_eq!(store.take_notice(), None, "the same failure is told once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sidecar_set_aside_keeps_the_tags_this_kit_did_not_change() {
+        let dir = unique_temp_dir("keywords-set-aside");
+        let path = dir.join("keywords.json");
+        std::fs::write(&path, r#"{"file:a": ["rock"]}"#).unwrap();
+        let mut store = KeywordStore::default();
+        store.load_at(Some(path.clone()));
+        std::fs::write(&path, "not json").unwrap();
+        store.add("file:b", "tree");
+        store.save_if_dirty();
+        assert_eq!(store.keywords("file:a"), ["rock"]);
+        let saved: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("file:a").map(Vec::as_slice), Some(&["rock".to_owned()][..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_a_keyword_matches_it_as_adding_spelled_it() {
+        let mut store = KeywordStore::default();
+        store.add("file:a", "Rock");
+        store.remove("file:a", "  ROCK ");
+        assert!(store.keywords("file:a").is_empty());
+    }
+
+    /// A folder move renames many tags at once; done as one batch, every
+    /// tag's keywords land where renaming each in turn would put them,
+    /// including a tag renamed twice in the batch and spellings that differ
+    /// only in case.
+    #[test]
+    fn renaming_many_tags_at_once_moves_each_tags_keywords() {
+        let mut store = KeywordStore::default();
+        store.add("file:a", "rock");
+        store.add("FILE:A", "big");
+        store.add("file:b", "tree");
+        store.add("file:keep", "keep");
+        store.rekey_tags([("file:a", "file:x"), ("file:b", "file:y"), ("file:x", "file:z")]);
+        assert!(store.keywords("file:a").is_empty());
+        assert!(store.keywords("file:x").is_empty(), "moved on again in the same batch");
+        assert_eq!(store.keywords("file:z"), ["big", "rock"]);
+        assert_eq!(store.keywords("file:y"), ["tree"]);
+        assert_eq!(store.keywords("file:keep"), ["keep"]);
+
+        store.forget_tags(["file:z", "FILE:Y"]);
+        assert!(store.keywords("file:z").is_empty());
+        assert!(store.keywords("file:y").is_empty());
+        assert_eq!(store.keywords("file:keep"), ["keep"]);
+    }
+
     /// A search reads a snapshot: the same one until the store changes, and a
     /// change leaves a snapshot already taken as it was.
+    /// The search box asks whether a word *could* be a keyword before it paints a
+    /// suggestion list, and used to ask by building the whole list -- every tagged
+    /// identity, every keyword cloned into a `BTreeMap`, the shared catalog merged in, all
+    /// of it sorted -- then throwing the answer away (the audit's WP02b-02). `any_match` is
+    /// the cheap question; this says the two agree, including over spellings the cheap one
+    /// has to compare without converting: mixed case, non-ASCII, a needle that lines up
+    /// only inside a multi-byte character, and keywords the tag already has.
+    #[test]
+    fn the_cheap_probe_answers_what_the_suggestion_list_would() {
+        let mut store = KeywordStore::default();
+        for (key, keyword) in [
+            ("file:a", "brute"),
+            ("file:b", "brute"),
+            ("file:c", "brutes"),
+            ("file:a", "big brute"),
+            ("file:d", "wip"),
+        ] {
+            store.add(key, keyword);
+        }
+        let pills: Vec<String> = vec!["brutes".to_owned()];
+        // Spelled as the shared list keeps them: as the user typed them, not as the
+        // sidecars store them.
+        let elsewhere = [
+            "Brute AI",
+            "Mk Ready",
+            "Élite Engineer",
+            "ünïcode",
+            "  spaced  ",
+            "UNRELATED",
+        ];
+        for typed in [
+            "", "b", "bru", "BRU", " brute ", "te a", "ai", "e e", "spac", "ed", "unrel",
+            "élite", "Élite", "UNRELATED", "ünï", "ün", "zzz", "wip", "ig br",
+        ] {
+            for except in [&[][..], &pills[..]] {
+                let listed = !store
+                    .suggestions_with(typed, except, usize::MAX, elsewhere)
+                    .is_empty();
+                assert_eq!(
+                    store.any_match(typed, except, elsewhere),
+                    listed,
+                    "`any_match({typed:?}, {except:?})` disagrees with the list it replaced"
+                );
+            }
+        }
+        // The list itself is unchanged by borrowing its input: a keyword from the shared
+        // catalog joins in the sidecars' lowercase, only once, ranked where it always was.
+        let names: Vec<String> = store
+            .suggestions_with("bru", &[], usize::MAX, elsewhere)
+            .into_iter()
+            .map(|(name, count)| format!("{name}:{count}"))
+            .collect();
+        assert_eq!(
+            names,
+            ["brute:2", "brutes:1", "brute ai:0", "big brute:1"],
+            "prefix matches first, then by use and name, with `brute ai` from the shared \
+             list at a count of 0"
+        );
+        assert!(
+            store.suggestions_with("bru", &pills, usize::MAX, ["Brute AI", "brutes"])
+                .iter()
+                .any(|(name, _)| name == "brute ai"),
+            "a shared keyword is still offered when this kit's own are all pills"
+        );
+        // And `folded_contains` is `keyword_key(..).contains(..)`, byte for byte.
+        for hay in ["Brute AI", "Élite Engineer", "ünïcode", "  spaced  ", "aa", "a", ""] {
+            for needle in ["", "b", "br", "AI", "ai", "te e", "ün", "Ï", "é", "elite", "ced"] {
+                let typed = keyword_key(needle);
+                assert_eq!(
+                    folded_contains(hay, &typed),
+                    keyword_key(hay).contains(&typed),
+                    "folding {hay:?} against {needle:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn snapshots_are_shared_and_edits_do_not_change_an_in_flight_search() {
         let mut store = KeywordStore::default();
@@ -645,10 +918,14 @@ mod tests {
         assert_eq!(store.count_in_kit("wip", Some(root)), 2);
         assert_eq!(store.count_in_kit("WIP", Some(std::path::Path::new("c:/kit/tags/"))), 2);
         assert_eq!(store.count_in_kit("wip", None), 0);
+        let counts = store.counts_in_kit(Some(root));
+        assert_eq!(counts.get("wip"), Some(&2));
+        assert_eq!(counts.get("needs work"), Some(&1));
+        assert!(store.counts_in_kit(None).is_empty());
         store.remove("file:C:\\Kit\\tags\\objects\\brute\\brute.model", "wip");
         assert_eq!(store.count_in_kit("wip", Some(root)), 1);
         assert!(store.by_tag.keys().all(|key| !key.ends_with("brute.model") || key.contains("Other")));
-        store.rekey_tag(live, "file:C:\\Kit\\tags\\objects\\brute\\renamed.collision_model");
+        store.rekey_tags([(live, "file:C:\\Kit\\tags\\objects\\brute\\renamed.collision_model")]);
         assert!(store.keywords(live).is_empty());
         assert_eq!(store.count_in_kit("needs work", Some(root)), 1);
     }
@@ -718,7 +995,7 @@ mod tests {
     /// map it loaded, so whichever saved second erased the first one's keywords.
     #[test]
     fn two_kits_of_one_game_keep_each_others_keywords() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("halo2_mcc_keywords.json");
         let mut first = KeywordStore::default();
@@ -752,7 +1029,7 @@ mod tests {
     /// other keyword for the game.
     #[test]
     fn an_unparseable_sidecar_is_kept_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-corrupt-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords-corrupt");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("halo3_mcc_keywords.json");
@@ -786,7 +1063,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreadable_sidecar_keeps_the_change_pending() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-unreadable-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords-unreadable");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // A directory where the file should be reads as an error other than
@@ -794,8 +1071,7 @@ mod tests {
         let path = dir.join("halo3_mcc_keywords.json");
         std::fs::create_dir_all(&path).unwrap();
 
-        let mut store = KeywordStore::default();
-        store.path = Some(path.clone());
+        let mut store = KeywordStore { path: Some(path.clone()), ..Default::default() };
         store.add("file:c", "new");
         store.save_if_dirty();
         assert!(store.take_notice().is_some_and(|notice| notice.contains("could not read")));
@@ -803,12 +1079,47 @@ mod tests {
 
         std::fs::remove_dir_all(&path).unwrap();
         std::fs::write(&path, "{\"file:a\": [\"hero\"]}").unwrap();
+        // A failed save holds the next attempt off a while; skip the wait.
+        store.retry_at = None;
         store.save_if_dirty();
         let mut reloaded = KeywordStore::default();
         reloaded.load_at(Some(path));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(reloaded.keywords("file:a"), &["hero"]);
         assert_eq!(reloaded.keywords("file:c"), &["new"], "the pending change lands once readable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sidecar_write_keeps_the_change_pending_until_it_lands() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = unique_temp_dir("baboon-keywords-unwritable");
+        let path = dir.join("halo3_mcc_keywords.json");
+        std::fs::write(&path, "{\"file:a\": [\"hero\"]}").unwrap();
+        // A read-only folder still lets the sidecar be read, but the atomic
+        // write cannot create its temporary file beside it.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let mut store = KeywordStore { path: Some(path.clone()), ..Default::default() };
+        store.add("file:c", "new");
+        store.save_if_dirty();
+        let failed = store.take_notice().is_some_and(|notice| notice.contains("not saved"));
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !failed {
+            // Running as root ignores the folder's permissions.
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipping: the read-only folder was still writable");
+            return;
+        }
+        // A failed save holds the next attempt off a while; skip the wait.
+        store.retry_at = None;
+        store.save_if_dirty();
+        let mut reloaded = KeywordStore::default();
+        reloaded.load_at(Some(path));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(reloaded.keywords("file:a"), &["hero"]);
+        assert_eq!(reloaded.keywords("file:c"), &["new"], "the pending change lands once writable");
     }
 
     // Every saved format Baboon reads, fed through the real readers from the

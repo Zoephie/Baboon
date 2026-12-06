@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 
 #[test]
 fn a_grid_hangs_down_from_its_first_row() {
@@ -125,10 +126,10 @@ fn cloth_steps_by_its_games_ticks_whatever_the_frame_rate() {
         let (cloth, _, _) = hung();
         let cloths = [ClothAt { game, ..cloth }];
         let mut field = ClothField::default();
-        field.advance(&cloths, None, 10.0);
+        field.advance(&cloths, None, 10.0, 0);
         let settled = field.ticks;
         (1..=frames).for_each(|frame| {
-            _ = field.advance(&cloths, None, 10.0 + frame as f32 / frames as f32)
+            _ = field.advance(&cloths, None, 10.0 + frame as f32 / frames as f32, 0)
         });
         field.ticks - settled
     };
@@ -145,7 +146,7 @@ fn cloth_steps_by_its_games_ticks_whatever_the_frame_rate() {
     );
     assert_eq!(
         ticks_over_a_second(ClothGame::Reach, 60),
-        FIXED_TICK_RATE,
+        TICKS_PER_SECOND,
         "Reach at its own rate"
     );
 }
@@ -536,7 +537,7 @@ fn a_reach_sheet_starts_at_its_objects_bounding_sphere() {
 fn the_reach_wind_stays_between_its_least_and_most() {
     let mut wind = FrameWind::default();
     for frame in 1..5000 {
-        let push = wind.step(frame, frame as f32 * FIXED_TICK_RATE);
+        let push = wind.step(frame, frame as f32 * TICKS_PER_SECOND);
         let strength = dot(push, push).sqrt();
         assert!(
             (FRAME_WIND_LEAST - 1e-5..=FRAME_WIND_MOST + 1e-5).contains(&strength),
@@ -564,7 +565,7 @@ fn a_reach_sheet_turns_its_binormal_with_its_normal() {
         game: ClothGame::Reach,
         ..cloth.clone()
     }];
-    let written = ClothField::default().advance(&reach, None, 10.0);
+    let written = ClothField::default().advance(&reach, None, 10.0, 0);
     let (_, vertices) = &written[0];
     assert_eq!(vertices.len(), cloth.places.len() * 2);
     for (_, normal, binormal) in vertices {
@@ -575,11 +576,91 @@ fn a_reach_sheet_turns_its_binormal_with_its_normal() {
         [0.0, 0.0, -1.0],
         "from the rest normal"
     );
-    let written = ClothField::default().advance(&[cloth], None, 10.0);
+    let written = ClothField::default().advance(&[cloth], None, 10.0, 0);
     assert!(
         written[0]
             .1
             .iter()
             .all(|(_, _, binormal)| binormal.is_none())
     );
+}
+
+/// A Halo 3 cloth tag of `size` with `markers` attachment markers one unit
+/// apart, read as the preview reads it.
+fn sheet_from_tag(size: [i16; 2], markers: usize) -> ClothAt {
+    use blam_tags::{StringIdData, TagFieldData, TagFile};
+    let mut tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "cloth")).unwrap();
+    {
+        let mut root = tag.root_mut();
+        for (path, data) in [
+            ("grid x dimension", TagFieldData::ShortInteger(size[0])),
+            ("grid y dimension", TagFieldData::ShortInteger(size[1])),
+            ("grid spacing x", TagFieldData::Real(0.1)),
+            ("grid spacing y", TagFieldData::Real(0.1)),
+            ("marker attachment name", TagFieldData::StringId(StringIdData { string: "attach".to_owned() })),
+        ] {
+            root.field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(data).unwrap();
+        }
+    }
+    let markers: Vec<_> = (0..markers)
+        .map(|at| crate::app::model_preview::data::RenderModelPreviewMarker {
+            name: "attach".to_owned(),
+            position: [0.0, 0.0, at as f32],
+            scale: 1.0,
+            ..Default::default()
+        })
+        .collect();
+    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+        (MarkerFrame { position: marker.position, ..MarkerFrame::ORIGIN }, 0)
+    };
+    let (cloth, ..) = super::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
+        .expect("the sheet reads");
+    cloth
+}
+
+/// A tag grid past the vertex limit is cut on its longer side, and the pins
+/// address the cut sheet: every pin on its first column, inside it. The pins
+/// used to take the tag's own width (20) as the row stride over a sheet cut to
+/// 6 wide, pinning vertices in the middle of rows.
+#[test]
+fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
+    let cloth = sheet_from_tag([20, 20], 3);
+    let [wide, _] = grid_size([20, 20], ClothGame::Halo3);
+    assert_eq!(cloth.places.len(), 120);
+    for pin in &cloth.pins {
+        assert!(pin.vertex < cloth.places.len(), "pin {} past the sheet", pin.vertex);
+        assert_eq!(pin.vertex % wide, 0, "pin {} is not on the first column of a {wide}-wide sheet", pin.vertex);
+    }
+}
+
+/// A tag of two rows hung on six markers reads as a sheet of exactly its own
+/// dimensions, with every pin on a vertex of it and on its first column: the
+/// middle markers' rows round up past the last row, which the read holds to
+/// the sheet.
+#[test]
+fn a_two_row_tag_on_six_markers_keeps_its_pins_on_the_sheet() {
+    let cloth = sheet_from_tag([5, 2], 6);
+    assert_eq!(cloth.places.len(), 10, "five wide, two high");
+    assert_eq!(cloth.pins.len(), 6, "a pin per marker, within Halo 3's limit");
+    for pin in &cloth.pins {
+        assert!(pin.vertex < 10, "pin {} past the sheet", pin.vertex);
+        assert_eq!(pin.vertex % 5, 0, "pin {} is not on the first column", pin.vertex);
+    }
+    assert_eq!(cloth.pins.first().map(|pin| pin.vertex), Some(0));
+    assert_eq!(cloth.pins.last().map(|pin| pin.vertex), Some(5), "the last marker takes the last row");
+}
+
+/// With fewer rows than half the markers, a middle pin's step rounds up past
+/// the last row; it is held to the last row instead of indexing off the sheet.
+#[test]
+fn a_middle_pin_on_a_short_sheet_stays_on_the_sheet() {
+    for (game, count) in [(ClothGame::Halo3, 6), (ClothGame::Reach, 10)] {
+        for high in 2..=4 {
+            let markers = (0..count).map(|at| (0, [0.0, 0.0, at as f32])).collect();
+            let pins = cloth_pins(markers, None, [5, high], 5 * high, false, game);
+            for pin in &pins {
+                assert!(pin.vertex < 5 * high, "{game:?}, {high} rows: pin {}", pin.vertex);
+            }
+        }
+    }
 }

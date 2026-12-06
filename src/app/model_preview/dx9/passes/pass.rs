@@ -67,30 +67,105 @@ pub(in crate::app) enum Dx9Cull {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The default tests nothing and writes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) struct Dx9Depth {
     /// `None` turns the depth test off.
     pub(in crate::app) compare: Option<Dx9Compare>,
     pub(in crate::app) write: bool,
 }
 
-/// One texture unit of a pass. A `None` image draws the unit's placeholder.
+/// One texture unit of a pass: its slot, its shape, and what it is bound to.
 #[derive(Debug, Clone)]
 pub(crate) struct Dx9DrawTexture {
     pub(crate) slot: u32,
     pub(crate) kind: SamplerKind,
-    pub(crate) image: Option<std::sync::Arc<Image>>,
-    /// Bound to the generated normalization cube instead of an image.
-    pub(crate) normalization: bool,
-    /// Bound to the preview's texaccum target instead of an image.
-    pub(crate) texaccum: bool,
-    /// Bound to a copy of the frame so far instead of an image.
-    pub(crate) frame_copy: bool,
-    /// Bound to a white volume. A default light's radius puts a model at the
-    /// middle of its falloff, which reads 1.
-    pub(crate) falloff: bool,
-    /// Bound for each light from its own `gel map`.
-    pub(crate) gel: bool,
+    pub(crate) source: Dx9TextureSource,
+}
+
+/// What a pass's texture unit is bound to: one of the material's images, or
+/// one of the targets and generated maps the renderer keeps.
+#[derive(Debug, Clone)]
+pub(crate) enum Dx9TextureSource {
+    /// An image; `None` draws the unit's placeholder.
+    Image(Option<std::sync::Arc<Image>>),
+    /// The generated normalization cube.
+    Normalization,
+    /// The preview's texaccum target.
+    Texaccum,
+    /// A copy of the frame so far.
+    FrameCopy,
+    /// A white volume. A default light's radius puts a model at the middle
+    /// of its falloff, which reads 1.
+    Falloff,
+    /// Each light's own `gel map`.
+    Gel,
+}
+
+impl Dx9DrawTexture {
+    /// A unit bound to `image`, or to its placeholder for none.
+    pub(crate) fn image(slot: u32, kind: SamplerKind, image: Option<std::sync::Arc<Image>>) -> Self {
+        Self {
+            slot,
+            kind,
+            source: Dx9TextureSource::Image(image),
+        }
+    }
+
+    /// The image it is bound to, when it is bound to one.
+    pub(crate) fn bound_image(&self) -> Option<&std::sync::Arc<Image>> {
+        match &self.source {
+            Dx9TextureSource::Image(image) => image.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// A pass's fragment source, shared by the copies of its pass, and the key
+/// its program is cached by, hashed once when the source is made rather than
+/// on every lookup (the source runs to kilobytes, and a lookup runs per pass
+/// per batch per layer every frame).
+#[derive(Debug, Clone)]
+pub(crate) struct Dx9Fragment {
+    glsl: std::sync::Arc<str>,
+    key: u64,
+}
+
+impl Dx9Fragment {
+    /// The hash of the source, which the program cache keys by; the source
+    /// itself settles a collision.
+    pub(crate) fn key(&self) -> u64 {
+        self.key
+    }
+
+    pub(crate) fn glsl(&self) -> &std::sync::Arc<str> {
+        &self.glsl
+    }
+
+    /// Whether `other` is this source: the same text, shared or not.
+    pub(crate) fn same_source(&self, other: &std::sync::Arc<str>) -> bool {
+        std::sync::Arc::ptr_eq(&self.glsl, other) || *self.glsl == **other
+    }
+}
+
+impl From<String> for Dx9Fragment {
+    fn from(glsl: String) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        glsl.hash(&mut hasher);
+        Self {
+            glsl: glsl.into(),
+            key: hasher.finish(),
+        }
+    }
+}
+
+impl std::ops::Deref for Dx9Fragment {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.glsl
+    }
 }
 
 /// A pass ready for the renderer: resolved, translated and decoded on the
@@ -101,7 +176,7 @@ pub(crate) struct Dx9DrawPass {
     /// The vertex stage's own source, where it is translated rather than
     /// written out by `stage` (`Dx9VertexStage::Decorator`).
     pub(crate) vertex_source: Option<std::sync::Arc<str>>,
-    pub(crate) fragment: String,
+    pub(crate) fragment: Dx9Fragment,
     pub(crate) blend: Option<Dx9Blend>,
     pub(crate) depth: Dx9Depth,
     /// Added to its window depth: what `rasterizer_dx9_set_decal_zbias` sets.
@@ -146,13 +221,13 @@ impl Dx9DrawPass {
     /// A pass with nothing bound, its stage's values and textures to fill.
     pub(in crate::app::model_preview) fn new(
         stage: Dx9VertexStage,
-        fragment: String,
+        fragment: impl Into<Dx9Fragment>,
         depth: Dx9Depth,
     ) -> Self {
         Self {
             stage,
             vertex_source: None,
-            fragment,
+            fragment: fragment.into(),
             blend: None,
             depth,
             depth_bias: 0.0,
@@ -336,4 +411,27 @@ pub(in crate::app::model_preview) fn identity_rows() -> [[f32; 4]; DX9_TEXTURE_R
             [0.0, 1.0, 0.0, 0.0]
         }
     })
+}
+
+#[cfg(test)]
+mod fragment_tests {
+    use super::Dx9Fragment;
+
+    /// One text makes one key, shared or copied; another text is another
+    /// source even where it would share the key.
+    #[test]
+    fn a_fragment_keys_by_its_text_and_tells_another_text_apart() {
+        let first = Dx9Fragment::from("void main() {}".to_owned());
+        let again = Dx9Fragment::from("void main() {}".to_owned());
+        let other = Dx9Fragment::from("void main() { discard; }".to_owned());
+        assert_eq!(first.key(), again.key());
+        assert_ne!(first.key(), other.key());
+        assert!(first.same_source(again.glsl()), "an equal copy is the same source");
+        assert!(first.clone().same_source(first.glsl()), "a shared one too");
+        let colliding = Dx9Fragment {
+            glsl: other.glsl().clone(),
+            key: first.key(),
+        };
+        assert!(!first.same_source(colliding.glsl()), "the key alone does not make it the same");
+    }
 }

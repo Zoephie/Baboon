@@ -205,7 +205,7 @@ Most tests build what they need synthetically from the bundled definitions.
 Tests that need a real editing kit read its location from the environment
 through `src/core/test_kits.rs` (`BLAM_TEST_HCEEK`, `BLAM_TEST_H2EK`,
 `BLAM_TEST_H3EK`, `BLAM_TEST_HREK`) and skip, by name, when it is not set;
-Campaign Evolved ones read `BLAM_TEST_CE` through `test_kits`, or `CE_PAKS`
+Campaign Evolved ones read `BLAM_TEST_CE` through `test_kits`, or `BLAM_TEST_CE_PAKS`
 directly, and are `#[ignore]`d otherwise. No tag files are checked in.
 
 Whole-frame tests drive `Baboon::run_frame` headlessly through the `Harness`

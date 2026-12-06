@@ -3,21 +3,21 @@
 //! makes them, and `unit_ready_desired_weapon` hangs the first on a marker
 //! the unit's animation graph names.
 
-use super::super::common::fields::{elements, object_block};
+use crate::app::model_preview::common::fields::{elements, object_block};
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::animation::ik::weapon::{attached_marker_frame, weapon_ik};
-use super::super::common::attached::rename_region;
-use super::super::common::marker::MarkerFrame;
-use super::super::functions::{ChangeColors, read_change_colors};
-use super::super::load::build_render_preview;
-use super::super::load::merge_attached;
-use super::super::{
-    ModelRegionSelection, PreviewAnimationEntry, RenderModelPreview, RenderModelPreviewMarker,
-    TagReader, loose_weapon_paths, object_reference, tag_path,
+use crate::app::model_preview::animation::ik::weapon::{attached_marker_frame, weapon_ik};
+use crate::app::model_preview::common::attached::rename_region;
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::functions::{ChangeColors, read_change_colors};
+use crate::app::model_preview::load::build_render_preview;
+use crate::app::model_preview::load::merge_attached;
+use crate::app::{
+    model_preview::{state::ModelRegionSelection, animation::PreviewAnimationEntry, data::{RenderModelPreview, RenderModelPreviewMarker}, load::{TagReader, loose_weapon_paths}},
+    editor::object_reference, tag_path,
 };
 use super::functions::{CeObjectFunctions, read_ce_forced_permutation, read_ce_object_functions};
-use crate::core::source::TagSource;
+use crate::app::model_preview::weapons::WeaponOption;
 use std::collections::HashMap;
 
 /// The stance a unit nobody is driving stands in.
@@ -86,27 +86,40 @@ pub(in crate::app::model_preview) fn resting_aim(
     let (Some(seat_label), Some(class)) = (words.next(), words.next()) else {
         return Vec::new();
     };
+    // As `weapon_hold`, the last seat and weapon that match stand, so the
+    // screens come from the entry that holds the weapon: the last seat
+    // with the weapon, or the last seat without one when none has it.
     let seats = elements(graph.root(), "UNITS");
     let is_seat = |seat: &&TagStruct<'_>| {
         seat.read_string("label")
             .is_some_and(|label| label.eq_ignore_ascii_case(seat_label))
     };
-    let Some(seat) = seats.iter().find(is_seat) else {
-        return Vec::new();
+    let weapon_in = |seat| {
+        elements(seat, "weapons").into_iter().rev().find(|weapon| {
+            weapon
+                .read_string("name")
+                .is_some_and(|name| name.eq_ignore_ascii_case(class))
+        })
+    };
+    let held = seats
+        .iter()
+        .rev()
+        .filter(is_seat)
+        .find_map(|seat| Some((*seat, weapon_in(*seat)?)));
+    let (seat, weapon) = match held {
+        Some((seat, weapon)) => (seat, Some(weapon)),
+        None => match seats.iter().rev().find(is_seat) {
+            Some(seat) => (*seat, None),
+            None => return Vec::new(),
+        },
     };
     let clip_at = |holder: TagStruct<'_>, slot: usize| {
         let entry = *elements(holder, "animations").get(slot)?;
         usize::try_from(entry.read_block_index("animation")).ok()
     };
-    let weapons = elements(*seat, "weapons");
-    let weapon = weapons.iter().find(|weapon| {
-        weapon
-            .read_string("name")
-            .is_some_and(|name| name.eq_ignore_ascii_case(class))
-    });
     let aim =
-        weapon.and_then(|weapon| Some((clip_at(*weapon, screen)?, resting_screen_frame(*weapon))));
-    let look = clip_at(*seat, LOOK).map(|look| (look, resting_screen_frame(*seat)));
+        weapon.and_then(|weapon| Some((clip_at(weapon, screen)?, resting_screen_frame(weapon))));
+    let look = clip_at(seat, LOOK).map(|look| (look, resting_screen_frame(seat)));
     aim.into_iter().chain(look).collect()
 }
 
@@ -132,7 +145,7 @@ pub(in crate::app::model_preview) struct CeLoadSettings {
 
 impl CeLoadSettings {
     pub(in crate::app::model_preview) fn of(
-        data: Option<&Result<crate::app::model_preview::ModelPreviewData, String>>,
+        data: Option<&Result<crate::app::model_preview::data::ModelPreviewData, String>>,
         picks: &HashMap<String, ModelRegionSelection>,
     ) -> Self {
         Self {
@@ -152,13 +165,11 @@ impl CeLoadSettings {
     }
 }
 
-/// A weapon a biped's animations can hold.
+/// A weapon a biped's animations can hold: the picker's row for it (its
+/// class the `weapons` entry of the animations that holds it), and its label.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CeEquippable {
-    pub(crate) path: String,
-    pub(crate) name: String,
-    /// The `weapons` entry of the animations that holds it.
-    pub(crate) class: String,
+    pub(crate) option: WeaponOption,
     label: String,
 }
 
@@ -167,9 +178,11 @@ impl CeEquippable {
     /// A weapon at `path` the biped can hold, for a test of the panel.
     pub(crate) fn for_test(path: &str) -> Self {
         Self {
-            path: path.to_owned(),
-            name: path.to_owned(),
-            class: String::new(),
+            option: WeaponOption {
+                path: path.to_owned(),
+                name: path.to_owned(),
+                class: String::new(),
+            },
             label: String::new(),
         }
     }
@@ -296,29 +309,33 @@ pub(in crate::app::model_preview) fn list_ce_weapons(
     object: &TagFile,
 ) -> Vec<CeEquippable> {
     object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())
         .map_or_else(Vec::new, |graph| equippable_of(reader, &graph))
 }
 
 fn equippable_of(reader: &TagReader, graph: &TagFile) -> Vec<CeEquippable> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
+    let Some(root) = reader.source.loose_root() else {
         return Vec::new();
     };
     let mut equippable: Vec<_> = loose_weapon_paths(root)
         .into_iter()
         .filter_map(|path| {
-            let weapon = reader.load(&path, "weapon", b"weap").ok()?;
+            let weapon = reader.load(&path, "weapon", *b"weap").ok()?;
             let label = weapon.root().read_string("label")?;
             let class = weapon_hold(graph, &label)?.class;
             Some(CeEquippable {
-                name: tag_path::name(&path).to_owned(),
-                path,
-                class,
+                option: WeaponOption {
+                    name: tag_path::name(&path).to_owned(),
+                    path,
+                    class,
+                },
                 label,
             })
         })
         .collect();
-    equippable.sort_by(|a, b| (&a.class, &a.name).cmp(&(&b.class, &b.name)));
+    equippable.sort_by(|a, b| {
+        (&a.option.class, &a.option.name).cmp(&(&b.option.class, &b.option.name))
+    });
     equippable
 }
 
@@ -333,16 +350,16 @@ pub(in crate::app::model_preview) fn biped_weapons(
     known: Option<&[CeEquippable]>,
 ) -> Option<CeBipedWeapons> {
     let graph = object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())?;
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())?;
     let equippable = known.map(<[_]>::to_vec);
     // The held weapon's label: from the list, or, before one, its own tag.
     let label = chosen.and_then(|path| match &equippable {
         Some(listed) => listed
             .iter()
-            .find(|weapon| weapon.path == path)
+            .find(|weapon| weapon.option.path == path)
             .map(|weapon| weapon.label.clone()),
         None => reader
-            .load(path, "weapon", b"weap")
+            .load(path, "weapon", *b"weap")
             .ok()?
             .root()
             .read_string("label"),
@@ -361,14 +378,14 @@ pub(in crate::app::model_preview) fn clip_after_listing(
     weapons: &CeBipedWeapons,
     clips: &[PreviewAnimationEntry],
     clip: &str,
-    held: Option<&String>,
+    held: Option<&str>,
 ) -> Option<usize> {
     let held = weapons
         .equippable
         .iter()
         .flatten()
-        .find(|weapon| Some(&weapon.path) == held);
-    let class = held.map_or(UNARMED, |weapon| weapon.class.as_str());
+        .find(|weapon| Some(weapon.option.path.as_str()) == held);
+    let class = held.map_or(UNARMED, |weapon| weapon.option.class.as_str());
     clip_after_weapon_change(clips, &weapons.hidden_clips, clip, class)
 }
 
@@ -407,7 +424,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
     path: &str,
     preview: &mut RenderModelPreview,
 ) -> Option<CeAttachedObject> {
-    let weapon = reader.load(path, "weapon", b"weap").ok()?;
+    let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let name = tag_path::name(path).to_owned();
     // Its functions and change colors are Game Shaders' alone
     // (`TagReader::game_shaders`).
@@ -431,7 +448,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
     // grip, the pair the unit's animations name for its label.
     let label = weapon.root().read_string("label").unwrap_or_default();
     let hold = object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())
         .and_then(|graph| weapon_hold(&graph, &label))
         .unwrap_or_default();
     let parent = MarkerFrame::find(preview, &hold.hand);
@@ -447,8 +464,8 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         let held = attached_marker_frame(&origin, &parent, &MarkerFrame::ORIGIN);
         return Some(attached_object(Vec::new(), held.into(), true));
     };
-    let render = reader.load(&model, "gbxmodel", b"mod2").ok()?;
-    let mut attached = build_render_preview(&render).ok()?;
+    let render = reader.load(&model, "gbxmodel", *b"mod2").ok()?;
+    let mut attached = build_render_preview(&render, reader.source.game()).ok()?;
     let forced = read_ce_forced_permutation(&weapon);
     if forced != 0 {
         attached
@@ -487,28 +504,18 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         })
         .collect();
     let held_origin = attached_marker_frame(&origin, &parent, &child);
-    merge_attached(preview, attached, parent, child, 1, &name);
+    merge_attached(preview, attached, parent, child, 1, &name, None);
     Some(attached_object(markers, held_origin.into(), false))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::animation::ik::weapon::{
-        LONGEST_REACH, WeaponIk, clip_runs_weapon_ik, reach_with_arm,
-    };
-    use super::super::super::common::marker::{attach_point, attach_vector};
-    use super::super::super::common::math::{IDENTITY, axis_of, minus, place_of};
-    use super::super::super::common::math::{matrix_of, rigid_inverse};
-    use super::super::super::{
-        PreviewAnimationEntry, RenderModelPreview, RenderModelPreviewBatch,
-        RenderModelPreviewMarker, RenderModelPreviewMaterial, RenderModelPreviewRegion,
-        RenderModelPreviewVertex, load_referenced_tag_from_source,
+    use crate::app::{
+        model_preview::animation::PreviewAnimationEntry, export::load_referenced_tag_from_source,
     };
     use super::*;
-    use crate::app::model_preview::common::math::{dot, unit_by_reciprocal};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
-    use blam_tags::math::Matrix4;
 
     struct CeAnimationsForTest(Vec<String>);
 
@@ -526,120 +533,6 @@ mod tests {
         fn name(&self, index: usize) -> &str {
             &self.0[index]
         }
-    }
-
-    fn turned() -> MarkerFrame {
-        // A quarter turn about up, set off along x.
-        MarkerFrame {
-            axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
-            position: [2.0, 0.0, 0.0],
-            node: 3,
-        }
-    }
-
-    #[test]
-    fn a_grip_lands_on_the_hand_with_its_axes() {
-        let child = MarkerFrame {
-            position: [0.0, 0.0, 1.0],
-            ..MarkerFrame::ORIGIN
-        };
-        assert_eq!(
-            attach_point(&turned(), &child, [0.0, 0.0, 1.0]),
-            [2.0, 0.0, 0.0]
-        );
-        assert_eq!(
-            attach_point(&turned(), &child, [1.0, 0.0, 1.0]),
-            [2.0, 1.0, 0.0]
-        );
-        assert_eq!(
-            attach_vector(&turned(), &child, [1.0, 0.0, 0.0]),
-            [0.0, 1.0, 0.0]
-        );
-    }
-
-    fn at(x: f32, y: f32, z: f32) -> Matrix4 {
-        matrix_of(MarkerFrame::ORIGIN.axes, [x, y, z])
-    }
-
-    fn distance(a: &Matrix4, b: &Matrix4) -> f32 {
-        let gap = minus(place_of(a), place_of(b));
-        dot(gap, gap).sqrt()
-    }
-
-    #[test]
-    fn an_arm_reaches_keeping_its_length_and_its_side() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
-        reach_with_arm(at(1.2, 0.2, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        assert!(distance(&hand, &at(1.2, 0.2, 0.0)) < 1e-5);
-        assert!((distance(&elbow, &shoulder) - 1.0).abs() < 1e-5);
-        assert!((distance(&hand, &elbow) - 1.0).abs() < 1e-5);
-        // The elbow started below the line to the goal, and stays there.
-        assert!(place_of(&elbow)[1] < place_of(&elbow)[0]);
-        // Each bone's first axis still runs down it.
-        let down = unit_by_reciprocal(minus(place_of(&elbow), place_of(&shoulder)));
-        assert!(dot(axis_of(&shoulder, 0), down) > 0.999);
-    }
-
-    #[test]
-    fn a_goal_out_of_reach_leaves_the_arm_just_short_of_straight() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
-        reach_with_arm(at(5.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        assert!((distance(&hand, &shoulder) - 2.0 * LONGEST_REACH).abs() < 1e-5);
-    }
-
-    /// Bad data gives an arm whose joints sit together: it stays as it was.
-    #[test]
-    fn an_arm_with_no_length_is_left_alone() {
-        let (mut shoulder, mut elbow, mut hand) =
-            (at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0));
-        reach_with_arm(at(3.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
-        let all = [shoulder, elbow, hand]
-            .map(|matrix| matrix.m.into_iter().flatten().all(f32::is_finite));
-        assert_eq!(all, [true; 3]);
-        assert_eq!(distance(&hand, &at(1.0, 0.0, 0.0)), 0.0);
-    }
-
-    #[test]
-    fn the_inverse_of_a_rigid_transform_undoes_it() {
-        let matrix = matrix_of(turned().axes, [1.0, 2.0, 3.0]);
-        let round = matrix * rigid_inverse(&matrix);
-        assert!(distance(&round, &IDENTITY) < 1e-6);
-        assert!((axis_of(&round, 0)[0] - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn ik_runs_through_idle_and_stops_for_actions() {
-        assert!(clip_runs_weapon_ik("stand rifle idle"));
-        assert!(clip_runs_weapon_ik("stand rifle move-front"));
-        assert!(!clip_runs_weapon_ik("stand rifle ar melee"));
-        assert!(!clip_runs_weapon_ik("stand rifle ar reload-1"));
-        assert!(!clip_runs_weapon_ik("stand rifle throw-grenade"));
-        assert!(!clip_runs_weapon_ik("stand rifle s-ping gut"));
-        assert!(!clip_runs_weapon_ik("stand rifle h-kill l-hand%1"));
-        assert!(clip_runs_weapon_ik("stand rifle move-front%0"));
-        assert!(!clip_runs_weapon_ik("stand rifle evade-left"));
-        // An overlay leaves the state alone, so it keeps the hand on.
-        assert!(clip_runs_weapon_ik("stand rifle ar fire-1"));
-        assert!(clip_runs_weapon_ik("stand rifle ar chamber-1"));
-    }
-
-    #[test]
-    fn ik_belongs_to_the_held_weapons_clips() {
-        let ik = WeaponIk {
-            scope: "rifle".to_owned(),
-            hand: 2,
-            elbow: 1,
-            shoulder: 0,
-            hand_from_marker: IDENTITY,
-            weapon_node: 3,
-            grip: IDENTITY,
-            carried: Vec::new(),
-        };
-        assert!(ik.runs_through("stand rifle idle"));
-        assert!(!ik.runs_through("stand unarmed idle"));
-        assert!(!ik.runs_through("stand rifle ar melee"));
     }
 
     #[test]
@@ -681,56 +574,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn no_marker_name_is_the_origin() {
-        let mut preview = RenderModelPreview::default();
-        preview.markers.push(RenderModelPreviewMarker {
-            name: "Gun".to_owned(),
-            node_index: 2,
-            position: [1.0, 2.0, 3.0],
-            scale: 1.0,
-            axes: MarkerFrame::ORIGIN.axes,
-            only_under: None,
-        });
-        assert_eq!(MarkerFrame::find(&preview, ""), MarkerFrame::ORIGIN);
-        assert_eq!(MarkerFrame::find(&preview, "missing"), MarkerFrame::ORIGIN);
-        assert_eq!(MarkerFrame::find(&preview, "gun").node, 2);
-    }
-
-    #[test]
-    fn a_merged_model_keeps_its_own_indices_materials_and_owner() {
-        let mut preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
-            indices: vec![0, 1, 2],
-            materials: vec![RenderModelPreviewMaterial::default()],
-            ..Default::default()
-        };
-        let other = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 3],
-            indices: vec![0, 2, 1],
-            materials: vec![RenderModelPreviewMaterial::default()],
-            regions: vec![RenderModelPreviewRegion {
-                name: "body".to_owned(),
-                permutations: Vec::new(),
-            }],
-            batches: vec![RenderModelPreviewBatch {
-                region_name: "body".to_owned(),
-                index_count: 3,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        merge_attached(&mut preview, other, turned(), MarkerFrame::ORIGIN, 1, "gun");
-        assert_eq!(preview.indices, [0, 1, 2, 3, 5, 4]);
-        let batch = &preview.batches[0];
-        assert_eq!((batch.index_start, batch.material_index), (3, 1));
-        assert_eq!(batch.region_name, "gun: body");
-        assert_eq!(preview.regions[0].name, "gun: body");
-        assert_eq!(preview.materials[1].object, 1);
-        assert_eq!(preview.vertices[3].node_indices[0], 3.0);
-        assert_eq!(preview.vertices[3].node_weights, [1.0, 0.0, 0.0, 0.0]);
-    }
-
     /// With `BLAM_TEST_HCEEK`: the kit's markers, by the Chief's rifle and the
     /// Warthog's gun, and the empty pair a tank's gun leaves.
     #[test]
@@ -739,7 +582,7 @@ mod tests {
             return;
         };
         let graph = |path: &str| {
-            load_referenced_tag_from_source(&source, path, "model_animations", b"antr").unwrap()
+            load_referenced_tag_from_source(&source, path, "model_animations", *b"antr").unwrap()
         };
         let hold = |path: &str, label: &str| weapon_hold(&graph(path), label);
         let hand = |path: &str, label: &str| hold(path, label).map(|hold| hold.hand);
@@ -773,7 +616,7 @@ mod tests {
             &source,
             "characters\\cyborg\\cyborg",
             "biped",
-            b"bipd",
+            *b"bipd",
         )
         .unwrap();
         let marine = graph("characters\\marine\\marine");
@@ -781,9 +624,11 @@ mod tests {
         assert_eq!(weapon_hold(&marine, "fb"), None);
         let held = |label: &str, path: &str| {
             let equippable = [CeEquippable {
-                path: path.to_owned(),
-                name: String::new(),
-                class: String::new(),
+                option: WeaponOption {
+                    path: path.to_owned(),
+                    name: String::new(),
+                    class: String::new(),
+                },
                 label: label.to_owned(),
             }];
             let hidden = biped_weapons(

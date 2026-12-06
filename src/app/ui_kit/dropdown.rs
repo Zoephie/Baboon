@@ -53,9 +53,10 @@ impl ValueComboBox {
         self
     }
 
-    /// Muted text at the right, before the arrow.
-    pub(in crate::app) fn selected_note(mut self, note: &str) -> Self {
-        self.note = note.to_owned();
+    /// Muted text at the right, before the arrow. An owned `String` is
+    /// moved in, not copied.
+    pub(in crate::app) fn selected_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
         self
     }
 
@@ -97,12 +98,15 @@ impl ValueComboBox {
                 Some(image) => egui::Button::image_and_text(image, self.text),
                 None => egui::Button::new(self.text),
             };
-            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), button.right_text(if self.note.is_empty() {
-                egui::WidgetText::from("")
+            // The arrow painted below reaches in past the padding; the room
+            // for it keeps a note, or a truncated label, clear of it.
+            let room = chevron_room(VALUE_ARROW_INSET + VALUE_ARROW_HALF_WIDTH);
+            let button = if self.note.is_empty() {
+                button.right_text(room)
             } else {
-                // Spaces keep the note clear of the arrow painted below.
-                RichText::new(format!("{}      ", self.note)).color(subtle_dark()).into()
-            })
+                button.right_text((RichText::new(self.note).color(subtle_dark()), room))
+            };
+            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), button
                 .frame(true).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
                 .wrap_mode(if self.truncate { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend })
                 .min_size(Vec2::new(width, ui.spacing().interact_size.y)))
@@ -113,9 +117,11 @@ impl ValueComboBox {
         } else { ui.style().interact(&response) };
         ui.painter().set(background, egui::Shape::rect_filled(response.rect.expand(visuals.expansion), visuals.corner_radius, visuals.bg_fill));
         ui.painter().rect_stroke(response.rect.expand(visuals.expansion), visuals.corner_radius, visuals.bg_stroke, egui::StrokeKind::Inside);
-        let center = egui::pos2(response.rect.right() - ui.spacing().button_padding.x - 7.0, response.rect.center().y);
+        let center = egui::pos2(response.rect.right() - ui.spacing().button_padding.x - VALUE_ARROW_INSET, response.rect.center().y);
         ui.painter().add(egui::Shape::convex_polygon(vec![
-            center + egui::vec2(-4.0, -2.5), center + egui::vec2(4.0, -2.5), center + egui::vec2(0.0, 2.5),
+            center + egui::vec2(-VALUE_ARROW_HALF_WIDTH, -2.5),
+            center + egui::vec2(VALUE_ARROW_HALF_WIDTH, -2.5),
+            center + egui::vec2(0.0, 2.5),
         ], visuals.fg_stroke.color, Stroke::NONE));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label.as_str()));
         let inner = egui::Popup::menu(&response)
@@ -126,6 +132,11 @@ impl ValueComboBox {
         egui::InnerResponse { inner, response }
     }
 }
+
+/// How far in from a value dropdown's padding its arrow is centred, and half
+/// the arrow's width.
+const VALUE_ARROW_INSET: f32 = 7.0;
+const VALUE_ARROW_HALF_WIDTH: f32 = 4.0;
 
 pub(in crate::app) fn value_dropdown_contents<R>(
     ui: &mut Ui,
@@ -255,7 +266,7 @@ impl ValueComboUi<'_> {
         text: &str,
     ) -> egui::Response {
         self.options += 1;
-        if !self.query.is_empty() && !text.to_lowercase().contains(self.query) {
+        if !self.query.is_empty() && !contains_lowercased(text, self.query) {
             let id = self.ui.next_auto_id();
             self.ui.skip_ahead_auto_ids(1);
             return self.ui.interact(egui::Rect::NOTHING, id, Sense::hover());
@@ -264,12 +275,11 @@ impl ValueComboUi<'_> {
         let response = self
             .ui
             .add_enabled(enabled, ThemedCheckbox::new(checked, text));
+        // A toggle is not a choice: the dropdown stays open, so several
+        // boxes can be ticked in one opening, as every Baboon menu allows.
         self.width = self
             .width
             .max(response.intrinsic_size().unwrap_or(response.rect.size()).x);
-        if response.clicked() {
-            close_menu(self.ui);
-        }
         response
     }
 
@@ -301,13 +311,19 @@ impl ValueComboUi<'_> {
         image: Option<egui::Image<'static>>,
     ) -> egui::Response {
         self.options += 1;
-        let label = text.text().to_owned();
-        if !self.query.is_empty() && !search.unwrap_or(&label).to_lowercase().contains(self.query) {
+        if !self.query.is_empty() && !contains_lowercased(search.unwrap_or(text.text()), self.query) {
             let id = self.ui.next_auto_id();
             self.ui.skip_ahead_auto_ids(1);
             return self.ui.interact(egui::Rect::NOTHING, id, Sense::hover());
         }
         self.shown += 1;
+        // The label is kept only for an overflow tooltip, which needs the
+        // pointer over the rows still to come; a hundred rows copied their
+        // text every frame the list was open.
+        let label = self
+            .ui
+            .rect_contains_pointer(self.ui.available_rect_before_wrap())
+            .then(|| text.text().to_owned());
         let available_width = self.ui.available_width();
         let response = self
             .ui
@@ -317,10 +333,9 @@ impl ValueComboUi<'_> {
             });
         let intrinsic = response.intrinsic_size().unwrap_or(response.rect.size());
         self.width = self.width.max(intrinsic.x);
-        let response = if intrinsic.x > available_width + 0.5 {
-            response.on_hover_text(label)
-        } else {
-            response
+        let response = match label {
+            Some(label) if intrinsic.x > available_width + 0.5 => response.on_hover_text(label),
+            _ => response,
         };
         if response.clicked() {
             close_menu(self.ui);
@@ -369,6 +384,18 @@ impl ValueComboUi<'_> {
     }
 }
 
+/// Whether `text`, lowercased, contains `lowered`, a query already
+/// lowercased, without making a lowercased copy of `text`.
+fn contains_lowercased(text: &str, lowered: &str) -> bool {
+    if lowered.is_empty() {
+        return true;
+    }
+    text.char_indices().any(|(at, _)| {
+        let mut rest = text[at..].chars().flat_map(char::to_lowercase);
+        lowered.chars().all(|wanted| rest.next() == Some(wanted))
+    })
+}
+
 impl Deref for ValueComboUi<'_> {
     type Target = Ui;
     fn deref(&self) -> &Ui {
@@ -404,6 +431,7 @@ mod tests {
         trigger_y: f32,
         tag_field: bool,
         trigger_text_pos: Option<egui::Pos2>,
+        checks: Option<Vec<bool>>,
     }
 
     impl Demo {
@@ -430,6 +458,7 @@ mod tests {
                 trigger_y: 0.0,
                 tag_field: false,
                 trigger_text_pos: None,
+                checks: None,
             }
         }
 
@@ -453,7 +482,17 @@ mod tests {
                         .height(self.height)
                         .selected_text(&self.options[self.selected]);
                     let tag_field = self.tag_field;
+                    let (selected, len) = (self.selected, self.options.len());
                     let contents = |ui: &mut ValueComboUi<'_>| {
+                            if let Some(checks) = self.checks.as_mut() {
+                                for (index, checked) in checks.iter_mut().enumerate() {
+                                    let row = ui.baboon_checkbox(checked, &format!("Check {index}"));
+                                    if row.rect.is_positive() {
+                                        self.rows.push((index, row.rect));
+                                    }
+                                }
+                                return;
+                            }
                             for (index, label) in self.options.iter().enumerate() {
                                 let text: egui::WidgetText = self.option_font_size.map_or_else(
                                     || label.into(),
@@ -472,7 +511,13 @@ mod tests {
                             }
                         };
                     let response = if tag_field {
-                        ui.horizontal(|ui| crate::app::editor::fields::combo_box_with_scroll(ui, combo, contents).0).inner
+                        ui.horizontal(|ui| {
+                            super::wheel::combo_box_with_wheel_step(ui, combo, contents, |delta| {
+                                super::wheel::combo_scroll_next_index(selected, len, delta)
+                            })
+                            .0
+                        })
+                        .inner
                     } else {
                         combo.show_ui(ui, contents)
                     };
@@ -514,12 +559,7 @@ mod tests {
         fn click(&mut self, at: egui::Pos2) {
             self.frame(vec![egui::Event::PointerMoved(at)]);
             for pressed in [true, false] {
-                self.frame(vec![egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }]);
+                self.frame(vec![crate::app::loose_fixture::primary(at, pressed)]);
             }
             self.settle();
         }
@@ -548,10 +588,10 @@ mod tests {
             demo.frame(vec![egui::Event::PointerMoved(at)]);
             demo.settle();
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "hover must not shift text or bounds");
-            demo.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(at, true)]);
             demo.frame(vec![]);
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "press must not shift text or bounds");
-            demo.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(at, false)]);
             demo.settle();
             assert!(demo.open);
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "opening must not shift text or bounds");
@@ -569,7 +609,14 @@ mod tests {
                 padding = ui.spacing().button_padding.x;
                 let combo = ValueComboBox::from_id_salt("padded_trigger").width(180.0).selected_text("constant");
                 rect = if tag_field {
-                    ui.horizontal(|ui| crate::app::editor::fields::combo_box_with_scroll(ui, combo, |_| {}).0.response.rect).inner
+                    ui.horizontal(|ui| {
+                        // One option: the wheel has nowhere to step it.
+                        super::wheel::combo_box_with_wheel_step(ui, combo, |_| {}, |delta| super::wheel::combo_scroll_next_index(0, 1, delta))
+                            .0
+                            .response
+                            .rect
+                    })
+                    .inner
                 } else { combo.show_ui(ui, |_| {}).response.rect };
             });
             let text_x = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -602,10 +649,10 @@ mod tests {
             let thumb = *demo.scroll_bars.last().expect("the popup paints a scrollbar");
             let start = thumb.center();
             demo.frame(vec![egui::Event::PointerMoved(start)]);
-            demo.frame(vec![egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(start, true)]);
             let end = start + egui::vec2(0.0, 100.0);
             demo.frame(vec![egui::Event::PointerMoved(end)]);
-            demo.frame(vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(end, false)]);
             demo.settle();
             assert!(demo.open, "dragging the scrollbar must keep the picker open");
             let distance = before - demo.rows[0].1.top();
@@ -638,6 +685,30 @@ mod tests {
             assert_eq!(demo.selected, 19);
             assert!(!demo.open, "nested={nested}: selection closes the popup");
         }
+    }
+
+    /// Ticking a checkbox row leaves the dropdown open, so a multi-select
+    /// such as Find's "Look In" takes both boxes in one opening.
+    #[test]
+    fn checkbox_rows_tick_together_in_one_opening() {
+        let mut demo = Demo::new(vec!["Look in".into()], 180.0);
+        demo.checks = Some(vec![false, false]);
+        demo.open();
+        demo.click(demo.rows[0].1.center());
+        assert!(demo.open, "ticking a box keeps the dropdown open");
+        demo.click(demo.rows[1].1.center());
+        assert!(demo.open);
+        assert_eq!(demo.checks, Some(vec![true, true]));
+    }
+
+    /// The case-blind match a search uses agrees with lowercasing the label.
+    #[test]
+    fn a_search_matches_whatever_the_labels_case() {
+        assert!(contains_lowercased("WEAPON Heat", "weapon heat"));
+        assert!(contains_lowercased("Unit Shield", "shield"));
+        assert!(contains_lowercased("Ärger", "ärg"));
+        assert!(!contains_lowercased("Unit Shield", "shields"));
+        assert!(contains_lowercased("anything", ""));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Halo 2's function exporters: the exports each object type publishes to
 //! its functions.
 
-use super::super::common::fields::elements;
-use super::super::functions::TypeExporter;
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::functions::TypeExporter;
 use blam_tags::TagFile;
 
 /// One of Halo 2's function exporters: the names it claims, with what an idle

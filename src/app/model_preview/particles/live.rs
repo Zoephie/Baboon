@@ -1,11 +1,9 @@
 //! The live particles of a system, each as the card's update shader leaves
 //! it, for a game that draws its particles through a material of its own.
 
-use super::property::{ParticleState, lod_amount};
-use super::rules::particle_game_time;
-use super::sim::{ParticleField, RunningEmitter, emitter_frame, location, system_state};
+use super::sim::{ParticleField, RunningEmitter, location};
 use super::system::ParticleSystem;
-use super::{FunctionValues, ViewFrame, dot, minus};
+use super::{FunctionValues, ViewFrame};
 
 /// One live particle as the card's update shader leaves it
 /// (`s_particle_state`), for a game that draws its particles from their
@@ -56,20 +54,33 @@ pub(in crate::app::model_preview) struct LiveEmitter {
     pub(in crate::app::model_preview) black_or_white: bool,
 }
 
+/// What a system's live emitters are read at this frame: its object's
+/// function values and bones, the view, the time and the effect's onset.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct LiveFrame<'a> {
+    pub(in crate::app::model_preview) values: Option<&'a FunctionValues>,
+    pub(in crate::app::model_preview) bones: Option<&'a [[f32; 4]]>,
+    pub(in crate::app::model_preview) view: &'a ViewFrame,
+    pub(in crate::app::model_preview) time: f32,
+    pub(in crate::app::model_preview) onset: f32,
+}
+
 impl ParticleField {
     /// Each emitter of `system`'s live particles, at each of its locations,
     /// for its material to draw.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) fn live_emitters(
         &self,
         index: usize,
         system: &ParticleSystem,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
+        at: LiveFrame<'_>,
     ) -> Vec<LiveEmitter> {
+        let LiveFrame {
+            values,
+            bones,
+            view,
+            time,
+            onset,
+        } = at;
         let mut draws = Vec::new();
         if system.hidden || system.look.material.is_none() {
             return draws;
@@ -78,7 +89,7 @@ impl ParticleField {
             for run in self.instances.get(index).into_iter().flatten() {
                 system.live_emitters_at(
                     &run.running,
-                    (run.origin, run.axes, run.start),
+                    (run.origin, run.axes, run.start, Some(run.terms())),
                     values,
                     view,
                     time,
@@ -93,7 +104,7 @@ impl ParticleField {
         let (origin, axes) = location(system, bones);
         system.live_emitters_at(
             running,
-            (origin, axes, onset),
+            (origin, axes, onset, None),
             values,
             view,
             time,
@@ -108,7 +119,7 @@ impl ParticleSystem {
     fn live_emitters_at(
         &self,
         running: &[RunningEmitter],
-        (origin, axes, onset): ([f32; 3], [[f32; 3]; 3], f32),
+        (origin, axes, onset, run): ([f32; 3], [[f32; 3]; 3], f32, Option<super::sim::RunTerms>),
         values: Option<&FunctionValues>,
         view: &ViewFrame,
         time: f32,
@@ -116,27 +127,9 @@ impl ParticleSystem {
     ) {
         let system = self;
         let look = &*system.look;
+        let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
-            let base = ParticleState {
-                system_age: system.times.age(system.event, time - onset).unwrap_or(1.0),
-                game_time: particle_game_time(look.later_look, time),
-                effect_a: system_state(system, values, time, time - onset)
-                    .map_or(0.0, |state| state.effect_a),
-                effect_b: system_state(system, values, time, time - onset)
-                    .map_or(1.0, |state| state.effect_b),
-                location_seed: system.location_seed,
-                lod: {
-                    let away = minus(origin, view.eye);
-                    lod_amount(system.lod, dot(away, away).sqrt())
-                },
-                ..Default::default()
-            };
-            const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            let (offset, turned) = if system.world {
-                ([0.0; 3], IDENTITY)
-            } else {
-                emitter_frame(emitter, origin, axes, &base)
-            };
+            let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             // `random u/v mirror` reads bit 0 of `256·random`.
             let mirror = |flip: bool| if flip { 1.5 / 256.0 } else { 0.5 / 256.0 };
             let mut live = Vec::with_capacity(running.particles.len());

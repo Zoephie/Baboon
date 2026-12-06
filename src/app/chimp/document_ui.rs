@@ -196,12 +196,12 @@ pub(super) fn draw_chimp_tiles(
     writing: bool,
 ) {
     let Some(mut tree) = view.document_tree.take() else {
-        crate::app::shell::frame::centered_empty_state(ui, "Select a package to inspect it.");
+        crate::app::shell::frame::pane_header::centered_empty_state(ui, "Select a package to inspect it.");
         return;
     };
     if tree.is_empty() {
         view.document_tree = Some(tree);
-        crate::app::shell::frame::centered_empty_state(ui, "Select a package to inspect it.");
+        crate::app::shell::frame::pane_header::centered_empty_state(ui, "Select a package to inspect it.");
         return;
     }
 
@@ -424,7 +424,10 @@ fn draw_chimp_document_pane(
             None
         }
         ChimpDocumentView::Properties => {
-            egui::Panel::left(egui::Id::unique((
+            // Scoped by the pane's own ui: tile ids restart in each kit's
+            // tree, so two kits showing one package in the same slot would
+            // otherwise share this panel.
+            egui::Panel::left(ui.make_persistent_id((
                 "chimp_exports",
                 scope.to_owned(),
                 package.clone(),
@@ -464,7 +467,12 @@ fn draw_chimp_document_pane(
             });
             egui::CentralPanel::default()
                 .show(ui, |ui| {
-                    draw_chimp_export_editor(ui, document, pane, world.usmap())
+                    // The package's own resolver, for the user-defined structs it
+                    // declares: the same one the save validates against.
+                    let names = document.header.name_map.names();
+                    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
+                    let types = super::property_editor::ChimpTypes { usmap: world.usmap(), resolver: Some(&resolver) };
+                    draw_chimp_export_editor(ui, document, pane, types)
                 })
                 .inner
         }
@@ -527,43 +535,28 @@ fn draw_chimp_texture_preview(
     pane: &mut ChimpDocumentUi,
     view_settings: &mut BitmapPreviewViewSettings,
 ) {
-    let options: Vec<(usize, String)> = pane
-        .texture_previews
-        .iter()
-        .map(|preview| {
-            (
-                preview.export_index,
-                document
-                    .exports
-                    .get(preview.export_index)
-                    .map(|export| export.object.clone())
-                    .unwrap_or_else(|| format!("Export {}", preview.export_index)),
-            )
-        })
-        .collect();
-    let mut selected_export = if options
-        .iter()
-        .any(|(index, _)| *index == pane.selected_export)
-    {
-        pane.selected_export
-    } else {
-        options.first().map(|(index, _)| *index).unwrap_or(0)
+    let label = |index: usize| {
+        document
+            .exports
+            .get(index)
+            .map_or_else(|| format!("Export {index}"), |export| export.object.clone())
     };
-    if options.len() > 1 {
-        let selected_label = options
-            .iter()
-            .find(|(index, _)| *index == selected_export)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or("Texture export");
-        crate::app::ui_kit::ValueComboBox::from_id_salt(("chimp_texture_export", document.package.clone()))
-            .selected_text(selected_label)
+    let mut selected_export = pane.shown_texture_export().unwrap_or(0);
+    if pane.texture_previews.len() > 1 {
+        // Labels for the list are built only while it is open, not every frame.
+        crate::app::ui_kit::ValueComboBox::from_id_salt(("chimp_texture_export", &document.package))
+            .selected_text(label(selected_export))
             .show_ui(ui, |ui| {
-                for (index, label) in &options {
-                    ui.selectable_value(&mut selected_export, *index, label);
+                for preview in &pane.texture_previews {
+                    ui.selectable_value(&mut selected_export, preview.export_index, label(preview.export_index));
                 }
             });
     }
-    pane.selected_export = selected_export;
+    // Only a pick made here is remembered; the Properties selection is left
+    // where the user put it.
+    if pane.shown_texture_export() != Some(selected_export) {
+        pane.selected_texture_export = Some(selected_export);
+    }
     let Some(preview) = pane
         .texture_previews
         .iter_mut()
@@ -624,7 +617,7 @@ fn draw_chimp_texture_preview(
     *view_settings = preview.preview.view_settings();
 }
 
-fn chimp_json_layout_job(text: &str, font_id: egui::FontId) -> egui::text::LayoutJob {
+fn chimp_json_layout_job(text: &str, font_id: &egui::FontId) -> egui::text::LayoutJob {
     let palette = json_syntax_colors();
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -653,7 +646,7 @@ fn chimp_json_layout_job(text: &str, font_id: egui::FontId) -> egui::text::Layou
                 }
                 if after < bytes.len() && bytes[after] == b':' {
                     if offset >= start + 2 {
-                        active_key = text[start + 1..offset - 1].to_owned();
+                        text[start + 1..offset - 1].clone_into(&mut active_key);
                     }
                     (offset, palette.key)
                 } else {
@@ -733,14 +726,19 @@ fn chimp_json_layout_job(text: &str, font_id: egui::FontId) -> egui::text::Layou
 pub(super) struct ChimpJsonLines {
     /// The theme generation and font the lines were laid out for.
     key: Option<(u64, egui::FontId)>,
-    lines: Vec<egui::text::LayoutJob>,
+    /// Shared, so a visible row hands egui its line without copying the
+    /// text and sections every frame.
+    lines: Vec<std::sync::Arc<egui::text::LayoutJob>>,
 }
 
 impl ChimpJsonLines {
-    pub(super) fn lines(&mut self, text: &str, font_id: &egui::FontId) -> &[egui::text::LayoutJob] {
+    pub(super) fn lines(&mut self, text: &str, font_id: &egui::FontId) -> &[std::sync::Arc<egui::text::LayoutJob>] {
         let key = (crate::app::ui_kit::themes::generation(), font_id.clone());
         if self.key.as_ref() != Some(&key) {
-            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, font_id.clone()));
+            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, &font_id.clone()))
+                .into_iter()
+                .map(std::sync::Arc::new)
+                .collect();
             self.key = Some(key);
         }
         &self.lines
@@ -831,7 +829,7 @@ fn draw_chimp_json_document(
                         );
                         ui.add_space(8.0);
                         ui.add(
-                            egui::Label::new(lines[index].clone())
+                            egui::Label::new(std::sync::Arc::clone(&lines[index]))
                                 .selectable(true)
                                 .wrap_mode(egui::TextWrapMode::Extend),
                         );
@@ -844,6 +842,9 @@ fn draw_chimp_json_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::iostore::world::CE_TOC_VERSION;
+    use std::fmt::Write as _;
+    use std::io::Cursor;
 
     /// Draw `package`'s pane and apply what it sent, as a frame does.
     fn draw_pane<'a>(app: &'a mut Baboon, package: &'a str) -> impl FnMut(&mut egui::Ui) + 'a {
@@ -1091,7 +1092,7 @@ mod tests {
         let mut text = String::from("{\n");
         let mut lines = ChimpJsonLines::default();
         for i in 0..100_000 {
-            text.push_str(&format!("  \"Key{i}\": \"/Game/Some/Path/Asset_{i}\",\n"));
+            let _ = writeln!(text, "  \"Key{i}\": \"/Game/Some/Path/Asset_{i}\",");
         }
         text.push('}');
         eprintln!("text {} bytes", text.len());
@@ -1099,7 +1100,7 @@ mod tests {
         let mut frame = |ctx: &egui::Context| {
             let started = std::time::Instant::now();
             let _ = crate::app::run_ui_test(
-                &ctx,
+                ctx,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1155,7 +1156,7 @@ mod tests {
     #[test]
     fn json_documents_have_line_numbers_and_semantic_colours() {
         let text = "{\n  \"Name\": \"Probe\",\n  \"ObjectPath\": \"/Game/Probe.0\",\n  \"Count\": 3,\n  \"Enabled\": true,\n  \"Missing\": null\n}";
-        let job = chimp_json_layout_job(text, egui::FontId::monospace(12.0));
+        let job = chimp_json_layout_job(text, &egui::FontId::monospace(12.0));
         let lines = split_layout_job_lines(&job);
         assert_eq!(lines.len(), 7);
         for (line, expected) in lines.iter().zip(text.lines()) {
@@ -1190,9 +1191,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_package_rebuilds_into_a_readable_overlay() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let mut browser = ChimpView::default();
         browser.refresh_filter(&world);
@@ -1280,7 +1281,7 @@ mod tests {
         assert_eq!(metadata["Summary"]["Package"], package);
         assert_eq!(
             metadata["NameMap"].as_array().map(Vec::len),
-            Some(document.header.name_map.copy_raw_names().len())
+            Some(document.header.name_map.len())
         );
         assert_eq!(
             metadata["ExportMap"].as_array().map(Vec::len),
@@ -1352,7 +1353,7 @@ mod tests {
         // The same measurement sees a frame that did change something.
         let changed = repaint_delay_after(&mut app, draw, |app| {
             app.commands
-                .send(crate::app::context::Command::Status("Changed".to_owned()));
+                .send(crate::app::context::Command::Status(crate::app::status::Status::info("Changed")));
         });
         assert_eq!(changed, std::time::Duration::ZERO, "a change applied after drawing is drawn");
     }

@@ -3,22 +3,18 @@
 //! `pack_particle_state` packs it for the vertex shader to unpack. See
 //! `docs/h4-preview-research/particles.md`.
 
-use super::super::super::particles::{
+use crate::app::model_preview::particles::{
     LiveParticle, MOST_FRAMES, ParticleMaterial, plate_aspect, sprite_corner, sprite_frame,
 };
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::BitmapDefinition;
 
-use super::super::super::common::fields::elements;
-use super::super::super::common::named_function::tag_function_at;
-use super::super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 
-/// `alpha_blend_mode_enum` values the draw tells apart.
-const BLEND_OPAQUE: u8 = 0;
-const BLEND_ADDITIVE: u8 = 1;
-const BLEND_ALPHA: u8 = 3;
-const BLEND_ADD_SRC_TIMES_SRCALPHA: u8 = 9;
+use blam_tags::material::MaterialAlphaBlendMode;
 
 /// The runtime appearance bits `c_particle_definition::postprocess` (X360
 /// 0x831F0A18) adds over the tag's (`particles.md` §2.4).
@@ -33,13 +29,6 @@ const NEW_SCHOOL_FRAMES: u32 = 0x400000;
 const NO_ATTACHMENTS: u32 = 0x40;
 /// Animation flag 4: the sprite sequence is not animated.
 const STATIC_FRAME: u32 = 4;
-
-/// A tag's `random u mirror` and `random v mirror`.
-const RANDOM_MIRRORS: u32 = 0x3;
-
-/// Bitmap flags: `generate tight bounds`, `generate black-point tight bounds`.
-const TIGHT_BOUNDS: i128 = 0x200;
-const BLACK_POINT_TIGHT_BOUNDS: i128 = 0x4000;
 
 /// The default corners of every custom-vertex set.
 const UNIT_QUAD: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -259,7 +248,7 @@ pub(crate) fn read_h4_particle_render(
     if has_model {
         appearance |= PARTICLE_MODEL;
     }
-    if material.blend_mode == BLEND_OPAQUE {
+    if material.blend_mode == MaterialAlphaBlendMode::Opaque {
         appearance |= OPAQUE;
     }
     if material.real("SphereWarpStrength").unwrap_or(0.0) > 0.01 {
@@ -269,7 +258,7 @@ pub(crate) fn read_h4_particle_render(
         appearance |= NEW_SCHOOL_FRAMES;
     }
     let mut animation = int("animation flags");
-    let one_shot = animation & 1 != 0;
+    let one_shot = has_flag(root, "animation flags", "frame animation one shot");
     let function = |name: &str| {
         root.descend(name)
             .and_then(|holder| tag_function_at(&holder, "Mapping"))
@@ -293,7 +282,7 @@ pub(crate) fn read_h4_particle_render(
     let bitmap = material
         .first_bitmap
         .as_deref()
-        .and_then(|path| reader.load(path, "bitmap", b"bitm").ok());
+        .and_then(|path| reader.load(path, "bitmap", *b"bitm").ok());
     let plate = bitmap.as_deref().map(BitmapDefinition::from_tag);
     let placement = sprite_placement(
         plate.as_ref(),
@@ -306,10 +295,13 @@ pub(crate) fn read_h4_particle_render(
     if !placement.animated {
         animation |= STATIC_FRAME;
     }
-    let tags_mirror = int("appearance flags") & RANDOM_MIRRORS != 0;
+    let tags_mirror = has_flag(root, "appearance flags", "random u mirror")
+        || has_flag(root, "appearance flags", "random v mirror");
     let bounded = matches!(
         material.blend_mode,
-        BLEND_ADDITIVE | BLEND_ALPHA | BLEND_ADD_SRC_TIMES_SRCALPHA
+        MaterialAlphaBlendMode::Additive
+            | MaterialAlphaBlendMode::AlphaBlend
+            | MaterialAlphaBlendMode::AddSrcTimesSrcAlpha
     ) && !tags_mirror;
     let custom_verts = if bounded {
         bitmap
@@ -417,10 +409,10 @@ pub(in crate::app::model_preview) fn sprite_placement(
 /// `SetMaterialRenderState`'s custom-vertex sets from the bitmap's tight
 /// bounds: twenty points across the five sets, or one set of four for all.
 fn custom_verts(bitmap: TagStruct<'_>) -> [[[f32; 2]; 4]; 5] {
-    let flags = bitmap
-        .read_int_any("Flags")
-        .or_else(|| bitmap.read_int_any("flags"))
-        .unwrap_or(0);
+    let flag =
+        |option: &str| has_flag(bitmap, "Flags", option) || has_flag(bitmap, "flags", option);
+    let tight = flag("generate tight bounds");
+    let black_point = flag("generate black-point tight bounds");
     let points: Vec<[f32; 2]> = elements(bitmap, "tight bounds")
         .into_iter()
         .map(|point| {
@@ -428,10 +420,10 @@ fn custom_verts(bitmap: TagStruct<'_>) -> [[[f32; 2]; 4]; 5] {
             [uv.x, uv.y]
         })
         .collect();
-    if flags & BLACK_POINT_TIGHT_BOUNDS != 0 && points.len() == 20 {
+    if black_point && points.len() == 20 {
         return std::array::from_fn(|set| std::array::from_fn(|corner| points[set * 4 + corner]));
     }
-    if flags & BLACK_POINT_TIGHT_BOUNDS == 0 && flags & TIGHT_BOUNDS != 0 && points.len() == 4 {
+    if !black_point && tight && points.len() == 4 {
         return [std::array::from_fn(|corner| points[corner]); 5];
     }
     [UNIT_QUAD; 5]
@@ -629,10 +621,6 @@ mod tests {
         assert_eq!(sprite_index(4, true, 1.0), 3, "one shot stops at the last");
     }
 
-    /// The sprint pickup's icon (`particles.md` §5): no attachments (main
-    /// 0x40), depth fade alone among the runtime bits, a static frame, the
-    /// whole sprite, `add_src_times_srcalpha`, and the unit quad for every
-    /// custom set, as its bitmap has no tight bounds.
     /// The rifle's casing packs into `mesh_vertices` so that the shader's
     /// unpack (`UnpackUShort4N`, `UnpackUShort2N`, `UnpackHalf4`, then the
     /// compression constants) gives back each strip vertex.
@@ -703,6 +691,10 @@ mod tests {
         }
     }
 
+    /// The sprint pickup's icon (`particles.md` §5): no attachments (main
+    /// 0x40), depth fade alone among the runtime bits, a static frame, the
+    /// whole sprite, `add_src_times_srcalpha`, and the unit quad for every
+    /// custom set, as its bitmap has no tight bounds.
     #[test]
     fn the_equipment_icon_reads_its_draw() {
         let Some(source) = kit_source(GameId::Halo4) else {
@@ -712,7 +704,7 @@ mod tests {
             &source,
             "objects\\equipment\\sprint\\fx\\particles\\equipment_icon",
             "particle",
-            b"prt3",
+            *b"prt3",
         )
         .unwrap();
         let render = read_h4_particle_render(
@@ -722,7 +714,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(render.flags, [0x40, DEPTH_FADE, STATIC_FRAME]);
-        assert_eq!(render.material.blend_mode, BLEND_ADD_SRC_TIMES_SRCALPHA);
+        assert_eq!(render.material.blend_mode, MaterialAlphaBlendMode::AddSrcTimesSrcAlpha);
         assert_eq!(render.sprite, [-1.0, -1.0, 2.0, 2.0]);
         assert_eq!(render.sprites, vec![[0.0, 0.0, 1.0, 1.0]]);
         assert_eq!(render.custom_verts, [UNIT_QUAD; 5]);

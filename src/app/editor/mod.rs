@@ -3,24 +3,25 @@
 //! model), the edits they collect and how the app applies them.
 
 use super::*;
-use crate::app::shell::{WorkerMessage, draw_keyword_bar, draw_scenario_launcher_buttons, spawn_worker};
+use crate::app::browser::keyword_bar::draw_keyword_bar;
+use crate::app::shell::{draw_scenario_launcher_buttons, spawn_worker};
 use crate::app::documents::{DiskChoice, DiskNotice, DocumentsCommand, PendingCloseAction};
-use crate::app::kits::{KitId, KitStamp, KitView, KitsCommand};
+use crate::app::kits::{KitId, KitView, KitsCommand};
 use crate::app::references::ReferencesCommand;
 use crate::app::search::{
     FindDialogState, FindLookIn, FindPlans, FindRenderCell, FindRenderSnapshot, FindTargetKind, mark_find_render_cell,
     FindWithin, SearchCommand, find_render_cell_id, find_render_snapshot_id, find_text_ranges,
-    map_tsv_header_to_fields,
 };
 use crate::app::help::{
     DefDocs, DefEntry, GroupHierarchy, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
     group_hierarchy,
 };
 use crate::app::export::{ExportCommand, load_referenced_tag_from_source};
+use crate::app::references::FieldNav;
 use crate::app::browser::{
-    BrowserAction, BrowserCommand, CONTEXT_MENU_WIDTH, DraggedTagRef, FieldNav,
+    BrowserAction, BrowserCommand, CONTEXT_MENU_WIDTH, DraggedTagRef,
     begin_bitmap_hovers, bitmap_hover_preview_ui, bitmap_hover_texture, context_menu_separator,
-    draw_tag_context_menu_contents, entry_matches, entry_reference_input, entry_rel_path,
+    draw_tag_context_menu_contents, entry_reference_input, entry_rel_path,
     is_bitmap_tag, paint_bitmap_hover_preview, queue_bitmap_hover_thumbnails, style_list_menu,
     tag_file_name,
 };
@@ -44,7 +45,6 @@ pub(super) use model::*;
 pub(in crate::app) mod string_list;
 pub(in crate::app) mod string_groups;
 mod string_picker;
-mod string_list_layout;
 mod string_group_edit;
 pub(in crate::app) mod string_row_clipboard;
 use string_list::draw_string_list_tag;
@@ -57,32 +57,79 @@ use crate::app::export::sound_extract::{
     ExtractItem, ExtractRequest, ExtractSource, reimport_base_dir_lang, sanitize_component,
 };
 
+/// What a tag's drawing caches were built from, as the editor passes it: the
+/// document and its edit revision, the kit's generation and the render-method
+/// epoch. Any of them moving means the tag, or what it is read against, may
+/// have changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct DrawRevision {
+    /// The open document's id.
+    pub(in crate::app) document: u64,
+    /// Its dirty revision.
+    pub(in crate::app) edit: u64,
+    pub(in crate::app) kit_generation: u64,
+    pub(in crate::app) render_method_epoch: u64,
+}
+
+/// The tag a page draws and what it is read against: the document, its
+/// draw revision, its browser entry, the kit's names, and the source it came
+/// from with that source's game.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DrawnTag<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) source: Option<&'a TagSource>,
+    pub(in crate::app) source_game: Option<GameId>,
+}
+
+/// The shader grid built for one revision of a document, kept so it is not
+/// rebuilt every frame. A failed build is kept too, with its reason, so a
+/// definition that does not load is not retried every frame.
+#[derive(Clone)]
+pub(in crate::app) struct ShaderModelMemo {
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) model: Option<Arc<ShaderEditorModel>>,
+    pub(in crate::app) failure: Option<Arc<str>>,
+}
+
+/// Shader grid memos by tag key, dropped with their document.
+pub(in crate::app) type ShaderModelCache = HashMap<String, ShaderModelMemo>;
+
+/// What a shader or material page keeps between frames: the render-method
+/// caches the shader grid is built from, and the grid's open colour and
+/// function popups.
+pub(in crate::app) struct ShaderPageState<'a> {
+    pub(in crate::app) shader_models: &'a mut ShaderModelCache,
+    pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
+    pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
+    pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
+}
+
+/// How a tag page is drawn.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct TagPageMode {
+    pub(in crate::app) expert_mode: bool,
+    /// Drawn as a pane of its own (a tab): the tag's header line (group,
+    /// version, endian), which expert mode shows over its fields, and a
+    /// scroll area of its own. Drawn inside another view (the Material
+    /// Editor's card), neither: it takes the height it needs, and that view
+    /// scrolls.
+    pub(in crate::app) own_pane: bool,
+}
+
 pub(super) fn draw_tag(
     ui: &mut Ui,
-    tag: &TagFile,
-    // `(document id, dirty revision, kit generation)`: changes whenever `tag`
-    // or what it is read against may have.
-    document_revision: (u64, u64, u64, u64),
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    source_game: Option<GameId>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
-    shader_templates: &mut ShaderTemplateCache,
-    h2_templates: &mut H2TemplateCache,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
+    drawn: DrawnTag<'_>,
+    shader_state: &mut ShaderPageState<'_>,
     model_preview: &mut ModelPreviewState,
     model_setup_width: &mut f32,
-    expert_mode: bool,
-    // Drawn as a pane of its own (a tab): the tag's header line (group,
-    // version, endian), which expert mode shows over its fields, and a scroll
-    // area of its own. Drawn inside another view (the Material Editor's
-    // card), neither: it takes the height it needs, and that view scrolls.
-    own_pane: bool,
+    mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let DrawnTag { tag, revision: document_revision, entry, names, source_game, .. } = drawn;
+    let TagPageMode { expert_mode, own_pane } = mode;
     let is_object_family = is_object_family_group(entry.group_tag, source_game);
     let is_shaderish = !supports_field_search(entry, &bundled_group_hierarchy(source_game));
     let is_model = is_previewable_geometry_group_for_game(entry.group_tag, names, source_game);
@@ -110,10 +157,12 @@ pub(super) fn draw_tag(
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
         draw_model_preview_panel(
             ui,
-            tag,
-            entry,
-            names,
-            source_game,
+            crate::app::model_preview::PreviewedTag {
+                tag,
+                entry,
+                names,
+                source_game,
+            },
             model_preview,
             model_setup_width,
             edit,
@@ -121,25 +170,7 @@ pub(super) fn draw_tag(
         return;
     }
 
-    draw_tag_fields_scroll(
-        ui,
-        tag,
-        document_revision,
-        entry,
-        names,
-        source,
-        rmdf_cache,
-        rmop_cache,
-        shader_templates,
-        h2_templates,
-        color_popup,
-        function_popup,
-        expert_mode,
-        edit,
-        is_object_family,
-        is_shaderish,
-     own_pane,
-    );
+    draw_tag_fields_scroll(ui, drawn, shader_state, mode, edit, is_object_family, is_shaderish);
 }
 
 fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
@@ -300,24 +331,16 @@ fn view_tab_button_optional_icon(
 
 fn draw_tag_fields_scroll(
     ui: &mut Ui,
-    tag: &TagFile,
-    document_revision: (u64, u64, u64, u64),
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
-    shader_templates: &mut ShaderTemplateCache,
-    h2_templates: &mut H2TemplateCache,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-    expert_mode: bool,
+    drawn: DrawnTag<'_>,
+    shader_state: &mut ShaderPageState<'_>,
+    // As `draw_tag`'s: `own_pane` false draws the fields at their full height.
+    mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
     is_object_family: bool,
     is_shaderish: bool,
-    // As `draw_tag`'s: false draws the fields at their full height.
-    own_pane: bool,
 ) {
+    let DrawnTag { tag, entry, .. } = drawn;
+    let TagPageMode { expert_mode, own_pane } = mode;
     let scroll_height = ui.available_height().max(0.0);
     if is_shaderish {
         // The Guerilla-style shader grid is the single editing surface — no
@@ -325,38 +348,23 @@ fn draw_tag_fields_scroll(
         // cells are editable inline; when the grid can't be built it falls
         // back to the standard editable field tree (inside draw_material_tag).
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
-        set_shader_grid_simplified(ui.ctx(), !edit.shader_grid_classic);
+        let simplified = !edit.shader_grid_classic;
         let scope = (edit.view_scope, "fields");
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
-                draw_material_tag(
-                    ui,
-                    tag,
-                    document_revision,
-                    entry,
-                    names,
-                    source,
-                    rmdf_cache,
-                    rmop_cache,
-                    shader_templates,
-                    h2_templates,
-                    color_popup,
-                    function_popup,
-                    expert_mode,
-                    edit,
-                );
+                draw_material_tag(ui, drawn, shader_state, expert_mode, edit);
         };
         if !own_pane {
             if is_shader {
-                draw_shader_unscrolled(ui, scope, &mut contents);
+                draw_shader_unscrolled(ui, scope, simplified, &mut contents);
             } else {
                 contents(ui);
             }
         } else if is_shader {
-            draw_shader_scroll_area(ui, scope, &mut contents);
+            draw_shader_scroll_area(ui, scope, simplified, &mut contents);
         } else {
             ScrollArea::both().id_salt(("tag_scroll", scope)).max_height(scroll_height)
                 .auto_shrink([false, false]).show(ui, &mut contents);
@@ -369,13 +377,13 @@ fn draw_tag_fields_scroll(
     if !own_pane {
         draw_group_summaries(ui, tag, entry, edit);
         if is_object_family {
-            draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+            draw_inherited_object_fields(ui, tag.root(), edit);
         } else {
-            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+            draw_struct_fields(ui, tag.root(), 0, "", edit);
         }
         return;
     }
-    let marks = edit.find_marks;
+    let marks = edit.rows.find_marks;
     let previous_scroll = ui.spacing().scroll;
     if marks.is_some() {
         show_find_scroll_bar(ui);
@@ -385,19 +393,19 @@ fn draw_tag_fields_scroll(
         .max_height(scroll_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(heights) = edit.row_heights.as_deref_mut() {
+            if let Some(heights) = edit.rows.heights.as_deref_mut() {
                 heights.set_origin(ui.max_rect().top());
             }
             scroll_during_drag(ui);
             draw_group_summaries(ui, tag, entry, edit);
             if is_object_family {
-                draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+                draw_inherited_object_fields(ui, tag.root(), edit);
             } else {
-                draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                draw_struct_fields(ui, tag.root(), 0, "", edit);
             }
         });
     ui.spacing_mut().scroll = previous_scroll;
-    if let (Some(marks), Some(heights)) = (marks, edit.row_heights.as_deref_mut()) {
+    if let (Some(marks), Some(heights)) = (marks, edit.rows.heights.as_deref_mut()) {
         paint_find_scroll_marks(ui, &output, marks, edit.tag_key, heights);
     }
 }
@@ -429,7 +437,7 @@ fn paint_find_scroll_marks<R>(
         .filter(|active| active.tag_key == tag_key)
         .and_then(|active| heights.locate(&active.field_path))
         .map(|(top, height)| find_mark_span(top, height, content_height, track));
-    let spans = heights.find_marks(marks.occurrences, tag_key, content_height, track);
+    let spans = heights.find_marks(marks.occurrences, marks.generation, tag_key, content_height, track);
     paint_find_marks_on_bar(ui, output, spans, active);
 }
 
@@ -469,6 +477,9 @@ pub(in crate::app) fn paint_find_marks_on_bar<R>(
 /// What a sound, dialogue, looping sound or material effects tag shows above
 /// its fields: its player or overview, scrolling with them.
 fn draw_group_summaries(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>) {
+    // The summaries draw before any row: none of their cells is a field row
+    // Find matched, whatever row the last frame marked.
+    crate::app::search::clear_find_render_cell(ui);
     if is_sound_classes_group(entry.group_tag) {
         draw_sound_classes_summary(ui, tag);
     }
@@ -489,8 +500,104 @@ fn draw_group_summaries(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut
 const TAG_FIELD_SCROLL_MIN_WIDTH: f32 = 980.0;
 
 #[cfg(test)]
+mod scroll_during_drag_tests {
+    use super::*;
+
+    /// How far a scroll area scrolled under a mouse wheel turned while a drag
+    /// from outside it is held over it.
+    fn scroll_while_dragging(take_wheel: bool, payload: bool, edge: bool) -> f32 {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let mut time = 0.0;
+        let mut offset = 0.0;
+        let mut frame = |events: Vec<egui::Event>, offset: &mut f32| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    // The drag starts above the scroll area, as one from the
+                    // browser starts outside the editor.
+                    let (_, source) = ui.allocate_exact_size(egui::vec2(100.0, 60.0), egui::Sense::drag());
+                    if payload { source.dnd_set_drag_payload(7_u32); }
+                    let output = crate::app::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        if take_wheel {
+                            scroll_during_drag(ui);
+                        }
+                        for row in 0..200 {
+                            ui.label(format!("row {row}"));
+                        }
+                    });
+                    *offset = output.state.clamped_offset().y;
+                });
+            });
+        };
+        let source = egui::pos2(50.0, 30.0);
+        let over = egui::pos2(300.0, if edge { 350.0 } else { 200.0 });
+        for _ in 0..3 {
+            frame(vec![egui::Event::PointerMoved(source)], &mut offset);
+        }
+        frame(
+            vec![egui::Event::PointerButton { pos: source, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
+            &mut offset,
+        );
+        for step in 1..=6 {
+            frame(vec![egui::Event::PointerMoved(source + (over - source) * step as f32 / 6.0)], &mut offset);
+        }
+        for _ in 0..10 {
+            frame(
+                if edge { Vec::new() } else { vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }] },
+                &mut offset,
+            );
+        }
+        offset
+    }
+
+    /// The wheel scrolls the tag editor while a tag is dragged over it. egui
+    /// (0.36 and later) stops scroll areas taking the wheel during any drag, so a field
+    /// below the fold couldn't be reached to drop on.
+    #[test]
+    fn the_wheel_scrolls_while_a_tag_is_dragged() {
+        assert_eq!(scroll_while_dragging(false, true, false), 0.0, "control: egui ignores the wheel mid-drag");
+        assert!(scroll_while_dragging(true, true, false) > 0.0, "the editor takes it");
+    }
+
+    #[test]
+    fn edge_scrolling_requires_dragged_content_rather_than_a_window_or_control() {
+        assert_eq!(scroll_while_dragging(true, false, true), 0.0,
+            "moving a window or control near the edge must not scroll the pane");
+        assert!(scroll_while_dragging(true, true, true) > 0.0,
+            "dragging content to the edge still scrolls");
+    }
+}
+
+#[cfg(test)]
 mod responsive_page_tests {
     use super::*;
+
+    /// Draws a tag's fields page in its own pane, with empty shader caches
+    /// and no names or source, as `draw_tag` would.
+    fn draw_test_fields_page(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>, is_shaderish: bool) {
+        let names = TagNameIndex::default();
+        let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
+        let mut state = ShaderPageState {
+            shader_models: &mut HashMap::new(),
+            render_methods: &mut RenderMethodCaches::default(),
+            color_popup: &mut None,
+            function_popup: &mut None,
+        };
+        let mode = TagPageMode { expert_mode: false, own_pane: true };
+        draw_tag_fields_scroll(ui, drawn, &mut state, mode, edit, false, is_shaderish);
+    }
 
     #[test]
     fn field_page_scroll_survives_a_tag_path_change_in_the_same_pane() {
@@ -527,25 +634,7 @@ mod responsive_page_tests {
                             } else {
                                 "moved.damage_effect"
                             };
-                            draw_tag_fields_scroll(
-                                ui,
-                                &tag,
-                                (0, 0, 0, 0),
-                                entry,
-                                &TagNameIndex::default(),
-                                None,
-                                &mut HashMap::new(),
-                                &mut HashMap::new(),
-                                &mut ShaderTemplateCache::default(),
-                                &mut H2TemplateCache::default(),
-                                &mut None,
-                                &mut None,
-                                false,
-                                edit,
-                                false,
-                                false,
-                             true,
-                            );
+                            draw_test_fields_page(ui, &tag, entry, edit, false);
                         });
                     });
                 },
@@ -608,10 +697,8 @@ mod responsive_page_tests {
                     ..Default::default()
                 }, |ui| {
                     fields::with_test_edit_context(|edit| {
-                        edit.game = GameId::from_id("halo2_mcc");
-                        draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
-                            &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
-                            &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, true, true);
+                        edit.game = Some(GameId::Halo2);
+                        draw_test_fields_page(ui, &tag, &entry, edit, true);
                     });
                 });
                 let lines: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -647,9 +734,7 @@ mod responsive_page_tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         fields::with_test_edit_context(|edit| {
-                            draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
-                                &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
-                                &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, false, true);
+                            draw_test_fields_page(ui, &tag, &entry, edit, false);
                         });
                     });
                 });
@@ -686,7 +771,7 @@ pub(in crate::app) use function_editor::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 pub(in crate::app) mod pane;
-pub(in crate::app) use pane::{PaneDrawn, PaneInputs, draw_tag_body, draw_tag_pane};
+pub(in crate::app) use pane::{PaneDrawn, PaneInputs, PaneTag, draw_tag_body, draw_tag_pane};
 pub(in crate::app) mod tsv_paste_window;
 mod block_table;
 mod block_table_window;
@@ -701,20 +786,19 @@ pub(in crate::app) use dialogs::{LivePreviewTarget,
 /// popups, the reference picker, TSV paste and block confirmation — are
 /// dialogs in the host.
 pub(in crate::app) struct EditorFeature {
-    pub(in crate::app) string_row_links: Vec<string_row_clipboard::LinkedMove>,
+    pub(in crate::app) string_row_links: Vec<crate::app::documents::undo::LinkedStep>,
     /// Clipboard for copy/paste of a block element between identical tags.
     pub(in crate::app) block_clipboard: Option<BlockClipboard>,
-    /// Pending play/extract of a `.sound` a container-source tag only refers to,
-    /// stamped with the kit that raised it. Resolved after rendering, since the
+    /// Pending play/extract of a `.sound` a container-source tag only refers
+    /// to, with the kit whose containers resolve it and the tab whose player
+    /// asked (which owns the playback). Resolved after rendering, since the
     /// referenced tag's audio has to be walked out to Wwise first.
-    /// A referenced sound to resolve, with the kit whose containers resolve it
-    /// and the tab whose player asked (which owns the playback).
     pub(in crate::app) pending_ce_sound_ref: Option<(KitId, String, CeSoundRefRequest)>,
-    /// One cross-frame edit popup at a time; its embedded tag/path identity
-    /// prevents applying a delayed confirmation to the newly selected tag.
     /// File-menu actions run after the editor has rendered, so an edit being
     /// committed by focus loss is applied before its save/export snapshot.
-    pub(in crate::app) deferred_file_action: Option<DeferredFileAction>,
+    /// Stamped with the kit that was active when it was asked for: a worker
+    /// result handled before it runs can move focus to another kit.
+    pub(in crate::app) deferred_file_action: Option<(KitId, DeferredFileAction)>,
 }
 
 /// What the editor derives from this kit's documents and keeps between frames:
@@ -725,18 +809,15 @@ pub(in crate::app) struct EditorFeature {
 pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
-    /// Source-local render-method definition cache; `None` is a cached miss.
-    pub(in crate::app) rmdf_cache: HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    /// Source-local render-method option cache; `None` is a cached miss.
-    pub(in crate::app) rmop_cache: HashMap<String, Option<Arc<RenderMethodOption>>>,
-    /// Moves on whenever `rmdf_cache` and `rmop_cache` are cleared, so the
-    /// shader grid, which memoises its model per document revision, rebuilds
-    /// from the definitions as they are now.
+    /// Each open shader's grid, built once per revision; forgotten with the
+    /// document and carried by a rename.
+    pub(in crate::app) shader_models: ShaderModelCache,
+    /// What the shader grid is built from.
+    pub(in crate::app) render_methods: RenderMethodCaches,
+    /// Moves on whenever `render_methods` drops its definitions, options or
+    /// templates, so the shader grid, which memoises its model per document
+    /// revision, rebuilds from them as they are now.
     pub(in crate::app) render_method_epoch: u64,
-    /// Reach shader templates the shader grid reads; dropped with the
-    /// render-method caches.
-    pub(in crate::app) shader_templates: ShaderTemplateCache,
-    pub(in crate::app) h2_templates: H2TemplateCache,
     /// Campaign Evolved Wwise bindings, cached per tag key because resolving
     /// one walks several packages.
     pub(in crate::app) ce_sound_bindings: HashMap<String, Arc<crate::core::source::ce_audio::CeSoundBinding>>,
@@ -752,16 +833,15 @@ impl EditorCaches {
     /// source was reloaded. They are pure caches: dropping them costs one
     /// re-read each and cannot be wrong.
     pub(in crate::app) fn forget_render_methods(&mut self) {
-        self.rmdf_cache.clear();
-        self.rmop_cache.clear();
-        self.forget_shader_templates();
+        self.render_methods.forget_render_methods();
+        self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
     }
 
     /// Drop the cached Reach shader templates, and move the epoch on so open
     /// shader grids rebuild: a render method was saved or changed on disk,
     /// and any of them may be a template other shaders read.
     pub(in crate::app) fn forget_shader_templates(&mut self) {
-        self.shader_templates.clear();
+        self.render_methods.forget_shader_templates();
         self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
     }
 }

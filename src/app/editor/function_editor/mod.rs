@@ -1,5 +1,4 @@
 //! Function popup coordination and shared function-editor entry points.
-//! It owns function decoding, visualization, and edit construction; applying edits to documents and unrelated shader layout belong elsewhere.
 
 use super::*;
 
@@ -8,10 +7,12 @@ mod h2;
 mod h3;
 mod interaction;
 mod history;
+mod state;
 
 pub(in crate::app) use graph::*;
 pub(in crate::app) use h2::*;
 pub(in crate::app) use h3::*;
+pub(in crate::app) use state::*;
 use interaction::*;
 pub(in crate::app) use interaction::set_function_ranged;
 pub(in crate::app) use history::InlineFunctionGesture;
@@ -44,21 +45,6 @@ pub(in crate::app) fn push_function_edit(
                 });
             }
             _ => {}
-        }
-    }
-    if view.output_index != prev.output_index && !paths.parameter_type.is_empty() {
-        if let Some(index) = view.output_index {
-            // Write the schema name (resolved by parse_enum_value) rather than
-            // a raw integer, so the edit doesn't depend on wire-value order.
-            let input = OUTPUT_TYPE_OPTIONS
-                .iter()
-                .find(|(value, _)| *value == index)
-                .map(|(_, name)| (*name).to_owned())
-                .unwrap_or_else(|| index.to_string());
-            edits.push(PendingFieldEdit {
-                path: paths.parameter_type.clone(),
-                input,
-            });
         }
     }
     if view.input_name != prev.input_name && !paths.input_name.is_empty() {
@@ -104,7 +90,10 @@ pub(in crate::app) fn draw_function_popup(
     let mut commit = false;
     let editable = popup.editable;
     let window_title = format!("Function Editor - {}", popup.title);
+    // Its own id: made from the title, which names the function, the window
+    // was a new one (forgetting its size and place) for every function.
     egui::Window::new(&window_title)
+        .id(egui::Id::unique("function_editor_window"))
         .constrain_to(window_work_area(ctx))
         .title_bar(false)
         .collapsible(false)
@@ -131,7 +120,9 @@ pub(in crate::app) fn draw_function_popup(
                 &mut popup.selected_point,
                 color_popup,
             );
-            popup.history.observe(&popup.view, ctx.input(|input| input.pointer.primary_down()));
+            if popup.history.observe(&popup.view, ctx.input(|input| input.pointer.primary_down())) {
+                popup.touch();
+            }
             ui.add_space(4.0);
             popup_footer(ui, |ui| {
             ui.horizontal(|ui| {
@@ -165,20 +156,14 @@ pub(in crate::app) fn draw_function_popup(
             let rounding = &mut header_ui.visuals_mut().window_corner_radius;
             rounding.nw = rounding.nw.saturating_sub(border);
             rounding.ne = rounding.ne.saturating_sub(border);
-            crate::app::search::draw_icon_window_header_without_close(
-                &mut header_ui, &window_title, ButtonIcon::Function,
-            );
+            WindowHeader::new(&window_title).icon(ButtonIcon::Function).no_gap().draw(&mut header_ui);
         });
 
     // Commit edits only when OK is pressed. Live-writing while a modal is
     // open can invalidate classic H2 wrapper fields underneath combo boxes.
-    let mut batch = None;
-    if editable && commit {
-        batch = popup.batch(false);
-        if batch.is_some() {
-            popup.last_applied = FunctionSnapshot::from_view(&popup.view);
-        }
-    }
+    // OK always closes too, so the popup is dropped below: no snapshot of
+    // what was applied is kept for it.
+    let batch = if editable && commit { popup.batch(false) } else { None };
 
     if close {
         *function_popup = None;
@@ -244,5 +229,48 @@ mod tests {
                     && paint.clip_rect.contains(window.rect.right_bottom() - Vec2::splat(1.0)),
             _ => false,
         }), "footer fill reaches both bottom corners without the content clip cutting it off");
+    }
+
+    /// The revision a live preview rebuilds its draft on moves when the view
+    /// or its tentative colour may have changed, and not on a quiet frame.
+    #[test]
+    fn the_popup_revision_moves_only_when_its_batch_may_have_changed() {
+        let ctx = egui::Context::default();
+        let mut popup = Some(FunctionPopup::new(
+            "test".to_owned(),
+            "test_field".to_owned(),
+            FunctionView::from_function(h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap()),
+            true,
+        ));
+        let frame = |popup: &mut Option<FunctionPopup>| {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |_| {
+                draw_function_popup(&ctx, popup, &mut None);
+            });
+        };
+        frame(&mut popup);
+        let quiet = popup.as_ref().unwrap().revision();
+        frame(&mut popup);
+        frame(&mut popup);
+        assert_eq!(popup.as_ref().unwrap().revision(), quiet, "a quiet frame keeps the revision");
+
+        let open = popup.as_mut().unwrap();
+        open.set_tentative_color(Some((FunctionDraftColorTarget::Logical(0), 0xFF00_FF00)));
+        let tentative = open.revision();
+        assert_ne!(tentative, quiet, "a tentative colour moves it");
+        open.apply_draft_color(FunctionDraftColorTarget::Logical(0), 0xFF00_00FF);
+        assert_ne!(open.revision(), tentative, "a picked colour moves it");
+        open.view.input_name = "time".to_owned();
+        open.history.observe(&open.view, false);
+        let edited = open.revision();
+        open.step_history(false);
+        assert_ne!(open.revision(), edited, "an undo moves it");
+
+        let other = FunctionPopup::new(
+            "test".to_owned(),
+            "test_field".to_owned(),
+            FunctionView::from_function(h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap()),
+            true,
+        );
+        assert_ne!(other.revision(), quiet, "a new popup never shares a revision");
     }
 }

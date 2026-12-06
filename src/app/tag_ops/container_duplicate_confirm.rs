@@ -17,18 +17,10 @@ impl Dialog for ContainerDuplicateConfirm {
             .resolve_kit(kit)
             .and_then(|index| {
                 let entry = cx.model.entry_for_key_in(index, &key)?;
-                let (stem, extension) = entry
-                    .display_path
-                    .rsplit_once('.')
-                    .map(|(stem, extension)| (stem, extension))
-                    .unwrap_or((&entry.display_path, ""));
-                let parent = tag_path::parent(stem).unwrap_or("");
-                let destination_display = if extension.is_empty() {
-                    destination_leaf.clone()
-                } else {
-                    format!("{destination_leaf}.{extension}")
-                };
-                let destination_display = tag_path::join(parent, &destination_display);
+                let destination_display = super::duplicate::duplicate_display_path(
+                    &entry.display_path,
+                    &destination_leaf,
+                );
                 let (label, is_mod) = cx.model.container_label_for_tag(index, &key)?;
                 let utoc = match &entry.location {
                     TagEntryLocation::Container { container, .. } => cx.model.kits[index]
@@ -60,16 +52,13 @@ impl Dialog for ContainerDuplicateConfirm {
                     "unknown UTOC".to_owned(),
                 )
             });
-        egui::Window::new("Duplicate in Campaign Evolved container?")
+        WindowHeader::new("Duplicate in Campaign Evolved container?").icon(ButtonIcon::Duplicate).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("container_duplicate_confirm"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 560.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Duplicate in Campaign Evolved container?", ButtonIcon::Duplicate, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(
                     RichText::new(format!(
                         "Duplicate {source_display} as {destination_display}"

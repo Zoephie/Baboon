@@ -1,5 +1,5 @@
-//! Embedded button-icon lookup and display-scale selection.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
+//! Button icons and the buttons, menus and dropdown triggers drawn with
+//! them: each icon recoloured for the theme and rasterised for the display.
 
 use super::*;
 
@@ -28,7 +28,6 @@ pub(in crate::app) fn paint_disclosure_chevron(
 }
 
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) enum ButtonIcon {
     Add,
@@ -90,7 +89,6 @@ pub(in crate::app) enum ButtonIcon {
     SearchBar,
     Function,
     Garbage,
-    Git,
     GitHub,
     Group,
     HaloMods,
@@ -159,7 +157,6 @@ pub(in crate::app) enum ButtonIcon {
     Bitmap,
     View,
     Shading,
-    WindowMode,
     NavigationPane,
     FolderClosed,
     FolderOpen,
@@ -226,7 +223,6 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::SearchBar => include_root_str!("assets/Button Icons/Search Bar Icon.svg"),
         ButtonIcon::Function => include_root_str!("assets/Button Icons/Function.svg"),
         ButtonIcon::Garbage => include_root_str!("assets/Button Icons/Garbage.svg"),
-        ButtonIcon::Git => include_root_str!("assets/Button Icons/Git.svg"),
         ButtonIcon::GitHub => include_root_str!("assets/Button Icons/GitHub.svg"),
         ButtonIcon::Group => include_root_str!("assets/Button Icons/Group.svg"),
         ButtonIcon::HaloMods => include_root_str!("assets/Button Icons/Halo Mods.svg"),
@@ -293,7 +289,6 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
                 include_root_str!("assets/tag icons/bitmap_lightmode.svg")
             }
         }
-        ButtonIcon::WindowMode => include_root_str!("assets/Button Icons/Window Mode.svg"),
         ButtonIcon::NavigationPane => include_root_str!("assets/Button Icons/Navigation Pane.svg"),
         ButtonIcon::FolderClosed => include_root_str!("assets/Button Icons/Folder - closed.svg"),
         ButtonIcon::FolderOpen => include_root_str!("assets/Button Icons/Folder - open.svg"),
@@ -301,95 +296,26 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
 }
 
 pub(in crate::app) fn paint_button_icon_at(ui: &Ui, icon: ButtonIcon, rect: egui::Rect, color: Color32) {
-    // The SVG is recoloured without alpha, so a see-through colour paints
-    // opaque and its alpha goes on as a tint.
-    if color.a() < 255 {
-        let [r, g, b, a] = color.to_srgba_unmultiplied();
-        paint_icon_tinted(ui, icon, rect, Color32::from_rgb(r, g, b), Color32::from_white_alpha(a));
-        return;
-    }
-    paint_icon_tinted(ui, icon, rect, color, Color32::WHITE);
+    let (ink, alpha) = icon_ink(color);
+    paint_icon_tinted(ui, icon, rect, ink, alpha);
+}
+
+/// `color` split for recolouring an SVG: its straight colour, opaque, to
+/// write into the artwork, and its alpha as a tint to paint the image with.
+/// An SVG colour carries no alpha, and a `Color32`'s own channels are
+/// premultiplied, so writing them in as they were drew a see-through theme
+/// colour as an opaque darker one, beside text drawn faded.
+pub(in crate::app) fn icon_ink(color: Color32) -> (Color32, Color32) {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    (Color32::from_rgb(r, g, b), Color32::from_white_alpha(a))
 }
 
 /// Paint `icon` recolored to `color` into `rect`, multiplied by `tint`, as
 /// `egui::Image::paint_at` would: the rect rounded to pixels and the SVG
 /// rasterized at exactly that pixel size.
 fn paint_icon_tinted(ui: &Ui, icon: ButtonIcon, rect: egui::Rect, color: Color32, tint: Color32) {
-    use egui::emath::GuiRounding as _;
-    let pixels_per_point = ui.pixels_per_point();
-    let rect = rect.round_to_pixels(pixels_per_point);
-    let pixels = (pixels_per_point * rect.size()).round();
-    if let Some(texture) = icon_texture(ui.ctx(), icon, color, rect.width(), pixels) {
-        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-        ui.painter().image(texture, rect, uv, tint);
-        return;
-    }
-    egui::Image::from_bytes(button_icon_uri(ui.ctx(), icon, color, rect.width()), colorized_icon_bytes(icon, color))
-        .fit_to_exact_size(rect.size())
-        .tint(tint)
-        .paint_at(ui, rect);
-}
-
-/// The textures of recolored icons, by icon, color and pixel size, with the
-/// pass each was last painted in. Kept in the egui context whose textures
-/// they are.
-///
-/// The cache owns the handles, so a texture lives as long as its entry.
-/// Keeping only the id of a texture egui's loader made let it be freed under
-/// us: the loader drops an SVG's sizes that were not asked for in the last
-/// pass once a URI has two, and a cached id never asks again. The icon then
-/// painted nothing for the rest of the session.
-#[derive(Clone, Default)]
-struct IconTextures(HashMap<IconTextureKey, (egui::TextureHandle, u64)>);
-
-/// An icon, its ink, its size in pixels and the backdrop it was darkened
-/// for, if any.
-type IconTextureKey = (ButtonIcon, Color32, u32, u32, Option<Color32>);
-
-/// Passes an icon texture may go unpainted before a miss sweeps it out,
-/// so sizes left behind by a zoom or a monitor change do not pile up.
-const ICON_TEXTURE_UNUSED_PASSES: u64 = 600;
-
-/// The texture of `icon` recolored to `color` at `pixels`, once egui has
-/// rasterized it. Icons are painted on every frame, a dozen to a block
-/// header, and each used to format its URI and have egui's loaders hash it
-/// to find the texture; this is a lookup of a small key instead.
-fn icon_texture(
-    ctx: &egui::Context,
-    icon: ButtonIcon,
-    color: Color32,
-    size: f32,
-    pixels: Vec2,
-) -> Option<egui::TextureId> {
-    let key = (icon, color, pixels.x as u32, pixels.y as u32, icon_backdrop());
-    let id = egui::Id::unique("baboon_icon_textures");
-    let pass = ctx.cumulative_pass_nr();
-    let cached = ctx.data_mut(|data| {
-        let (texture, last_used) = data.get_temp_mut_or_default::<IconTextures>(id).0.get_mut(&key)?;
-        *last_used = pass;
-        Some(texture.id())
-    });
-    if cached.is_some() {
-        return cached;
-    }
-    let uri = button_icon_uri(ctx, icon, color, size);
-    ctx.include_bytes(uri.clone(), colorized_icon_bytes(icon, color));
-    let size_hint = egui::load::SizeHint::Size {
-        width: key.2,
-        height: key.3,
-        maintain_aspect_ratio: false,
-    };
-    let Ok(egui::load::ImagePoll::Ready { image }) = ctx.try_load_image(&uri, size_hint) else {
-        return None;
-    };
-    let texture = ctx.load_texture(uri, image, egui::TextureOptions::default());
-    let texture_id = texture.id();
-    ctx.data_mut(|data| {
-        let textures = &mut data.get_temp_mut_or_default::<IconTextures>(id).0;
-        textures.retain(|_, (_, last_used)| pass <= *last_used + ICON_TEXTURE_UNUSED_PASSES);
-        textures.insert(key, (texture, pass));
-    });
-    Some(texture_id)
+    let id = super::icon_cache::IconId::Button { icon, backdrop: icon_backdrop() };
+    super::icon_cache::paint_icon(ui, id, color, rect, tint, || colorized_icon_svg(icon, color));
 }
 
 pub(in crate::app) fn button_icon_image(
@@ -398,12 +324,11 @@ pub(in crate::app) fn button_icon_image(
     color: Color32,
     size: f32,
 ) -> egui::Image<'static> {
-    let color = icon_color(icon, color);
-    let svg = colorized_icon_bytes(icon, color);
-    let uri = button_icon_uri(ui.ctx(), icon, color, size);
-    egui::Image::from_bytes(uri, svg)
+    let (ink, alpha) = icon_ink(icon_color(icon, color));
+    let id = super::icon_cache::IconId::Button { icon, backdrop: icon_backdrop() };
+    super::icon_cache::icon_image(ui.ctx(), id, ink, size, || colorized_icon_svg(icon, ink))
         .fit_to_exact_size(Vec2::splat(size))
-        .tint(Color32::WHITE)
+        .tint(alpha)
 }
 
 pub(in crate::app) fn icon_text_button(
@@ -436,7 +361,7 @@ impl ButtonAccent {
     /// The accent at a neutral button's opacity for the same state, so an
     /// accented button idles, hovers and presses like the others.
     fn fill(self, alpha: u8) -> Color32 {
-        let [r, g, b, _] = self.color().to_array();
+        let [r, g, b, _] = self.color().to_srgba_unmultiplied();
         Color32::from_rgba_unmultiplied(r, g, b, alpha)
     }
 }
@@ -452,12 +377,11 @@ pub(in crate::app) fn accent_icon_text_button(
 ) -> egui::Response {
     ui.scope(|ui| {
         accent_visuals(ui, accent);
-        let color = text_dark();
-        let image = egui::Image::from_bytes(
-            mono_icon_uri(ui.ctx(), icon, color),
-            mono_icon_bytes(icon, color),
-        )
-        .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE));
+        let (color, alpha) = icon_ink(text_dark());
+        let id = super::icon_cache::IconId::ButtonMono(icon);
+        let image = super::icon_cache::icon_image(ui.ctx(), id, color, BUTTON_ICON_SIZE, || mono_icon_svg(icon, color))
+            .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE))
+            .tint(alpha);
         ui.add_enabled(
             enabled,
             egui::Button::image_and_text(image, label).min_size(Vec2::new(0.0, BUTTON_HEIGHT)),
@@ -481,34 +405,18 @@ fn accent_visuals(ui: &mut Ui, accent: ButtonAccent) {
 const ACCENT_IDLE_ALPHA: u8 = 64;
 const ACCENT_HOVER_ALPHA: u8 = 128;
 
-/// Where [`mono_icon_bytes`] is registered. egui picks its SVG loader by the
-/// `.svg` ending, so the marker goes before it.
-fn mono_icon_uri(ctx: &egui::Context, icon: ButtonIcon, color: Color32) -> String {
-    button_icon_uri(ctx, icon, color, BUTTON_ICON_SIZE).replace(".svg", "-mono.svg")
-}
-
-/// Colorized icon SVGs, made once per icon and color.
-type IconSvgCache = std::cell::RefCell<HashMap<(ButtonIcon, Color32), Arc<[u8]>>>;
-/// [`IconSvgCache`] keyed by the backdrop too: light mode darkens icons'
-/// colours to read on it, and each light theme has its own.
-type ThemedIconSvgCache = std::cell::RefCell<HashMap<(ButtonIcon, Color32, Option<Color32>), Arc<[u8]>>>;
-
-/// `icon` entirely in `color`, its own accent colors included.
-fn mono_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
-    let bytes = MONO.with(|mono| {
-        mono.borrow_mut()
-            .entry((icon, color))
-            .or_insert_with(|| {
-                let svg = recolored_icon_svg(icon, color);
-                ["#EB4747", "#7EEB47", "#60DF20", "#00B2FF"]
-                    .into_iter()
-                    .fold(svg, |svg, accent| svg.replace(accent, &svg_color(color)))
-                    .into_bytes()
-                    .into()
-            })
-            .clone()
-    });
-    egui::load::Bytes::Shared(bytes)
+/// `icon` entirely in `color`, its own accent colors included. Every colour
+/// the asset carries goes, whatever it is, so a new accent colour in an asset
+/// cannot survive on the fill.
+fn mono_icon_svg(icon: ButtonIcon, color: Color32) -> String {
+    let svg = recolored_icon_svg(icon, color);
+    let ink = svg_color(color);
+    let own: Vec<String> = hex_colors(&svg)
+        .into_iter()
+        .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
+        .map(str::to_owned)
+        .collect();
+    own.into_iter().fold(svg, |svg, hex| svg.replace(&hex, &ink))
 }
 
 /// Menu shortcuts share a right edge and the same subdued styling throughout the app.
@@ -552,13 +460,16 @@ pub(in crate::app) fn icon_button(
     // asset included, as egui fades a disabled widget. It used to do that by
     // drawing the button in a child `Ui` of its own, which with a dozen of
     // these on every block header was a real share of each frame.
+    let (ink, alpha) = icon_ink(icon_color(icon, color));
     let tint = if enabled {
-        Color32::WHITE
+        alpha
     } else {
-        Color32::WHITE.gamma_multiply(ui.visuals().disabled_alpha())
+        alpha.gamma_multiply(ui.visuals().disabled_alpha())
     };
-    paint_icon_tinted(ui, icon, icon_rect, icon_color(icon, color), tint);
-    response.on_hover_text(tooltip)
+    paint_icon_tinted(ui, icon, icon_rect, ink, tint);
+    // The tooltip is the only label an icon has, so a greyed button shows it
+    // too; egui's own hover text opens only on an enabled widget.
+    response.on_hover_text(tooltip).on_disabled_hover_text(tooltip)
 }
 
 /// Repaint a themed checkbox with its hovered visuals when an adjacent icon
@@ -575,42 +486,11 @@ pub(in crate::app) fn paint_checkbox_row_hover(ui: &Ui, checkbox_rect: egui::Rec
     paint_checkbox_at(ui, glyph, checked, true);
 }
 
-pub(in crate::app) fn icon_for_foundation_button(label: &str) -> Option<ButtonIcon> {
-    match label {
-        "Add" => Some(ButtonIcon::Add),
-        "..." => Some(ButtonIcon::Browse),
-        "Open" => Some(ButtonIcon::Open),
-        "Import" => Some(ButtonIcon::Import),
-        "Clear" => Some(ButtonIcon::Clear),
-        "f()" => Some(ButtonIcon::Function),
-        "Insert" => Some(ButtonIcon::InsertRow),
-        "Duplicate" => Some(ButtonIcon::Duplicate),
-        "Delete" => Some(ButtonIcon::Remove),
-        "Delete all" => Some(ButtonIcon::Garbage),
-        _ => None,
-    }
-}
-
 fn icon_color(icon: ButtonIcon, fallback: Color32) -> Color32 {
     match icon {
         ButtonIcon::Clear | ButtonIcon::Garbage | ButtonIcon::Remove => destructive_icon(),
         _ => fallback,
     }
-}
-
-/// [`colorized_icon_svg`], made once per icon and color. Icons are painted
-/// every frame and egui drops the bytes it is handed once it has the texture,
-/// so rebuilding the SVG each time (five passes over its text) was all waste:
-/// a sixth of a frame with one weapon tag open.
-fn colorized_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
-    let bytes = COLORIZED.with(|colorized| {
-        colorized
-            .borrow_mut()
-            .entry((icon, color, icon_backdrop()))
-            .or_insert_with(|| colorized_icon_svg(icon, color).into_bytes().into())
-            .clone()
-    });
-    egui::load::Bytes::Shared(bytes)
 }
 
 /// [`recolored_icon_svg`], with the icon's own colours darkened in light
@@ -623,20 +503,28 @@ fn colorized_icon_svg(icon: ButtonIcon, color: Color32) -> String {
     };
     let [r, g, b, _] = backdrop.to_array();
     let ink = svg_color(color);
-    let mut own: Vec<&str> = Vec::new();
-    let source = button_icon_svg(icon);
-    for (at, _) in source.match_indices('#') {
-        if let Some(hex) = source.get(at..at + 7)
-            && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            && !own.contains(&hex)
-            && !hex.eq_ignore_ascii_case(&ink)
-        {
-            own.push(hex);
-        }
-    }
+    let own: Vec<&str> = hex_colors(button_icon_svg(icon))
+        .into_iter()
+        .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
+        .collect();
     own.into_iter().fold(svg, |svg, hex| {
         svg.replace(hex, &darken_for_light_mode(hex, [r, g, b]))
     })
+}
+
+/// Each distinct `#RRGGBB` colour written in `svg`, in the order they first
+/// appear.
+fn hex_colors(svg: &str) -> Vec<&str> {
+    let mut colors: Vec<&str> = Vec::new();
+    for (at, _) in svg.match_indices('#') {
+        if let Some(hex) = svg.get(at..at + 7)
+            && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !colors.contains(&hex)
+        {
+            colors.push(hex);
+        }
+    }
+    colors
 }
 
 /// `icon` with its ink in `color`, its own accent colours kept.
@@ -665,10 +553,6 @@ fn recolored_icon_svg(icon: ButtonIcon, color: Color32) -> String {
         .replace("#5CCC33", &color)
         .replace("white", &color)
         .replace("black", &color)
-}
-
-fn button_icon_uri(ctx: &egui::Context, icon: ButtonIcon, color: Color32, size: f32) -> String {
-    button_icon_uri_for_pixels_per_point_and_size(icon, color, ctx.pixels_per_point(), size)
 }
 
 /// The same selectable style as egui's text-only sort options, with an
@@ -747,7 +631,11 @@ pub(in crate::app) fn with_open_dropdown_visuals<R>(
     popup_id: Option<egui::Id>,
     draw_button: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let popup_id = popup_id.unwrap_or_else(|| ui.next_auto_id().with("popup"));
+    // Every caller names its popup: a guessed automatic id shifts in nested
+    // rows (see `dropdown_popup_id`), so a missing one just draws plainly.
+    let Some(popup_id) = popup_id else {
+        return draw_button(ui);
+    };
     if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
         return draw_button(ui);
     }
@@ -764,19 +652,57 @@ pub(in crate::app) fn with_open_dropdown_visuals<R>(
     result
 }
 
+/// The id of a dropdown's menu, from what the dropdown shows (`salt`: its
+/// label, or its icon and tooltip) and the scope it is drawn in.
+///
+/// `salt` names the *kind* of trigger (its icon, or a fixed name) and must
+/// stay the same from frame to frame. Never a label that shows state: a
+/// dropdown whose label is its current value (the snapshot scale, a picked
+/// option) would get a new id, and close, the moment the value changed.
+///
+/// The menu's id used to come from the button's automatic id, which counts
+/// the widgets drawn before it. In nested rows (block headers, say) a row
+/// appearing above shifted the count, and an open menu closed or jumped to
+/// another row's button. A scope id does not count siblings, so it stays put;
+/// identical dropdowns in one scope are told apart by the order they are
+/// drawn in this pass, which only changes when one like them comes or goes.
+fn dropdown_popup_id(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    let base = ui.scope_id().with("dropdown popup").with(salt);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let occurrences = egui::Id::NULL.with("dropdown popup occurrences");
+    let occurrence = ui.ctx().data_mut(|data| {
+        let (seen_pass, counts) =
+            data.get_temp_mut_or_default::<(u64, HashMap<egui::Id, u32>)>(occurrences);
+        if *seen_pass != pass {
+            *seen_pass = pass;
+            counts.clear();
+        }
+        let count = counts.entry(base).or_insert(0);
+        let occurrence = *count;
+        *count += 1;
+        occurrence
+    });
+    let id = if occurrence == 0 { base } else { base.with(occurrence) };
+    // Tests open a dropdown's popup by the id it was given.
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| data.insert_temp(last_dropdown_popup_id_key(), id));
+    id
+}
+
+#[cfg(test)]
+fn last_dropdown_popup_id_key() -> egui::Id {
+    egui::Id::NULL.with("last dropdown popup id")
+}
+
 fn dropdown_menu_button<R>(
     ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
     button: egui::Button<'_>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    let response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
-    let config = menu_config();
-    let inner = egui::Popup::menu(&response)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(egui::UiStackInfo::new(egui::UiKind::Menu)
-            .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config))
-        .show(contents);
+    let popup_id = dropdown_popup_id(ui, salt);
+    let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
+    let inner = baboon_menu(&response, popup_id).show(contents);
     (response, inner)
 }
 
@@ -800,7 +726,7 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
         let chevron = egui::Button::new("")
             .min_size(Vec2::new(22.0, BUTTON_HEIGHT))
             .corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: outer, se: outer });
-        let (chevron, menu) = dropdown_menu_button(ui, chevron, contents);
+        let (chevron, menu) = dropdown_menu_button(ui, icon, chevron, contents);
         let rect = egui::Rect::from_center_size(chevron.rect.center(), Vec2::splat(BUTTON_ICON_SIZE));
         paint_button_icon_at(ui, ButtonIcon::Down, rect, text_dark());
         let image = button_icon_image(ui, icon, text_dark(), BUTTON_ICON_SIZE);
@@ -811,7 +737,10 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
                 .corner_radius(egui::CornerRadius { nw: outer, sw: outer, ne: 0, se: 0 }),
         );
         // The seam between the halves.
-        let seam = egui::Rect::from_min_max(egui::pos2(chevron.rect.left(), chevron.rect.top() + 4.0), egui::pos2(chevron.rect.left(), chevron.rect.bottom() - 4.0));
+        let seam = egui::Rect::from_min_max(
+            egui::pos2(chevron.rect.left(), chevron.rect.top() + 4.0),
+            egui::pos2(chevron.rect.left(), chevron.rect.bottom() - 4.0),
+        );
         ui.painter().vline(seam.left(), seam.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
         (main, chevron, menu.map(|menu| menu.inner))
     })
@@ -821,11 +750,13 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
 /// Shift only the popup anchor so its frame edge aligns with the real button.
 fn aligned_menu_custom_button<R>(
     ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
     button: egui::Button<'_>,
     right_aligned_width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let button_response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
+    let popup_id = dropdown_popup_id(ui, salt);
+    let button_response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
     let mut positioning_response = button_response.clone();
     let frame_left = Frame::menu(ui.style()).total_margin().left;
     positioning_response.rect.min.x = right_aligned_width
@@ -834,15 +765,7 @@ fn aligned_menu_custom_button<R>(
         });
     // As `egui::containers::menu::MenuButton` opens its menu, in the menu
     // bar's style, but placed by the shifted response.
-    let config = menu_config();
-    let inner = egui::Popup::menu(&positioning_response)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(
-            egui::UiStackInfo::new(egui::UiKind::Menu)
-                .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
-        )
-        .show(add_contents);
+    let inner = baboon_menu(&positioning_response, popup_id).show(add_contents);
     egui::InnerResponse::new(inner.map(|response| response.inner), button_response)
 }
 
@@ -850,6 +773,20 @@ fn aligned_menu_custom_button<R>(
 /// on a click outside it, as egui 0.29 closed menus. egui 0.36 closes a menu
 /// on any click inside it by default, so ticking a checkbox in one shut it.
 /// Submenus inherit it from the menu they open in.
+/// A menu popup `popup_id` under `anchor`, in Baboon's menu style and
+/// carrying its [`menu_config`] the way egui's own menu buttons do.
+fn baboon_menu<'a>(anchor: &egui::Response, popup_id: egui::Id) -> egui::Popup<'a> {
+    let config = menu_config();
+    egui::Popup::menu(anchor)
+        .id(popup_id)
+        .close_behavior(config.close_behavior)
+        .style(config.style.clone())
+        .info(
+            egui::UiStackInfo::new(egui::UiKind::Menu)
+                .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
+        )
+}
+
 pub(in crate::app) fn menu_config() -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::new()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -887,9 +824,10 @@ pub(in crate::app) fn aligned_menu_button<R>(
     title: impl Into<egui::WidgetText>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    let title = title.into();
     let previous_padding = ui.spacing().button_padding.x;
     ui.spacing_mut().button_padding.x = 8.0;
-    let menu = aligned_menu_custom_button(ui, egui::Button::new(title), None, add_contents);
+    let menu = aligned_menu_custom_button(ui, "aligned menu", egui::Button::new(title), None, add_contents);
     ui.spacing_mut().button_padding.x = previous_padding;
     menu
 }
@@ -905,6 +843,7 @@ pub(in crate::app) fn icon_menu_button<R>(
 ) -> egui::Response {
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new("").min_size(ICON_BUTTON_SIZE),
         None,
         add_contents,
@@ -924,17 +863,8 @@ pub(in crate::app) fn icon_dropdown_button<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
     let button = egui::Button::new("").min_size(Vec2::new(44.0, BUTTON_HEIGHT));
-    let (response, inner) = dropdown_menu_button(ui, button, add_contents);
-    for (icon, center_x) in [
-        (icon, response.rect.left() + 13.0),
-        (ButtonIcon::Down, response.rect.right() - 12.0),
-    ] {
-        let rect = egui::Rect::from_center_size(
-            egui::pos2(center_x, response.rect.center().y),
-            Vec2::splat(BUTTON_ICON_SIZE),
-        );
-        paint_button_icon_at(ui, icon, rect, text_dark());
-    }
+    let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
+    paint_icon_and_chevron(ui, response.rect, Some(icon));
     let response = response.on_hover_text(tooltip);
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
@@ -951,12 +881,8 @@ pub(in crate::app) fn text_dropdown_button<R>(
         None => egui::Button::new(label),
     }.right_text("    ")
         .min_size(Vec2::new(0.0, BUTTON_HEIGHT));
-    let (response, inner) = dropdown_menu_button(ui, button, add_contents);
-    let chevron = egui::Rect::from_center_size(
-        egui::pos2(response.rect.right() - 12.0, response.rect.center().y),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron, text_dark());
+    let (response, inner) = dropdown_menu_button(ui, "text dropdown", button, add_contents);
+    paint_icon_and_chevron(ui, response.rect, None);
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
@@ -1005,28 +931,28 @@ fn icon_text_dropdown_button_sized<R>(
     width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let mut button = egui::Button::new(format!("     {label}      "));
-    if let Some(width) = width {
-        button = egui::Button::new(format!("     {label}"))
-            .right_text("")
-            .min_size(Vec2::new(width, BUTTON_HEIGHT))
-            .truncate();
-    }
+    // Room for the icon and chevron painted over the trigger, as atoms of
+    // their own width: leading and trailing spaces made it depend on the
+    // font's space. A truncated label stops short of the chevron.
+    let padding = ui.spacing().button_padding.x;
+    let gap = ui.spacing().icon_spacing;
+    let icon_room = icon_room(DROPDOWN_ICON_INSET + BUTTON_ICON_SIZE / 2.0 + DROPDOWN_ICON_GAP - padding - gap);
+    let button = egui::Button::new((icon_room, label))
+        .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - padding));
+    let button = match width {
+        Some(width) => button.min_size(Vec2::new(width, BUTTON_HEIGHT)).truncate(),
+        None => button,
+    };
     let menu = if width.is_some() {
-        let response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
+        let popup_id = dropdown_popup_id(ui, icon);
+        let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
         let frame = Frame::menu(ui.style());
         let content_width = (response.rect.width() - frame.total_margin().sum().x).max(0.0);
         let mut anchor = response.clone();
         anchor.rect.min.x += frame.total_margin().left;
-        let config = menu_config();
-        let inner = egui::Popup::menu(&anchor)
-            .close_behavior(config.close_behavior)
+        let inner = baboon_menu(&anchor, popup_id)
             .frame(frame)
             .width(response.rect.width())
-            .info(
-                egui::UiStackInfo::new(egui::UiKind::Menu)
-                    .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
-            )
             .show(|ui| {
                 // The trigger stays fixed; the menu can grow for longer labels.
                 ui.set_min_width(content_width);
@@ -1035,26 +961,46 @@ fn icon_text_dropdown_button_sized<R>(
             });
         egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
     } else {
-        let (response, inner) = dropdown_menu_button(ui, button, add_contents);
+        let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
         egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
     };
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.left() + 13.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    let chevron_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.right() - 12.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, icon, icon_rect, text_dark());
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron_rect, text_dark());
+    paint_icon_and_chevron(ui, menu.response.rect, Some(icon));
     menu
+}
+
+/// How far in from a dropdown trigger's right edge its chevron is centred.
+const DROPDOWN_CHEVRON_INSET: f32 = 12.0;
+
+/// How far in from a dropdown trigger's left edge its leading icon is centred.
+const DROPDOWN_ICON_INSET: f32 = 13.0;
+
+/// The space between a dropdown trigger's leading icon and its label.
+const DROPDOWN_ICON_GAP: f32 = 4.0;
+
+/// Paint a dropdown trigger's leading icon, if it has one, and its chevron
+/// over the trigger's `rect`, both vertically centred.
+fn paint_icon_and_chevron(ui: &Ui, rect: egui::Rect, icon: Option<ButtonIcon>) {
+    let at = |center_x: f32| {
+        egui::Rect::from_center_size(egui::pos2(center_x, rect.center().y), Vec2::splat(BUTTON_ICON_SIZE))
+    };
+    if let Some(icon) = icon {
+        paint_button_icon_at(ui, icon, at(rect.left() + DROPDOWN_ICON_INSET), text_dark());
+    }
+    paint_button_icon_at(ui, ButtonIcon::Down, at(rect.right() - DROPDOWN_CHEVRON_INSET), text_dark());
+}
+
+/// A blank atom `width` wide at a trigger's right, keeping the room for an
+/// arrow painted over the button afterwards, so a truncated label stops short
+/// of it. A run of spaces kept the room only as wide as the font made it.
+pub(in crate::app) fn chevron_room(width: f32) -> egui::Atom<'static> {
+    egui::Atom::custom(egui::IdSalt::new("dropdown chevron room"), Vec2::new(width.max(0.0), 0.0))
+}
+
+/// [`chevron_room`]'s twin at a trigger's left, for its leading icon. Its own
+/// id: one button holds both, and egui requires its custom atoms' ids to
+/// differ (a debug assertion; release builds never checked it).
+fn icon_room(width: f32) -> egui::Atom<'static> {
+    egui::Atom::custom(egui::IdSalt::new("dropdown icon room"), Vec2::new(width.max(0.0), 0.0))
 }
 
 /// An icon-and-text dropdown whose popup is anchored to the trigger's right
@@ -1073,26 +1019,12 @@ pub(in crate::app) fn right_aligned_icon_text_dropdown_button<R>(
     let popup_outer_width = popup_width + menu_margin.left + menu_margin.right;
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new(format!("     {label}      ")),
         Some(popup_outer_width),
         add_contents,
     );
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.left() + 13.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    let chevron_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.right() - 12.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, icon, icon_rect, text_dark());
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron_rect, text_dark());
+    paint_icon_and_chevron(ui, menu.response.rect, Some(icon));
     menu
 }
 
@@ -1108,6 +1040,7 @@ pub(in crate::app) fn right_aligned_icon_menu_button<R>(
 ) -> egui::Response {
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new("").min_size(ICON_BUTTON_SIZE),
         Some(popup_width),
         add_contents,
@@ -1224,46 +1157,15 @@ fn nested_menu_button<R>(
     menu
 }
 
-#[cfg(test)]
-fn button_icon_uri_for_pixels_per_point(
-    icon: ButtonIcon,
-    color: Color32,
-    pixels_per_point: f32,
-) -> String {
-    button_icon_uri_for_pixels_per_point_and_size(icon, color, pixels_per_point, BUTTON_ICON_SIZE)
-}
-
-fn button_icon_uri_for_pixels_per_point_and_size(
-    icon: ButtonIcon,
-    color: Color32,
-    pixels_per_point: f32,
-    size: f32,
-) -> String {
-    let dpi = icon_dpi_bucket(pixels_per_point);
-    let pixels = (size * pixels_per_point).round().max(1.0) as u32;
-    format!(
-        "bytes://baboon_button_icons/{:?}-{:02x}{:02x}{:02x}{:02x}-dpi{dpi}-{pixels}px{}.svg",
-        icon,
-        color.r(),
-        color.g(),
-        color.b(),
-        color.a(),
-        icon_backdrop().map_or(String::new(), |on| format!("-on{:02x}{:02x}{:02x}", on.r(), on.g(), on.b()))
-    )
-}
-
+/// `color` as an SVG's `#rrggbb`. Its alpha is dropped, so a colour that may
+/// be see-through goes through [`icon_ink`] first.
 fn svg_color(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
-fn icon_dpi_bucket(pixels_per_point: f32) -> u32 {
-    (pixels_per_point * 100.0).round().max(1.0) as u32
-}
-
 #[cfg(test)]
 mod tests {
-    //! Unit tests for embedded button icons.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
+    //! Icon recolouring, and how the icon buttons and menus behave.
 
     use super::*;
 
@@ -1283,25 +1185,34 @@ mod tests {
             (64, 128),
             "25% idle, 50% hovered"
         );
-        let uri = mono_icon_uri(
-            &egui::Context::default(),
-            ButtonIcon::Garbage,
-            Color32::WHITE,
-        );
-        assert!(uri.ends_with(".svg"), "egui loads it as an SVG: {uri}");
-        assert_ne!(
-            uri,
-            button_icon_uri(
-                &egui::Context::default(),
-                ButtonIcon::Garbage,
-                Color32::WHITE,
-                BUTTON_ICON_SIZE
-            )
-        );
         let white = Color32::WHITE;
-        let svg = String::from_utf8(mono_icon_bytes(ButtonIcon::Garbage, white).to_vec()).unwrap();
+        let svg = mono_icon_svg(ButtonIcon::Garbage, white);
         assert!(!svg.contains("#EB4747"));
         assert!(svg.contains("#ffffff"));
+    }
+
+    /// The accent button draws its icon wholly in the ink, whatever colours
+    /// the asset carries: Replace's arrow is a yellow no fixed list named.
+    #[test]
+    fn an_accent_icon_keeps_no_colour_but_its_ink() {
+        let ink = Color32::from_rgb(1, 2, 3);
+        for icon in [ButtonIcon::Garbage, ButtonIcon::Replace] {
+            let svg = mono_icon_svg(icon, ink);
+            assert_eq!(hex_colors(&svg), vec!["#010203"], "{icon:?} keeps a colour of its own");
+        }
+        assert!(button_icon_svg(ButtonIcon::Replace).contains("#FFD138"));
+    }
+
+    /// A see-through theme colour recolours an icon in its straight colour,
+    /// with its alpha left for the tint: white at half opacity is white
+    /// faded, not an opaque grey.
+    #[test]
+    fn a_see_through_icon_colour_is_written_straight_and_tinted_by_its_alpha() {
+        let half_white = Color32::from_rgba_unmultiplied(255, 255, 255, 128);
+        assert_eq!(icon_ink(half_white), (Color32::WHITE, Color32::from_white_alpha(128)));
+        assert_eq!(svg_color(icon_ink(half_white).0), "#ffffff");
+        let opaque = Color32::from_rgb(17, 34, 51);
+        assert_eq!(icon_ink(opaque), (opaque, Color32::WHITE));
     }
 
     #[test]
@@ -1334,7 +1245,7 @@ mod tests {
                         3 => icon_menu_button(ui, ButtonIcon::Other, "Pick", |ui| { ui.label("Menu item"); }),
                         4 => aligned_menu_button(ui, "Pick", |ui| { ui.label("Menu item"); }).response,
                         _ => {
-                            let response = crate::app::editor::fields::picker_button(ui, picker_id, "Pick", Some(3), 180.0, text_dark(), true);
+                            let response = crate::app::ui_kit::picker::picker_button(ui, picker_id, "Pick", Some(3), 180.0, text_dark(), true);
                             egui::Popup::from_response(&response).id(picker_id).open_memory(None).show(|ui| { ui.label("Menu item"); });
                             response
                         }
@@ -1352,7 +1263,14 @@ mod tests {
             frame();
             let idle = frame();
             assert!(!idle.1);
-            let popup_id = if kind == 5 { picker_id } else { egui::Popup::default_response_id(&idle.0) };
+            // Dropdowns open by the scope-based id they were drawn with; the
+            // others by egui's own id for their response.
+            let popup_id = if kind == 5 {
+                picker_id
+            } else {
+                ctx.data(|data| data.get_temp::<egui::Id>(super::last_dropdown_popup_id_key()))
+                    .unwrap_or_else(|| egui::Popup::default_response_id(&idle.0))
+            };
             egui::Popup::open_id(&ctx, popup_id);
             frame();
             let open = frame();
@@ -1364,112 +1282,28 @@ mod tests {
         }
     }
 
+    /// A dropdown's menu keeps its id when a row appears above it in the
+    /// same scope, where the button's automatic id would shift; two alike in
+    /// one scope still get ids of their own.
     #[test]
-    fn button_icon_lookup_uses_expected_assets() {
-        let icons = [
-            ButtonIcon::Add,
-            ButtonIcon::About,
-            ButtonIcon::AssetBrowser,
-            ButtonIcon::Browse,
-            ButtonIcon::Cache,
-            ButtonIcon::Camera,
-            ButtonIcon::ChannelAlpha,
-            ButtonIcon::ChannelBlue,
-            ButtonIcon::ChannelGreen,
-            ButtonIcon::ChannelRed,
-            ButtonIcon::ColorPicker,
-            ButtonIcon::Confirm,
-            ButtonIcon::Clear,
-            ButtonIcon::Closed,
-            ButtonIcon::CopyPath,
-            ButtonIcon::Copy,
-            ButtonIcon::Cut,
-            ButtonIcon::Paste,
-            ButtonIcon::SelectAll,
-            ButtonIcon::Undo,
-            ButtonIcon::Redo,
-            ButtonIcon::Reset,
-            ButtonIcon::ResetAll,
-            ButtonIcon::Compare,
-            ButtonIcon::Swap,
-            ButtonIcon::Container,
-            ButtonIcon::Doc,
-            ButtonIcon::Down,
-            ButtonIcon::Duplicate,
-            ButtonIcon::Errors,
-            ButtonIcon::Export,
-            ButtonIcon::Favourite,
-            ButtonIcon::FileExplorer,
-            ButtonIcon::Filter,
-            ButtonIcon::Find,
-            ButtonIcon::FolderClosed,
-            ButtonIcon::FolderOpen,
-            ButtonIcon::Function,
-            ButtonIcon::Garbage,
-            ButtonIcon::GitHub,
-            ButtonIcon::Group,
-            ButtonIcon::HaloMods,
-            ButtonIcon::Import,
-            ButtonIcon::InsertRow,
-            ButtonIcon::InsertRowBelow,
-            ButtonIcon::Json,
-            ButtonIcon::JumpTo,
-            ButtonIcon::JumpBack,
-            ButtonIcon::JumpUp,
-            ButtonIcon::JumpDown,
-            ButtonIcon::Left,
-            ButtonIcon::Loop,
-            ButtonIcon::Mute,
-            ButtonIcon::Shuffle,
-            ButtonIcon::SkipBack,
-            ButtonIcon::SkipForward,
-            ButtonIcon::Volume,
-            ButtonIcon::Markers,
-            ButtonIcon::MarkersLookup,
-            ButtonIcon::MaterialsLookup,
-            ButtonIcon::ListDropdownLeft,
-            ButtonIcon::ListDropdownRight,
-            ButtonIcon::Move,
-            ButtonIcon::Port,
-            ButtonIcon::FixDependencies,
-            ButtonIcon::AllGood,
-            ButtonIcon::Open,
-            ButtonIcon::Edit,
-            ButtonIcon::Opened,
-            ButtonIcon::Other,
-            ButtonIcon::Pause,
-            ButtonIcon::Play,
-            ButtonIcon::Remove,
-            ButtonIcon::Refresh,
-            ButtonIcon::Recent,
-            ButtonIcon::Home,
-            ButtonIcon::Rename,
-            ButtonIcon::Right,
-            ButtonIcon::Save,
-            ButtonIcon::SaveAll,
-            ButtonIcon::SearchBar,
-            ButtonIcon::Search,
-            ButtonIcon::Settings,
-            ButtonIcon::Sort,
-            ButtonIcon::Stop,
-            ButtonIcon::Tag,
-            ButtonIcon::Poke,
-            ButtonIcon::Template,
-            ButtonIcon::ToolInspect,
-            ButtonIcon::ToolPose,
-            ButtonIcon::ToolMove,
-            ButtonIcon::ToolRotate,
-            ButtonIcon::ToolScale,
-            ButtonIcon::TableView,
-            ButtonIcon::Pin,
-            ButtonIcon::View,
-            ButtonIcon::Shading,
-            ButtonIcon::WindowMode,
-            ButtonIcon::NavigationPane,
-        ];
-        for icon in icons {
-            assert!(button_icon_svg(icon).contains("<svg"), "missing {icon:?}");
+    fn a_dropdown_menu_id_survives_a_row_appearing_above_it() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for rows_above in [0, 3] {
+            let mut ids = None;
+            let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                for row in 0..rows_above {
+                    ui.label(format!("row {row}"));
+                }
+                ids = Some((
+                    dropdown_popup_id(ui, ButtonIcon::Down),
+                    dropdown_popup_id(ui, ButtonIcon::Down),
+                ));
+            });
+            seen.push(ids.unwrap());
         }
+        assert_eq!(seen[0], seen[1], "rows above do not move the menu");
+        assert_ne!(seen[0].0, seen[0].1, "two alike in one scope are told apart");
     }
 
     #[test]
@@ -1489,35 +1323,57 @@ mod tests {
         assert_eq!(darken_for_light_mode("#1C1815", backdrop), "#1c1815");
     }
 
+    /// A recoloured button icon in a light theme has its own colours
+    /// darkened and its ink left as given, even an ink too faint to read on
+    /// the backdrop; in a dark theme its own colours stay as drawn.
+    #[test]
+    fn a_light_theme_darkens_a_button_icons_own_colours_but_not_its_ink() {
+        let faint_ink = Color32::from_rgb(200, 200, 200);
+        assert!(button_icon_svg(ButtonIcon::Open).contains("#47AEEB"));
+        assert!(button_icon_svg(ButtonIcon::Open).contains("currentColor"));
+        with_built_in(themes::BuiltIn::Light, || {
+            let svg = colorized_icon_svg(ButtonIcon::Open, faint_ink);
+            assert!(!svg.contains("#47AEEB"), "the icon's blue is darkened: {svg}");
+            assert!(svg.contains("#c8c8c8"), "the ink is left as given: {svg}");
+        });
+        with_built_in(themes::BuiltIn::Dark, || {
+            let svg = colorized_icon_svg(ButtonIcon::Open, faint_ink);
+            assert!(svg.contains("#47AEEB"), "dark mode keeps the icon's blue: {svg}");
+        });
+    }
+
     #[test]
     fn colorized_icon_replaces_current_color() {
         for icon in [ButtonIcon::Open, ButtonIcon::MarkersLookup, ButtonIcon::MaterialsLookup] {
             let svg = colorized_icon_svg(icon, Color32::from_rgb(1, 2, 3));
             assert!(svg.contains("#010203"));
             assert!(!svg.contains("currentColor"));
-            assert!(!svg.contains("#00B2FF"));
-            assert!(!svg.contains("#60DF20"));
-            assert!(!svg.contains("#D74242"));
         }
+        // Materials Lookup's green is where its ink goes, so it takes the
+        // colour as well.
+        assert!(button_icon_svg(ButtonIcon::MaterialsLookup).contains("#60DF20"));
+        let svg = colorized_icon_svg(ButtonIcon::MaterialsLookup, Color32::from_rgb(1, 2, 3));
+        assert!(!svg.contains("#60DF20"));
     }
 
-    /// Painting an icon again hands egui the bytes made the first time, not
-    /// a fresh recoloring: icons are painted on every frame.
+    /// Painting an icon again paints the texture made the first time, not
+    /// a fresh recoloring: icons are painted on every frame. Another colour
+    /// is a texture of its own, and the one-colour accent image of the same
+    /// icon is never mistaken for it.
     #[test]
     fn a_colorized_icon_is_made_once_per_color() {
-        let shared = |color| match colorized_icon_bytes(ButtonIcon::Open, color) {
-            egui::load::Bytes::Shared(bytes) => bytes,
-            egui::load::Bytes::Static(_) => panic!("a recolored icon is not static"),
-        };
-        let first = shared(Color32::from_rgb(1, 2, 3));
-        assert_eq!(
-            &*first,
-            colorized_icon_svg(ButtonIcon::Open, Color32::from_rgb(1, 2, 3)).as_bytes()
-        );
-        assert!(Arc::ptr_eq(&first, &shared(Color32::from_rgb(1, 2, 3))));
-        let other = shared(Color32::from_rgb(4, 5, 6));
-        assert!(!Arc::ptr_eq(&first, &other));
-        assert!(std::str::from_utf8(&other).unwrap().contains("#040506"));
+        let ctx = egui::Context::default();
+        let mut textures = Vec::new();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), Vec2::splat(BUTTON_ICON_SIZE));
+            for color in [Color32::from_rgb(1, 2, 3), Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)] {
+                paint_button_icon_at(ui, ButtonIcon::Open, rect, color);
+            }
+            accent_icon_text_button(ui, ButtonAccent::Destructive, ButtonIcon::Open, "Open", true);
+            textures = super::super::icon_cache::cached(ui.ctx());
+        });
+        assert_eq!(textures.len(), 3, "{textures:?}");
+        assert!(textures.iter().any(|(key, _)| key.id == super::super::icon_cache::IconId::ButtonMono(ButtonIcon::Open)));
     }
 
     #[test]
@@ -1528,36 +1384,27 @@ mod tests {
         );
     }
 
+    /// An icon image is rasterised for its size at the display's scale.
     #[test]
-    fn button_icon_uri_changes_with_pixels_per_point() {
-        let low = button_icon_uri_for_pixels_per_point(ButtonIcon::Open, Color32::WHITE, 1.0);
-        let high = button_icon_uri_for_pixels_per_point(ButtonIcon::Open, Color32::WHITE, 2.0);
-        assert_ne!(low, high);
-        assert!(low.contains("dpi100"));
-        assert!(high.contains("dpi200"));
+    fn a_button_icon_image_is_rasterised_for_its_size_and_scale() {
+        let pixels = |scale, size| {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let mut pixels = [0, 0];
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let image = button_icon_image(ui, ButtonIcon::FolderOpen, Color32::WHITE, size);
+                let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
+                    panic!("drawn from the icon cache");
+                };
+                pixels = ui.ctx().tex_manager().read().meta(texture.id).unwrap().size;
+            });
+            pixels
+        };
+        assert_eq!(pixels(1.0, 16.0), [16, 16]);
+        assert_eq!(pixels(2.0, 16.0), [32, 32]);
+        assert_eq!(pixels(1.0, 32.0), [32, 32]);
     }
 
-    #[test]
-    fn button_icon_uri_changes_with_rendered_size() {
-        let small = button_icon_uri_for_pixels_per_point_and_size(
-            ButtonIcon::FolderOpen,
-            Color32::WHITE,
-            1.0,
-            16.0,
-        );
-        let large = button_icon_uri_for_pixels_per_point_and_size(
-            ButtonIcon::FolderOpen,
-            Color32::WHITE,
-            1.0,
-            32.0,
-        );
-        assert_ne!(small, large);
-        assert!(large.contains("32px"));
-    }
-
-    /// A menu opened from a button of its own stays open when an item in it
-    /// is clicked, as every Baboon menu does, so several can be picked in one
-    /// opening. With egui 0.36's default it closed on any click inside.
     #[test]
     fn fixed_language_trigger_has_a_content_sized_popup_with_trigger_width_as_minimum() {
         for longest in ["French","Chinese (Traditional)"] {
@@ -1588,9 +1435,7 @@ mod tests {
             frame(vec![]);
             let at=frame(vec![]).center();
             frame(vec![egui::Event::PointerMoved(at)]);
-            for pressed in [true,false] {frame(vec![egui::Event::PointerButton {
-                pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default(),
-            }]);}
+            for pressed in [true,false] {frame(vec![crate::app::loose_fixture::primary(at,pressed)]);}
             for _ in 0..3 {frame(vec![]);}
             assert!((trigger.width()-120.0).abs()<0.1,"long entries must not resize the trigger");
             assert!(popup_width>=120.0,"short entries keep the trigger-width minimum");
@@ -1598,6 +1443,52 @@ mod tests {
         }
     }
 
+    /// A fixed-width trigger keeps room for its chevron, so a label too long
+    /// for it is cut short of the chevron rather than running under it.
+    #[test]
+    fn a_truncated_fixed_width_label_stops_short_of_the_chevron() {
+        let ctx = egui::Context::default();
+        crate::app::Baboon::configure_context(&ctx);
+        let mut trigger = egui::Rect::NOTHING;
+        let mut label_right = None;
+        for pass in 0..3 {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    time: Some(f64::from(pass) * 0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    trigger = fixed_width_icon_text_dropdown_button(
+                        ui,
+                        ButtonIcon::Localization,
+                        "Chinese (Traditional)",
+                        120.0,
+                        |_| {},
+                    )
+                    .response
+                    .rect;
+                },
+            );
+            label_right = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().trim_start().starts_with("Chin") => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).right())
+                }
+                _ => None,
+            });
+        }
+        let label_right = label_right.expect("the label is painted");
+        let chevron_left = trigger.right() - DROPDOWN_CHEVRON_INSET - BUTTON_ICON_SIZE / 2.0;
+        assert!(
+            label_right <= chevron_left + 0.5,
+            "the label ends at {label_right}, under the chevron from {chevron_left}"
+        );
+    }
+
+    /// A menu opened from a button of its own stays open when an item in it
+    /// is clicked, as every Baboon menu does, so several can be picked in one
+    /// opening. With egui 0.36's default it closed on any click inside.
     #[test]
     fn a_standalone_menu_stays_open_after_a_pick() {
         let ctx = egui::Context::default();
@@ -1645,7 +1536,7 @@ mod tests {
             }
             for pressed in [true, false] {
                 frame(
-                    vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }],
+                    vec![crate::app::loose_fixture::primary(at, pressed)],
                     picks,
                 );
             }
@@ -1670,11 +1561,14 @@ mod tests {
     /// id cached, the icon painted nothing from then on.
     #[test]
     fn a_cached_icon_survives_a_text_button_with_the_same_icon_closing() {
+        use egui::load::BytesLoader as _;
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         let mut painted = Vec::new();
+        let mut drawn = Vec::new();
         let mut freed = Vec::new();
-        for pass in 0..6 {
+        // The button comes and goes twice.
+        for pass in 0..9 {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))),
@@ -1685,7 +1579,7 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(BUTTON_ICON_SIZE));
                         paint_button_icon_at(ui, ButtonIcon::Clear, rect, destructive_icon());
-                        if (1..3).contains(&pass) {
+                        if (1..3).contains(&pass) || (5..7).contains(&pass) {
                             ui.add_space(40.0);
                             icon_text_button(ui, ButtonIcon::Clear, "Cancel", true);
                         }
@@ -1694,26 +1588,25 @@ mod tests {
             );
             freed.extend(output.textures_delta.free.iter().copied());
             output.textures_delta.clear();
-            let icon_textures = ctx.data(|data| {
-                data.get_temp::<IconTextures>(egui::Id::unique("baboon_icon_textures")).unwrap_or_default()
-            });
-            painted.extend(icon_textures.0.values().map(|(texture, _)| texture.id()));
+            drawn.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default() => {
+                    Some(rect.fill_texture_id())
+                }
+                // The painted icon arrives as a textured mesh, the button's
+                // image as a textured rect: both count.
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.texture_id),
+                _ => None,
+            }));
+            painted.extend(super::super::icon_cache::cached(&ctx).into_iter().map(|(_, texture)| texture));
         }
         painted.dedup();
         assert_eq!(painted.len(), 1, "one texture for the one cached icon: {painted:?}");
         assert!(!freed.contains(&painted[0]), "the cached icon's texture was freed: {freed:?}");
         assert!(ctx.tex_manager().read().meta(painted[0]).is_some());
+        // The button's image is the same icon at the same size and colour, so
+        // it draws the cached texture rather than one of its own.
+        assert!(drawn.len() > 9, "the button's image was drawn too: {drawn:?}");
+        assert!(drawn.iter().all(|texture| *texture == painted[0]), "{drawn:?}");
+        assert_eq!(ctx.loaders().include.byte_size(), 0, "no icon went through egui's loaders");
     }
-}
-
-std::thread_local! {
-    static MONO: IconSvgCache = std::cell::RefCell::new(HashMap::new());
-    static COLORIZED: ThemedIconSvgCache = std::cell::RefCell::new(HashMap::new());
-}
-
-/// Empties the recoloured button-icon SVGs, for a theme that changed colours.
-/// The textures made from them keep their own handles and sweep.
-pub(super) fn forget_button_icon_svgs() {
-    MONO.with(|cache| cache.borrow_mut().clear());
-    COLORIZED.with(|cache| cache.borrow_mut().clear());
 }

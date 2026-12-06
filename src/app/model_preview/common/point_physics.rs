@@ -132,8 +132,8 @@ impl PointPhysics {
         } else {
             0.0
         };
-        for axis in 0..3 {
-            velocity[axis] -= velocity[axis] * slowing;
+        for component in velocity.iter_mut() {
+            *component -= *component * slowing;
         }
         let mut left = dt;
         let mut touched = false;
@@ -159,5 +159,28 @@ impl PointPhysics {
             }
         }
         touched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_on_the_floor_bounces_by_its_elasticity() {
+        let physics = PointPhysics {
+            mass_over_radius_cubed: 1.0,
+            air_buoyancy: 0.0,
+            air_friction: 0.0,
+            surface_friction: 0.5,
+            elasticity: 0.5,
+            collides_with_structure: true,
+        };
+        let mut place = [0.0, 0.0, 0.1];
+        let mut velocity = [2.0, 0.0, -6.0];
+        assert!(physics.step(&mut place, &mut velocity, 0.01, 0.0, 1.0 / 30.0));
+        assert!((velocity[2] - 3.0).abs() < 1e-4, "{velocity:?}");
+        assert!((velocity[0] - 1.0).abs() < 1e-4, "{velocity:?}");
+        assert!(place[2] >= 0.0);
     }
 }

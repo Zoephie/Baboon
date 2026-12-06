@@ -2,8 +2,8 @@
 //! folder defines its own, `load/games.rs` picks it by the kit's game, and the
 //! shared readers read its flags rather than naming a game.
 
-use super::super::gen3::rules::Gen3Rules;
-use super::super::particles::ParticleRules;
+use crate::app::model_preview::gen3::rules::Gen3Rules;
+use crate::app::model_preview::particles::ParticleRules;
 use blam_tags::TagFile;
 
 /// One game's choices, flag by flag.
@@ -50,7 +50,7 @@ pub(crate) struct GameRules {
     /// Whether something of the object runs on at `time` outside what the
     /// frame knows moves, so the view keeps drawing.
     pub(crate) runs_on:
-        Option<fn(&super::super::ModelPreviewData, &super::super::ModelPreviewState, f32) -> bool>,
+        Option<fn(&crate::app::model_preview::data::ModelPreviewData, &crate::app::model_preview::state::ModelPreviewState, f32) -> bool>,
 }
 
 /// The view menu's own settings for a model its game shows differently,
@@ -58,7 +58,7 @@ pub(crate) struct GameRules {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OwnViewSettings {
     /// Drawn after the shading choices.
-    pub(crate) draw: fn(&mut eframe::egui::Ui, &mut super::super::ModelPreviewState),
+    pub(crate) draw: fn(&mut eframe::egui::Ui, &mut crate::app::model_preview::state::ModelPreviewState),
     /// Whether the model's tag overlays (render, collision and physics
     /// models, markers) have no toggles, its geometry being none of them.
     pub(crate) hides_overlays: bool,
@@ -86,13 +86,13 @@ impl ObjectControls {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SectionControls {
     /// Whether the object has any of them to show.
-    pub(crate) has: fn(&super::super::ModelPreviewData) -> bool,
+    pub(crate) has: fn(&crate::app::model_preview::data::ModelPreviewData) -> bool,
     pub(crate) draw: ObjectControlsDraw,
     /// Whether anything they set is away from where it starts, which the
     /// section's Reset puts back.
     pub(crate) changed:
-        fn(&super::super::ModelPreviewData, &super::super::ModelPreviewState) -> bool,
-    pub(crate) reset: fn(&super::super::ModelPreviewData, &mut super::super::ModelPreviewState),
+        fn(&crate::app::model_preview::data::ModelPreviewData, &crate::app::model_preview::state::ModelPreviewState) -> bool,
+    pub(crate) reset: fn(&crate::app::model_preview::data::ModelPreviewData, &mut crate::app::model_preview::state::ModelPreviewState),
 }
 
 impl SectionControls {
@@ -107,8 +107,8 @@ impl SectionControls {
 
 pub(crate) type ObjectControlsDraw = fn(
     &mut eframe::egui::Ui,
-    &super::super::ModelPreviewData,
-    &mut super::super::ModelPreviewState,
+    &crate::app::model_preview::data::ModelPreviewData,
+    &mut crate::app::model_preview::state::ModelPreviewState,
 );
 
 /// A unit's own hand marker for a weapon: the unit, the weapon, and whether

@@ -5,17 +5,19 @@
 //! `flag_set_trailing_shape`, `flag_tesselate_region`, `flag_update_attachment`,
 //! `flag_update`, `flags_update`, `flag_render` and `flag_render_proper`.
 
+use crate::app::model_preview::common::math::{cross, length};
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::fields::{elements, object_block};
-use super::super::common::view::posed_on;
-use super::super::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex, TagReader, frame_steps, resume_point,
+use crate::app::model_preview::common::fields::{elements, object_block};
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::{
+    data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex},
+    common::clock::{SimClock, frame_steps}, load::TagReader,
 };
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::point_physics::PointPhysics;
-use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
+use super::options::{CeOption, ce_options};
+use super::random::CeRandom;
 
 /// The time `flag_render` gives the update that settles a flag first.
 const SETTLE: f32 = 5.0;
@@ -52,7 +54,7 @@ fn read_flag(
     markers: &CeObjectMarkers,
     preview: &mut RenderModelPreview,
 ) -> Option<CeFlagAt> {
-    let tag = reader.load(path, "flag", b"flag").ok()?;
+    let tag = reader.load(path, "flag", *b"flag").ok()?;
     let root = tag.root();
     let width = root.read_int_any("width").unwrap_or(0);
     let height = root.read_int_any("height").unwrap_or(0);
@@ -74,7 +76,7 @@ fn read_flag(
     let physics_path = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())?;
-    let physics = reader.load(&physics_path, "point_physics", b"pphy").ok()?;
+    let physics = reader.load(&physics_path, "point_physics", *b"pphy").ok()?;
     let attachments: Vec<FlagAttachment> = elements(root, "attachment points")
         .iter()
         .map(|point| {
@@ -111,15 +113,15 @@ fn read_flag(
     for x in 0..width - 1 {
         for y in 0..height - 1 {
             let triangles: &[[(usize, usize); 3]] = match cells[x * (height - 1) + y] {
-                0 => &[
+                CellShape::Whole => &[
                     [(x, y), (x + 1, y), (x, y + 1)],
                     [(x, y + 1), (x + 1, y), (x + 1, y + 1)],
                 ],
-                2 => &[[(x, y), (x, y + 1), (x + 1, y)]],
-                3 => &[[(x, y), (x, y + 1), (x + 1, y + 1)]],
-                4 => &[[(x, y), (x + 1, y + 1), (x + 1, y)]],
-                5 => &[[(x, y + 1), (x + 1, y + 1), (x + 1, y)]],
-                _ => &[],
+                CellShape::NoBottomRight => &[[(x, y), (x, y + 1), (x + 1, y)]],
+                CellShape::NoTopRight => &[[(x, y), (x, y + 1), (x + 1, y + 1)]],
+                CellShape::NoBottomLeft => &[[(x, y), (x + 1, y + 1), (x + 1, y)]],
+                CellShape::NoTopLeft => &[[(x, y + 1), (x + 1, y + 1), (x + 1, y)]],
+                CellShape::Empty => &[],
             };
             for triangle in triangles {
                 preview
@@ -163,28 +165,68 @@ fn read_flag(
     })
 }
 
+ce_options! {
+    /// A flag's `attached edge shape`.
+    enum AttachedEdge {
+        Flat = "flat",
+        ConcaveTriangular = "concave triangular",
+    }
+}
+
+ce_options! {
+    /// A flag's `trailing edge shape`.
+    enum TrailingEdge {
+        Flat = "flat",
+        ConcaveTriangular = "concave triangular",
+        ConvexTriangular = "convex triangular",
+        TrapezoidShortTop = "trapezoid, short top",
+        TrapezoidShortBottom = "trapezoid, short bottom",
+    }
+}
+
+/// How a cell of the flag's grid is cut, as the game numbers them (0 to 5):
+/// whole (two triangles), empty, or one triangle, named by the corner it
+/// leaves out, with x across the width and y down the height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CellShape {
+    #[default]
+    Whole,
+    Empty,
+    NoBottomRight,
+    NoTopRight,
+    NoBottomLeft,
+    NoTopLeft,
+}
+
+impl CellShape {
+    /// Whole on the near side of a cut, empty on the far.
+    fn whole_unless(cut: bool) -> Self {
+        if cut { Self::Empty } else { Self::Whole }
+    }
+}
+
 /// `flag_tesselate_region`: across a square of cells, the diagonal takes
 /// `shape`, the cells past it none, and the rest stay whole.
 fn tesselate_region(
-    cells: &mut [i32],
+    cells: &mut [CellShape],
     width: usize,
     height: usize,
     x: i32,
     y: i32,
     size: i32,
-    shape: i32,
+    shape: CellShape,
 ) {
     for at_x in x..x + size {
         for at_y in y..y + size {
             if at_x < 0 || at_y < 0 || at_x >= width as i32 - 1 || at_y >= height as i32 - 1 {
                 continue;
             }
-            let across = if shape == 4 || shape == 5 {
+            let across = if matches!(shape, CellShape::NoBottomLeft | CellShape::NoTopLeft) {
                 at_x - x
             } else {
                 size - at_x + x - 1
             };
-            let down = if shape == 4 || shape == 2 {
+            let down = if matches!(shape, CellShape::NoBottomLeft | CellShape::NoBottomRight) {
                 at_y - y
             } else {
                 y - at_y + size - 1
@@ -192,23 +234,23 @@ fn tesselate_region(
             cells[at_x as usize * (height - 1) + at_y as usize] = if across == down {
                 shape
             } else {
-                i32::from(down > across)
+                CellShape::whole_unless(down > across)
             };
         }
     }
 }
 
-/// Each cell's shape: 0 two triangles, 1 none, 2 to 5 one triangle, as
-/// `flag_set_attachment_shape` and `flag_set_trailing_shape` cut them.
+/// Each cell's shape, as `flag_set_attachment_shape` and
+/// `flag_set_trailing_shape` cut them.
 fn cell_shapes(
     root: TagStruct<'_>,
     width: usize,
     height: usize,
     attachments: &[FlagAttachment],
-) -> Vec<i32> {
-    let mut cells = vec![0; (width - 1) * (height - 1)];
+) -> Vec<CellShape> {
+    let mut cells = vec![CellShape::Whole; (width - 1) * (height - 1)];
     let (w, h) = (width as i32, height as i32);
-    if root.read_int_any("attached edge shape").unwrap_or(0) != 0 {
+    if AttachedEdge::read(root, "attached edge shape").unwrap_or_default() != AttachedEdge::Flat {
         let mut row = 0;
         for attachment in attachments {
             if row >= h {
@@ -220,39 +262,55 @@ fn cell_shapes(
                 for y in row..row + size {
                     if x < w - 1 && y < h - 1 {
                         let down = y - row;
-                        cells[x as usize * (height - 1) + y as usize] =
-                            if x == down { 4 } else { i32::from(down > x) };
+                        cells[x as usize * (height - 1) + y as usize] = if x == down {
+                            CellShape::NoBottomLeft
+                        } else {
+                            CellShape::whole_unless(down > x)
+                        };
                     }
                 }
             }
-            tesselate_region(&mut cells, width, height, 0, size + row, size, 5);
+            tesselate_region(&mut cells, width, height, 0, size + row, size, CellShape::NoTopLeft);
             row += span;
         }
     }
-    let trailing = root.read_int_any("trailing edge shape").unwrap_or(0) as i32;
-    if trailing != 0 {
-        let size = if trailing == 3 || trailing == 4 {
-            h - 1
-        } else {
-            h >> 1
-        };
-        let offset = root.read_int_any("trailing edge shape offset").unwrap_or(0) as i32;
-        let x = (w + offset - size - 1).max(0);
-        match trailing {
-            1 => {
-                tesselate_region(&mut cells, width, height, x, 0, size, 2);
-                tesselate_region(&mut cells, width, height, x, size, size, 3);
-            }
-            2 => {
-                tesselate_region(&mut cells, width, height, x, 0, size, 3);
-                tesselate_region(&mut cells, width, height, x, size, size, 2);
-            }
-            3 => tesselate_region(&mut cells, width, height, x, 0, size, 3),
-            4 => tesselate_region(&mut cells, width, height, x, 0, size, 2),
-            _ => {}
-        }
-    }
+    let trailing = TrailingEdge::read(root, "trailing edge shape").unwrap_or_default();
+    let offset = root.read_int_any("trailing edge shape offset").unwrap_or(0) as i32;
+    cut_trailing_edge(&mut cells, width, height, trailing, offset);
     cells
+}
+
+/// `flag_set_trailing_shape`: the cells of a `width` by `height` flag cut to
+/// its `trailing edge shape`, moved by its `offset`.
+fn cut_trailing_edge(
+    cells: &mut [CellShape],
+    width: usize,
+    height: usize,
+    trailing: TrailingEdge,
+    offset: i32,
+) {
+    use CellShape::{NoBottomRight, NoTopRight};
+    let (w, h) = (width as i32, height as i32);
+    let size = match trailing {
+        TrailingEdge::Flat => return,
+        TrailingEdge::TrapezoidShortTop | TrailingEdge::TrapezoidShortBottom => h - 1,
+        TrailingEdge::ConcaveTriangular | TrailingEdge::ConvexTriangular => h >> 1,
+    };
+    let x = (w + offset - size - 1).max(0);
+    let mut region = |y: i32, shape: CellShape| tesselate_region(cells, width, height, x, y, size, shape);
+    match trailing {
+        TrailingEdge::ConcaveTriangular => {
+            region(0, NoBottomRight);
+            region(size, NoTopRight);
+        }
+        TrailingEdge::ConvexTriangular => {
+            region(0, NoTopRight);
+            region(size, NoBottomRight);
+        }
+        TrailingEdge::TrapezoidShortTop => region(0, NoTopRight),
+        TrailingEdge::TrapezoidShortBottom => region(0, NoBottomRight),
+        TrailingEdge::Flat => {}
+    }
 }
 
 /// The flags among `object`'s widgets, added to `preview` as meshes.
@@ -296,36 +354,18 @@ struct FlagPoint {
 struct RunningFlag {
     points: Vec<FlagPoint>,
     first_attachment: [f32; 3],
-    random: u32,
+    random: CeRandom,
 }
 
 /// The flags of the opened object, as they move.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeFlagField {
-    time: Option<f32>,
+    clock: SimClock,
     ticks: super::ticks::CeTicks,
     running: Vec<RunningFlag>,
 }
 
 impl RunningFlag {
-    /// `seed_random_direction3d`.
-    fn direction(&mut self) -> [f32; 3] {
-        let mut next = || {
-            self.random = lcg_step(self.random);
-            high24_over_2_24(self.random) * 2.0 - 1.0
-        };
-        loop {
-            let direction = [next(), next(), next()];
-            let length = (direction[0] * direction[0]
-                + direction[1] * direction[1]
-                + direction[2] * direction[2])
-                .sqrt();
-            if length > 0.0001 && length <= 1.0 {
-                return direction.map(|axis| axis / length);
-            }
-        }
-    }
-
     /// `flag_update`: every point moved, then set where its neighbours,
     /// and down the attached edge the markers, would have it.
     fn update(&mut self, flag: &CeFlagAt, attached: &[[f32; 3]], ground: f32, dt: f32) {
@@ -367,7 +407,9 @@ impl RunningFlag {
         for x in 0..width {
             for y in 0..height {
                 let index = x * height + y;
-                let force = self.direction().map(|axis| axis * noise);
+                // `flag_update` (HCEX) draws each point's push with
+                // `seed_random_direction3d`.
+                let force = self.random.direction3d().map(|axis| axis * noise);
                 let FlagPoint {
                     place: old,
                     mut velocity,
@@ -393,8 +435,7 @@ impl RunningFlag {
                         let neighbour = self.points[nx as usize * height + ny as usize].place;
                         let mut away: [f32; 3] =
                             std::array::from_fn(|axis| place[axis] - neighbour[axis]);
-                        let distance =
-                            (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt();
+                        let distance = crate::app::model_preview::common::math::length(away);
                         if distance.abs() >= 0.0001 {
                             away = away.map(|axis| axis / distance);
                         }
@@ -441,6 +482,7 @@ impl CeFlagField {
         bones: Option<&[[f32; 4]]>,
         ground: f32,
         time: f32,
+        load: u64,
     ) -> FlagMeshes {
         let attached_of = |flag: &CeFlagAt| -> Vec<[f32; 3]> {
             flag.attachments
@@ -448,7 +490,7 @@ impl CeFlagField {
                 .map(|attachment| posed_on(attachment.node, attachment.position, [0.0; 3], bones).0)
                 .collect()
         };
-        if self.running.len() != flags.len() || self.time.is_none_or(|last| time < last) {
+        if self.clock.needs_reset(time, load) {
             self.running = flags
                 .iter()
                 .enumerate()
@@ -456,7 +498,7 @@ impl CeFlagField {
                     let mut running = RunningFlag {
                         points: vec![FlagPoint::default(); flag.width * flag.height],
                         first_attachment: [0.0; 3],
-                        random: at as u32 * 977 + 1,
+                        random: CeRandom::for_slot(at),
                     };
                     running.update(flag, &attached_of(flag), ground, SETTLE);
                     running
@@ -464,10 +506,10 @@ impl CeFlagField {
                 .collect();
             // Settled is where the game starts it, so there is nothing to
             // simulate before now.
-            self.time = Some(time);
+            self.clock.start(time);
             self.ticks = Default::default();
         }
-        let now = resume_point(self.time.unwrap_or(time), time, 0.0);
+        let now = self.clock.resume(time, 0.0);
         for dt in frame_steps(now, time) {
             let ticks = self.ticks.run(dt);
             if ticks == 0 {
@@ -478,7 +520,7 @@ impl CeFlagField {
                 running.update(flag, &attached_of(flag), ground, dt);
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
         flags
             .iter()
             .zip(&self.running)
@@ -500,17 +542,54 @@ fn mesh(flag: &CeFlagAt, running: &RunningFlag) -> Vec<([f32; 3], [f32; 3])> {
             let down: [f32; 3] = std::array::from_fn(|axis| place(cx, cy + 1)[axis] - origin[axis]);
             let across: [f32; 3] =
                 std::array::from_fn(|axis| place(cx + 1, cy)[axis] - origin[axis]);
-            let mut normal = [
-                across[1] * down[2] - across[2] * down[1],
-                across[2] * down[0] - across[0] * down[2],
-                across[0] * down[1] - across[1] * down[0],
-            ];
-            let length =
-                (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+            let mut normal = cross(across, down);
+            let length = length(normal);
             if length.abs() >= 0.0001 {
                 normal = normal.map(|axis| axis / length);
             }
             (place(x, y), normal)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each trailing edge shape cuts a 3 by 3 flag's four cells (column by
+    /// column) as `flag_set_trailing_shape` does: whole, empty, or the
+    /// triangle each region keeps.
+    #[test]
+    fn each_trailing_edge_shape_cuts_its_cells() {
+        use CellShape::{Empty as E, NoBottomRight as BR, NoTopRight as TR, Whole as W};
+        for (trailing, want) in [
+            (TrailingEdge::Flat, [W, W, W, W]),
+            (TrailingEdge::ConcaveTriangular, [W, W, BR, TR]),
+            (TrailingEdge::ConvexTriangular, [W, W, TR, BR]),
+            (TrailingEdge::TrapezoidShortTop, [TR, W, E, TR]),
+            (TrailingEdge::TrapezoidShortBottom, [W, BR, BR, E]),
+        ] {
+            let mut cells = vec![W; 4];
+            cut_trailing_edge(&mut cells, 3, 3, trailing, 0);
+            assert_eq!(cells, want, "trailing edge shape {trailing:?}");
+        }
+    }
+
+    /// The game's numbers for the cell shapes, which the test above was
+    /// first written in: 0 whole, 1 empty, 2 to 5 one triangle.
+    #[test]
+    fn cell_shapes_keep_the_games_order() {
+        let order = [
+            CellShape::Whole,
+            CellShape::Empty,
+            CellShape::NoBottomRight,
+            CellShape::NoTopRight,
+            CellShape::NoBottomLeft,
+            CellShape::NoTopLeft,
+        ];
+        for (number, shape) in order.into_iter().enumerate() {
+            assert_eq!(shape as usize, number);
+        }
+        assert_eq!(TrailingEdge::TrapezoidShortBottom.number(), 4);
+    }
 }

@@ -2,6 +2,7 @@
 //! It owns reading packages into exports, previews, type indexes and JSON text; drawing and saving belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChimpMeshKind {
@@ -119,16 +120,77 @@ fn chimp_texture_previews_for(
     {
         return Vec::new();
     }
-    let names = header.name_map.copy_raw_names();
-    let resolver = world.resolver(header, bytes, &names);
+    let names = header.name_map.names();
+    let resolver = world.resolver(header, bytes, names);
     let bulk: Vec<(i64, i64)> = header
         .bulk_data
         .iter()
         .map(|entry| (entry.serial_offset, entry.serial_size))
         .collect();
-    decode_chimp_texture_previews(
-        world, provider, header, payloads, &names, &resolver, &bulk, exports,
-    )
+    exports
+        .iter()
+        .enumerate()
+        .filter(|(_, export)| export.class.as_deref() == Some("Texture2D"))
+        .map(|(export_index, export)| {
+            let decoded = (|| {
+                let package_entry = header
+                    .export_map
+                    .get(export_index)
+                    .ok_or_else(|| "Texture export is missing from the package map".to_owned())?;
+                let payload = payloads
+                    .get(export_index)
+                    .ok_or_else(|| "Texture export payload is missing".to_owned())?;
+                let export = export.decoded.as_ref().map_err(Clone::clone)?;
+                let context = TailContext {
+                    bulk_data: &bulk,
+                    origin: payload.len().saturating_sub(export.tail.len()),
+                    usmap: world.usmap(),
+                    resolver: Some(&resolver),
+                    object_flags: package_entry.object_flags,
+                };
+                let texture = parse_texture_chain_tail(&export.tail, names, context, true)
+                    .map_err(|error| error.to_string())?;
+                // Each read decompresses the whole sibling chunk, and the
+                // decoder asks once per mip and per virtual-texture chunk, so
+                // a chunk is read once and sliced from then on.
+                let mut chunks: HashMap<u16, Vec<u8>> = HashMap::new();
+                decode_texture2d_surfaces(&texture, |bulk_index| {
+                    let entry = usize::try_from(bulk_index)
+                        .ok()
+                        .and_then(|index| header.bulk_data.get(index))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("bulk-data index {bulk_index} names no bulk-data entry")
+                        })?;
+                    let cooked = entry.cooked_index as u16;
+                    let chunk = match chunks.entry(cooked) {
+                        std::collections::hash_map::Entry::Occupied(chunk) => chunk.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(read_chimp_bulk(world, provider, cooked)?)
+                        }
+                    };
+                    slice_bulk_entry(chunk, entry.serial_offset, entry.serial_size)
+                })
+                .map_err(|error| error.to_string())
+            })();
+            let mut preview = BitmapPreviewState::default();
+            // Start on the largest mip that a GPU texture can actually hold.
+            // Mip 0 of a virtual texture is routinely wider than the driver's
+            // limit, and an oversized upload renders as noise rather than
+            // failing, so choosing here is the difference between a preview and
+            // an apparently corrupt one.
+            if let Ok(surfaces) = &decoded {
+                preview.mip_index = first_displayable_mip(surfaces, 0);
+            }
+            preview.decoded = Some(decoded.as_ref().map_err(Clone::clone).and_then(|surfaces| {
+                chimp_texture_mip_data(surfaces, preview.image_index, preview.mip_index)
+            }));
+            ChimpTexturePreview {
+                export_index,
+                preview,
+                surfaces: decoded,
+            }
+        })
+        .collect()
 }
 
 /// Which kind of mesh a package holds, if any, by its exports' classes.
@@ -147,24 +209,21 @@ pub(super) fn chimp_mesh_kind(exports: &[ChimpExport]) -> Option<ChimpMeshKind> 
     }
 }
 
+/// A package's header, export payloads and exports.
+pub(super) type DecodedPackage = (FZenPackageHeader, Vec<Vec<u8>>, Vec<ChimpExport>);
+
 /// The shared front half of loading a package: header, payloads, exports.
 pub(super) fn decode_chimp_exports(
     world: &World,
     provider: &PackageProvider,
     bytes: &[u8],
-) -> Result<(FZenPackageHeader, Vec<Vec<u8>>, Vec<ChimpExport>), String> {
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
+) -> Result<DecodedPackage, String> {
+    let header = FZenPackageHeader::from_ce_bytes(bytes)
+        .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
     let payloads = read_payloads(&header, bytes)
         .map_err(|error| format!("Could not split {}: {error:#}", provider.entry_path))?;
-    let names = header.name_map.copy_raw_names();
-    let resolver = world.resolver(&header, bytes, &names);
+    let names = header.name_map.names();
+    let resolver = world.resolver(&header, bytes, names);
     let bulk: Vec<(i64, i64)> = header
         .bulk_data
         .iter()
@@ -187,7 +246,7 @@ pub(super) fn decode_chimp_exports(
                 .and_then(|class| {
                     read_export_in(
                         payload,
-                        &names,
+                        names,
                         world.usmap(),
                         class,
                         entry.object_flags,
@@ -228,6 +287,7 @@ pub(super) fn decode_chimp_document(
         package: header.package_name(),
         provider,
         original: bytes,
+        decoded_from: None,
         header,
         payloads,
         exports,
@@ -237,6 +297,7 @@ pub(super) fn decode_chimp_document(
         checkpoint_due: None,
         edits: 0,
         journal: EditJournal::default(),
+        edited_exports: Default::default(),
     })
 }
 
@@ -247,7 +308,7 @@ impl ChimpDocumentUi {
         let texture_previews = chimp_texture_previews_for(
             world,
             &document.provider,
-            &document.original,
+            document.decoded_bytes(),
             &document.header,
             &document.payloads,
             &document.exports,
@@ -255,7 +316,7 @@ impl ChimpDocumentUi {
         let (_, mesh_preview, mesh_preview_state) = decode_chimp_mesh_preview(
             world,
             &document.provider,
-            &document.original,
+            document.decoded_bytes(),
             &document.header,
             &document.exports,
         );
@@ -271,6 +332,7 @@ impl ChimpDocumentUi {
             mesh_preview,
             mesh_preview_state,
             selected_export: 0,
+            selected_texture_export: None,
             view,
             document_text: String::new(),
             document_lines: ChimpJsonLines::default(),
@@ -293,6 +355,17 @@ impl ChimpDocumentUi {
         refresh_chimp_metadata_text(document, &mut ui, world);
         ui
     }
+
+    /// The texture export the Texture view shows: the one picked there, else
+    /// the Properties selection when that is a texture, else the first
+    /// texture. `None` when the package has none.
+    pub(super) fn shown_texture_export(&self) -> Option<usize> {
+        let is_texture = |index: usize| self.texture_previews.iter().any(|preview| preview.export_index == index);
+        self.selected_texture_export
+            .filter(|index| is_texture(*index))
+            .or_else(|| is_texture(self.selected_export).then_some(self.selected_export))
+            .or_else(|| self.texture_previews.first().map(|preview| preview.export_index))
+    }
 }
 
 /// Whether an imported package is one of the mesh's materials.
@@ -306,7 +379,73 @@ pub(super) fn is_chimp_material_package(path: &str) -> bool {
     leaf.starts_with("MI_") || leaf.starts_with("M_")
 }
 
-pub(super) fn chimp_material_names(header: &FZenPackageHeader) -> Vec<String> {
+/// A mesh's material names in its own slot order, which is what a section's
+/// material index counts in (`Materials` on a SkeletalMesh, `StaticMaterials`
+/// on a StaticMesh). Each slot's material is named by its package's leaf, or
+/// by the export it names in this package; a slot with no material keeps its
+/// slot name. A mesh whose slots can't be read falls back to the materials the
+/// package imports, which are in package-id order rather than slot order.
+pub(super) fn chimp_mesh_material_names(document: &ChimpPackage, kind: ChimpMeshKind) -> Vec<String> {
+    let class = match kind {
+        ChimpMeshKind::Skeletal => "SkeletalMesh",
+        ChimpMeshKind::Static => "StaticMesh",
+    };
+    let slots = document
+        .exports
+        .iter()
+        .find(|export| export.class.as_deref() == Some(class))
+        .and_then(|export| export.decoded.as_ref().ok())
+        .and_then(|decoded| match &decoded.block {
+            ExportBlock::Reflected(block) => Some(blam_tags::iostore::asset::mesh_sync::material_slots_of(
+                block,
+                kind == ChimpMeshKind::Skeletal,
+            )),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if slots.is_empty() {
+        return material_import_names(&document.header);
+    }
+    let imports = read_import_slots(&document.header).unwrap_or_default();
+    chimp_slot_material_names(&slots, &imports, &document.exports)
+}
+
+/// The material each slot names, in slot order: an import by its package's
+/// leaf, an export by its object name, and otherwise the slot's own name.
+fn chimp_slot_material_names(
+    slots: &[blam_tags::iostore::asset::mesh_sync::MaterialSlot],
+    imports: &[ImportSlot],
+    exports: &[ChimpExport],
+) -> Vec<String> {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            let material = if slot.material_object < 0 {
+                import_slot_of(slot.material_object)
+                    .and_then(|at| imports.get(at))
+                    .and_then(|import| match import {
+                        ImportSlot::Package(target) => {
+                            Some(target.package.rsplit('/').next().unwrap_or(&target.package).to_owned())
+                        }
+                        _ => None,
+                    })
+            } else {
+                usize::try_from(slot.material_object - 1)
+                    .ok()
+                    .and_then(|at| exports.get(at))
+                    .map(|export| export.object.clone())
+            };
+            material
+                .or_else(|| (!slot.slot_name.is_empty()).then(|| slot.slot_name.clone()))
+                .unwrap_or_else(|| format!("material_{index}"))
+        })
+        .collect()
+}
+
+/// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
+/// import order: a mesh's default slot materials when its slots don't say.
+pub(in crate::app) fn material_import_names(header: &FZenPackageHeader) -> Vec<String> {
     header
         .imported_package_names
         .iter()
@@ -331,19 +470,11 @@ fn decode_chimp_mesh_preview(
         let header_size = header.summary.header_size as usize;
         let preview = match kind {
             ChimpMeshKind::Skeletal => {
-                SkeletalMesh::from_package(bytes, &header.name_map.copy_raw_names(), header_size)
+                SkeletalMesh::from_package(bytes, header.name_map.names(), header_size)
                     .map(chimp_skeletal_mesh_preview)
             }
             ChimpMeshKind::Static => {
-                let bulk = world
-                    .archives()
-                    .get(provider.container)
-                    .and_then(|archive| {
-                        let chunk = archive.chunk_index_for(&provider.entry_path).ok()?;
-                        archive.read_bulk_for(chunk, 0).ok()
-                    });
-                StaticMesh::from_package_preferring_nanite(bytes, header_size, bulk.as_deref())
-                    .map(chimp_static_mesh_preview)
+                read_chimp_static_mesh(world, provider, bytes, header_size).map(chimp_static_mesh_preview)
             }
         }
         .map_err(|error| format!("Could not decode mesh geometry: {error:#}"))?;
@@ -376,7 +507,7 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
     for section in mesh.sections {
         let index_start = section.base_index.min(preview.indices.len() as u32);
         let index_count =
-            (section.num_triangles * 3).min(preview.indices.len() as u32 - index_start);
+            section.num_triangles.saturating_mul(3).min(preview.indices.len() as u32 - index_start);
         if index_count > 0 {
             preview.batches.push(RenderModelPreviewBatch {
                 region_name: "mesh".to_owned(),
@@ -464,82 +595,61 @@ fn chimp_mesh_preview_base(
     preview
 }
 
-fn decode_chimp_texture_previews(
+
+/// A package's bulk-data chunk `cooked_index`, from whichever mounted
+/// container holds it: the active provider's first, then the rest in mount
+/// order. A mod Chimp built holds only the package's own chunk and leaves its
+/// bulk data in the base container, as the game expects; looking in the
+/// active container alone lost a texture's pixels and a mesh's Nanite data
+/// the moment its package was saved as a mod.
+/// A static mesh's geometry, from its Nanite data where the package's bulk
+/// data holds it in full, else from the coarse fallback the package itself
+/// keeps. Bulk data that can't be read is read as none: the fallback is what
+/// the mesh offers without it, so the mesh still opens.
+pub(super) fn read_chimp_static_mesh(
     world: &World,
     provider: &PackageProvider,
-    header: &FZenPackageHeader,
-    payloads: &[Vec<u8>],
-    names: &[String],
-    resolver: &dyn blam_tags::iostore::object::archive::PackageResolver,
-    bulk: &[(i64, i64)],
-    exports: &[ChimpExport],
-) -> Vec<ChimpTexturePreview> {
-    let archive = &world.archives()[provider.container];
-    let package_chunk = archive.chunk_index_for(&provider.entry_path);
-    exports
-        .iter()
-        .enumerate()
-        .filter(|(_, export)| export.class.as_deref() == Some("Texture2D"))
-        .map(|(export_index, export)| {
-            let decoded = (|| {
-                let package_entry = header
-                    .export_map
-                    .get(export_index)
-                    .ok_or_else(|| "Texture export is missing from the package map".to_owned())?;
-                let payload = payloads
-                    .get(export_index)
-                    .ok_or_else(|| "Texture export payload is missing".to_owned())?;
-                let export = export.decoded.as_ref().map_err(Clone::clone)?;
-                let context = TailContext {
-                    bulk_data: bulk,
-                    origin: payload.len().saturating_sub(export.tail.len()),
-                    usmap: world.usmap(),
-                    resolver: Some(resolver),
-                    object_flags: package_entry.object_flags,
-                };
-                let texture = parse_texture_chain_tail(&export.tail, names, context, true)
-                    .map_err(|error| error.to_string())?;
-                let package_chunk = package_chunk.as_ref().map_err(|error| error.to_string())?;
-                decode_texture2d_surfaces(&texture, |bulk_index| {
-                    let entry = header
-                        .bulk_data
-                        .get(bulk_index.max(0) as usize)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("bulk-data index {bulk_index} is out of range")
-                        })?;
-                    let chunk = archive.read_bulk_for(*package_chunk, entry.cooked_index as u16)?;
-                    let start = usize::try_from(entry.serial_offset)
-                        .map_err(|_| anyhow::anyhow!("negative bulk-data offset"))?;
-                    let size = usize::try_from(entry.serial_size)
-                        .map_err(|_| anyhow::anyhow!("negative bulk-data size"))?;
-                    chunk
-                        .get(start..start.saturating_add(size))
-                        .map(ToOwned::to_owned)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("bulk-data entry lies outside its sibling chunk")
-                        })
-                })
-                .map_err(|error| error.to_string())
-            })();
-            let mut preview = BitmapPreviewState::default();
-            // Start on the largest mip that a GPU texture can actually hold.
-            // Mip 0 of a virtual texture is routinely wider than the driver's
-            // limit, and an oversized upload renders as noise rather than
-            // failing, so choosing here is the difference between a preview and
-            // an apparently corrupt one.
-            if let Ok(surfaces) = &decoded {
-                preview.mip_index = first_displayable_mip(surfaces, 0);
+    bytes: &[u8],
+    header_size: usize,
+) -> anyhow::Result<StaticMesh> {
+    let bulk = read_chimp_bulk(world, provider, 0).ok();
+    StaticMesh::from_package_preferring_nanite(bytes, header_size, bulk.as_deref())
+}
+
+pub(super) fn read_chimp_bulk(
+    world: &World,
+    provider: &PackageProvider,
+    cooked_index: u16,
+) -> anyhow::Result<Vec<u8>> {
+    let archives = world.archives();
+    let others = (0..archives.len()).filter(|&index| index != provider.container);
+    let mut first_error = None;
+    for index in std::iter::once(provider.container).chain(others) {
+        let Some(archive) = archives.get(index) else {
+            continue;
+        };
+        let Ok(chunk) = archive.chunk_index_for(&provider.entry_path) else {
+            continue;
+        };
+        match archive.read_bulk_for(chunk, cooked_index) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                first_error.get_or_insert(anyhow::Error::from(error));
             }
-            preview.decoded = Some(decoded.as_ref().map_err(Clone::clone).and_then(|surfaces| {
-                chimp_texture_mip_data(surfaces, preview.image_index, preview.mip_index)
-            }));
-            ChimpTexturePreview {
-                export_index,
-                preview,
-                surfaces: decoded,
-            }
-        })
-        .collect()
+        }
+    }
+    Err(first_error
+        .unwrap_or_else(|| anyhow::anyhow!("no mounted container holds bulk data for {}", provider.entry_path)))
+}
+
+/// The bytes one bulk-data entry names within its sibling chunk.
+fn slice_bulk_entry(chunk: &[u8], serial_offset: i64, serial_size: i64) -> anyhow::Result<Vec<u8>> {
+    let start = usize::try_from(serial_offset).map_err(|_| anyhow::anyhow!("negative bulk-data offset"))?;
+    let size = usize::try_from(serial_size).map_err(|_| anyhow::anyhow!("negative bulk-data size"))?;
+    chunk
+        .get(start..start.saturating_add(size))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("bulk-data entry lies outside its sibling chunk"))
 }
 
 /// Largest mip index that is safe to upload as a GPU texture.
@@ -595,13 +705,11 @@ pub(super) fn chimp_texture_mip_data(
         type_name.push_str(" • virtual");
     }
     if surfaces.is_udim() {
-        type_name.push_str(&format!(
-            " • {}x{} UDIM",
-            surfaces.width_in_blocks, surfaces.height_in_blocks
-        ));
+        let _ = write!(type_name, " • {}x{} UDIM",
+            surfaces.width_in_blocks, surfaces.height_in_blocks);
     }
     if layer_count > 1 {
-        type_name.push_str(&format!(" • layer {layer_index}"));
+        let _ = write!(type_name, " • layer {layer_index}");
     }
     if !surface.missing_tiles.is_empty() {
         // Say so rather than let a magnified region read as a decode fault.
@@ -612,7 +720,7 @@ pub(super) fn chimp_texture_mip_data(
         height: surface.height,
         image_count: layer_count,
         mip_count,
-        format_name: surface.pixel_format.clone(),
+        format_name: surface.pixel_format.to_string(),
         type_name,
         rgba,
     })
@@ -658,56 +766,12 @@ fn chimp_package_type(world: &World, header: &FZenPackageHeader) -> Option<Strin
 }
 
 pub(super) fn index_chimp_package_types(world: &World) -> ChimpTypeIndex {
-    // Most Zen package headers fit in one 64 KiB IoStore compression block.
-    // Only retry with the former 1 MiB window (and finally the whole package)
-    // for the uncommon large header. This avoids decompressing sixteen blocks
-    // for every package while preserving the existing fallback behavior.
-    const HEADER_PREFIXES: [usize; 2] = [64 * 1024, 1024 * 1024];
-    index_chimp_package_types_with_prefixes(world, &HEADER_PREFIXES)
-}
-
-fn index_chimp_package_types_with_prefixes(
-    world: &World,
-    header_prefixes: &[usize],
-) -> ChimpTypeIndex {
     let mut package_types = Vec::with_capacity(world.packages().len());
     let mut type_counts = BTreeMap::new();
     let mut failures = 0usize;
     for package in world.packages() {
-        let result = (|| {
-            let provider = package.active_provider()?;
-            let archive = world.archives().get(provider.container)?;
-            let mut header = None;
-            for &max_bytes in header_prefixes {
-                let prefix = archive.read_prefix(&provider.entry_path, max_bytes).ok()?;
-                if let Ok(decoded) = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&prefix),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                ) {
-                    header = Some(decoded);
-                    break;
-                }
-                if prefix.len() < max_bytes {
-                    break;
-                }
-            }
-            let header = header.or_else(|| {
-                world.read_provider(provider).ok().and_then(|bytes| {
-                    FZenPackageHeader::deserialize(
-                        &mut Cursor::new(bytes),
-                        None,
-                        CE_TOC_VERSION,
-                        CE_HEADER_VERSION,
-                        None,
-                    )
-                    .ok()
-                })
-            })?;
-            chimp_package_type(world, &header)
-        })();
+        let result = chimp_package_header(world, package)
+            .and_then(|header| chimp_package_type(world, &header));
         if let Some(class) = &result {
             *type_counts.entry(class.clone()).or_insert(0) += 1;
         } else {
@@ -720,6 +784,16 @@ fn index_chimp_package_types_with_prefixes(
         type_counts,
         failures,
     }
+}
+
+/// A mounted package's Zen header, read through the engine's prefix ladder:
+/// most headers fit in one 64 KiB IoStore compression block, so the larger
+/// reads (1 MiB, then the whole package) are the exception. `None` when the
+/// package has no active provider or its header does not parse.
+fn chimp_package_header(world: &World, package: &PackageRecord) -> Option<FZenPackageHeader> {
+    let provider = package.active_provider()?;
+    let archive = world.archives().get(provider.container)?;
+    archive.read_zen_header(&provider.entry_path).ok()
 }
 
 /// What a sweep for "who imports this package" found.
@@ -745,42 +819,13 @@ pub(in crate::app) struct ChimpReferrerScan {
 /// mount, and it uses the same prefix ladder: most Zen headers fit in one
 /// 64 KiB compression block, so the larger reads are the exception.
 pub(super) fn scan_chimp_referrers(world: &World, target: &str) -> ChimpReferrerScan {
-    const HEADER_PREFIXES: [usize; 2] = [64 * 1024, 1024 * 1024];
     let mut scan = ChimpReferrerScan::default();
     for package in world.packages() {
         if package.name.eq_ignore_ascii_case(target) {
             continue;
         }
         scan.scanned += 1;
-        let header = (|| {
-            let provider = package.active_provider()?;
-            let archive = world.archives().get(provider.container)?;
-            for &max_bytes in &HEADER_PREFIXES {
-                let prefix = archive.read_prefix(&provider.entry_path, max_bytes).ok()?;
-                if let Ok(decoded) = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&prefix),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                ) {
-                    return Some(decoded);
-                }
-                if prefix.len() < max_bytes {
-                    break;
-                }
-            }
-            world.read_provider(provider).ok().and_then(|bytes| {
-                FZenPackageHeader::deserialize(
-                    &mut Cursor::new(bytes),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                )
-                .ok()
-            })
-        })();
+        let header = chimp_package_header(world, package);
         let Some(header) = header else {
             scan.unreadable += 1;
             continue;
@@ -796,13 +841,12 @@ pub(super) fn scan_chimp_referrers(world: &World, target: &str) -> ChimpReferrer
     scan
 }
 
-pub(super) fn rebuild_chimp_document(
-    world: &World,
-    document: &ChimpDocument,
-) -> Result<(Vec<u8>, blam_tags::iostore::container::header::StoreEntry), String> {
-    // A remount can leave a document whose package is no longer provided by any
-    // mounted container. Its `provider` addresses a container positionally, so
-    // writing through it would land the bytes somewhere they never came from.
+/// Refuse to write `document` back into a container when a remount left its
+/// package in none of them. Its `provider` addresses a container
+/// positionally, so writing through it would land the bytes somewhere they
+/// never came from. Extracting it, checkpointing it and its undo steps do not
+/// go through a provider, so they are not refused.
+pub(super) fn refuse_orphaned_write(document: &ChimpDocument) -> Result<(), String> {
     if document.orphaned {
         return Err(format!(
             "{} is no longer in the mounted containers, so it cannot be written back. Its bytes \
@@ -810,19 +854,34 @@ pub(super) fn rebuild_chimp_document(
             document.package
         ));
     }
+    Ok(())
+}
+
+pub(super) fn rebuild_chimp_document(
+    world: &World,
+    document: &ChimpDocument,
+) -> Result<(Vec<u8>, blam_tags::iostore::container::header::StoreEntry), String> {
+    // An orphaned document serializes like any other: nothing here reads its
+    // provider. Only writing it back into a container does, so that refusal
+    // is [`refuse_orphaned_write`], on the save path.
     // Before anything is serialized: a header whose references point outside the
     // tables they name would otherwise be caught by a panic in the name map, or
     // not at all.
     validate_chimp_header(document)?;
-    let names = document.header.name_map.copy_raw_names();
-    let resolver = world.resolver(&document.header, &document.original, &names);
+    let names = document.header.name_map.names();
+    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
     let mut payloads = document.payloads.clone();
     for (index, export) in document.exports.iter().enumerate() {
         let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded) else {
             continue;
         };
-        if let ExportBlock::Reflected(block) = &decoded.block {
-            validate_chimp_property_block(class, block, world.usmap()).map_err(|error| {
+        // Only what an edit changed: what the reader decoded writes back
+        // as it was read.
+        if document.edited_exports.contains(&index)
+            && let ExportBlock::Reflected(block) = &decoded.block
+        {
+            validate_chimp_property_block(class, block, world.usmap(), Some(&resolver))
+                .map_err(|error| {
                 format!(
                     "Could not validate {} export {}: {error}",
                     document.package, export.object
@@ -848,15 +907,19 @@ pub(super) fn load_chimp_usmap(path: Option<&Path>) -> Result<Usmap, String> {
     };
     let bytes = fs::read(path)
         .map_err(|error| format!("Could not read USMAP {}: {error}", path.display()))?;
-    Usmap::parse(&bytes)
-        .map_err(|error| format!("Could not parse USMAP {}: {error:#}", path.display()))
+    let mut usmap = Usmap::parse(&bytes)
+        .map_err(|error| format!("Could not parse USMAP {}: {error:#}", path.display()))?;
+    // A dumped mapping can never hold the editor-plugin classes the cook
+    // shipped exports of; the bundled one gets them in `Usmap::meteorite`.
+    blam_tags::iostore::object::usmap::register_editor_plugin_classes(&mut usmap);
+    Ok(usmap)
 }
 
 fn chimp_class_display_name(class: Option<&str>) -> &str {
     class
         .and_then(|class| {
             class
-                .rsplit(|character| character == '.' || character == '/')
+                .rsplit(['.', '/'])
                 .find(|segment| !segment.is_empty())
         })
         .unwrap_or("Unknown")
@@ -872,19 +935,10 @@ fn chimp_object_index_json(
             .class_path(index.raw_index())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("script import #{:016X}", index.raw_index())),
-        FPackageObjectIndexType::PackageImport => index
-            .package_import()
-            .and_then(|reference| {
-                let package = document
-                    .header
-                    .imported_package_names
-                    .get(reference.imported_package_index as usize)?;
-                let hash = document
-                    .header
-                    .imported_public_export_hashes
-                    .get(reference.imported_public_export_hash_index as usize)?;
-                Some(format!("{package}#{hash:016X}"))
-            })
+        // The engine's own spelling of a package import, so the same hash
+        // reads the same here as in every class key beside it.
+        FPackageObjectIndexType::PackageImport => world
+            .class_key(&document.header, index)
             .unwrap_or_else(|| format!("package import #{:016X}", index.raw_index())),
         FPackageObjectIndexType::Export => document
             .header
@@ -914,7 +968,7 @@ pub(super) fn chimp_document_json(document: &ChimpDocument) -> Value {
         "Summary": {
             "Exports": document.header.export_map.len(),
             "Imports": document.header.import_map.len(),
-            "Names": document.header.name_map.copy_raw_names().len(),
+            "Names": document.header.name_map.len(),
             "OriginalSize": document.original.len(),
         },
         "Imports": document.header.imported_package_names,
@@ -953,7 +1007,7 @@ fn chimp_metadata_json(document: &ChimpDocument, world: &World) -> Value {
             "ContainerHeaderVersion": format!("{:?}", header.container_header_version),
             "ExportCount": header.export_map.len(),
             "ImportCount": header.import_map.len(),
-            "NameCount": header.name_map.copy_raw_names().len(),
+            "NameCount": header.name_map.len(),
             "BulkDataCount": header.bulk_data.len(),
             "ImportedPackageCount": header.imported_package_names.len(),
             "ExternalDependencyCount": header.external_package_dependencies.len(),
@@ -976,7 +1030,7 @@ fn chimp_metadata_json(document: &ChimpDocument, world: &World) -> Value {
                 "Offset": offset,
             })
         }).collect::<Vec<_>>(),
-        "NameMap": header.name_map.copy_raw_names(),
+        "NameMap": header.name_map.names(),
         "ImportedPackageNames": header.imported_package_names,
         "ImportedPublicExportHashes": header.imported_public_export_hashes.iter()
             .map(|hash| format!("0x{hash:016X}"))
@@ -1063,19 +1117,47 @@ pub(super) fn refresh_chimp_metadata_text(document: &ChimpDocument, ui: &mut Chi
     ui.metadata_text_dirty = false;
 }
 
+/// A block as a JSON object, one key per entry. A static array's slots and
+/// two properties that shadow a name are separate entries with the same name,
+/// and a JSON object keeps one value per key, so those are keyed `Name[i]` by
+/// their slot, and a name still taken gets `#n` after it. Keyed by name
+/// alone, every slot but the last was silently dropped.
 fn chimp_block_json(block: &PropertyBlock) -> Value {
-    Value::Object(
-        block
-            .iter()
-            .map(|(name, value)| (name.to_owned(), chimp_value_json(value)))
-            .collect(),
-    )
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for entry in &block.entries {
+        *uses.entry(&*entry.name).or_default() += 1;
+    }
+    let mut object = serde_json::Map::new();
+    for entry in &block.entries {
+        let name = &*entry.name;
+        let array_index = entry.slot.map_or(0, |slot| slot.array_index);
+        let mut key = if uses[name] == 1 && array_index == 0 {
+            name.to_owned()
+        } else {
+            format!("{name}[{array_index}]")
+        };
+        let base = key.clone();
+        let mut occurrence = 1;
+        while object.contains_key(&key) {
+            occurrence += 1;
+            key = format!("{base}#{occurrence}");
+        }
+        object.insert(key, chimp_value_json(&entry.value));
+    }
+    Value::Object(object)
 }
 
 fn chimp_value_json(value: &PropValue) -> Value {
     match value {
         PropValue::Bool(value) => json!(value),
         PropValue::Int(value) => json!(value),
+        // JSON has no NaN or infinity, and serde_json writes them as null,
+        // which reads as "no value". Spelled out instead, so the dump says
+        // what the package holds.
+        PropValue::Float(value) if value.is_nan() => json!("NaN"),
+        PropValue::Float(value) if value.is_infinite() => {
+            json!(if value.is_sign_negative() { "-inf" } else { "inf" })
+        }
         PropValue::Float(value) => json!(value),
         PropValue::Name(value) => json!(value.to_string()),
         PropValue::Str(value) => json!(value.to_string()),
@@ -1109,6 +1191,72 @@ fn chimp_value_json(value: &PropValue) -> Value {
 mod tests {
     use super::*;
 
+    /// A non-finite float is spelled out rather than written as null.
+    #[test]
+    fn a_non_finite_float_is_spelled_out_in_the_property_dump() {
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::NAN)), json!("NaN"));
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::INFINITY)), json!("inf"));
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::NEG_INFINITY)), json!("-inf"));
+        assert_eq!(chimp_value_json(&PropValue::Float(1.5)), json!(1.5));
+    }
+
+    /// A section's material index counts in the mesh's own slots, so the
+    /// table is in slot order: two slots on one material both name it, and a
+    /// material the package lists first by package id still lands in its slot.
+    #[test]
+    fn a_mesh_names_its_materials_in_its_own_slot_order() {
+        use blam_tags::iostore::asset::mesh_sync::MaterialSlot;
+        let import = |package: &str| ImportSlot::Package(ImportTarget { package: package.to_owned(), object_hash: 0 });
+        // The import map in package-id order: the visor before the body.
+        let imports = [import("/Game/Elite/MI_Elite_Visor"), import("/Game/Elite/MI_Elite_Body"), ImportSlot::Null];
+        let exports = [ChimpExport { object: "M_Local".to_owned(), class: None, decoded: Err(String::new()) }];
+        let slot = |slot_name: &str, material_object: i32| MaterialSlot { slot_name: slot_name.to_owned(), material_object };
+        let slots = [
+            slot("body", -2),
+            slot("visor", -1),
+            slot("body_again", -2),
+            slot("local", 1),
+            slot("empty", 0),
+            slot("", 0),
+        ];
+        assert_eq!(
+            chimp_slot_material_names(&slots, &imports, &exports),
+            ["MI_Elite_Body", "MI_Elite_Visor", "MI_Elite_Body", "M_Local", "empty", "material_5"]
+        );
+    }
+
+    #[test]
+    fn a_static_arrays_slots_and_shadowed_names_each_keep_their_json_value() {
+        use blam_tags::iostore::object::value::{PropertyEntry, SchemaSlot};
+        let slot = |index, array_index| Some(SchemaSlot { index, array_index, zero_masked: false });
+        let entry = |name: &str, value: i64, slot| PropertyEntry { name: name.into(), value: PropValue::Int(value), slot };
+        let block = PropertyBlock {
+            entries: vec![
+            entry("Plain", 1, slot(0, 0)),
+            entry("X", 10, slot(1, 0)),
+            entry("X", 11, slot(2, 1)),
+            entry("Shadow", 20, slot(3, 0)),
+            entry("Shadow", 21, slot(7, 0)),
+            ],
+            ..PropertyBlock::default()
+        };
+        let json = chimp_block_json(&block);
+        assert_eq!(json["Plain"], json!(1));
+        assert_eq!(json["X[0]"], json!(10));
+        assert_eq!(json["X[1]"], json!(11));
+        assert_eq!(json["Shadow[0]"], json!(20));
+        assert_eq!(json["Shadow[0]#2"], json!(21));
+    }
+
+    #[test]
+    fn a_bulk_entry_is_sliced_from_its_chunk_and_refused_outside_it() {
+        let chunk = [1u8, 2, 3, 4, 5];
+        assert_eq!(slice_bulk_entry(&chunk, 1, 3).unwrap(), [2, 3, 4]);
+        assert!(slice_bulk_entry(&chunk, 4, 3).is_err());
+        assert!(slice_bulk_entry(&chunk, -1, 3).is_err());
+        assert!(slice_bulk_entry(&chunk, 0, -1).is_err());
+    }
+
     /// The exporters read the mesh kind straight off the exports now, not off
     /// a document's preview. A skeletal mesh package also carries static
     /// pieces, and is still skeletal.
@@ -1135,20 +1283,14 @@ mod tests {
     /// that swallowed unreadable packages would report the safe one.
     #[test]
     fn a_referrer_scan_keeps_what_it_could_not_rule_out_separate_from_what_it_cleared() {
-        let clean = ChimpReferrerScan {
-            referrers: Vec::new(),
-            scanned: 100,
-            unreadable: 0,
-        };
-        let partial = ChimpReferrerScan {
-            referrers: Vec::new(),
-            scanned: 100,
-            unreadable: 3,
-        };
-        // Both found nothing; only one of them looked everywhere.
-        assert!(clean.referrers.is_empty() && partial.referrers.is_empty());
-        assert_eq!(clean.unreadable, 0);
-        assert_ne!(partial.unreadable, 0);
+        let clean = scan_chimp_referrers(&SyntheticInstall::new().world, OTHER);
+        assert_eq!(clean.referrers, [THING]);
+        assert_eq!((clean.scanned, clean.unreadable), (1, 0));
+
+        let partial = scan_chimp_referrers(&SyntheticInstall::with_unreadable_package().world, OTHER);
+        assert_eq!(partial.referrers, [THING], "the readable referrer is still found");
+        assert_eq!(partial.scanned, 2);
+        assert_eq!(partial.unreadable, 1, "the junk package was cleared instead of reported");
     }
 
     #[test]
@@ -1169,18 +1311,17 @@ mod tests {
     #[test]
     fn bundled_chimp_usmap_loads_and_invalid_custom_file_is_rejected() {
         assert!(load_chimp_usmap(None).is_ok());
-        let path =
-            std::env::temp_dir().join(format!("baboon-invalid-{}.usmap", uuid::Uuid::new_v4()));
+        let path = crate::core::test_kits::unique_temp_dir("invalid-usmap").join("invalid.usmap");
         std::fs::write(&path, b"not a usmap").unwrap();
-        let error = load_chimp_usmap(Some(&path)).err().expect("invalid USMAP");
+        let error = load_chimp_usmap(Some(&path)).expect_err("invalid USMAP");
         assert!(error.contains("Could not parse USMAP"));
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install plus CE_PAKS and CE_USMAP"]
+    #[ignore = "requires a Campaign Evolved install plus BLAM_TEST_CE_PAKS and CE_USMAP"]
     fn real_custom_usmap_mounts_and_decodes_a_package() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let path = PathBuf::from(std::env::var_os("CE_USMAP").expect("set CE_USMAP"));
         let world = World::open(root, load_chimp_usmap(Some(&path)).unwrap()).unwrap();
         let package = world
@@ -1209,6 +1350,23 @@ mod tests {
     fn reopen(install: &SyntheticInstall, document: &ChimpDocument) -> ChimpDocument {
         let (bytes, _) = rebuild_chimp_document(&install.world, document).unwrap();
         decode_chimp_document(&install.world, document.provider.clone(), bytes).unwrap()
+    }
+
+    /// A value the validator would refuse in an export nobody edited does not
+    /// stop the package rebuilding: it is written back as it was read. The
+    /// same value in an edited export is refused.
+    #[test]
+    fn only_edited_exports_are_validated_on_a_rebuild() {
+        let install = SyntheticInstall::new();
+        let mut document = install.document(THING);
+        set_first_value(&mut document, "Count", PropValue::Bool(true));
+        assert!(rebuild_chimp_document(&install.world, &document).is_err());
+        document.edited_exports.clear();
+        let validated = rebuild_chimp_document(&install.world, &document);
+        assert!(
+            !validated.as_ref().is_err_and(|error| error.starts_with("Could not validate")),
+            "{validated:?}"
+        );
     }
 
     /// An unedited package rebuilds to exactly the bytes it was read from.
@@ -1252,15 +1410,26 @@ mod tests {
         assert!(matches!(first_value(&reopened, "Tag"), PropValue::Name(name) if name.as_str() == "Comet"));
     }
 
-    /// The rebuild refuses what it cannot write back: an orphaned document, a
-    /// reference past the import map, and a value of the wrong type for its
-    /// slot. Each says which package and why.
+    /// The rebuild refuses what it cannot write back: a reference past the
+    /// import map, and a value of the wrong type for its slot. An orphaned
+    /// document is refused a write into a container, but still rebuilds, so
+    /// it can be extracted as its banner promises. Each says which package
+    /// and why.
     #[test]
-    fn a_rebuild_refuses_orphans_bad_references_and_mistyped_values() {
+    fn a_rebuild_refuses_bad_references_and_mistyped_values_and_a_write_refuses_orphans() {
         let install = SyntheticInstall::new();
         let mut document = install.document(THING);
         document.orphaned = true;
-        let error = rebuild_chimp_document(&install.world, &document).unwrap_err();
+        set_first_value(&mut document, "Count", PropValue::Int(42));
+        let (bytes, _) = rebuild_chimp_document(&install.world, &document).expect("an orphan still rebuilds");
+        let (_, _, exports) = decode_chimp_exports(&install.world, &document.provider, &bytes).expect("decodes");
+        assert!(matches!(
+            exports[0].decoded.as_ref().ok().and_then(|export| export.properties()).and_then(|block| {
+                block.entries.iter().find(|entry| &*entry.name == "Count").map(|entry| entry.value.clone())
+            }),
+            Some(PropValue::Int(42))
+        ));
+        let error = refuse_orphaned_write(&document).unwrap_err();
         assert!(
             error.starts_with(
                 "/Game/Test/Thing is no longer in the mounted containers, so it cannot be written back."
@@ -1342,14 +1511,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
-    fn real_fast_type_index_matches_legacy_window() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
+    fn real_header_ladder_matches_the_whole_package() {
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
-        let fast = index_chimp_package_types_with_prefixes(&world, &[64 * 1024, 1024 * 1024]);
-        let legacy = index_chimp_package_types_with_prefixes(&world, &[1024 * 1024]);
-        assert_eq!(fast.package_types, legacy.package_types);
-        assert_eq!(fast.type_counts, legacy.type_counts);
-        assert_eq!(fast.failures, legacy.failures);
+        for package in world.packages() {
+            let fast = chimp_package_header(&world, package)
+                .and_then(|header| chimp_package_type(&world, &header));
+            let whole = package
+                .active_provider()
+                .and_then(|provider| world.read_provider(provider).ok())
+                .and_then(|bytes| FZenPackageHeader::from_ce_bytes(&bytes).ok())
+                .and_then(|header| chimp_package_type(&world, &header));
+            assert_eq!(fast, whole, "{}", package.name);
+        }
     }
 }

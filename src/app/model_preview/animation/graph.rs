@@ -1,7 +1,7 @@
 //! An object's animation graphs: their chain, inheritance and listed animations.
 
-use super::super::super::{TagEntry, TagSource};
-use super::super::{load_referenced_tag_from_source, preview_model_tag};
+use crate::app::{TagEntry, TagSource};
+use crate::app::{export::load_referenced_tag_from_source, model_preview::load::preview_model_tag};
 use super::playback::PreviewAnimationEntry;
 use blam_tags::paths::tag_ref_path;
 use blam_tags::{Animation, TagFile};
@@ -16,7 +16,7 @@ pub(super) fn list_model_animations(
     // A game whose objects list their animations their own way (Halo CE's
     // name a `model_animations`); Halo 2 and the Halo 3 family name a
     // `model_animation_graph` from the `.model`.
-    if let Some(listed) = super::super::load::list_own_animations(source, &model) {
+    if let Some(listed) = crate::app::model_preview::load::list_own_animations(source, &model) {
         return listed;
     }
     let model = preview_model_tag(source, &model)?.unwrap_or(model);
@@ -46,7 +46,7 @@ pub(super) fn list_model_animations(
 /// that will not load ends the chain rather than losing the graph's own list.
 pub(super) fn load_graph_chain(source: &TagSource, first: &str) -> Result<Vec<TagFile>, String> {
     let load = |path: &str| {
-        load_referenced_tag_from_source(source, path, "model_animation_graph", b"jmad")
+        load_referenced_tag_from_source(source, path, "model_animation_graph", *b"jmad")
     };
     let mut seen = vec![first.to_owned()];
     let mut chain = vec![load(first).map_err(|error| error.to_string())?];

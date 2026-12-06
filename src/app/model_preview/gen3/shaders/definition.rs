@@ -1,14 +1,14 @@
 //! A render method definition: its categories, options, vertex types and shared stages, as read off the tag.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::dialect::RenderMethodDialect;
 use super::pass::Gen3Blend;
 use super::{Stage, elements, has_flag, has_flag_labelled};
 use blam_tags::TagStruct;
-use blam_tags::render_method::{BLEND_MODES, REACH_BLEND_MODES};
+use blam_tags::render_method::BlendDialect;
 
 /// Indices into [`VERTEX_TYPES`].
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) const VERTEX_RIGID: usize = 1;
 
 pub(crate) const VERTEX_SKINNED: usize = 2;
@@ -66,6 +66,9 @@ pub(super) struct Gen3SharedStages {
 pub(crate) struct Gen3Definition {
     /// The family: `shader`, `terrain`..
     pub(crate) name: String,
+    /// The tag path it was read from: what tells two definitions of one
+    /// file name in different folders apart.
+    pub(super) path: String,
     dialect: RenderMethodDialect,
     /// The file it compiles, as an `#include` names it: Halo 3's `shader.fx`,
     /// Reach's `templated\shader.fx`.
@@ -84,7 +87,7 @@ pub(crate) struct Gen3Definition {
 pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
     let dialect = RenderMethodDialect::of(&reader.source);
     let tag = reader
-        .load(path, "render_method_definition", b"rmdf")
+        .load(path, "render_method_definition", *b"rmdf")
         .ok()?;
     let root = tag.root();
     let function = |holder: TagStruct<'_>, name: &str| {
@@ -165,6 +168,7 @@ pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3D
         .unwrap_or(0);
     Some(Gen3Definition {
         name,
+        path: path.to_owned(),
         dialect,
         source_file,
         automatic_macros,
@@ -243,9 +247,11 @@ impl Gen3Definition {
     }
 
     /// The `blend_mode` category's choice, as each game's bake reads its name:
-    /// Halo 3's `blend_mode_from_string` ignoring case, Reach's
-    /// `get_alpha_blend_mode_by_name` (0x141167210) minding it. Without the
-    /// category Reach blends `shader_glass` and nothing else.
+    /// a prefix match, case and all, first entry wins, in Halo 3's
+    /// `blend_mode_from_string` (a `strncmp` loop) and Reach's
+    /// `get_alpha_blend_mode_by_name` (0x141167210) alike, each against its
+    /// own table. Without the category Reach blends `shader_glass` and
+    /// nothing else.
     pub(crate) fn blend_of(&self, options: &[usize], glass: bool) -> Gen3Blend {
         let Some(name) = self.chosen("blend_mode", options) else {
             return if glass && self.dialect == RenderMethodDialect::Reach {
@@ -254,18 +260,12 @@ impl Gen3Definition {
                 Gen3Blend::Opaque
             };
         };
-        let index = match self.dialect {
-            RenderMethodDialect::Halo3 => {
-                let name = name.to_ascii_lowercase();
-                BLEND_MODES.iter().position(|mode| name.starts_with(mode))
+        match self.dialect {
+            RenderMethodDialect::Halo3 => Gen3Blend::ALL[BlendDialect::Halo3.mode_index(name)],
+            RenderMethodDialect::Reach => {
+                Gen3Blend::from_reach_index(BlendDialect::Reach.mode_index(name))
             }
-            // Reach's entries past `motion_blur_inhibit` are its own; no
-            // Reach definition offers them as options, so none reach here.
-            RenderMethodDialect::Reach => REACH_BLEND_MODES[..13]
-                .iter()
-                .position(|mode| name.starts_with(mode)),
-        };
-        Gen3Blend::ALL[index.unwrap_or(0)]
+        }
     }
 }
 
@@ -317,7 +317,7 @@ pub(super) fn entry_functions(dialect: RenderMethodDialect, entry: &str) -> (Str
 
 #[cfg(test)]
 mod stage_option_tests {
-    use super::super::*;
+    use crate::app::model_preview::gen3::shaders::*;
 
     fn category(name: &str, options: &[&str]) -> Gen3Category {
         let option = |name: &&str| Gen3Option {
@@ -336,6 +336,7 @@ mod stage_option_tests {
     fn definition(automatic_macros: bool, shared: &[(&str, Gen3SharedStages)]) -> Gen3Definition {
         Gen3Definition {
             name: "shader".to_owned(),
+            path: "shaders\\shader".to_owned(),
             dialect: RenderMethodDialect::Reach,
             source_file: "templated\\shader.fx".to_owned(),
             automatic_macros,
@@ -377,8 +378,10 @@ mod stage_option_tests {
         reach.categories[1].options[1].name = "ADDITIVE".to_owned();
         assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Opaque, "Reach minds case");
         assert_eq!(reach.blend(&[0, 3]), Gen3Blend::AlphaBlend);
+        // Halo 3's `blend_mode_from_string` is a `strncmp` loop: it minds
+        // case too (E08a-14).
         reach.dialect = RenderMethodDialect::Halo3;
-        assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Additive, "Halo 3 does not");
+        assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Opaque, "Halo 3 minds case too");
 
         let mut glass = definition(false, &[]);
         glass.categories.truncate(1);

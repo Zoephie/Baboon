@@ -23,7 +23,7 @@ mod mesh_weld;
 use level_export::{ExportStage, MeshDetail};
 pub(in crate::app) use level_export::{write_blend_export, write_segmented_usd};
 use level_segment::SegmentBudget;
-use std::io::{Cursor, Write};
+use std::io::Write;
 
 use blam_tags::iostore::asset::texture2d::{Texture2dSurfaces, decode_texture2d_surfaces};
 use blam_tags::iostore::container::writer::{
@@ -32,8 +32,7 @@ use blam_tags::iostore::container::writer::{
 };
 use blam_tags::iostore::object::archive::ExportContext;
 use blam_tags::iostore::object::edit::{
-    count_object_references, default_value_for_type, property_type_for_slot, set_property_slot,
-    validate_value_for_type,
+    default_value_for_type_in_with, set_property_slot_with, validate_value_for_type,
 };
 use blam_tags::iostore::object::export::{Export, ExportBlock, read_export_in, write_export_in};
 use blam_tags::iostore::object::hand_written as chimp_hw;
@@ -43,16 +42,16 @@ use blam_tags::iostore::object::usmap::PropertyType;
 use blam_tags::iostore::object::value::{FName, PropValue, PropertyBlock};
 use blam_tags::iostore::package::builder::{read_payloads, write_package};
 use blam_tags::iostore::package::imports::{
-    ImportSlot, ImportTarget, import_package_index, import_slot_of, public_export_hash,
+    ImportSlot, ImportTarget, import_slot_of, public_export_hash, public_export_hash_of,
     read_import_slots, write_import_slots,
 };
 use blam_tags::iostore::package::name_map::FMappedName;
 use blam_tags::iostore::package::ue_types::{FPackageObjectIndex, FPackageObjectIndexType};
 use blam_tags::iostore::package::zen::{EExportFilterFlags, EZenPackageVersion, FZenPackageHeader};
-use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
-use blam_tags::iostore::static_mesh::StaticMesh;
-use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::world::{CE_HEADER_VERSION, CE_TOC_VERSION, PackageProvider, World};
+use blam_tags::iostore::asset::skeletal_mesh::SkeletalMesh;
+use blam_tags::iostore::asset::static_mesh::StaticMesh;
+use blam_tags::iostore::object::usmap::Usmap;
+use blam_tags::iostore::world::{CE_HEADER_VERSION, PackageProvider, PackageRecord, World};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -120,12 +119,12 @@ pub(in crate::app) enum ChimpCommand {
     ExportTexture,
     /// Export the level the open level prompt is for.
     ExportLevel,
-    /// The open discard prompt's Save: open the save dialog for the close it
-    /// holds.
-    SaveBeforeClose,
-    /// The open discard prompt's Discard: restore its packages, then run its
-    /// close.
-    Discard,
+    /// Kit `kit`'s discard prompt's Save: open the save dialog for the close
+    /// it holds.
+    SaveBeforeClose { kit: KitId },
+    /// Kit `kit`'s discard prompt's Discard: restore its packages, then run
+    /// its close.
+    Discard { kit: KitId },
     /// The save dialog's choice for a kit's modified packages.
     Save {
         kit: KitId,
@@ -237,12 +236,12 @@ impl Baboon {
             }
             ChimpCommand::ExportMesh { with_textures } => {
                 if let Some(prompt) = self.dialogs.close::<ChimpMeshTexturePrompt>() {
-                    self.start_chimp_mesh_export(prompt, with_textures, ctx.clone());
+                    self.start_chimp_mesh_export(prompt, with_textures, &ctx.clone());
                 }
             }
             ChimpCommand::ExportTexture => {
                 if let Some(prompt) = self.dialogs.close::<ChimpTextureExportPrompt>() {
-                    self.start_chimp_texture_export(prompt, ctx.clone());
+                    self.start_chimp_texture_export(prompt, &ctx.clone());
                 }
             }
             ChimpCommand::ExportLevel => {
@@ -250,13 +249,13 @@ impl Baboon {
                     self.start_chimp_level_export(prompt, ctx.clone());
                 }
             }
-            ChimpCommand::SaveBeforeClose => {
-                if let Some(prompt) = self.dialogs.close::<ChimpDiscardPrompt>() {
+            ChimpCommand::SaveBeforeClose { kit } => {
+                if let Some(prompt) = self.dialogs.close_where::<ChimpDiscardPrompt>(|prompt| prompt.kit == kit) {
                     self.save_chimp_before_close(prompt);
                 }
             }
-            ChimpCommand::Discard => {
-                if let Some(prompt) = self.dialogs.close::<ChimpDiscardPrompt>() {
+            ChimpCommand::Discard { kit } => {
+                if let Some(prompt) = self.dialogs.close_where::<ChimpDiscardPrompt>(|prompt| prompt.kit == kit) {
                     self.discard_chimp_for_prompt(prompt, ctx);
                 }
             }
@@ -275,9 +274,9 @@ impl Baboon {
                     return true;
                 };
                 match what {
-                    ChimpExtraction::Package => self.extract_chimp_package(kit_index, &package),
-                    ChimpExtraction::Json => self.extract_chimp_json(kit_index, &package),
-                    ChimpExtraction::Export => self.extract_chimp_export(kit_index, &package),
+                    ChimpExtraction::Package => self.extract_chimp_package(kit_index, &package, ctx),
+                    ChimpExtraction::Json => self.extract_chimp_json(kit_index, &package, ctx),
+                    ChimpExtraction::Export => self.extract_chimp_export(kit_index, &package, ctx),
                     ChimpExtraction::Texture => {
                         self.begin_extract_chimp_texture(kit_index, &package)
                     }
@@ -291,7 +290,7 @@ impl Baboon {
             }
             ChimpCommand::ScanReferrers { kit, package } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_referrer_scan(kit_index, package, ctx.clone());
+                    self.begin_chimp_referrer_scan(kit_index, package, &ctx.clone());
                 }
             }
             ChimpCommand::Focus { kit, package } => {
@@ -306,17 +305,17 @@ impl Baboon {
             }
             ChimpCommand::Mount { kit } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_mount(kit_index, ctx.clone());
+                    self.begin_chimp_mount(kit_index, &ctx.clone());
                 }
             }
             ChimpCommand::Open { kit, package } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_open_package(kit_index, package, ctx.clone());
+                    self.begin_chimp_open_package(kit_index, package, &ctx.clone());
                 }
             }
             ChimpCommand::ExtractPakFile { kit, path } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.extract_chimp_pak_file(kit_index, &path);
+                    self.extract_chimp_pak_file(kit_index, &path, ctx);
                 }
             }
         }
@@ -345,8 +344,7 @@ impl Baboon {
             }
         }
         if blocked {
-            self.model.status =
-                "Save or discard modified Chimp packages before closing them.".to_owned();
+            self.model.warning("Save or discard modified Chimp packages before closing them.");
         }
     }
 }
@@ -357,4 +355,8 @@ pub(in crate::app) struct ChimpFeature {
     pub(in crate::app) chimp_level_job: Option<ChimpLevelJob>,
     /// Kits with a Chimp save running, and the close to run once it lands.
     pub(in crate::app) chimp_writes: HashMap<KitId, Option<PendingCloseAction>>,
+    /// Exports running on a clone of each kit's mounted world (textures,
+    /// meshes, legacy-pak files), counted so a refused container write can
+    /// say that is what holds it.
+    pub(in crate::app) exports_in_flight: HashMap<KitId, usize>,
 }

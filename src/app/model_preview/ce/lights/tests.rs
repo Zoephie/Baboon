@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::model_preview::ce::functions::mark_outputs_read;
+use crate::app::model_preview::ce::options::{PeriodicFunction, TransitionFunction};
 use std::sync::Arc;
 
 /// A view from 10 units down -y, looking along +y.
@@ -19,12 +21,12 @@ fn reflection(position: f32) -> CeReflection {
         rotation: 0.0,
         radius: [0.1, 0.5],
         brightness: [1.0, 1.0],
-        brightness_scaled_by: 0,
+        brightness_scaled_by: BrightnessScale::None,
         tint: NO_COLOR,
         lower: NO_COLOR,
         upper: NO_COLOR,
-        interpolation: 0,
-        animation_function: 0,
+        interpolation: RgbInterpolation::default(),
+        animation_function: PeriodicFunction::One,
         animation_period: 0.0,
         animation_phase: 0.0,
     }
@@ -36,11 +38,12 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
         node: 0,
         position: [1.0, 0.0, 0.0],
         forward: [0.0, -1.0, 0.0],
+        marker_scale: 1.0,
         primary: Some(0),
         change_color: None,
         lower: [0.0, 0.0, 0.0, 1.0],
         upper: [1.0, 0.5, 0.0, 1.0],
-        interpolation: 0,
+        interpolation: RgbInterpolation::default(),
         dynamic: true,
         spares_owner: false,
         radius: 2.0,
@@ -51,12 +54,15 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
             cones: [1.0, 1.0],
             fade: [0.0, 0.0],
             corona_scale: [2.0, 1.0],
-            rotation_function: 0,
+            rotation_function: CoronaRotation::None,
             rotation_scale: std::f32::consts::TAU,
             occlusion_radius: 0.1,
             occlusion_offset: OcclusionOffset::TowardViewer,
             reflections,
             images: Vec::new(),
+            no_occlusion_test: false,
+            first_person_only: false,
+            scale_by_marker: false,
         })),
     }
 }
@@ -212,15 +218,15 @@ fn the_occlusion_patch_sits_where_the_flare_says() {
 fn a_corona_turns_with_how_the_light_faces_the_view() {
     // Seen head on, the light points straight back at the viewer.
     let facing = [0.0, -1.0, 0.0];
-    assert_eq!(corona_rotation(0, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
-    assert_eq!(corona_rotation(1, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
+    assert_eq!(corona_rotation(CoronaRotation::None, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
+    assert_eq!(corona_rotation(CoronaRotation::RotationA, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
     // Turned a quarter away to the right, the share is a quarter turn.
-    let sideways = corona_rotation(2, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &VIEW);
+    let sideways = corona_rotation(CoronaRotation::RotationB, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &VIEW);
     assert!((sideways.abs() - 0.25).abs() < 1e-5, "{sideways}");
     // Only the first reflection, the corona, carries it.
     let mut turning = light(vec![reflection(0.0), reflection(0.0)]);
     let flare = Arc::make_mut(turning.flare.as_mut().unwrap());
-    flare.rotation_function = 2;
+    flare.rotation_function = CoronaRotation::RotationB;
     turning.forward = [1.0, 0.0, 0.0];
     let drawn = sprites(&turning, 1.0);
     assert!(drawn[0].rotation.abs() > 1.0);
@@ -232,6 +238,44 @@ fn no_source_reads_full() {
     let mut light = light(vec![reflection(0.0)]);
     light.primary = None;
     assert_eq!(sprites(&light, 0.0).len(), 1);
+}
+
+/// `light` with its flare changed by `change`.
+fn with_flare(change: impl FnOnce(&mut CeFlare)) -> CeLight {
+    let mut light = light(vec![reflection(0.0), reflection(0.0)]);
+    let mut flare = (**light.flare.as_ref().unwrap()).clone();
+    change(&mut flare);
+    light.flare = Some(Arc::new(flare));
+    light
+}
+
+#[test]
+fn a_first_person_only_flare_is_not_drawn_in_the_preview() {
+    let light = with_flare(|flare| flare.first_person_only = true);
+    assert!(sprites(&light, 1.0).is_empty());
+    assert!(
+        light
+            .occlusion_patch(&[1.0; 4], &[[1.0; 3]; 4], None, &VIEW)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_flare_without_an_occlusion_test_is_wholly_seen() {
+    let untested = with_flare(|flare| flare.no_occlusion_test = true);
+    assert_eq!(untested.flare_seen(|| panic!("not tested")), Some(1.0));
+    let tested = light(Vec::new());
+    assert_eq!(tested.flare_seen(|| Some(0.25)), Some(0.25));
+}
+
+#[test]
+fn a_flare_scaled_by_marker_takes_the_markers_scale() {
+    let mut scaled = with_flare(|flare| flare.scale_by_marker = true);
+    scaled.marker_scale = 3.0;
+    assert_eq!(sprites(&scaled, 1.0)[1].extent, [1.5, 1.5]);
+    let mut unscaled = light(vec![reflection(0.0), reflection(0.0)]);
+    unscaled.marker_scale = 3.0;
+    assert_eq!(sprites(&unscaled, 1.0)[1].extent, [0.5, 0.5]);
 }
 
 #[test]
@@ -263,20 +307,9 @@ fn the_first_reflection_dims_the_rest() {
 
 #[test]
 fn a_change_color_tints_by_the_bounds_alpha() {
-    assert_eq!(light_color(0, [1.0; 4], [1.0; 4], [0.5; 3], 1.0), [1.0; 3]);
+    assert_eq!(light_color(RgbInterpolation::default(), [1.0; 4], [1.0; 4], [0.5; 3], 1.0), [1.0; 3]);
     let unset = [1.0, 1.0, 1.0, 0.0];
-    assert_eq!(light_color(0, unset, unset, [0.5; 3], 1.0), [0.5; 3]);
-}
-
-#[test]
-fn transitions_read_their_tables_and_linear_reads_none() {
-    assert_eq!(transition_evaluate(0, 0.3), 0.3);
-    assert_eq!(transition_evaluate(0, 1.7), 1.0);
-    assert_eq!(transition_evaluate(0, f32::NAN), 0.0);
-    // Squared, a byte to the step: near enough a quarter at a half.
-    assert!((transition_evaluate(3, 0.5) - 0.25).abs() < 0.01);
-    assert!((transition_evaluate(1, 0.25) - 0.5).abs() < 0.01);
-    assert_eq!(transition_evaluate(4, 0.0), 0.0);
+    assert_eq!(light_color(RgbInterpolation::default(), unset, unset, [0.5; 3], 1.0), [0.5; 3]);
 }
 
 #[test]
@@ -284,7 +317,7 @@ fn an_effects_light_fades_by_its_age_and_then_is_gone() {
     let def = CeEffectLightDef {
         light: light(Vec::new()),
         duration: 30.0,
-        falloff: 0,
+        falloff: TransitionFunction::Linear,
     };
     let made = |age| def.at(0, 0, [0.0; 3], [1.0, 0.0, 0.0], age, 0.5);
     assert_eq!(made(0).and_then(|light| light.fixed), Some(0.5));
@@ -317,7 +350,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         GameId::HaloCe,
         "vehicles\\warthog\\warthog",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let ce = &data.preview.ce;
     let gun = ce
@@ -325,7 +358,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         .iter()
         .find(|weapon| weapon.object == 1)
         .expect("the hidden gun's triggers are read");
-    let mut shots = super::super::firing::CeShots::new();
+    let mut shots = crate::app::model_preview::ce::firing::CeShots::new();
     let shot = shots
         .entry((data.geometry_id, 1))
         .or_default()

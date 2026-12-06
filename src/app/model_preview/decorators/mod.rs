@@ -77,11 +77,12 @@ pub(crate) struct DecoratorSet {
     /// The wind it sways in: the globals' default.
     pub wind: Option<std::sync::Arc<WindDefinition>>,
     pub types: Vec<DecoratorType>,
-    /// Each type's mesh, by type: the nearest level's.
-    pub meshes: Vec<DecoratorMesh>,
+    /// Each type's mesh, by type: the nearest level's. Shared, so a change
+    /// of layout copies the placements and not the geometry.
+    pub meshes: std::sync::Arc<[DecoratorMesh]>,
     /// Reach's and Halo 4's further levels' meshes, by type, in the order
     /// their slots name them: model `n` is `levels[n − 1]`.
-    pub levels: Vec<Vec<DecoratorMesh>>,
+    pub levels: std::sync::Arc<[Vec<DecoratorMesh>]>,
     /// Reach's and Halo 4's levels and how the game picks between them.
     pub detail: Option<lod::DetailLevels>,
     /// The pattern the game stipples its levels' cross-fade through.
@@ -183,6 +184,7 @@ impl DecoratorSet {
     }
 
     /// How many of type `index` the patch stands.
+    #[cfg(test)]
     pub(crate) fn placed(&self, index: usize) -> usize {
         if let Some(set) = &self.halo2 {
             return set
@@ -204,6 +206,47 @@ impl DecoratorSet {
             .count()
     }
 
+    /// [`Self::placed`] for every type, in one pass over the placements: a
+    /// card listing the types would otherwise walk them once per type.
+    pub(crate) fn placed_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0usize; self.types.len()];
+        let types: Vec<usize> = if let Some(set) = &self.halo2 {
+            // Each class's first type, as `type_index` sums them.
+            let mut first = Vec::with_capacity(set.classes.len());
+            let mut sum = 0;
+            for class in &set.classes {
+                first.push(sum);
+                sum += class.permutations.len();
+            }
+            set.records
+                .iter()
+                .filter_map(|record| Some(first.get(record.class)? + record.permutation))
+                .collect()
+        } else if let Some(collection) = &self.halo_ce {
+            collection.instances.iter().map(|instance| instance.type_index).collect()
+        } else {
+            self.placements.iter().map(|placement| placement.type_index).collect()
+        };
+        for index in types {
+            if let Some(count) = counts.get_mut(index) {
+                *count += 1;
+            }
+        }
+        counts
+    }
+
+    /// How many the patch stands in all, from whichever game's placements
+    /// it keeps: Halo 2's records, Halo CE's instances or the later games'.
+    pub(crate) fn placed_total(&self) -> usize {
+        if let Some(set) = &self.halo2 {
+            return set.records.len();
+        }
+        if let Some(collection) = &self.halo_ce {
+            return collection.instances.len();
+        }
+        self.placements.len()
+    }
+
     /// Whether type `index` has anything to draw.
     pub(crate) fn draws_type(&self, index: usize) -> bool {
         if let Some(set) = &self.halo2 {
@@ -218,8 +261,17 @@ impl DecoratorSet {
     }
 
     /// The type a batch's region names ([`bake::type_name`]).
+    ///
+    /// The name begins with the type's index, so that is read and checked
+    /// against the type it names: it runs per batch every frame, and building
+    /// each type's name to compare would allocate for every one.
     pub(crate) fn type_of_region(&self, region: &str) -> Option<usize> {
-        (0..self.types.len())
-            .find(|&index| bake::type_name(index, &self.types[index].mesh_name) == region)
+        let (number, mesh_name) = match region.split_once(": ") {
+            Some((number, mesh_name)) => (number, mesh_name),
+            None => (region, ""),
+        };
+        let index: usize = number.parse().ok()?;
+        let named = self.types.get(index)?;
+        (named.mesh_name == mesh_name).then_some(index)
     }
 }

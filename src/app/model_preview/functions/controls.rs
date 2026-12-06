@@ -1,8 +1,8 @@
 //! The panel's function controls and event effects.
 
-use super::super::super::ui_kit::button_icons::ButtonIcon;
-use super::super::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
-use super::ThemedCheckbox;
+use crate::app::ui_kit::button_icons::ButtonIcon;
+use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
+use crate::app::ui_kit::ThemedCheckbox;
 use super::read::{FunctionInputs, FunctionValues, ObjectFunctions};
 use eframe::egui;
 use eframe::egui::Ui;
@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn function_names<'a>(
     }
     names
         .into_iter()
-        .partition(|name| super::super::effects::is_event_function(name))
+        .partition(|name| crate::app::model_preview::effects::is_event_function(name))
 }
 
 /// Turns on each event effect pressed last frame. Run every frame, whether
@@ -36,7 +36,7 @@ pub(in crate::app::model_preview) fn settle_event_effects(
     set: &mut FunctionInputs,
 ) {
     for name in events {
-        if let Some(value) = set.get_mut(&(key, (*name).to_owned()))
+        if let Some(value) = set.get_mut(key, name)
             && *value == STARTING
         {
             *value = 1.0;
@@ -56,7 +56,7 @@ pub(in crate::app::model_preview) fn draw_event_effects(
 ) {
     for name in events {
         if play_row(ui, rows, ButtonIcon::Play, name, "Play this effect") {
-            set.insert((key, (*name).to_owned()), STARTING);
+            set.insert(key, *name, STARTING);
             // It has to be seen off for a frame before it can come on.
             ui.ctx().request_repaint();
         }
@@ -80,15 +80,9 @@ pub(in crate::app::model_preview) fn draw_function_controls(
                           the preview does not have, such as an effect's particles.";
     let reached = functions.reaching(shader_inputs);
     let drawn = |name: &str| reached.iter().any(|known| known == name);
-    // What the functions make, each once, but those the type exports: their
-    // names answer to the sliders for the inputs.
-    let mut exports: Vec<&str> = Vec::new();
-    for function in &functions.functions {
-        let export = function.export.as_str();
-        if !export.is_empty() && !exports.contains(&export) && !functions.type_exports(export) {
-            exports.push(export);
-        }
-    }
+    // What the functions and switches make, each once, but those the type
+    // exports: their names answer to the sliders for the inputs.
+    let exports = functions.panel_exports();
     let mut rows = CardRows::default();
     let row_width = ui.available_width().max(1.0);
     // Names are long here: up to the column's widest, leaving the slider
@@ -97,7 +91,7 @@ pub(in crate::app::model_preview) fn draw_function_controls(
         .min((row_width - LEAD_WIDTH - 130.0).max(40.0));
     for &name in names {
         let at_rest = functions.idle(name);
-        let mut value = set.get(&(key, name.to_owned())).copied().unwrap_or(at_rest);
+        let mut value = set.get(key, name).unwrap_or(at_rest);
         let row = rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn(name), |ui| {
                 lead_cell(ui, |_| ());
@@ -107,15 +101,14 @@ pub(in crate::app::model_preview) fn draw_function_controls(
         });
         row.response.on_disabled_hover_text(UNREAD);
         if row.inner {
-            set.insert((key, name.to_owned()), value);
+            set.insert(key, name, value);
         }
     }
     for export in exports {
         let computed = values.get(export).copied().unwrap_or(0.0);
-        let held = (key, export.to_owned());
         rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn(export), |ui| {
-                let mut scripted = set.contains_key(&held);
+                let mut scripted = set.contains(key, export);
                 // Set as a script would, its slider moves; otherwise it shows
                 // what the function makes.
                 let toggle = lead_cell(ui, |ui| {
@@ -124,13 +117,13 @@ pub(in crate::app::model_preview) fn draw_function_controls(
                 });
                 if toggle.changed() {
                     if scripted {
-                        set.insert(held.clone(), computed);
+                        set.insert(key, export, computed);
                     } else {
-                        set.remove(&held);
+                        set.remove(key, export);
                     }
                 }
                 name_cell(ui, export, name_width);
-                match set.get_mut(&held) {
+                match set.get_mut(key, export) {
                     Some(value) => {
                         value_slider(ui, value, true);
                     }

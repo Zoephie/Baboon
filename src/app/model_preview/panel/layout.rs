@@ -3,17 +3,17 @@
 //! height; above it the viewport takes every point the Model Setup sidebar
 //! leaves, and the sidebar is as wide as its edge was last dragged.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
-use super::super::super::ui_kit::dock::{
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
+use crate::app::ui_kit::dock::{
     SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar,
 };
-use super::super::super::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
-use super::super::super::{GameId, TagEntry, TagNameIndex};
-use super::super::{
-    FieldEditContext, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewData,
-    ModelPreviewState, PreviewAnimationPlayback, is_previewable_geometry_group_for_game,
+use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
+use crate::app::{GameId, TagEntry, TagNameIndex};
+use crate::app::{
+    editor::{FieldEditContext, is_previewable_geometry_group_for_game},
+    model_preview::{state::{MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewState}, data::ModelPreviewData, animation::PreviewAnimationPlayback},
 };
-use super::super::state::ReloadingPreview;
+use crate::app::model_preview::state::ReloadingPreview;
 use super::animation::{animation_card_height, draw_animation_player};
 use super::functions::draw_setup_body;
 use super::section::{
@@ -41,20 +41,31 @@ pub(in crate::app::model_preview) const MIN_MODEL_PREVIEW_PANEL_HEIGHT: f32 = 36
 /// Whether the preview resolves `game`'s materials to textures, by its
 /// rules.
 pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Option<GameId>) -> bool {
-    super::super::load::rules(game).textures
+    crate::app::model_preview::load::rules(game).textures
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The tag a model preview panel shows, and what reads it.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PreviewedTag<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) source_game: Option<GameId>,
+}
+
 pub(in crate::app) fn draw_model_preview_panel(
     ui: &mut Ui,
-    tag: &TagFile,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source_game: Option<GameId>,
+    previewed: PreviewedTag<'_>,
     state: &mut ModelPreviewState,
     model_setup_width: &mut f32,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let PreviewedTag {
+        tag,
+        entry,
+        names,
+        source_game,
+    } = previewed;
     let is_model = is_previewable_geometry_group_for_game(entry.group_tag, names, source_game);
     if !is_model {
         return;
@@ -74,7 +85,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     let (page, _) = ui.allocate_exact_size(size, Sense::hover());
     let rects = panel_rects(page, setup_width_for(state, *model_setup_width));
 
-    let own_view = super::super::load::own_view_settings(tag);
+    let own_view = crate::app::model_preview::load::own_view_settings(tag);
     if state.needs_preview_load(&entry.key) {
         // The same model with new settings (Game Shaders, a weapon) keeps its
         // page: drawn from the model as it was, held aside once the load is
@@ -110,13 +121,15 @@ pub(in crate::app) fn draw_model_preview_panel(
         let page_width = page.width();
         let refreshed = draw_reloading_page(
             ui,
-            &rects,
             &panel,
             state,
             shown.animation.display_copy(),
-            page_width,
-            model_setup_width,
-            edit,
+            PageCx {
+                rects: &rects,
+                page_width,
+                setup_width: model_setup_width,
+                edit,
+            },
         );
         // Refresh Model starts over from the loading shells.
         if !refreshed {
@@ -135,14 +148,15 @@ pub(in crate::app) fn draw_model_preview_panel(
         });
         return;
     };
-    let mut restore_data = Some(data_result);
-    let data = match restore_data.as_ref().expect("preview data just set") {
+    // Held by value while the page draws (the cards take `state` whole), and
+    // put back in one place below: a load the cards asked for drops it.
+    let mut data = match data_result {
         Ok(data) => data,
         Err(error) => {
             in_rect(ui, page, "model_preview_error", |ui| {
-                ui.colored_label(crate::app::ui_kit::panel_error_text(), error);
+                ui.colored_label(crate::app::ui_kit::panel_error_text(), &error);
             });
-            state.data = restore_data.take();
+            state.data = Some(Err(error));
             return;
         }
     };
@@ -152,7 +166,7 @@ pub(in crate::app) fn draw_model_preview_panel(
         source_game,
         supports_textures,
         own_view,
-        data,
+        data: &data,
         reloading: false,
     };
 
@@ -164,9 +178,10 @@ pub(in crate::app) fn draw_model_preview_panel(
     // After a reload, the page before it stays beside the new viewport
     // until what follows the load has arrived.
     let now = ui.input(|input| input.time);
+    let was_settling = state.settling.is_some();
     let settling = state.settling.take().and_then(|mut settling| {
         settling.since.get_or_insert(now);
-        (!state.page_settled(&settling, data, now)).then_some(settling)
+        (!state.page_settled(&settling, &data, now)).then_some(settling)
     });
     if let Some(settling) = &settling {
         let held = PreviewPanel {
@@ -183,17 +198,16 @@ pub(in crate::app) fn draw_model_preview_panel(
             draw_animation_player(ui, &panel, state);
         });
     }
+    // The old page settled: what was set for its geometry is read by nothing.
+    if was_settling && settling.is_none() {
+        state.forget_function_inputs_except(&[data.geometry_id]);
+    }
     state.settling = settling;
     if requests.mutation {
         state.invalidate_load();
     } else if !requests.reload {
-        state.data = match restore_data.take() {
-            Some(Ok(mut data)) => {
-                relayout_in_place(&mut data, state);
-                Some(Ok(data))
-            }
-            other => other,
-        };
+        relayout_in_place(&mut data, state);
+        state.data = Some(Ok(data));
     }
 }
 
@@ -202,10 +216,10 @@ pub(in crate::app) fn draw_model_preview_panel(
 /// radius, both of which a new patch moves, so the focus takes up the move
 /// and the zoom the change of radius.
 fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState) {
-    use super::super::common::camera::preview_center_radius;
+    use crate::app::model_preview::common::camera::preview_center_radius;
     let mesh = data.mesh_id;
     let (center, radius) = preview_center_radius(&data.preview);
-    super::super::decorators::relayout(data, state.decorator_layout);
+    crate::app::model_preview::decorators::relayout(data, state.decorator_layout);
     if data.mesh_id == mesh {
         return;
     }
@@ -220,17 +234,24 @@ fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState)
 /// (Game Shaders, a weapon): the header works as ever, the viewport waits on
 /// the load, and the sidebar and player show what they did, still, until the
 /// new model arrives.
-#[allow(clippy::too_many_arguments)]
+/// The page's frame as a draw lays it out: where each card goes, how wide
+/// the page is, the sidebar's width the resize handle drags, and the field
+/// edits the cards make.
+struct PageCx<'a, 'e> {
+    rects: &'a PanelRects,
+    page_width: f32,
+    setup_width: &'a mut f32,
+    edit: &'a mut FieldEditContext<'e>,
+}
+
 fn draw_reloading_page(
     ui: &mut Ui,
-    rects: &PanelRects,
     panel: &PreviewPanel<'_>,
     state: &mut ModelPreviewState,
     shown_animation: PreviewAnimationPlayback,
-    page_width: f32,
-    model_setup_width: &mut f32,
-    edit: &mut FieldEditContext<'_>,
+    page: PageCx<'_, '_>,
 ) -> bool {
+    let PageCx { rects, page_width, setup_width: model_setup_width, edit } = page;
     // Header actions write nothing to the tag; a click on Refresh Model, or
     // a shading change, starts its own load next pass. Says whether Refresh
     // Model was clicked.
@@ -355,7 +376,7 @@ pub(in crate::app::model_preview) struct PreviewPanel<'a> {
     pub(in crate::app::model_preview) source_game: Option<GameId>,
     pub(in crate::app::model_preview) supports_textures: bool,
     /// The view menu's own settings for the tag's model, if its game has any.
-    pub(in crate::app::model_preview) own_view: Option<super::super::load::OwnViewSettings>,
+    pub(in crate::app::model_preview) own_view: Option<crate::app::model_preview::load::OwnViewSettings>,
     pub(in crate::app::model_preview) data: &'a ModelPreviewData,
     /// Drawn from the model as it was while another loads: the viewport
     /// waits. Said here, not asked of the state, whose data the page holds
@@ -629,7 +650,7 @@ mod tests {
             GameId::Halo3,
             "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
             "decorator_set",
-            b"dctr",
+            *b"dctr",
         );
         let mut state = ModelPreviewState {
             focus: [0.3, -0.2, 0.1],

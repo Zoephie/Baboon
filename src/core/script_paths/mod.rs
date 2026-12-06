@@ -32,10 +32,12 @@ use blam_tags::{TagFieldData, TagFile};
 use crate::core::folder_merge::Transaction;
 use crate::core::game::GameId;
 use crate::core::source::{KitLayout, TagEntry, TagEntryLocation, TagSource, read_entry};
+use crate::core::script_tags::{SCRIPT_TAG_GROUP, scenario_source_files};
 use crate::core::tag_path;
 
 use hs::Place;
 use types::{Expected, Signatures, TagKind};
+use std::fmt::Write as _;
 
 /// Whether Baboon checks a game's scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +56,7 @@ pub(crate) fn script_support(game: Option<GameId>) -> Option<ScriptSupport> {
             Some(ScriptSupport::Checked)
         }
         GameId::Halo2Amp | GameId::Halo4 => Some(ScriptSupport::NotChecked),
-        GameId::CampaignEvolved => None,
+        GameId::CampaignEvolved | GameId::Halo5 => None,
     }
 }
 
@@ -210,6 +212,9 @@ impl ScriptImpact {
 pub(crate) struct ScriptReport {
     pub kind: ChangeKind,
     pub scripts: Vec<ScriptImpact>,
+    /// Script files and scenario or script tags that could not be read, and
+    /// why: nothing in them was checked, so their paths may still break.
+    pub unreadable: Vec<(PathBuf, String)>,
 }
 
 /// What fixing scripts changed.
@@ -236,10 +241,8 @@ impl ScriptFixSummary {
             self.fixed, self.scripts
         );
         if self.cant_fix > 0 {
-            line.push_str(&format!(
-                "; {} script path(s) could mean more than one tag and were left unchanged",
-                self.cant_fix
-            ));
+            let _ = write!(line, "; {} script path(s) could mean more than one tag and were left unchanged",
+                self.cant_fix);
         }
         Some(line)
     }
@@ -248,6 +251,10 @@ impl ScriptFixSummary {
 /// The kit whose scripts an operation reaches.
 pub(crate) struct ScriptKit<'a> {
     pub tags_root: &'a Path,
+    /// The kit's data folder, from `LoadedSourceData::kit_layout()`: a
+    /// profile may pick one other than `<tags parent>\data` (`data_moda`
+    /// beside `tags_moda`). `None` falls back to the standard layout.
+    pub data: Option<&'a Path>,
     pub game: GameId,
     /// For reading scenario tags.
     pub source: &'a TagSource,
@@ -265,13 +272,15 @@ pub(crate) fn check_scripts(
     if changes.is_empty() || script_support(Some(kit.game)) != Some(ScriptSupport::Checked) {
         return Ok(ScriptReport {
             kind: changes.kind,
-            scripts: Vec::new(),
+            ..ScriptReport::default()
         });
     }
-    let copies = collect(kit, changes, &|path| path.to_path_buf(), cancelled)?;
+    let mut unreadable = Vec::new();
+    let copies = collect(kit, changes, &|path| path.to_path_buf(), cancelled, &mut unreadable)?;
     Ok(ScriptReport {
         kind: changes.kind,
         scripts: impacts(&copies),
+        unreadable,
     })
 }
 
@@ -292,7 +301,9 @@ pub(crate) fn fix_scripts(
     {
         return Ok(ScriptFixSummary::default());
     }
-    let copies = collect(kit, changes, relocate, &|| false)?;
+    // What the check could not read it reported already; the fix can do no
+    // more with those files than skip them.
+    let copies = collect(kit, changes, relocate, &|| false, &mut Vec::new())?;
     let mut summary = ScriptFixSummary::default();
     for impact in impacts(&copies) {
         let fixed = impact.count(Outcome::Fixed);
@@ -328,7 +339,7 @@ pub(crate) fn fix_scripts(
     }
     for (path, text) in data_files {
         transaction.will_modify(&path)?;
-        write_file(&path, &text)
+        crate::core::fs_atomic::write_atomic(&path, &text)
             .map_err(|error| format!("Could not update script {}: {error}", path.display()))?;
         summary.files_written += 1;
     }
@@ -350,7 +361,7 @@ pub(crate) fn fix_scripts(
                 .set(TagFieldData::Data(text))
                 .map_err(|error| {
                     format!(
-                        "Could not update a script in {}: {error:?}",
+                        "Could not update a script in {}: {error}",
                         entry.display_path
                     )
                 })?;
@@ -391,11 +402,14 @@ struct ScannedCopy {
     edits: Vec<(usize, usize, String)>,
 }
 
+/// Every copy of every script that mentions a path `changes` names. A file
+/// or tag that can't be read is skipped and recorded in `unreadable`.
 fn collect(
     kit: &ScriptKit,
     changes: &ScriptChanges,
     relocate: &dyn Fn(&Path) -> PathBuf,
     cancelled: &dyn Fn() -> bool,
+    unreadable: &mut Vec<(PathBuf, String)>,
 ) -> Result<Vec<ScannedCopy>, String> {
     let cancel = || -> Result<(), String> {
         if cancelled() {
@@ -440,14 +454,27 @@ fn collect(
             .to_ascii_lowercase()
         })
         .collect();
-    if let Some(layout) = KitLayout::from_tags_folder(kit.tags_root) {
-        for path in hsc_files(&layout.data) {
+    // The scripts are the ones in this kit's data folder; deriving it from
+    // the tags root alone would read (and rewrite) another layout's scripts
+    // when two layouts share one root.
+    let data = kit
+        .data
+        .map(Path::to_path_buf)
+        .or_else(|| KitLayout::from_tags_folder(kit.tags_root).map(|layout| layout.data));
+    if let Some(data) = data {
+        for path in hsc_files(&data) {
             cancel()?;
-            let Ok(text) = fs::read(&path) else { continue };
+            let text = match fs::read(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    unreadable.push((path, error.to_string()));
+                    continue;
+                }
+            };
             if !contains_any(&text, &needles) {
                 continue;
             }
-            let relative = path.strip_prefix(&layout.data).unwrap_or(&path);
+            let relative = path.strip_prefix(&data).unwrap_or(&path);
             let folder = relative
                 .parent()
                 .map(tag_path::relative_tag_path)
@@ -472,21 +499,31 @@ fn collect(
             continue;
         };
         let scenario = group.eq_ignore_ascii_case("scenario");
-        if (!scenario && !group.eq_ignore_ascii_case("scenario_hs_source_file"))
+        if (!scenario && !group.eq_ignore_ascii_case(SCRIPT_TAG_GROUP))
             || changes.deletes(&entry.display_path)
         {
             continue;
         }
         cancel()?;
         let path = relocate(original);
-        let Ok(bytes) = fs::read(&path) else { continue };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                unreadable.push((path, error.to_string()));
+                continue;
+            }
+        };
         if !contains_any(&bytes, &needles) {
             continue;
         }
         let mut current = entry.clone();
         current.location = TagEntryLocation::LooseFile(path.clone());
-        let Ok(tag) = read_entry(kit.source, &current) else {
-            continue;
+        let tag = match super::source::read_entry_shared(kit.source, &current) {
+            Ok(tag) => tag,
+            Err(error) => {
+                unreadable.push((path, error.to_string()));
+                continue;
+            }
         };
         let parent = tag_path::parent(&entry.display_path).unwrap_or("");
         if scenario {
@@ -506,37 +543,14 @@ fn collect(
         {
             let name = format!("{}.hsc", tag_path::name(stem));
             let location = Location::Tag {
-                entry: current.clone(),
-                path: path.clone(),
+                entry: current,
+                path,
                 element: None,
             };
             scan(name, parent.to_owned(), location, text);
         }
     }
     Ok(copies)
-}
-
-/// A scenario's `source files` block: each element's name and script text
-/// (empty when it holds none), in block order. `None` when the tag has no
-/// such block. Shared with the script export and import.
-pub(crate) fn scenario_source_files(tag: &TagFile) -> Option<Vec<(String, Vec<u8>)>> {
-    let root = tag.root();
-    let block = root
-        .field_path("source files")
-        .and_then(|field| field.as_block())?;
-    Some(
-        (0..block.len())
-            .filter_map(|index| block.element(index))
-            .map(|element| {
-                let name = element.read_string("name").unwrap_or_default();
-                let source = match element.field_path("source").and_then(|field| field.value()) {
-                    Some(TagFieldData::Data(data)) => data,
-                    _ => Vec::new(),
-                };
-                (name, source)
-            })
-            .collect(),
-    )
 }
 
 /// A scenario's saved script copies that hold text: element index, name and
@@ -653,7 +667,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve(&self, written: &str, expected: &Expected) -> Option<Resolution> {
-        let normalized = written.replace('/', "\\").to_ascii_lowercase();
+        let normalized = tag_path::comparable(written);
         let (base, explicit) = match tag_path::split_extension(&normalized) {
             Some((base, extension))
                 if self
@@ -876,16 +890,6 @@ fn hsc_files(data: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
-}
-
-/// Write through a temporary file beside `path`, so a failed write leaves
-/// the original whole.
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension("hsc.baboon-write");
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
 }
 
 #[cfg(test)]

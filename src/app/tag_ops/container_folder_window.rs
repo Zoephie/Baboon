@@ -3,7 +3,8 @@
 //! [`TagOpsCommand::ApplyContainerFolder`].
 
 use super::*;
-use crate::app::editor::{picker_search_field, picker_results, COMBO_POPUP_MAX_HEIGHT};
+use crate::app::editor::{picker_search_field, picker_results};
+use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT};
 
 impl ContainerFolderDialog {
     pub(in crate::app) fn select_parent_directory(&mut self, root: &Path, picked: &Path) -> Result<(), String> {
@@ -17,6 +18,50 @@ impl ContainerFolderDialog {
         self.error = None;
         Ok(())
     }
+}
+
+/// One folder the parent picker offers, with its label lowercased once for
+/// the search box.
+#[derive(Clone, Debug, PartialEq)]
+struct ParentFolderChoice {
+    /// The tag path, empty for the root.
+    folder: String,
+    lowered: String,
+}
+
+impl ParentFolderChoice {
+    /// Whether the search `query`, already trimmed and lowercased, keeps it.
+    fn matches(&self, query: &str) -> bool {
+        self.lowered.contains(query)
+    }
+}
+
+/// Every folder a new folder may go in, sorted: the root, each entry's
+/// ancestors, and the folders made in the workspace that hold nothing yet.
+fn parent_folder_choices<'a>(
+    entries: &[TagEntry],
+    pending: impl IntoIterator<Item = &'a String>,
+) -> Vec<ParentFolderChoice> {
+    let mut folders = std::collections::BTreeSet::new();
+    folders.insert(String::new());
+    for entry in entries {
+        let mut parent = tag_path::parent(&entry.display_path);
+        while let Some(path) = parent {
+            // Ancestors are shared: once one is in, so are all of its own.
+            if !folders.insert(path.to_owned()) {
+                break;
+            }
+            parent = tag_path::parent(path);
+        }
+    }
+    folders.extend(pending.into_iter().cloned());
+    folders
+        .into_iter()
+        .map(|folder| {
+            let lowered = if folder.is_empty() { "(root)".to_owned() } else { folder.to_lowercase() };
+            ParentFolderChoice { folder, lowered }
+        })
+        .collect()
 }
 
 fn parent_folder_picker(ui: &mut Ui, state: &mut ContainerFolderDialog, model: &Model) {
@@ -45,26 +90,40 @@ fn parent_folder_picker(ui: &mut Ui, state: &mut ContainerFolderDialog, model: &
         let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
         let changed = picker_search_field(ui, &mut query, "Search folders…", just_opened);
         ui.data_mut(|data| data.insert_temp(id, query.clone()));
-        let mut folders = std::collections::BTreeSet::new();
-        folders.insert(String::new());
-        if let Some(kit) = kit_index.map(|index| &model.kits[index]) {
-            if let Some(source) = &kit.source {
-                for entry in source.full_entry_set() {
-                    let mut parent = tag_path::parent(&entry.display_path);
-                    while let Some(path) = parent {
-                        folders.insert(path.to_owned());
-                        parent = tag_path::parent(path);
+        // Built once per change to the kit's entries or pending folders, not
+        // on every frame the popup is open: it walks every entry's ancestors.
+        let folders = kit_index.map(|index| &model.kits[index]).map_or_else(
+            || std::sync::Arc::new(parent_folder_choices(&[], std::iter::empty())),
+            |kit| {
+                let entries = kit.source.as_ref().map(|source| source.full_entry_set()).unwrap_or_default();
+                let signature = {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    (kit.generation, entries.len(), &kit.pending_container_folders).hash(&mut hasher);
+                    hasher.finish()
+                };
+                let cache_id = popup_id.with("folders");
+                let cached = ui.data(|data| {
+                    data.get_temp::<(u64, std::sync::Arc<Vec<ParentFolderChoice>>)>(cache_id)
+                });
+                match cached {
+                    Some((built_for, folders)) if built_for == signature => folders,
+                    _ => {
+                        let folders =
+                            std::sync::Arc::new(parent_folder_choices(entries, &kit.pending_container_folders));
+                        ui.data_mut(|data| data.insert_temp(cache_id, (signature, std::sync::Arc::clone(&folders))));
+                        folders
                     }
                 }
-            }
-            for folder in &kit.pending_container_folders { folders.insert(folder.clone()); }
-        }
+            },
+        );
+        let query = query.trim().to_lowercase();
         picker_results(ui, COMBO_POPUP_MAX_HEIGHT, changed, |ui| {
-            for folder in folders {
-                let label = if folder.is_empty() { "(root)" } else { &folder };
-                if !label.to_lowercase().contains(&query.trim().to_lowercase()) { continue; }
+            for choice in folders.iter().filter(|choice| choice.matches(&query)) {
+                let folder = &choice.folder;
+                let label = if folder.is_empty() { "(root)" } else { folder.as_str() };
                 if ui.selectable_label(state.parent_rel.as_deref().unwrap_or_default() == folder, label).clicked() {
-                    state.parent_rel = (!folder.is_empty()).then_some(folder);
+                    state.parent_rel = (!folder.is_empty()).then(|| folder.clone());
                     state.error = None;
                     egui::Popup::close_id(ui.ctx(), popup_id);
                 }
@@ -77,6 +136,11 @@ fn parent_folder_picker(ui: &mut Ui, state: &mut ContainerFolderDialog, model: &
 /// for containers. Rename applies only to pending container folders.
 impl Dialog for ContainerFolderDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        // The dialog belongs to its kit: once that kit closes there is nothing
+        // to create the folder in, so it closes too.
+        let Some(kit_index) = cx.model.kit_index(self.kit) else {
+            return false;
+        };
         let ctx = cx.egui;
         let mut open = true;
         let mut do_apply = false;
@@ -89,21 +153,15 @@ impl Dialog for ContainerFolderDialog {
             } else {
                 "New Folder"
             };
-            egui::Window::new(title)
+            WindowHeader::new(title).icon(if renaming { ButtonIcon::Rename } else { ButtonIcon::Add })
+                .close(&mut open).margin(WINDOW_SIDE_MARGIN).gap(10.0).show(ctx, |window| window
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("container_folder"))
                 .collapsible(false)
-                .title_bar(false)
-                .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin {
-                    left: 20, right: 20, top: 0, bottom: 0,
-                }))
+                .frame(side_margin_window_frame(ctx))
                 .default_width(window_width(ctx, 440.0))
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.spacing_mut().window_margin = egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
-                    crate::app::search::draw_icon_window_header(ui, title,
-                        if renaming { ButtonIcon::Rename } else { ButtonIcon::Add }, &mut open);
-                    ui.add_space(10.0);
+                .resizable(false),
+                |ui| {
                     ui.label(RichText::new("Parent Folder").strong());
                     let parent = match state.parent_rel.as_deref() {
                         Some(parent) if !parent.is_empty() => parent.to_owned(),
@@ -148,7 +206,7 @@ impl Dialog for ContainerFolderDialog {
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(if cx.model.loaded_tags_root_for(cx.model.kit_index(state.kit).unwrap_or(cx.model.active)).is_some() {
+                        RichText::new(if cx.model.loaded_tags_root_for(kit_index).is_some() {
                             "Creates a folder inside this editing kit's tags directory."
                         } else if renaming {
                             "This folder holds no tags, so renaming it changes nothing in the \
@@ -162,15 +220,7 @@ impl Dialog for ContainerFolderDialog {
                     );
 
                     ui.add_space(10.0);
-                    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
-                        egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                        let mut painter = ui.painter().clone();
-                        painter.set_clip_rect(background.intersect(ctx.content_rect()));
-                        let mut rounding = ui.visuals().window_corner_radius;
-                        rounding.nw = 0;
-                        rounding.ne = 0;
-                        painter.rect_filled(background, rounding, foundation_block_bar());
+                    window_footer_band(ui, 40.0, |ui| {
                         if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked() { cancel = true; }
                         if icon_text_button(ui, if renaming { ButtonIcon::Rename } else { ButtonIcon::Add },
                             if renaming { "Rename" } else { "Create Folder" }, !state.name_input.trim().is_empty()).clicked()
@@ -185,5 +235,56 @@ impl Dialog for ContainerFolderDialog {
             cx.send(TagOpsCommand::ApplyContainerFolder);
         }
         open && !cancel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(display_path: &str) -> TagEntry {
+        TagEntry {
+            key: display_path.to_owned(),
+            display_path: display_path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: crate::core::source::TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
+        }
+    }
+
+    /// The picker offers the root, every ancestor of every entry once, and the
+    /// workspace's empty folders, sorted; the search matches without case and
+    /// finds the root by its label.
+    #[test]
+    fn the_parent_picker_offers_every_ancestor_once_and_the_pending_folders() {
+        let entries = [
+            entry(r"objects\weapons\rifle\rifle.weapon"),
+            entry(r"objects\weapons\pistol\pistol.weapon"),
+            entry(r"objects\weapons\rifle\scope.weapon"),
+        ];
+        let pending: std::collections::BTreeSet<String> = [r"levels\new".to_owned()].into();
+        let choices = parent_folder_choices(&entries, &pending);
+        let folders: Vec<&str> = choices.iter().map(|choice| choice.folder.as_str()).collect();
+        assert_eq!(
+            folders,
+            [
+                "",
+                r"levels\new",
+                "objects",
+                r"objects\weapons",
+                r"objects\weapons\pistol",
+                r"objects\weapons\rifle",
+            ]
+        );
+        let found: Vec<&str> = choices
+            .iter()
+            .filter(|choice| choice.matches("rifle"))
+            .map(|choice| choice.folder.as_str())
+            .collect();
+        assert_eq!(found, [r"objects\weapons\rifle"]);
+        assert!(choices[0].matches("root"));
+        assert!(choices.iter().any(|choice| choice.matches(r"objects\weapons\p")));
+        let upper = ParentFolderChoice { folder: "Objects".to_owned(), lowered: "objects".to_owned() };
+        assert!(upper.matches("objects"));
     }
 }

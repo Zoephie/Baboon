@@ -5,30 +5,28 @@ use super::animation::{
 };
 use super::base::{
     METER_FILE, PLASMA_FILE, ShaderFlags, SimplePass, WATER_OPACITY_FILE, WATER_REFLECTION_FILE,
-    WHITE, flat, flat_normal, normalization, plain_blend, read_shader_source, texture,
+    WHITE, flat, flat_normal, normalization, plain_blend, texture, CeShaderSource,
 };
 use super::glass::bumped_rows;
 use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9VertexStage, Image,
-    PASS_GLSL_VERSION, SamplerKind, translate_fx,
+    PASS_GLSL_VERSION, SamplerKind,
 };
+use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
 /// The `shader_transparent_meter` case of
 /// `rasterizer_transparent_geometry_group_draw`.
 pub(super) fn meter_pass(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Dx9DrawPass, String> {
-    let rgb = |name: &str| {
-        let color = root.read_rgb(name);
-        [color.red, color.green, color.blue]
-    };
+    let rgb = |name: &str| fields::rgb(root, name);
     let has = |flag: &str| flags.has(flag);
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let real = |name: &str| fields::real_or(root, name, 0.0);
     let meter = CeMeter {
         sources: [
             function_source(root, "meter brightness source"),
@@ -45,12 +43,8 @@ pub(super) fn meter_pass(
             .then(|| [real("meter transparency"), real("background transparency")]),
         negative: has("flash color is negative"),
     };
-    let image = root
-        .read_tag_ref_path("map")
-        .filter(|path| !path.is_empty())
-        .and_then(|path| bitmap(&path, SamplerKind::Texture2D));
-    let read = |name: &str| read_shader_source(directory, name);
-    let shader = translate_fx(METER_FILE, PASS_GLSL_VERSION, &[], read)?;
+    let image = fields::ref_path(root, "map").and_then(|path| bitmap(&path, SamplerKind::Texture2D));
+    let shader = source.translate(METER_FILE, &[])?;
     let mut pass = SimplePass {
         stage: Dx9VertexStage::CeMeter,
         fragment: shader.entry("pixel_main(i)"),
@@ -77,14 +71,13 @@ pub(super) fn meter_pass(
 /// `rasterizer_water_draw`, without its ripples: the game composes those into
 /// a target each frame, which this draws flat.
 pub(super) fn water_passes(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    let read = |name: &str| read_shader_source(directory, name);
     let has = |flag: &str| flags.has(flag);
-    let path = |name: &str| root.read_tag_ref_path(name).filter(|path| !path.is_empty());
+    let path = |name: &str| fields::ref_path(root, name);
     let base = path("base map")
         .and_then(|path| bitmap(&path, SamplerKind::Texture2D))
         .or_else(|| Some(flat(WHITE)));
@@ -94,7 +87,7 @@ pub(super) fn water_passes(
         .unwrap_or(0.0);
     let parallel = nonzero(root.read_real("view parallel brightness"), 1.0);
     let modulates_reflection = has("base map alpha modulates reflection");
-    let opacity = translate_fx(WATER_OPACITY_FILE, PASS_GLSL_VERSION, &[], read)?;
+    let opacity = source.translate(WATER_OPACITY_FILE, &[])?;
     let constants = vec![(0, [perpendicular; 4]), (1, [parallel; 4]), (2, [0.0; 4])];
     let mut passes = Vec::new();
     let surface = |call: &str, blend, channels, textures, constants| {
@@ -132,7 +125,7 @@ pub(super) fn water_passes(
             constants,
         ));
     }
-    let shader = translate_fx(WATER_REFLECTION_FILE, PASS_GLSL_VERSION, &[], read)?;
+    let shader = source.translate(WATER_REFLECTION_FILE, &[])?;
     let source = if modulates_reflection {
         Dx9BlendFactor::DstAlpha
     } else {
@@ -162,11 +155,11 @@ pub(super) fn water_passes(
 /// `recent shield damage` raises their intensity. `tint color source` is none
 /// on all of them, so it is not read.
 pub(super) fn plasma_pass(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Dx9DrawPass, String> {
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let real = |name: &str| fields::real_or(root, name, 0.0);
     let tinted = |brightness: &str, tint: &str| {
         let color = root.read_rgb(tint);
         [color.red, color.green, color.blue, real(brightness)]
@@ -191,18 +184,14 @@ pub(super) fn plasma_pass(
         secondary: noise("secondary"),
     };
     let mut volume = |slot, name: &str| {
-        let image = root
-            .read_tag_ref_path(name)
-            .filter(|path| !path.is_empty())
-            .and_then(|path| bitmap(&path, SamplerKind::Volume));
+        let image = fields::ref_path(root, name).and_then(|path| bitmap(&path, SamplerKind::Volume));
         texture(slot, SamplerKind::Volume, image)
     };
     let textures = vec![
         volume(0, "primary noise map"),
         volume(1, "secondary noise map"),
     ];
-    let read = |name: &str| read_shader_source(directory, name);
-    let shader = translate_fx(PLASMA_FILE, PASS_GLSL_VERSION, &[], read)?;
+    let shader = source.translate(PLASMA_FILE, &[])?;
     let mut pass = SimplePass {
         stage: Dx9VertexStage::CePlasma,
         fragment: shader.entry("pixel_main(i)"),

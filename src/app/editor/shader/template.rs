@@ -17,7 +17,6 @@ use blam_tags::render_method::LockedPart;
 /// the same row builders, and its parsed render method.
 pub(in crate::app) struct ShaderTemplate<'o> {
     tag: TemplateTag<'o>,
-    pub(super) method: RenderMethod,
     edit_prefix: String,
 }
 
@@ -25,15 +24,36 @@ pub(in crate::app) struct ShaderTemplate<'o> {
 enum TemplateTag<'o> {
     /// The file, as last saved.
     Loaded(Arc<LoadedTemplate>),
-    /// Its tab, unsaved edits and all.
-    Open(&'o TagFile),
+    /// Its tab, unsaved edits and all, with the render method read from it.
+    Open(&'o TagFile, Box<RenderMethod>),
 }
 
 impl ShaderTemplate<'_> {
     pub(super) fn tag(&self) -> &TagFile {
         match &self.tag {
             TemplateTag::Loaded(loaded) => &loaded.tag,
-            TemplateTag::Open(tag) => tag,
+            TemplateTag::Open(tag, _) => tag,
+        }
+    }
+
+    /// The template's own element for the parameter `name`, which the
+    /// shader's new sampler and extern overrides start from.
+    pub(super) fn element(&self, name: &str) -> Option<TemplateElement<'_>> {
+        let index = self.method().parameters.iter().position(|parameter| parameter.parameter_name == name)?;
+        Some(TemplateElement {
+            tag: self.tag(),
+            edit_prefix: &self.edit_prefix,
+            index,
+            flags: self.method().parameters[index].bitmap_flags,
+        })
+    }
+
+    /// The template's render method, borrowed from the cached file when it
+    /// came from one.
+    pub(super) fn method(&self) -> &RenderMethod {
+        match &self.tag {
+            TemplateTag::Loaded(loaded) => &loaded.method,
+            TemplateTag::Open(_, method) => method,
         }
     }
 }
@@ -72,16 +92,15 @@ impl OpenTags for OpenDocuments<'_> {
         }
         // Keyed as the scan spells the file, as a tab opened by reference is.
         let file = crate::core::source::path_spelled_on_disk(self.root, &file);
-        self.documents.get(&file_entry_key(&file)).map(|document| &document.tag)
+        self.documents.get(&file_entry_key(&file)).map(|document| document.tag())
     }
 }
 
-/// `tag`'s render method, guarded as the shader's own is: a recompiled tag
-/// can carry enum names blam-tags' resolver panics on.
+/// `tag`'s render method, as the shader's own is read: `RenderMethod::from_tag`
+/// reports what it cannot resolve, so there is nothing left to catch. See the note
+/// in `build_shader_editor_model` for what used to be guarded and why.
 fn read_render_method(tag: &TagFile) -> Option<RenderMethod> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| RenderMethod::from_tag(tag).ok()))
-        .ok()
-        .flatten()
+    RenderMethod::from_tag(tag).ok()
 }
 
 fn cached_shader_template(
@@ -96,7 +115,7 @@ fn cached_shader_template(
     }
     let template = blam_tags::paths::group_tag_to_extension(group_tag)
         .and_then(|extension| {
-            load_referenced_tag_from_source(source, path, extension, &group_tag.to_be_bytes()).ok()
+            load_referenced_tag_from_source(source, path, extension, group_tag.to_be_bytes()).ok()
         })
         .and_then(|tag| {
             let method = read_render_method(&tag)?;
@@ -116,12 +135,11 @@ fn shader_template<'o>(
 ) -> Option<ShaderTemplate<'o>> {
     if let Some(tag) = open.and_then(|open| open.open_tag(group_tag, path)) {
         let method = read_render_method(tag)?;
-        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag), method });
+        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag, Box::new(method)) });
     }
     let loaded = cached_shader_template(source, group_tag, path, cache)?;
     Some(ShaderTemplate {
         edit_prefix: render_method_edit_prefix(&loaded.tag),
-        method: loaded.method.clone(),
         tag: TemplateTag::Loaded(loaded),
     })
 }
@@ -131,7 +149,7 @@ pub(in crate::app) enum TemplateLink<'o> {
     /// No reference.
     None,
     /// A template tool lays under the shader.
-    Usable(ShaderTemplate<'o>),
+    Usable(Box<ShaderTemplate<'o>>),
     /// A reference tool ignores, and why.
     Ignored(&'static str),
 }
@@ -157,14 +175,14 @@ pub(super) fn template_link<'o>(
     let Some(template) = shader_template(source, *group_tag, path, cache, open) else {
         return TemplateLink::Ignored("The reference does not load, so nothing comes from it.");
     };
-    if method.usable_reference(Some(&template.method)).is_some() {
-        return TemplateLink::Usable(template);
+    if method.usable_reference(Some(template.method())).is_some() {
+        return TemplateLink::Usable(Box::new(template));
     }
     TemplateLink::Ignored(if method.is_template {
         "A template's own reference is ignored: tool lays no template under a template."
-    } else if !template.method.is_template {
+    } else if !template.method().is_template {
         "The reference is not a template (its \"is template\" is off), so tool ignores it."
-    } else if !template.method.definition_path.eq_ignore_ascii_case(&method.definition_path) {
+    } else if !template.method().definition_path.eq_ignore_ascii_case(&method.definition_path) {
         "The reference uses another render method definition, so tool ignores it."
     } else {
         "A shader's reference must be a shader, so tool ignores this one."
@@ -183,34 +201,18 @@ pub(in crate::app) enum RowTemplateContext<'a> {
 }
 
 /// The part of `parameter` a row shows, as a template locks it: `Some(None)`
-/// for the parameter's own row, `Some(Some(part))` for one of its parts, and
-/// `None` for a row no lock covers.
-fn locked_part(parameter: &str, label: &str) -> Option<Option<LockedPart>> {
-    use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
-    if label == parameter {
-        return Some(None);
+/// for the parameter's own row, `Some(Some(part))` for one of its parts (the
+/// part its builder marked), and `None` for a row no lock covers.
+fn locked_part(parameter: &str, row: &ShaderGridRow) -> Option<Option<LockedPart>> {
+    match row.part {
+        Some(part) => Some(Some(part)),
+        None => (row.label == parameter).then_some(None),
     }
-    let part = match label.strip_prefix(parameter)?.strip_prefix('_')? {
-        "filter_mode" => LockedPart::FilterMode,
-        "wrap_mode" => LockedPart::AddressMode,
-        "wrap_mode_x" => LockedPart::AddressModeX,
-        "wrap_mode_y" => LockedPart::AddressModeY,
-        "extern_mode" => LockedPart::ExternMode,
-        "scale_uniform" => LockedPart::Animated(Animated::ScaleUniform),
-        "scale_x" => LockedPart::Animated(Animated::ScaleX),
-        "scale_y" => LockedPart::Animated(Animated::ScaleY),
-        "translation_x" => LockedPart::Animated(Animated::TranslationX),
-        "translation_y" => LockedPart::Animated(Animated::TranslationY),
-        "frame_index" => LockedPart::Animated(Animated::FrameIndex),
-        "alpha" => LockedPart::Animated(Animated::Alpha),
-        _ => return None,
-    };
-    Some(Some(part))
 }
 
 /// The animated parameter type a part's row writes, for the parts a shader
 /// can override by adding a constant function.
-fn animated_output(part: LockedPart) -> Option<i32> {
+fn animated_output(part: LockedPart) -> Option<blam_tags::render_method::RenderMethodAnimatedParameterType> {
     use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
     match part {
         LockedPart::Animated(
@@ -221,7 +223,7 @@ fn animated_output(part: LockedPart) -> Option<i32> {
             | Animated::TranslationY
             | Animated::FrameIndex
             | Animated::Alpha),
-        ) => Some(kind as i32),
+        ) => Some(kind),
         _ => None,
     }
 }
@@ -250,13 +252,43 @@ fn strip_edits(row: &mut ShaderGridRow) {
 
 /// A row the template locks: read-only, keeping only the Clear that removes
 /// the shader's own value, if it has one, so the template's applies again.
-fn lock_row(row: &mut ShaderGridRow) {
-    let revert = reset_op_for_row(row);
+/// `whole` says the row is the parameter's own, not one of its parts.
+fn lock_row(row: &mut ShaderGridRow, whole: bool) {
+    let revert = reset_op_for_row(row).or_else(|| animated_backing_revert(row, whole));
     strip_edits(row);
     if let Some(template) = row.template.as_mut() {
         template.locked = true;
         template.revert = revert;
     }
+}
+
+/// The Clear of a row the shader backs with an animated parameter (a value
+/// or color function, an alpha, a bitmap transform), whose edit path ends in
+/// `function/data` and so names no element to delete. A part's function is
+/// deleted alone, so the template's applies to it; the parameter's own row
+/// deletes the whole element, as Clear does for a plain value.
+fn animated_backing_revert(row: &ShaderGridRow, whole: bool) -> Option<BlockOp> {
+    if !row.is_overridden {
+        return None;
+    }
+    let (block_path, block_index) = match row.edit.as_ref().map(|edit| &edit.kind) {
+        Some(
+            ShaderRowEditKind::FunctionScalar { block_path, block_index }
+            | ShaderRowEditKind::FunctionColor { block_path, block_index },
+        ) => (block_path.clone(), *block_index),
+        _ => [row.function.as_ref(), row.constant_function_view.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|view| view.edit.as_ref().map(|edit| (edit.block_path.clone(), edit.block_index)))?,
+    };
+    if block_path.is_empty() {
+        return None;
+    }
+    if whole {
+        // `parameters[i]/animated parameters`: its owner is element `i`.
+        return shader_parameter_delete_op_from_field_path(&block_path);
+    }
+    Some(BlockOp { path: block_path, kind: BlockOpKind::Delete(block_index) })
 }
 
 /// The context a child's rows for one parameter are merged in.
@@ -275,21 +307,19 @@ pub(super) struct ChildParameter<'a> {
 pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildParameter<'_>) -> Vec<ShaderGridRow> {
     let template = cx.template;
     let index = template
-        .method
+        .method()
         .parameters
         .iter()
         .position(|value| value.parameter_name == cx.parameter.parameter_name);
-    let mut rows = Vec::new();
-    push_shader_parameter_rows(
-        &mut rows,
+    shader_parameter_rows(
         option,
         cx.parameter,
-        index.map(|index| &template.method.parameters[index]),
+        index.map(|index| &template.method().parameters[index]),
         &template.edit_prefix,
         index,
         template.tag(),
-    );
-    rows
+        None,
+    )
 }
 
 /// A shader's rows for one parameter with its template's laid in: the
@@ -302,10 +332,36 @@ pub(super) fn merge_template_rows(
 ) -> Vec<ShaderGridRow> {
     let name = &cx.parameter.parameter_name;
     let kind = cx.parameter.parameter_type.map(|kind| kind.get());
-    let locked = |label: &str| {
-        locked_part(name, label)
-            .is_some_and(|part| cx.template.method.parameter_locked(cx.category, name, kind, part))
+    let locked = |row: &ShaderGridRow| {
+        locked_part(name, row)
+            .is_some_and(|part| cx.template.method().parameter_locked(cx.category, name, kind, part))
     };
+    use blam_tags::render_method::RenderMethodParameterType as ParameterType;
+    // Tool copies a template's parameter whole only where the shader has no
+    // element for it. Where the shader has one, only a bitmap or an ARGB
+    // color takes anything more from the template (its unset sampler fields
+    // and missing animations); every other type keeps the option's defaults
+    // for what the shader leaves out (`append_parameters_from_reference_shader`).
+    if cx.own.is_some() && !matches!(kind, Some(ParameterType::Bitmap | ParameterType::ArgbColor)) {
+        template_rows.clear();
+    }
+    let own_bitmap_empty = kind == Some(ParameterType::Bitmap)
+        && cx.own.is_some_and(|own| own.bitmap_path.is_empty());
+    // Tool fills an unset x wrap mode from the template's *y* mode when the
+    // shader has its own element (`inherit_bitmap`, reproduced as tool does
+    // it), so the x row shows that.
+    let template_y_wrap = (kind == Some(ParameterType::Bitmap) && cx.own.is_some())
+        .then(|| {
+            template_rows.iter().find(|template_row| {
+                template_row.is_overridden
+                    && template_row.part == Some(LockedPart::AddressModeY)
+            })
+        })
+        .flatten()
+        .map(|template_row| {
+            (template_row.value_cell.clone(), template_row.edit.as_ref().map(|edit| edit.current.clone()))
+        });
+    let is_x_wrap = |row: &ShaderGridRow| row.part == Some(LockedPart::AddressModeX);
     let mut rows = Vec::with_capacity(own.len().max(template_rows.len()));
     for mut row in own {
         let from_template = template_rows
@@ -315,6 +371,14 @@ pub(super) fn merge_template_rows(
             .filter(|template_row| template_row.is_overridden);
         let supplies = from_template.is_some();
         if let Some(mut template_row) = from_template {
+            if is_x_wrap(&row)
+                && let Some((cell, current)) = template_y_wrap.clone()
+            {
+                template_row.value_cell = cell;
+                if let (Some(edit), Some(current)) = (template_row.edit.as_mut(), current) {
+                    edit.current = current;
+                }
+            }
             let template_value = template_row.edit.as_ref().map(|edit| edit.current.clone());
             strip_edits(&mut template_row);
             // Foundation starts an override from the template's value.
@@ -325,29 +389,56 @@ pub(super) fn merge_template_rows(
                     own_edit.current = value;
                 }
                 row.value_cell = template_row.value_cell.clone();
+            } else if own_bitmap_empty && locked_part(name, &row) == Some(None) {
+                // The shader's element names no bitmap, so tool takes the
+                // template's: show that, not the option's default.
+                if let (Some(own_edit), Some(value)) = (row.edit.as_mut(), template_value) {
+                    own_edit.current = value;
+                }
+                row.value_cell = template_row.value_cell.clone();
             }
             row.default_cell = Some(template_row.value_cell);
         }
         row.template = Some(RowTemplate { supplies, ..RowTemplate::default() });
-        if locked(&row.label) {
-            lock_row(&mut row);
+        if locked(&row) {
+            let whole = locked_part(name, &row) == Some(None);
+            lock_row(&mut row, whole);
         }
         rows.push(row);
     }
     // Parts only the template sets, which tool copies onto the shader.
-    for template_row in template_rows.into_iter().filter(|row| row.is_overridden) {
+    for mut template_row in template_rows.into_iter().filter(|row| row.is_overridden) {
+        if is_x_wrap(&template_row)
+            && let Some((cell, current)) = template_y_wrap.clone()
+        {
+            template_row.value_cell = cell;
+            if let (Some(edit), Some(current)) = (template_row.edit.as_mut(), current) {
+                edit.current = current;
+            }
+        }
         let value = template_row.edit.as_ref().map(|edit| edit.current.clone());
         let mut row = template_row;
         strip_edits(&mut row);
         row.default_cell = Some(row.value_cell.clone());
         row.is_overridden = false;
-        let part = locked_part(name, &row.label).flatten();
+        let part = row.part;
         let sampler = part.and_then(bitmap_sampler_override);
         let output = part.and_then(animated_output);
-        if let (Some(sampler), Some(value)) = (sampler, value.as_deref().and_then(|value| value.parse::<i16>().ok())) {
+        // The template's own short for the part, read from its element: the y
+        // mode for an x row that shows it (as tool fills it, above).
+        let sampler_value = sampler.and_then(|sampler| {
+            let read = match part {
+                Some(LockedPart::AddressModeX) if template_y_wrap.is_some() => {
+                    bitmap_sampler_override(LockedPart::AddressModeY)?
+                }
+                _ => sampler,
+            };
+            cx.template.element(name)?.claimed_sampler(read)
+        });
+        if let (Some(sampler), Some(value)) = (sampler, sampler_value) {
             let own_flags = cx.own.map(|own| own.bitmap_flags).unwrap_or(0);
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value.to_string(),
                 kind: ShaderRowEditKind::CreateFromAction(sampler_override_action(
                     sampler,
@@ -365,19 +456,20 @@ pub(super) fn merge_template_rows(
                 None => new_shader_function_target(
                     cx.edit_prefix,
                     name,
-                    shader_parameter_type_index(cx.parameter),
+                    shader_parameter_kind(cx.parameter),
                     output,
                 ),
             };
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value,
                 kind: ShaderRowEditKind::CreateFunctionScalar { target },
             });
         }
         row.template = Some(RowTemplate { supplies: true, ..RowTemplate::default() });
-        if locked(&row.label) {
-            lock_row(&mut row);
+        if locked(&row) {
+            let whole = locked_part(name, &row) == Some(None);
+            lock_row(&mut row, whole);
         }
         rows.push(row);
     }
@@ -387,6 +479,13 @@ pub(super) fn merge_template_rows(
 /// A template's rows for one parameter of category `category`, each with the
 /// lock its author can toggle. Foundation offers a parameter's locks only
 /// inside a locked category.
+///
+/// A part's padlock on a parameter with no `locked parameters` element
+/// creates one holding just the part's bit, as ManagedBlam's set-locked does
+/// (Reach `ManagedBlam_patched.reach.dll` sub_181173230,
+/// `c_render_method_interface` vtable 0x181740AC0 slot 91: on a template it
+/// finds the element by name and type, sub_181170C30, and makes one when
+/// there is none). Tool reads no locks; they are Foundation's alone.
 pub(super) fn add_lock_toggles(
     rows: &mut [ShaderGridRow],
     method: &RenderMethod,
@@ -407,15 +506,15 @@ pub(super) fn add_lock_toggles(
         ShaderContextAction::ParameterOp(ShaderParamOp {
             parameters_block_path: block.clone(),
             parameter_name: name.clone(),
+            parameter_type: Some(shader_parameter_kind(parameter)),
             initial_fields: vec![
-                shader_parameter_type_initial_field(shader_parameter_type_index(parameter)),
                 ShaderParamInitialField { field: "animated parameter flags".to_owned(), input: flags.to_string() },
             ],
             animated_parameters: Vec::new(),
         })
     };
     for row in rows {
-        let Some(part) = locked_part(name, &row.label) else {
+        let Some(part) = locked_part(name, row) else {
             continue;
         };
         let toggle = match (part, element) {
@@ -453,8 +552,16 @@ pub(super) fn category_lock_toggle(method: &RenderMethod, index: usize, edit_pre
 }
 
 /// The green or red template mark (Foundation's "T") beside a row a template
-/// supplies or locks, at the right of the row's default cell.
-pub(super) fn draw_template_mark(ui: &Ui, default_rect: egui::Rect, mark: Option<&RowTemplate>, id: impl std::hash::Hash + std::fmt::Debug) {
+/// supplies or locks, at the right of the row's default cell. `overridden`
+/// says whether the shader sets the row itself, which the hover tells apart
+/// from leaving it to the template.
+pub(super) fn draw_template_mark(
+    ui: &Ui,
+    default_rect: egui::Rect,
+    mark: Option<&RowTemplate>,
+    overridden: bool,
+    id: impl std::hash::Hash + std::fmt::Debug,
+) {
     let Some(mark) = mark.filter(|mark| mark.lock_toggle.is_none() && (mark.supplies || mark.locked)) else {
         return;
     };
@@ -466,11 +573,17 @@ pub(super) fn draw_template_mark(ui: &Ui, default_rect: egui::Rect, mark: Option
     let color = if mark.locked { shader_template_locked() } else { shader_template_supplied() };
     paint_button_icon_at(ui, ButtonIcon::Template, badge, color);
     ui.interact(badge, ui.make_persistent_id(("shader_template_mark", id)), Sense::hover())
-        .on_hover_text(match (mark.locked, mark.supplies) {
-            (true, _) => "Locked by the template: this shader can't override it. Its own value, if any, still builds; Clear hands the row back to the template.",
-            (false, true) => "Supplied by the template while this shader leaves it unset.",
-            (false, false) => "",
-        });
+        .on_hover_text(template_mark_hover(mark, overridden));
+}
+
+/// What a template mark says on hover.
+fn template_mark_hover(mark: &RowTemplate, overridden: bool) -> &'static str {
+    match (mark.locked, mark.supplies, overridden) {
+        (true, _, _) => "Locked by the template: this shader can't override it. Its own value, if any, still builds; Clear hands the row back to the template.",
+        (false, true, false) => "Supplied by the template while this shader leaves it unset.",
+        (false, true, true) => "The template has a value here; this shader's own overrides it.",
+        (false, false, _) => "",
+    }
 }
 
 /// A template's lock toggle, a padlock left of the row's label.
@@ -486,10 +599,7 @@ pub(super) fn draw_lock_toggle(
     };
     let rect = egui::Rect::from_center_size(egui::pos2(row_rect.left() + 14.0, row_rect.center().y), Vec2::splat(16.0));
     #[cfg(test)]
-    ui.data_mut(|data| {
-        data.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(egui::Id::unique("shader_lock_test_rects"))
-            .push((label.to_owned(), rect));
-    });
+    super::record_test_rect(ui, "shader_lock_test_rects", label.to_owned(), rect);
     let response = ui
         .interact(rect, ui.make_persistent_id(("shader_lock_toggle", label)), if edit.editable { Sense::click() } else { Sense::hover() })
         .on_hover_text(if toggle.locked {
@@ -522,6 +632,151 @@ fn paint_padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colo
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_template_mark_on_a_row_the_shader_sets_says_it_overrides() {
+        let mark = RowTemplate { supplies: true, ..RowTemplate::default() };
+        assert!(template_mark_hover(&mark, false).contains("leaves it unset"));
+        assert!(template_mark_hover(&mark, true).contains("overrides"));
+    }
+
+    /// A lock on a row the shader backs with a function keeps a Clear: a
+    /// part's deletes that function, the parameter's own row its element.
+    /// Their paths end in `function/data`, which names no element, so they
+    /// had none and drew read-only for good.
+    #[test]
+    fn a_locked_row_backed_by_a_function_keeps_its_clear() {
+        let backed = |label: &str| {
+            let mut row = grid_row(label, "value: 2", true);
+            row.edit = Some(ShaderRowEdit {
+                path: Some("parameters[3]/animated parameters[1]/function/data".to_owned()),
+                current: "2".to_owned(),
+                kind: ShaderRowEditKind::FunctionScalar {
+                    block_path: "parameters[3]/animated parameters".to_owned(),
+                    block_index: 1,
+                },
+            });
+            row.template = Some(RowTemplate::default());
+            row
+        };
+        let mut part = backed("base_map_scale_x");
+        lock_row(&mut part, false);
+        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = part.template.and_then(|t| t.revert) else {
+            panic!("the part kept no Clear");
+        };
+        assert_eq!((path.as_str(), index), ("parameters[3]/animated parameters", 1));
+
+        let mut whole = backed("albedo_color");
+        lock_row(&mut whole, true);
+        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = whole.template.and_then(|t| t.revert) else {
+            panic!("the parameter's own row kept no Clear");
+        };
+        assert_eq!((path.as_str(), index), ("parameters", 3));
+    }
+
+    fn grid_row(label: &str, value: &str, overridden: bool) -> ShaderGridRow {
+        ShaderGridRow {
+            label: label.to_owned(),
+            default_cell: None,
+            value_cell: ShaderGridCell { text: value.to_owned(), color: None, value: None },
+            parameter_type: None,
+            is_overridden: overridden,
+            function: None,
+            edit: None,
+            context_menu: None,
+            create_anim_op: None,
+            constant_function_view: None,
+            template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
+        }
+    }
+
+    fn option_parameter(name: &str, kind: blam_tags::render_method::RenderMethodParameterType) -> RenderMethodOptionParameter {
+        use blam_tags::render_method::{BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode};
+        RenderMethodOptionParameter {
+            parameter_name: name.to_owned(),
+            parameter_type: Some(blam_tags::Enum::from_variant(kind)),
+            source_extern: None,
+            default_bitmap_path: String::new(),
+            default_real_value: 0.0,
+            default_int_bool_value: 0,
+            flags: 0,
+            default_filter_mode: blam_tags::Enum::from_variant(BitmapFilterMode::Trilinear),
+            default_comparison_function: blam_tags::Enum::from_variant(BitmapComparisonFunction::Never),
+            default_address_mode: blam_tags::Enum::from_variant(BitmapAddressMode::Wrap),
+            default_filter_mode_index: 0,
+            default_address_mode_index: 0,
+            anisotropy_amount: 0,
+            default_color: blam_tags::math::ArgbColor(0),
+            default_bitmap_scale: 1.0,
+            help_text: String::new(),
+        }
+    }
+
+    /// Merges `own` and `template` rows for one parameter as a shader that
+    /// has its own element `own_param` sees them.
+    fn merged(
+        parameter: &RenderMethodOptionParameter,
+        own_param: &RenderMethodParameter,
+        own: Vec<ShaderGridRow>,
+        template: Vec<ShaderGridRow>,
+    ) -> Vec<ShaderGridRow> {
+        let tag = TagFile::new(crate::core::test_kits::definitions().join("haloreach_mcc/shader.json")).unwrap();
+        let method = RenderMethod::from_tag(&tag).unwrap();
+        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag, Box::new(method)), edit_prefix: String::new() };
+        let cx = ChildParameter {
+            template: &template_shader,
+            category: 0,
+            parameter,
+            own: Some(own_param),
+            own_index: Some(0),
+            edit_prefix: "",
+        };
+        merge_template_rows(own, template, &cx)
+    }
+
+    /// Tool takes nothing from a template for a plain color the shader has
+    /// its own element for, so an unset part shows the option's default.
+    #[test]
+    fn a_color_the_shader_has_an_element_for_takes_nothing_from_the_template() {
+        use blam_tags::render_method::RenderMethodParameterType as Kind;
+        let parameter = option_parameter("tint", Kind::Color);
+        let own_param = RenderMethodParameter { parameter_name: "tint".to_owned(), ..Default::default() };
+        let rows = merged(
+            &parameter,
+            &own_param,
+            vec![grid_row("tint", "option default", false), grid_row("tint_alpha", "0.5", true)],
+            vec![grid_row("tint", "template red", true)],
+        );
+        let tint = rows.iter().find(|row| row.label == "tint").unwrap();
+        assert_eq!(tint.value_cell.text, "option default");
+        assert!(!tint.template.as_ref().is_some_and(|template| template.supplies));
+    }
+
+    /// A shader element with no bitmap builds with the template's bitmap,
+    /// and an unset x wrap mode takes the template's y mode, as tool does.
+    #[test]
+    fn an_empty_bitmap_and_an_unset_x_wrap_show_what_the_template_supplies() {
+        use blam_tags::render_method::RenderMethodParameterType as Kind;
+        let parameter = option_parameter("base_map", Kind::Bitmap);
+        let own_param = RenderMethodParameter { parameter_name: "base_map".to_owned(), ..Default::default() };
+        let rows = merged(
+            &parameter,
+            &own_param,
+            vec![grid_row("base_map", "option_default.bitmap", true)],
+            vec![
+                grid_row("base_map", "template.bitmap", true),
+                ShaderGridRow { part: Some(LockedPart::AddressModeX), ..grid_row("base_map_wrap_mode_x", "clamp", true) },
+                ShaderGridRow { part: Some(LockedPart::AddressModeY), ..grid_row("base_map_wrap_mode_y", "mirror", true) },
+            ],
+        );
+        let value = |label: &str| rows.iter().find(|row| row.label == label).unwrap().value_cell.text.clone();
+        assert_eq!(value("base_map"), "template.bitmap");
+        assert_eq!(value("base_map_wrap_mode_x"), "mirror");
+        assert_eq!(value("base_map_wrap_mode_y"), "mirror");
+    }
+
     /// A Reach kit shader's grid, with its template read from the kit.
     fn reach_model(relative: &str) -> Option<(ShaderEditorModel, RenderMethod)> {
         let root = crate::core::test_kits::hrek_tags();
@@ -541,9 +796,7 @@ mod tests {
             &tag,
             tag.header.group_tag,
             Some(&source),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut ShaderTemplateCache::default(),
+            &mut RenderMethodCaches::default(),
             None,
         )
         .unwrap();
@@ -576,7 +829,7 @@ mod tests {
         let tag = TagFile::read(root.join(child)).unwrap();
         let source = TagSource::LooseFolder { root, game: Some(GameId::HaloReach), definitions_root: locate_definitions_root() };
         let build = |open: Option<&dyn OpenTags>| {
-            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), open).unwrap()
+            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), open).unwrap()
         };
         assert_eq!(build(Some(&open)).categories[1].default_option, 1, "the open tab's edit");
         assert_eq!(build(None).categories[1].default_option, 2, "the file's, with no tab open");
@@ -673,7 +926,9 @@ mod tests {
             assert!(row.edit.is_none() && row.context_menu.is_none(), "{} is read-only", row.label);
             let name = row.label.as_str();
             assert!(
-                template.locked_parameters.iter().any(|locked| name.starts_with(locked.parameter_name.as_str())),
+                template.locked_parameters.iter().any(|locked| {
+                    name.starts_with(locked.parameter_name.as_str()) && locked_part(&locked.parameter_name, row).is_some()
+                }),
                 "{name} is in the template's locked parameters"
             );
         }
@@ -717,16 +972,24 @@ mod tests {
         assert!(plain.sections.iter().flat_map(|section| &section.rows).all(|row| row.template.is_none()));
     }
 
+    /// A row's lock is the part its builder marked, or the parameter's own
+    /// row by name; another parameter's row or an unmarked one is none.
     #[test]
     fn rows_map_to_the_parts_a_template_locks() {
-        use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
-        assert_eq!(locked_part("base_map", "base_map"), Some(None));
-        assert_eq!(locked_part("base_map", "base_map_filter_mode"), Some(Some(LockedPart::FilterMode)));
-        assert_eq!(locked_part("base_map", "base_map_wrap_mode_x"), Some(Some(LockedPart::AddressModeX)));
-        assert_eq!(locked_part("base_map", "base_map_scale_y"), Some(Some(LockedPart::Animated(Animated::ScaleY))));
-        assert_eq!(locked_part("albedo_color", "albedo_color_alpha"), Some(Some(LockedPart::Animated(Animated::Alpha))));
-        assert_eq!(locked_part("base_map", "detail_map"), None, "another parameter");
-        assert_eq!(locked_part("base_map", "base_mapx"), None, "not a part");
-        assert_eq!(locked_part("base_map", "base_map_unknown"), None);
+        assert_eq!(locked_part("base_map", &grid_row("base_map", "", true)), Some(None));
+        let marked = ShaderGridRow { part: Some(LockedPart::FilterMode), ..grid_row("base_map_filter_mode", "", true) };
+        assert_eq!(locked_part("base_map", &marked), Some(Some(LockedPart::FilterMode)));
+        assert_eq!(locked_part("base_map", &grid_row("detail_map", "", true)), None, "another parameter");
+        assert_eq!(locked_part("base_map", &grid_row("base_map_image_index", "", true)), None, "not a lockable part");
+        for (field, part) in [
+            ("bitmap filter mode", LockedPart::FilterMode),
+            ("bitmap address mode x", LockedPart::AddressModeX),
+            ("bitmap sharpen mode", LockedPart::SharpenMode),
+            ("bitmap extern RTT mode", LockedPart::ExternMode),
+        ] {
+            assert_eq!(sampler_field_part(field), Some(part), "{field}");
+        }
+        assert_eq!(sampler_field_part("bitmap comparison function"), None);
+        assert!(bitmap_sampler_override(LockedPart::SharpenMode).is_some(), "a shader can take the template's sharpen mode");
     }
 }

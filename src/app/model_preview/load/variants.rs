@@ -1,7 +1,9 @@
 //! Reading a model's variants and instance groups off its tags.
 
-use super::super::common::fields::read_named_string_exact;
-use super::super::{HashMap, ModelVariantPreview, TagFile, TagStruct};
+use crate::app::model_preview::common::fields::read_named_string_exact;
+use std::collections::HashMap;
+use crate::app::model_preview::data::ModelVariantPreview;
+use blam_tags::{TagFile, TagStruct};
 
 /// One permutation a variant's region may take. `None` names nothing, which
 /// leaves the region undrawn.
@@ -13,7 +15,9 @@ pub(in crate::app::model_preview) struct RawVariantEntry {
 
 pub(in crate::app::model_preview) struct RawVariantRegion {
     pub(in crate::app::model_preview) entries: Vec<RawVariantEntry>,
-    pub(in crate::app::model_preview) parent: i128,
+    /// The `parent variant`, an index into the tag's variants; `None` for
+    /// none (the tag's -1).
+    pub(in crate::app::model_preview) parent: Option<usize>,
 }
 
 pub(in crate::app::model_preview) struct RawVariant {
@@ -39,7 +43,7 @@ pub(in crate::app::model_preview) fn variant_region_entries(
         .map(|(_, own)| own)?;
     let mut entries = own.entries.clone();
     seen.push(vi);
-    if let Ok(parent) = usize::try_from(own.parent)
+    if let Some(parent) = own.parent
         && !seen.contains(&parent)
     {
         for entry in variant_region_entries(raw, parent, region, seen).unwrap_or_default() {
@@ -96,11 +100,19 @@ pub(in crate::app::model_preview) fn read_model_variants(
     // Pass 1: read each variant's raw region entries (own perm + parent index).
     let mut raw: Vec<RawVariant> = Vec::with_capacity(variants.len());
     for index in 0..variants.len() {
+        let name_of = || format!("variant {index}");
+        // A placeholder for an element that will not read, so every index
+        // after it (parents here, the panel's Update and Delete) stays the
+        // tag's own.
         let Some(variant) = variants.element(index) else {
+            raw.push(RawVariant {
+                name: name_of(),
+                regions: Vec::new(),
+                muted_nodes: Vec::new(),
+            });
             continue;
         };
-        let name =
-            read_named_string_exact(&variant, "name").unwrap_or_else(|| format!("variant {index}"));
+        let name = read_named_string_exact(&variant, "name").unwrap_or_else(name_of);
         let mut regions = Vec::new();
         if let Some(region_block) = variant.field("regions").and_then(|f| f.as_block()) {
             for region_index in 0..region_block.len() {
@@ -120,7 +132,9 @@ pub(in crate::app::model_preview) fn read_model_variants(
                             .collect()
                     })
                     .unwrap_or_default();
-                let parent = region.read_int_any("parent variant").unwrap_or(-1);
+                let parent = region
+                    .read_int_any("parent variant")
+                    .and_then(|parent| usize::try_from(parent).ok());
                 regions.push((region_name, RawVariantRegion { entries, parent }));
             }
         }
@@ -202,34 +216,40 @@ fn member_mask(member: &InstanceGroupMember, placements: &[String]) -> u128 {
 
 /// `model_instance_group_choose_instances`, which rolls for a `choose one`
 /// group. A preview shows its likeliest member, the first breaking a tie.
-fn instance_group_mask(
-    groups: &[InstanceGroup],
-    group: usize,
-    placements: &[String],
-    depth: usize,
-) -> u128 {
-    let Some(group) = groups.get(group).filter(|_| depth <= groups.len()) else {
-        return 0;
-    };
-    let likeliest = group
-        .members
-        .iter()
-        .filter(|member| member.probability > 0.0)
-        .fold(None::<&InstanceGroupMember>, |best, member| match best {
-            Some(best) if best.probability >= member.probability => Some(best),
-            _ => Some(member),
-        });
-    let chosen: Vec<_> = if group.choose_all {
-        group.members.iter().collect()
-    } else {
-        likeliest.into_iter().collect()
-    };
-    chosen.iter().fold(0, |mask, member| {
-        let subgroup = member.subgroup.map_or(0, |subgroup| {
-            instance_group_mask(groups, subgroup, placements, depth + 1)
-        });
-        mask | subgroup | member_mask(member, placements)
-    })
+///
+/// The masks only ever join, so the result is every chosen member's mask
+/// across the groups reachable from `group`: each group is walked once,
+/// which ends cycles and keeps a group named many times from fanning out.
+fn instance_group_mask(groups: &[InstanceGroup], group: usize, placements: &[String]) -> u128 {
+    let mut visited = vec![false; groups.len()];
+    let mut pending = vec![group];
+    let mut mask = 0;
+    while let Some(index) = pending.pop() {
+        let Some(group) = groups.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut visited[index], true) {
+            continue;
+        }
+        let likeliest = group
+            .members
+            .iter()
+            .filter(|member| member.probability > 0.0)
+            .fold(None::<&InstanceGroupMember>, |best, member| match best {
+                Some(best) if best.probability >= member.probability => Some(best),
+                _ => Some(member),
+            });
+        let chosen: Vec<_> = if group.choose_all {
+            group.members.iter().collect()
+        } else {
+            likeliest.into_iter().collect()
+        };
+        for member in chosen {
+            mask |= member_mask(member, placements);
+            pending.extend(member.subgroup);
+        }
+    }
+    mask
 }
 
 /// What a variant's instance group chooses. With none, Reach's
@@ -244,7 +264,7 @@ fn variant_instance_mask(
     takes_all: bool,
 ) -> u128 {
     match group {
-        Some(group) => instance_group_mask(groups, group, placements, 0),
+        Some(group) => instance_group_mask(groups, group, placements),
         None if takes_all => u128::MAX,
         None => 0,
     }
@@ -265,13 +285,13 @@ pub(in crate::app::model_preview) fn read_variant_instances(
         return Vec::new();
     };
     let groups: Vec<InstanceGroup> =
-        super::super::common::fields::elements(root, "instance groups")
+        crate::app::model_preview::common::fields::elements(root, "instance groups")
             .iter()
             .map(|group| InstanceGroup {
                 choose_all: group
                     .field("choice")
                     .is_some_and(|choice| choice.enum_is("choose all members")),
-                members: super::super::common::fields::elements(*group, "member list")
+                members: crate::app::model_preview::common::fields::elements(*group, "member list")
                     .iter()
                     .map(|member| InstanceGroupMember {
                         subgroup: usize::try_from(member.read_int_any("subgroup").unwrap_or(-1))
@@ -304,7 +324,7 @@ mod tests {
         }
     }
 
-    fn variant(region: &str, entries: Vec<RawVariantEntry>, parent: i128) -> RawVariant {
+    fn variant(region: &str, entries: Vec<RawVariantEntry>, parent: Option<usize>) -> RawVariant {
         RawVariant {
             name: String::new(),
             regions: vec![(region.to_owned(), RawVariantRegion { entries, parent })],
@@ -318,10 +338,10 @@ mod tests {
             variant(
                 "hull",
                 vec![entry(Some("base"), 1.0), entry(Some("rust"), 3.0)],
-                -1,
+                None,
             ),
-            variant("hull", vec![entry(Some("base"), 2.0)], 0),
-            variant("hull", Vec::new(), 2),
+            variant("hull", vec![entry(Some("base"), 2.0)], Some(0)),
+            variant("hull", Vec::new(), Some(2)),
         ];
         assert_eq!(
             variant_region_entries(&raw, 1, "hull", &mut Vec::new()).unwrap(),
@@ -368,18 +388,49 @@ mod tests {
                 members: vec![member(None, "wrist", 0.0)],
             },
         ];
-        assert_eq!(instance_group_mask(&groups, 0, &placements, 0), 0b0111);
+        assert_eq!(instance_group_mask(&groups, 0, &placements), 0b0111);
         assert_eq!(
-            instance_group_mask(&groups, 1, &placements, 0),
+            instance_group_mask(&groups, 1, &placements),
             0b0100,
             "the first of the likeliest"
         );
         assert_eq!(
-            instance_group_mask(&groups, 2, &placements, 0),
+            instance_group_mask(&groups, 2, &placements),
             0,
             "nothing can be rolled"
         );
-        assert_eq!(instance_group_mask(&groups, 9, &placements, 0), 0);
+        assert_eq!(instance_group_mask(&groups, 9, &placements), 0);
+    }
+
+    /// Forty groups, each naming the next three times, would be 3^40 walks
+    /// if each naming were walked again; the last group's choice still comes
+    /// through, and a group naming itself ends.
+    #[test]
+    fn a_group_named_many_times_is_walked_once() {
+        let placements: Vec<_> = ["%knife"].map(str::to_owned).into();
+        let mut groups: Vec<_> = (1..40)
+            .map(|next| InstanceGroup {
+                choose_all: true,
+                members: (0..3)
+                    .map(|_| InstanceGroupMember {
+                        subgroup: Some(next),
+                        instances: String::new(),
+                        probability: 0.0,
+                    })
+                    .collect(),
+            })
+            .collect();
+        groups.push(InstanceGroup {
+            choose_all: true,
+            members: vec![
+                InstanceGroupMember {
+                    subgroup: Some(39),
+                    instances: "knife".to_owned(),
+                    probability: 0.0,
+                },
+            ],
+        });
+        assert_eq!(instance_group_mask(&groups, 0, &placements), 0b1);
     }
 
     /// A Reach variant with no instance group leaves every placement to its

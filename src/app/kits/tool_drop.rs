@@ -1,5 +1,5 @@
 //! Ending a browser drag on Sapien's or Guerilla's window: the gate on what may go, the feedback while hovering, and the hand-over itself.
-//! It owns application actions and workflow coordination; the Win32 delivery belongs to `kit_tool_drop` and the palette table to `scenario_palettes`.
+//! It owns application actions and workflow coordination; the Win32 delivery belongs to [`super::tool_drop_delivery`] and the palette table to [`super::scenario_palettes`].
 
 use super::*;
 
@@ -52,10 +52,11 @@ impl Baboon {
             egui::DragAndDrop::clear_payload(ctx);
             ctx.data_mut(|data| data.remove_temp::<egui::CursorIcon>(cursor_id));
             self.end_kit_tool_hover(ctx);
-            self.model.status = match plan {
+            let status = match plan {
                 Ok(plan) => self.drop_tag_on_kit_tool(&target, &plan),
-                Err(objection) => objection,
+                Err(objection) => Status::warning(objection),
             };
+            self.model.set_status(status);
             return;
         }
 
@@ -75,20 +76,24 @@ impl Baboon {
             self.kit_tools.kit_tool_drag.saved_status = Some((interrupted, self.status_changed_at));
         }
         self.kit_tools.kit_tool_drag.hover = Some(target);
-        self.model.status = message;
+        self.model.info(message);
     }
 
     /// Undo the hover feedback: the drag left the tool's window, ended
-    /// somewhere else, or is about to drop. The interrupted status comes back
-    /// only if it would still be showing had nothing interrupted it.
+    /// somewhere else, or is about to drop. The hover message always goes,
+    /// since releasing over Baboon does something else; the interrupted
+    /// status comes back in its place only if it would still be showing had
+    /// nothing interrupted it.
     fn end_kit_tool_hover(&mut self, ctx: &egui::Context) {
         let left_a_tool = self.kit_tools.kit_tool_drag.hover.take().is_some();
-        if let Some((saved, shown_at)) = self.kit_tools.kit_tool_drag.saved_status.take()
-            && left_a_tool
-            && ctx.input(|input| input.time) - shown_at < STATUS_LINGER_SECS
-        {
-            self.model.status = saved;
+        let saved = self.kit_tools.kit_tool_drag.saved_status.take();
+        if !left_a_tool {
+            return;
         }
+        self.model.set_status(match saved {
+            Some((saved, shown_at)) if ctx.input(|input| input.time) - shown_at < STATUS_LINGER_SECS => saved,
+            _ => Status::default(),
+        });
     }
 
     /// Every reason the drop cannot or should not happen, or the plan for it.
@@ -160,18 +165,10 @@ impl Baboon {
             .first()
             .map(|palette| palette.name.clone());
         if palette.is_none() {
-            let extension = file
-                .extension()
-                .map(|extension| extension.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "this".to_owned());
-            return Err(format!(
-                "Sapien has no scenario palette for .{extension} tags; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
-            ));
+            return Err(no_palette_message(&file));
         }
         Ok(KitToolDropPlan { file, palette })
     }
-
-
 
     /// The scenario palette table for `game`, once a worker has read it from
     /// the definitions. The first ask starts that read and answers `None`, as
@@ -182,10 +179,8 @@ impl Baboon {
         game: GameId,
         ctx: &egui::Context,
     ) -> Option<&[ScenarioPalette]> {
-        if !self.kit_tools.kit_tool_drag.palettes.contains_key(&game) {
-            self.kit_tools.kit_tool_drag
-                .palettes
-                .insert(game, PaletteTable::Loading);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.kit_tools.kit_tool_drag.palettes.entry(game) {
+            e.insert(PaletteTable::Loading);
             // A read that panicked used to leave the table `Loading` for the
             // session; it is unreadable instead, like any other failed read.
             spawn_worker(
@@ -211,19 +206,31 @@ impl Baboon {
         &mut self,
         target: &KitToolDropTarget,
         plan: &KitToolDropPlan,
-    ) -> String {
+    ) -> Status {
         let leaf = file_leaf(&plan.file);
         match deliver_file_drop(target, &plan.file) {
-            Ok(()) => match (target.tool, &plan.palette) {
+            Ok(()) => Status::info(match (target.tool, &plan.palette) {
                 (KitTool::Sapien, Some(palette)) => {
                     format!("Handed {leaf} to Sapien for its {palette}")
                 }
                 (KitTool::Sapien, None) => format!("Handed {leaf} to Sapien"),
                 (KitTool::Guerilla, _) => format!("Handed {leaf} to Guerilla to open"),
-            },
-            Err(error) => error,
+            }),
+            Err(error) => Status::error(error),
         }
     }
+}
+
+/// Why Sapien refuses a tag none of its scenario palettes takes, naming the
+/// tag's type by its extension when it has one.
+fn no_palette_message(file: &Path) -> String {
+    let kind = match file.extension() {
+        Some(extension) => format!(".{} tags", extension.to_string_lossy()),
+        None => "this tag".to_owned(),
+    };
+    format!(
+        "Sapien has no scenario palette for {kind}; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
+    )
 }
 
 fn hover_message(tool: KitTool, plan: &KitToolDropPlan) -> String {
@@ -243,6 +250,49 @@ fn file_leaf(file: &Path) -> String {
         .unwrap_or_else(|| file.display().to_string())
 }
 
+impl Model {
+    /// The game of the loaded editing kit whose tags folder holds `file`.
+    fn game_of_loaded_kit_containing(&self, file: &Path) -> Option<GameId> {
+        (0..self.kits.len()).find_map(|kit_index| {
+            let kit_root = self.editing_kit_root_for(kit_index)?;
+            if !tag_within_kit(file, &kit_root) {
+                return None;
+            }
+            self.kits[kit_index].source.as_ref()?.game
+        })
+    }
+}
+
+/// Cross-frame state of a tag drag that may end on a kit tool's window
+/// (Sapien, Guerilla) rather than inside Baboon. See
+/// [`crate::app::kits::tool_drop`].
+#[derive(Default)]
+pub(in crate::app) struct KitToolDragState {
+    /// The kit tool window the drag is over right now, if any. The hover
+    /// feedback is redone when this changes and undone when it goes away.
+    pub(in crate::app) hover: Option<KitToolDropTarget>,
+    /// The status line as it was before the hover feedback replaced it, and
+    /// when it was shown; put back when the drag leaves the tool's window
+    /// without dropping, unless it had already run its course.
+    pub(in crate::app) saved_status: Option<(Status, f64)>,
+    /// What the drag learned about each process it passed over, by process
+    /// id, so a drag hovering a window costs one process query rather than
+    /// one per frame. Emptied between drags: a process id can be reused.
+    pub(in crate::app) executables: HashMap<u32, crate::app::kits::KitToolProcess>,
+    /// Palette tables per game, read from the definitions on a worker.
+    pub(in crate::app) palettes: HashMap<GameId, PaletteTable>,
+}
+
+/// A game's scenario palette table on its way from the definitions.
+pub(in crate::app) enum PaletteTable {
+    /// Requested from a worker; a drop meanwhile goes through ungated.
+    Loading,
+    /// The definition could not be read. Remembered so a hover does not ask
+    /// again every frame.
+    Unreadable,
+    Ready(Vec<ScenarioPalette>),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +303,7 @@ mod tests {
             input: r"weap:objects\weapons\rifle\rifle".to_owned(),
             rel_path: "objects/weapons/rifle/rifle".to_owned(),
             file_path: file.map(PathBuf::from),
+            kit: None,
         }
     }
 
@@ -298,6 +349,49 @@ mod tests {
             cursor_after(Some(egui::CursorIcon::NotAllowed)),
             egui::CursorIcon::NotAllowed
         );
+    }
+
+    /// A tag file with no extension is named as "this tag", not ".this".
+    #[test]
+    fn a_tag_with_no_extension_is_refused_without_a_made_up_one() {
+        assert_eq!(
+            no_palette_message(Path::new("/kits/h3ek/tags/objects/thing")),
+            "Sapien has no scenario palette for this tag; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
+        );
+        assert!(no_palette_message(Path::new("/kits/h3ek/tags/a.sound")).contains("for .sound tags;"));
+    }
+
+    /// Leaving a tool's window without dropping takes the hover message off
+    /// the status line even when there is nothing recent to put back, since
+    /// releasing over Baboon does something else.
+    #[test]
+    fn leaving_a_kit_tool_clears_the_hover_message_when_nothing_recent_comes_back() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.kit_tools.kit_tool_drag.hover = Some(KitToolDropTarget::for_tests(
+            KitTool::Sapien,
+            Path::new("/kits/h3ek"),
+            true,
+            true,
+            0,
+        ));
+        app.kit_tools.kit_tool_drag.saved_status = Some((Status::default(), -100.0));
+        app.model.info("Release to add rifle.weapon to Sapien's weapons palette");
+        app.end_kit_tool_hover(&ctx);
+        assert_eq!(app.model.status, "");
+
+        // A status shown just before the hover comes back.
+        app.kit_tools.kit_tool_drag.hover = Some(KitToolDropTarget::for_tests(
+            KitTool::Sapien,
+            Path::new("/kits/h3ek"),
+            true,
+            true,
+            0,
+        ));
+        app.kit_tools.kit_tool_drag.saved_status = Some((Status::info("Saved rifle.weapon"), 0.0));
+        app.model.info("Release to add rifle.weapon to Sapien's weapons palette");
+        app.end_kit_tool_hover(&ctx);
+        assert_eq!(app.model.status, "Saved rifle.weapon");
     }
 
     /// Every objection, in the order a drop meets them, and the plans that
@@ -358,18 +452,5 @@ mod tests {
             "Release to open rifle.weapon in Guerilla",
             "Guerilla has no palettes"
         );
-    }
-}
-
-impl Model {
-    /// The game of the loaded editing kit whose tags folder holds `file`.
-    fn game_of_loaded_kit_containing(&self, file: &Path) -> Option<GameId> {
-        (0..self.kits.len()).find_map(|kit_index| {
-            let kit_root = self.editing_kit_root_for(kit_index)?;
-            if !tag_within_kit(file, &kit_root) {
-                return None;
-            }
-            self.kits[kit_index].source.as_ref()?.game
-        })
     }
 }

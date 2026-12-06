@@ -4,47 +4,32 @@
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::TagStruct;
 
-use super::super::TagReader;
-use super::super::common::fields::{elements, has_flag};
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::particles::{
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::particles::{
     AlbedoConstants, Billboard, EmissionShape, Emitter, MOST_FRAMES, ParticleAlbedo, ParticleAxis,
     ParticleController, ParticleLook, ParticleProperty, ParticleTrigger, ParticleUpdate,
     SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_movement, sprite_corner,
     sprite_frame,
 };
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::particles::{H2_LOD, baked_lod_with};
+use crate::core::shader_translate::SamplerKind;
 use std::sync::Arc;
 
-/// Halo 2 tool's particle system postprocess (`sub_80D2A0`): out and its
-/// feather default to 30 and 10, and only a system shown in any camera mode
-/// gets the near pair, from how fast it emits. A feather left at nothing stays
-/// so: `calc_lod_amount` (tag_test `sub_5D7990`) tests `near + feather` with
-/// it, so there is no fade, and only multiplies by the inverse it bakes.
+/// Halo 2 tool's particle system postprocess (`sub_80D2A0`), [`H2_LOD`]: out
+/// and its feather default to 30 and 10, and only a system shown in any
+/// camera mode gets the near pair, from how fast it emits. A feather left at
+/// nothing stays so: `calc_lod_amount` (tag_test `sub_5D7990`) tests `near +
+/// feather` with it, so there is no fade, and only multiplies by the inverse
+/// it bakes.
 pub(in crate::app::model_preview) fn h2_baked_lod(
     raw: [f32; 4],
     any_camera: bool,
     rates: impl Iterator<Item = f32>,
 ) -> [f32; 4] {
-    let empty = |value: f32| value.abs() < 0.0001;
-    let [mut near, mut far, mut feather_in, mut feather_out] = raw;
-    if empty(far) {
-        far = 30.0;
-    }
-    if empty(feather_out) {
-        feather_out = 10.0;
-    }
-    if any_camera {
-        let busy = ((rates.map(|rate| rate / 30.0).sum::<f32>() - 2.0) / 3.0).clamp(0.0, 1.0);
-        if empty(near) {
-            near = busy * -0.1;
-        }
-        if empty(feather_in) {
-            feather_in = (1.0 - busy) + busy * 3.0;
-        }
-    }
-    [near, far, feather_in, feather_out]
+    baked_lod_with(raw, any_camera, rates, H2_LOD)
 }
 
 /// A Halo 2 `particle_physics`' movements, its own or its template's.
@@ -52,7 +37,7 @@ fn h2_controllers(reader: &TagReader, movement: TagStruct<'_>) -> Vec<ParticleCo
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let movements = if own.is_empty() {
         template
@@ -115,8 +100,6 @@ fn h2_particle_pass(template: &str) -> Option<(ParticleAlbedo, Gen3Blend, bool)>
     )
 }
 
-/// A Halo 2 `.particle`, and the two properties of a quad that Halo 3 moved to
-/// its emitters.
 /// A Halo 2 system's look and emitters, for the particle reader's table.
 pub(in crate::app::model_preview) fn read_h2_system_parts(
     reader: &TagReader,
@@ -147,11 +130,13 @@ pub(in crate::app::model_preview) fn h2_baked_lod_of(
     h2_baked_lod(raw, any_camera, rates)
 }
 
+/// A Halo 2 `.particle`, and the two properties of a quad that Halo 3 moved to
+/// its emitters.
 pub(in crate::app::model_preview) fn read_h2_look(
     reader: &TagReader,
     path: &str,
 ) -> Option<(ParticleLook, ParticleProperty, ParticleProperty)> {
-    let tag = reader.load(path, "particle", b"prt3").ok()?;
+    let tag = reader.load(path, "particle", *b"prt3").ok()?;
     let root = tag.root();
     let template = root.read_tag_ref_path("shader template")?;
     let (albedo, blend, alpha_test) =
@@ -171,7 +156,7 @@ pub(in crate::app::model_preview) fn read_h2_look(
     let map = parameter(map_name)?
         .read_tag_ref_path("bitmap")
         .filter(|path| !path.is_empty())?;
-    let plate = reader.load(&map, "bitmap", b"bitm").ok()?;
+    let plate = reader.load(&map, "bitmap", *b"bitm").ok()?;
     let flagged = |wanted: &str| has_flag(root, "flags", wanted);
     let first = root
         .read_int_any("first sequence index")
@@ -319,7 +304,7 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
     let movement = emitter
         .read_tag_ref_path("particle physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let physics = movement
         .as_ref()
         .and_then(|tag| read_movement(reader, tag.root(), &mut seeds));
@@ -387,11 +372,11 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::particles::lod_amount;
+    use crate::app::model_preview::particles::lod_amount;
     use super::*;
 
     #[test]
-    fn halo_2_passes_come_from_their_templates_and_distortion_has_none() {
+    fn halo_2_passes_come_from_their_templates_and_distortion_reads_the_frame() {
         let pass = |name: &str| {
             h2_particle_pass(&format!("shaders\\shader_templates\\transparent\\{name}"))
         };

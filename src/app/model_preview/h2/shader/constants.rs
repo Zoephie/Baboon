@@ -1,15 +1,15 @@
 //! Preparing a pass for draw: its externs, masks, and the pixel and vertex constants it uploads.
 
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_DIRECT_VECTOR, DEFAULT_INDIRECT_COLOR,
-    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture,
+    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
     Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,
 };
 use super::passes::{
-    ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, FRAME_COPY, LIGHT_FALLOFF, LIGHT_GEL,
-    TEXACCUM_TARGET, VECTOR_NORMALIZATION, WATER_REFRACTION, change_color_channel,
+    ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, LIGHT_FALLOFF, LIGHT_GEL,
+    TEXACCUM_TARGET, VECTOR_NORMALIZATION, change_color_channel, reads_frame_copy,
 };
-use super::template::{Dx9ParameterValue, Dx9Pass};
+use super::template::{ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, RegisterBank};
 use super::{
     ConstantBinding, DX9_TEXTURE_ROWS, Dx9VertexStage, Image, PixelShaderOptions, SamplerBinding,
     SamplerKind, TextureImage, has_flag, translate,
@@ -21,6 +21,12 @@ use std::collections::HashMap;
 const LIGHT_DIRECT_REGISTER: i32 = 8;
 
 const LIGHT_INDIRECT_REGISTER: i32 = 9;
+
+/// Vertex registers a pass's `Vn` constants tint through: the colour facing
+/// the eye, and at a glancing angle.
+const TINT_FACING_REGISTER: i32 = 10;
+
+const TINT_GLANCING_REGISTER: i32 = 11;
 
 pub(super) fn extern_value(name: &str, specular_brightness: f32) -> [f32; 4] {
     let [r, g, b, a] = DEFAULT_DIRECT_COLOR;
@@ -65,22 +71,22 @@ fn parameter_vector(value: &Dx9ParameterValue, specular_brightness: f32) -> [f32
 
 /// The components a vertex constant's `component mask` writes. Color and
 /// brightness are separate parameters sharing a register, as rgb and alpha.
-fn component_mask(components: &str) -> [bool; 4] {
+fn component_mask(components: ComponentMask) -> [bool; 4] {
     match components {
-        "x (value)" => [true, false, false, false],
-        "y (value)" => [false, true, false, false],
-        "z (value)" => [false, false, true, false],
-        "w (value)" => [false, false, false, true],
-        "xyz/rgb (color)" => [true, true, true, false],
-        _ => [true; 4],
+        ComponentMask::Rgb => [true, true, true, false],
+        mask => match mask.value_channel() {
+            Some(channel) => std::array::from_fn(|at| at == channel),
+            None => [true; 4],
+        },
     }
 }
 
-fn channel_mask(channels: &str) -> [bool; 4] {
+/// What a pass writes of `channels` that is not `custom`.
+fn channel_mask(channels: ChannelMask) -> [bool; 4] {
     match channels {
-        "color only" => [true, true, true, false],
-        "alpha only" => [false, false, false, true],
-        _ => [true; 4],
+        ChannelMask::ColorOnly => [true, true, true, false],
+        ChannelMask::AlphaOnly => [false, false, false, true],
+        ChannelMask::All | ChannelMask::Custom => [true; 4],
     }
 }
 
@@ -128,7 +134,7 @@ pub(in crate::app) fn prepare_draw_pass(
     Ok(Dx9DrawPass {
         stage,
         vertex_source,
-        fragment: translated.glsl,
+        fragment: translated.glsl.into(),
         blend: pass.blend,
         depth: pass.depth,
         depth_bias: 0.0,
@@ -137,7 +143,7 @@ pub(in crate::app) fn prepare_draw_pass(
         numeric: None,
         channels: pass
             .custom_channels
-            .unwrap_or_else(|| channel_mask(&pass.channels)),
+            .unwrap_or_else(|| channel_mask(pass.channels)),
         textures,
         constants: pixel.constants,
         texture_rows: vertex.texture_rows,
@@ -194,7 +200,15 @@ fn pixel_constants(
     let mut light_colors = Vec::new();
     let mut camo_amounts = Vec::new();
     for binding in bindings {
-        let value = lookup(&binding.source).map_or([0.0, 0.0, 0.0, 1.0], |value| {
+        // Looked up once a binding, not once a component.
+        let found = lookup(&binding.source);
+        let extern_name = match found {
+            Some(Dx9ParameterValue::Extern(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let animations = animations_of(pass, &binding.source);
+        let animated = animations.iter().any(|animation| !animation.is_transform());
+        let value = found.map_or([0.0, 0.0, 0.0, 1.0], |value| {
             parameter_vector(value, specular_brightness)
         });
         let at = constants
@@ -212,19 +226,18 @@ fn pixel_constants(
                 _ => 3,
             };
             constants[at].1[index] = value[index];
-            let animations = animations_of(pass, &binding.source);
-            if animations.iter().any(|animation| !animation.is_transform()) {
-                animated_constants.push((binding.register, index, animations));
+            if animated {
+                animated_constants.push((binding.register, index, animations.clone()));
             }
-            if let Some(Dx9ParameterValue::Extern(source)) = lookup(&binding.source)
+            if let Some(source) = extern_name
                 && let Some(channel) = change_color_channel(source)
                 && index < 3
             {
                 change_colors.push((binding.register, index, channel));
             }
-            if let Some(Dx9ParameterValue::Extern(source)) = lookup(&binding.source)
+            if let Some(source) = extern_name
                 && matches!(
-                    source.as_str(),
+                    source,
                     "LIGHT diffuse color"
                         | "LIGHT specular color"
                         | "LIGHTMAP object direct color"
@@ -235,9 +248,7 @@ fn pixel_constants(
             {
                 light_colors.push((binding.register, index));
             }
-            if matches!(lookup(&binding.source), Some(Dx9ParameterValue::Extern(name)) if name == ACTIVE_CAMO_AMOUNT)
-                && index < 4
-            {
+            if extern_name == Some(ACTIVE_CAMO_AMOUNT) {
                 camo_amounts.push((binding.register, index));
             }
         }
@@ -288,32 +299,27 @@ fn draw_textures(
                 }
                 _ => None,
             };
-            let normalization = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == VECTOR_NORMALIZATION
-            );
-            let texaccum = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == TEXACCUM_TARGET
-            );
-            let falloff = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_FALLOFF
-            );
-            let gel = matches!(value, Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_GEL);
+            // The externs the renderer binds, each by its own name.
+            let source = match value {
+                Some(Dx9ParameterValue::Extern(name)) if name == VECTOR_NORMALIZATION => {
+                    Dx9TextureSource::Normalization
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == TEXACCUM_TARGET => {
+                    Dx9TextureSource::Texaccum
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_FALLOFF => {
+                    Dx9TextureSource::Falloff
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_GEL => Dx9TextureSource::Gel,
+                Some(Dx9ParameterValue::Extern(name)) if reads_frame_copy(name) => {
+                    Dx9TextureSource::FrameCopy
+                }
+                _ => Dx9TextureSource::Image(image),
+            };
             Dx9DrawTexture {
                 slot: sampler.slot,
                 kind: sampler.kind,
-                image,
-                normalization,
-                texaccum,
-                gel,
-                frame_copy: matches!(
-                    value,
-                    Some(Dx9ParameterValue::Extern(name))
-                        if name == FRAME_COPY || name == WATER_REFRACTION
-                ),
-                falloff,
+                source,
             }
         })
         .collect()
@@ -383,22 +389,20 @@ fn vertex_constants(
             let value = lookup(&constant.parameter).map_or([0.0; 4], |value| {
                 parameter_vector(value, specular_brightness)
             });
-            match constant.components.as_str() {
-                "x (value)" => vector[0] = value[0],
-                "y (value)" => vector[1] = value[1],
-                "z (value)" => vector[2] = value[2],
+            match constant.components.value_channel() {
+                Some(channel @ 0..3) => vector[channel] = value[channel],
                 _ => *vector = [value[0], value[1], value[2]],
             }
             continue;
         }
-        if constant.bank.starts_with("Vn") {
+        if constant.bank == RegisterBank::Vn {
             let value = lookup(&constant.parameter).map_or([1.0; 4], |value| {
                 parameter_vector(value, specular_brightness)
             });
-            let mask = component_mask(&constant.components);
+            let mask = component_mask(constant.components);
             let (tint, animated) = match constant.register {
-                10 => (&mut tint_facing, &mut animated_tint_facing),
-                11 => (&mut tint_glancing, &mut animated_tint_glancing),
+                TINT_FACING_REGISTER => (&mut tint_facing, &mut animated_tint_facing),
+                TINT_GLANCING_REGISTER => (&mut tint_glancing, &mut animated_tint_glancing),
                 _ => continue,
             };
             fill_components(tint, value, mask);
@@ -408,28 +412,25 @@ fn vertex_constants(
         let Some(row) = texture_rows.get_mut(constant.register.max(0) as usize) else {
             continue;
         };
-        if stage.takes_row_values() {
-            let channel = ["x (value)", "y (value)", "z (value)", "w (value)"]
-                .iter()
-                .position(|name| constant.components == *name);
-            if let Some(channel) = channel {
-                let value = lookup(&constant.parameter).map_or(0.0, |value| {
-                    parameter_vector(value, specular_brightness)[channel]
-                });
-                row[channel] = value;
-                let animations = animations_of(pass, &constant.parameter);
-                if animations.iter().any(|animation| !animation.is_transform()) {
-                    animated_row_values.push((
-                        constant.register.max(0) as usize,
-                        channel,
-                        animations,
-                    ));
-                }
-                continue;
+        if stage.takes_row_values()
+            && let Some(channel) = constant.components.value_channel()
+        {
+            let value = lookup(&constant.parameter).map_or(0.0, |value| {
+                parameter_vector(value, specular_brightness)[channel]
+            });
+            row[channel] = value;
+            let animations = animations_of(pass, &constant.parameter);
+            if animations.iter().any(|animation| !animation.is_transform()) {
+                animated_row_values.push((
+                    constant.register.max(0) as usize,
+                    channel,
+                    animations,
+                ));
             }
+            continue;
         }
         let [x, y] = scale(&constant.parameter);
-        let Some(form) = scale_row(row, &constant.components, [x, y]) else {
+        let Some(form) = scale_row(row, constant.components, [x, y]) else {
             continue;
         };
         let animations: Vec<_> = animations_of(pass, &constant.parameter)
@@ -460,29 +461,35 @@ fn vertex_constants(
 
 /// A texture row filled from a parameter's tiling, in the form its
 /// `components` name; `None` when they name none.
-fn scale_row(row: &mut [f32; 4], components: &str, [x, y]: [f32; 2]) -> Option<Dx9RowForm> {
-    let form = if components.contains("row1") {
-        *row = [x, 0.0, 0.0, 0.0];
-        Dx9RowForm::Row1
-    } else if components.contains("row2") {
-        *row = [0.0, y, 0.0, 0.0];
-        Dx9RowForm::Row2
-    } else if components.contains("row3") {
-        *row = [0.0, 0.0, x, 0.0];
-        Dx9RowForm::Row3
-    } else if components.contains("simple xform") {
-        *row = [x, y, 0.0, 0.0];
-        Dx9RowForm::SimpleXform
-    } else if components.starts_with("xy (2D scale") {
-        row[0] = x;
-        row[1] = y;
-        Dx9RowForm::ScaleXy
-    } else if components.starts_with("zw (2D scale") {
-        row[2] = x;
-        row[3] = y;
-        Dx9RowForm::ScaleZw
-    } else {
-        return None;
+fn scale_row(row: &mut [f32; 4], components: ComponentMask, [x, y]: [f32; 2]) -> Option<Dx9RowForm> {
+    let form = match components {
+        ComponentMask::Row1 => {
+            *row = [x, 0.0, 0.0, 0.0];
+            Dx9RowForm::Row1
+        }
+        ComponentMask::Row2 => {
+            *row = [0.0, y, 0.0, 0.0];
+            Dx9RowForm::Row2
+        }
+        ComponentMask::Row3 => {
+            *row = [0.0, 0.0, x, 0.0];
+            Dx9RowForm::Row3
+        }
+        ComponentMask::SimpleXform => {
+            *row = [x, y, 0.0, 0.0];
+            Dx9RowForm::SimpleXform
+        }
+        ComponentMask::ScaleXy => {
+            row[0] = x;
+            row[1] = y;
+            Dx9RowForm::ScaleXy
+        }
+        ComponentMask::ScaleZw => {
+            row[2] = x;
+            row[3] = y;
+            Dx9RowForm::ScaleZw
+        }
+        _ => return None,
     };
     Some(form)
 }

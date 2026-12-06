@@ -1,10 +1,9 @@
 //! Per-game passes that only a GL driver can check: they translate and link.
 
-use super::super::gl::link::link;
-use super::super::*;
+use crate::app::model_preview::gl::link::link;
+use crate::app::export::load_referenced_tag_from_source;
 use super::gl::headless_gl;
 use crate::core::game::GameId;
-use crate::core::source::TagSource;
 use eframe::glow::{self, HasContext as _};
 
 /// Reach's `shadow_apply` links, and reads every input it is given.
@@ -14,7 +13,7 @@ fn reach_shadow_apply_links() {
     let program = unsafe {
         crate::app::model_preview::gl::screen::screen_program(
             &gl,
-            super::super::reach::shadow_pass::APPLY_FRAGMENT,
+            crate::app::model_preview::reach::shadow_pass::APPLY_FRAGMENT,
         )
     }
     .expect("the apply compiles and links");
@@ -38,22 +37,17 @@ fn reach_shadow_apply_links() {
 /// `BLAM_TEST_HREK` to the tags folder.
 #[test]
 fn reach_shield_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_HREK") else {
+    let Some(source) = super::kit::kit_source(GameId::HaloReach) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::HaloReach),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let model = load_referenced_tag_from_source(
         &source,
         "objects\\characters\\spartans\\spartans",
         "model",
-        b"hlmt",
+        *b"hlmt",
     )
     .unwrap();
-    let shield = super::super::reach::shield::read_reach_shield(
+    let shield = crate::app::model_preview::reach::shield::read_reach_shield(
         &crate::app::model_preview::load::TagReader::new(&source),
         &model,
     )
@@ -64,7 +58,7 @@ fn reach_shield_passes_link() {
     for pass in passes {
         assert!(
             pass.pixel
-                .contains(super::super::gen3::shield::DEPTH_DECODE),
+                .contains(crate::app::model_preview::gen3::shield::DEPTH_DECODE),
             "the depth read is the preview's"
         );
         assert!(
@@ -75,7 +69,7 @@ fn reach_shield_passes_link() {
             !pass
                 .vertex
                 .contains("GlobalTexture_shield_impact_noise_texture"),
-            "the vertex stage reads oscillation"
+            "the vertex stage reads oscillation, not the impact noise texture"
         );
         unsafe {
             let stages = [
@@ -95,16 +89,11 @@ fn reach_shield_passes_link() {
 /// to the tags folder.
 #[test]
 fn reach_light_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_HREK") else {
+    let Some(source) = super::kit::kit_source(GameId::HaloReach) else {
         return;
     };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::HaloReach),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
     let gl = headless_gl();
-    let mut sources = super::super::gen3::shaders::Gen3Sources::new(&source);
+    let mut sources = crate::app::model_preview::gen3::shaders::Gen3Sources::new(&source);
     for file in [
         "light_apply",
         "light_apply_frustum",
@@ -134,23 +123,18 @@ fn reach_light_passes_link() {
 /// techniques each, compile and link; `BLAM_TEST_H4EK` to the tags folder.
 #[test]
 fn h4_light_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
     for physical in [false, true] {
-        let program = super::super::h4::light_pass::h4_light_program(
+        let program = crate::app::model_preview::h4::light_pass::h4_light_program(
             &crate::app::model_preview::load::TagReader::new(&source),
             physical,
         )
         .expect("the light shader");
         for technique in 0..16 {
-            let pass = super::super::h4::light_pass::h4_light_pass(&program, technique)
+            let pass = crate::app::model_preview::h4::light_pass::h4_light_pass(&program, technique)
                 .unwrap_or_else(|error| panic!("{physical} {technique}: {error}"));
             unsafe {
                 let stages = [
@@ -168,16 +152,11 @@ fn h4_light_passes_link() {
 /// corners and texture coordinates as `POSITION` and `TEXCOORD0`.
 #[test]
 fn h4_flare_pass_links() {
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
         return;
     };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
     let gl = headless_gl();
-    let pass = super::super::h4::flares::h4_flare_pass(
+    let pass = crate::app::model_preview::h4::flares::h4_flare_pass(
         &crate::app::model_preview::load::TagReader::new(&source),
     )
     .expect("the flare pass");
@@ -185,7 +164,7 @@ fn h4_flare_pass_links() {
         eprintln!("NOTE flare UNIFORM {name}");
     }
     assert!(
-        pass.vertex.contains("in vec2 a_POSITION;") && pass.vertex.contains("a_TEXCOORD0"),
+        pass.vertex.contains("in vec2 a_POSITION0;") && pass.vertex.contains("a_TEXCOORD0"),
         "{}",
         pass.vertex
     );
@@ -202,16 +181,14 @@ fn h4_flare_pass_links() {
 /// pixel shader; `BLAM_TEST_H4EK` to the tags folder.
 #[test]
 fn h4_effect_passes_link() {
-    use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
+    use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(root) = super::kit::kit_root(GameId::Halo4) else {
         return;
     };
-    let folder = std::path::Path::new(&root).join("shaders/material_shaders/fx");
-    let source = TagSource::LooseFolder {
-        root: std::path::PathBuf::from(&root),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
+    let folder = root.join("shaders/material_shaders/fx");
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
+        return;
     };
     let gl = headless_gl();
     let mut failures = Vec::new();
@@ -235,8 +212,15 @@ fn h4_effect_passes_link() {
         else {
             continue;
         };
-        let Ok(pixel) = translate_pass(&program, "_default", "_default", Stage::Pixel) else {
-            continue;
+        // A pixel stage that will not translate is a failure like one that
+        // will not compile: skipping it let a regression breaking most of
+        // them pass on the rest (the vertex stage already unwraps).
+        let pixel = match translate_pass(&program, "_default", "_default", Stage::Pixel) {
+            Ok(pixel) => pixel,
+            Err(error) => {
+                failures.push(format!("{stem} pixel stage did not translate: {error}"));
+                continue;
+            }
         };
         for (pass, _) in technique
             .passes
@@ -244,54 +228,22 @@ fn h4_effect_passes_link() {
             .filter(|(pass, _)| &**pass != "_default")
         {
             let vertex = translate_pass(&program, "_default", pass, Stage::Vertex).unwrap();
-            let both = super::super::gen3::shaders::pass_of(vertex, pixel.clone());
-            unsafe {
-                let program = gl.create_program().unwrap();
-                let mut ok = true;
-                for (kind, text) in [
-                    (glow::VERTEX_SHADER, &both.vertex),
-                    (glow::FRAGMENT_SHADER, &both.pixel),
-                ] {
-                    let shader = gl.create_shader(kind).unwrap();
-                    super::super::gl::glsl::record_source(text);
-                    gl.shader_source(shader, text);
-                    gl.compile_shader(shader);
-                    if !gl.get_shader_compile_status(shader) {
-                        let log = gl.get_shader_info_log(shader);
-                        let line = log.lines().next().unwrap_or("").to_owned();
-                        let at = line
-                            .split(':')
-                            .nth(2)
-                            .and_then(|n| n.trim().parse::<usize>().ok())
-                            .unwrap_or(0);
-                        let bad = text
-                            .lines()
-                            .nth(at.saturating_sub(1))
-                            .unwrap_or("")
-                            .to_owned();
-                        failures.push(format!(
-                            "{stem}/{pass} {}: {line}\n    {bad}",
-                            if kind == glow::VERTEX_SHADER {
-                                "vs"
-                            } else {
-                                "ps"
-                            }
-                        ));
-                        ok = false;
-                    }
-                    gl.attach_shader(program, shader);
+            let both = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel.clone());
+            let stages = [
+                (glow::VERTEX_SHADER, both.vertex.as_str()),
+                (glow::FRAGMENT_SHADER, both.pixel.as_str()),
+            ];
+            match unsafe { crate::app::model_preview::gl::link::link(&gl, &stages, &[]) } {
+                Ok(program) => {
+                    linked += 1;
+                    unsafe { gl.delete_program(program) };
                 }
-                if ok {
-                    gl.link_program(program);
-                    if gl.get_program_link_status(program) {
-                        linked += 1;
-                    } else {
-                        failures.push(format!(
-                            "{stem}/{pass} link: {}",
-                            gl.get_program_info_log(program)
-                        ));
+                Err(error) => failures.push(match super::build_failure(&error, &both.vertex, &both.pixel) {
+                    super::BuildFailure::Compile { stage, first, bad } => {
+                        format!("{stem}/{pass} {stage}: {first}\n    {bad}")
                     }
-                }
+                    super::BuildFailure::Link(log) => format!("{stem}/{pass} link: {log}"),
+                }),
             }
         }
     }

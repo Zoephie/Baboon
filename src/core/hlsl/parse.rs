@@ -48,6 +48,23 @@ pub(crate) struct Variable {
     pub(crate) init: Option<Expression>,
     /// Array lengths not yet folded, outermost first.
     pub(crate) dimensions: Vec<Option<Expression>>,
+    /// A `static` global: private to the shader and zero until written,
+    /// rather than a uniform the engine sets.
+    pub(crate) is_static: bool,
+    /// How a stage interface value written with an interpolation modifier
+    /// varies across a triangle; `None` is the default, perspective-correct.
+    pub(crate) interpolation: Option<Interpolation>,
+}
+
+/// An interpolation modifier on a stage interface value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interpolation {
+    /// `nointerpolation`: the provoking vertex's value, unvaried.
+    Flat,
+    /// `noperspective`: interpolated in screen space.
+    NoPerspective,
+    /// `centroid`: sampled inside the covered part of the pixel.
+    Centroid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +232,17 @@ fn texture_type(name: &str) -> Option<Type> {
     Some(Type::Texture(kind))
 }
 
+/// D3D9's combined sampler types, each the texture kind it samples.
+fn sampler_kind(name: &str) -> Option<TextureKind> {
+    match name {
+        "sampler1D" => Some(TextureKind::Line),
+        "sampler2D" => Some(TextureKind::Flat),
+        "sampler3D" => Some(TextureKind::Volume),
+        "samplerCUBE" => Some(TextureKind::Cube),
+        _ => None,
+    }
+}
+
 impl Parser<'_> {
     fn located(&self, error: &str) -> String {
         let from = self.at.saturating_sub(8);
@@ -260,7 +288,7 @@ impl Parser<'_> {
             || texture_type(name).is_some()
             || TEMPLATE_TYPES.contains(&name)
             || matches!(name, "void" | "sampler" | "SamplerState" | "SamplerComparisonState")
-            || name.starts_with("sampler2D")
+            || sampler_kind(name).is_some()
             || self.program.structs.iter().any(|(known, _)| &**known == name)
             || self.program.typedefs.iter().any(|(known, _)| &**known == name)
     }
@@ -296,16 +324,26 @@ impl Parser<'_> {
             return self.skip_statement();
         }
         if self.at_mark("struct") {
-            self.structure()?;
+            let name = self.structure()?;
+            // `struct S { .. } s;` declares globals of the new type as well.
+            if self.eat(";") {
+                return Ok(());
+            }
+            let mut declared = self.declarators(&Type::Named(name))?;
+            self.program.globals.append(&mut declared);
             return Ok(());
         }
         if self.eat("typedef") {
             // `typedef struct { .. } a, b;` names one anonymous struct twice.
             let ty = if self.at_mark("struct") && self.peek_at(1).is_some_and(|token| token.is("{")) {
                 self.at += 1;
-                let anonymous: Arc<str> = Arc::from(format!("__anonymous_{}", self.program.structs.len()));
+                // GLSL reserves every name holding `__`.
+                let anonymous: Arc<str> = Arc::from(format!("anonymous_{}", self.program.structs.len()));
                 self.struct_body(anonymous.clone())?;
                 Type::Named(anonymous)
+            } else if self.at_mark("struct") && self.peek_at(2).is_some_and(|token| token.is("{")) {
+                // `typedef struct S { .. } T;` defines `S` here, then aliases it.
+                Type::Named(self.structure()?)
             } else {
                 self.type_name()?
             };
@@ -332,6 +370,7 @@ impl Parser<'_> {
             }
             return Ok(());
         }
+        let is_static = self.modifiers_include("static");
         self.modifiers();
         let ty = self.type_name()?;
         let after_type = self.at;
@@ -340,7 +379,10 @@ impl Parser<'_> {
             return self.function(ty, name);
         }
         self.at = after_type;
-        let mut declared = self.declarators(ty)?;
+        let mut declared = self.declarators(&ty)?;
+        for variable in &mut declared {
+            variable.is_static = is_static;
+        }
         self.program.globals.append(&mut declared);
         Ok(())
     }
@@ -360,7 +402,8 @@ impl Parser<'_> {
             let mut declared = self.declaration()?;
             fields.append(&mut declared);
         }
-        self.eat(";");
+        // The `;` after the body is the caller's: a declaration of the new
+        // type may come first (`struct S { .. } s;`, `typedef struct { .. } T;`).
         self.program.structs[slot].1 = fields;
         Ok(name)
     }
@@ -389,10 +432,12 @@ impl Parser<'_> {
         if let Some(ty) = numeric_type(name).or_else(|| texture_type(name)) {
             return Ok(ty);
         }
+        if let Some(kind) = sampler_kind(name) {
+            return Ok(Type::Texture(kind));
+        }
         match name {
             "void" => return Ok(Type::Void),
             "sampler" | "SamplerState" | "SamplerComparisonState" => return Ok(Type::Sampler),
-            "sampler2D" => return Ok(Type::Texture(TextureKind::Flat)),
             "StructuredBuffer" | "RWStructuredBuffer" => {
                 self.expect("<")?;
                 let element = self.type_name()?;
@@ -413,9 +458,15 @@ impl Parser<'_> {
         self.expect("<")?;
         let element = self.identifier()?;
         let scalar = scalar_type(&element).ok_or("template of a non-scalar")?;
+        // One to four, as for `float4x4`: a wider size has no swizzle or
+        // GLSL type to become.
         let mut size = || -> Result<usize, String> {
             self.expect(",")?;
-            let value = self.peek().and_then(|token| token.text.parse().ok()).ok_or("template size")?;
+            let value = self
+                .peek()
+                .and_then(|token| token.text.parse().ok())
+                .filter(|value| (1..=4).contains(value))
+                .ok_or("template size")?;
             self.at += 1;
             Ok(value)
         };
@@ -431,13 +482,22 @@ impl Parser<'_> {
 
     fn skip_template(&mut self) -> Result<(), String> {
         self.expect("<")?;
-        while !self.eat(">") {
+        // Templates nest, and `>>` closes two of them at once.
+        let mut depth = 1usize;
+        loop {
+            let token = self.peek().ok_or("template never closes")?;
+            if token.is("<") {
+                depth += 1;
+            } else if token.is(">") {
+                depth -= 1;
+            } else if token.is(">>") {
+                depth = depth.saturating_sub(2);
+            }
             self.at += 1;
-            if self.peek().is_none() {
-                return Err("template never closes".to_owned());
+            if depth == 0 {
+                return Ok(());
             }
         }
-        Ok(())
     }
 
     /// `: register(..)` and `: packoffset(..)`, which GLSL binds by name.
@@ -468,12 +528,17 @@ impl Parser<'_> {
     }
 
     fn declaration(&mut self) -> Result<Vec<Variable>, String> {
+        let interpolation = self.modifier_interpolation();
         self.modifiers();
         let ty = self.type_name()?;
-        self.declarators(ty)
+        let mut declared = self.declarators(&ty)?;
+        for variable in &mut declared {
+            variable.interpolation = interpolation;
+        }
+        Ok(declared)
     }
 
-    fn declarators(&mut self, ty: Type) -> Result<Vec<Variable>, String> {
+    fn declarators(&mut self, ty: &Type) -> Result<Vec<Variable>, String> {
         let mut variables = Vec::new();
         loop {
             variables.push(self.declarator(ty.clone())?);
@@ -495,10 +560,37 @@ impl Parser<'_> {
         if self.at_mark("=") && self.peek_at(1).is_some_and(|token| token.is("sampler_state")) {
             self.at += 2;
             self.skip_braces()?;
-            return Ok(Variable { ty, name, semantic, init: None, dimensions });
+            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
         }
         let init = if self.eat("=") { Some(self.initializer()?) } else { None };
-        Ok(Variable { ty, name, semantic, init, dimensions })
+        Ok(Variable { ty, name, semantic, init, dimensions, is_static: false, interpolation: None })
+    }
+
+    /// The interpolation modifier among the storage words starting here, if
+    /// any, without moving. `nointerpolation` wins over the others, as it
+    /// leaves nothing to interpolate.
+    fn modifier_interpolation(&self) -> Option<Interpolation> {
+        let words = || {
+            self.tokens[self.at.min(self.tokens.len())..]
+                .iter()
+                .take_while(|token| MODIFIERS.iter().any(|modifier| token.is(modifier)))
+        };
+        [
+            ("nointerpolation", Interpolation::Flat),
+            ("noperspective", Interpolation::NoPerspective),
+            ("centroid", Interpolation::Centroid),
+        ]
+        .into_iter()
+        .find(|(word, _)| words().any(|token| token.is(word)))
+        .map(|(_, interpolation)| interpolation)
+    }
+
+    /// Whether the storage words starting here include `word`, without moving.
+    fn modifiers_include(&self, word: &str) -> bool {
+        self.tokens[self.at.min(self.tokens.len())..]
+            .iter()
+            .take_while(|token| MODIFIERS.iter().any(|modifier| token.is(modifier)))
+            .any(|token| token.is(word))
     }
 
     /// Whether storage words lead up to `word`, without moving.
@@ -678,6 +770,7 @@ impl Parser<'_> {
     fn parameter(&mut self) -> Result<Parameter, String> {
         let mut direction = Direction::In;
         let mut uniform = false;
+        let mut interpolation = None;
         loop {
             if self.eat("uniform") {
                 uniform = true;
@@ -686,12 +779,17 @@ impl Parser<'_> {
                 direction = Direction::Out;
             } else if self.eat("inout") {
                 direction = Direction::InOut;
-            } else if !self.modifiers() {
-                break;
+            } else {
+                interpolation = interpolation.or(self.modifier_interpolation());
+                if !self.modifiers() {
+                    break;
+                }
             }
         }
         let ty = self.type_name()?;
-        Ok(Parameter { direction, uniform, variable: self.declarator(ty)? })
+        let mut variable = self.declarator(ty)?;
+        variable.interpolation = interpolation;
+        Ok(Parameter { direction, uniform, variable })
     }
 
     fn block(&mut self) -> Result<Vec<Statement>, String> {
@@ -1027,6 +1125,47 @@ mod tests {
         assert_eq!(program.functions[0].returns, Type::Named(program.structs[0].0.clone()));
     }
 
+    /// A struct defined and declared at once, and a typedef of a named struct
+    /// defined in place, both parse.
+    #[test]
+    fn a_struct_can_be_declared_and_typedefd_where_it_is_defined() {
+        let program = parsed("struct S { float a; } s, t;\ntypedef struct U { float b; } V;\nV f(S x) { V v; v.b = x.a + s.a; return v; }\n");
+        let structs: Vec<_> = program.structs.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(structs, ["S", "U"]);
+        let globals: Vec<_> = program.globals.iter().map(|global| (&*global.name, global.ty.clone())).collect();
+        assert_eq!(globals, [("s", Type::Named("S".into())), ("t", Type::Named("S".into()))]);
+        assert_eq!(program.typedefs[0].1, Type::Named("U".into()));
+        assert_eq!(program.functions.len(), 1);
+    }
+
+    #[test]
+    fn an_anonymous_struct_name_holds_no_double_underscore() {
+        let program = parsed("typedef struct { float a; } pair;\n");
+        assert!(!program.structs[0].0.contains("__"), "{}", program.structs[0].0);
+    }
+
+    #[test]
+    fn a_nested_template_closed_by_one_shift_token_is_skipped_whole() {
+        let program = parsed("Texture2D<vector<float,4>> t;\nfloat4 f() { return 0; }\n");
+        assert_eq!(program.globals.len(), 1);
+        assert_eq!(program.functions.len(), 1);
+    }
+
+    #[test]
+    fn every_d3d9_sampler_type_names_its_texture_kind() {
+        let program = parsed("sampler1D a; sampler3D b; samplerCUBE c; sampler2D d;\n");
+        let kinds: Vec<_> = program.globals.iter().map(|global| global.ty.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                Type::Texture(TextureKind::Line),
+                Type::Texture(TextureKind::Volume),
+                Type::Texture(TextureKind::Cube),
+                Type::Texture(TextureKind::Flat),
+            ]
+        );
+    }
+
     #[test]
     fn numeric_types_read_their_shape() {
         assert_eq!(numeric_type("float"), Some(Type::Scalar(Scalar::Float)));
@@ -1047,6 +1186,17 @@ mod tests {
         assert_eq!(function.semantic.as_deref(), Some("SV_Target"));
         assert_eq!(function.parameters[2].variable.dimensions.len(), 1);
         assert_eq!(program.structs[0].1[0].semantic.as_deref(), Some("SV_Position"));
+    }
+
+    #[test]
+    fn interpolation_modifiers_are_kept_on_fields_and_parameters() {
+        let program = parsed(
+            "struct v { nointerpolation float4 a : TEXCOORD0; noperspective float2 b : TEXCOORD1; float c : TEXCOORD2; };\nfloat4 f(centroid in float2 d : TEXCOORD3, float e : TEXCOORD4) : SV_Target { return d.xyxy; }\n",
+        );
+        let fields: Vec<_> = program.structs[0].1.iter().map(|field| field.interpolation).collect();
+        assert_eq!(fields, [Some(Interpolation::Flat), Some(Interpolation::NoPerspective), None]);
+        let parameters: Vec<_> = program.functions[0].parameters.iter().map(|at| at.variable.interpolation).collect();
+        assert_eq!(parameters, [Some(Interpolation::Centroid), None]);
     }
 
     #[test]

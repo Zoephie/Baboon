@@ -11,23 +11,11 @@ use blam_tags::animation::AnimationGroup;
 use blam_tags::math::Matrix4;
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::RenderModelPreviewNode;
-use super::super::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
-use super::super::common::fields::elements;
+use crate::app::model_preview::data::RenderModelPreviewNode;
+use crate::app::model_preview::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
+use crate::app::model_preview::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::fields::holder_of;
 use crate::app::model_preview::common::math::rigid_inverse;
-
-/// `disable ik sets`, of an animation's `user flags`
-/// (`unit_animation_find_user_flag(unit, 10)`).
-const DISABLE_IK_SETS: i128 = 1 << 10;
-
-/// `animation_ik_target_enum_definition`.
-const ATTACH_TO_PARENT: i128 = 0;
-const ATTACH_TO_PRIMARY_WEAPON: i128 = 2;
-const ATTACH_TO_SECONDARY_WEAPON: i128 = 3;
-
-/// `animation_ik_set_item_flags` bit 0: the point is off.
-const POINT_DISABLED: i128 = 1;
 
 /// One point of an IK set: the `ik data` entry it names.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,10 +81,8 @@ pub(crate) fn read_h4_ik_set(graph: &TagFile, index: usize) -> Vec<H4IkPoint> {
         return Vec::new();
     };
     let clip = elements(definitions, "animations").get(index).copied();
-    if clip
-        .and_then(|clip| clip.read_int_any("user flags"))
-        .is_some_and(|flags| flags & DISABLE_IK_SETS != 0)
-    {
+    // `disable ik sets` (`unit_animation_find_user_flag(unit, 10)`).
+    if clip.is_some_and(|clip| has_flag(clip, "user flags", "disable ik sets")) {
         return Vec::new();
     }
     let Some(set) = clip_ik_set(graph, index)
@@ -108,14 +94,19 @@ pub(crate) fn read_h4_ik_set(graph: &TagFile, index: usize) -> Vec<H4IkPoint> {
     let name = |entry: TagStruct<'_>, field: &str| entry.read_string_id(field).unwrap_or_default();
     elements(set, "ik points")
         .into_iter()
-        .filter(|point| point.read_int_any("flags").unwrap_or(0) & POINT_DISABLED == 0)
+        .filter(|point| !has_flag(*point, "flags", "disable"))
         .filter_map(|point| {
             let entry = *data.get(usize::try_from(point.read_int_any("ik point")?).ok()?)?;
-            let holder = match entry.read_int_any("attach to")? {
-                ATTACH_TO_PARENT => IkHolder::Parent,
-                ATTACH_TO_PRIMARY_WEAPON => IkHolder::Weapon(1),
-                ATTACH_TO_SECONDARY_WEAPON => IkHolder::Weapon(2),
-                _ => return None,
+            // `animation_ik_target_enum_definition`; "NYI any child" is dropped.
+            let attach = entry.field("attach to")?;
+            let holder = if attach.enum_is("parent") {
+                IkHolder::Parent
+            } else if attach.enum_is("primary weapon") {
+                IkHolder::Weapon(1)
+            } else if attach.enum_is("secondary weapon") {
+                IkHolder::Weapon(2)
+            } else {
+                return None;
             };
             let pole = match entry.field("pole marker").and_then(|field| field.value()) {
                 Some(blam_tags::TagFieldData::RealPoint3d(point)) => {
@@ -214,10 +205,16 @@ impl PoseSolver for H4IkSet {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::H4IkSet;
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::app::model_preview::reach::ik::ReachIkChains;
     use crate::app::model_preview::*;
+    use crate::app::export::load_referenced_tag_from_source;
+    use crate::app::model_preview::load::PreviewLoadSettings;
+    use crate::app::model_preview::load::load_model_preview;
+    use crate::app::model_preview::selection::default_variant_index;
+    use crate::app::model_preview::selection::reset_model_preview_selection;
     use crate::core::format::TagNameIndex;
     use crate::core::game::GameId;
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
@@ -241,13 +238,13 @@ mod tests {
         };
         let names = TagNameIndex::load_game(definitions_root, GameId::Halo4).unwrap();
         let path = "objects\\characters\\storm_masterchief\\storm_masterchief";
-        let tag = load_referenced_tag_from_source(&source, path, "biped", b"bipd").unwrap();
+        let tag = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
         let file = root.join("objects/characters/storm_masterchief/storm_masterchief.biped");
         let entry = TagEntry {
             key: format!("{path}.biped"),
             display_path: format!("{path}.biped"),
             group_tag: u32::from_be_bytes(*b"bipd"),
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::LooseFile(file),
         };
         let weapon = "objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle".to_owned();
@@ -272,6 +269,20 @@ mod tests {
             .map_or_else(Vec::new, |set| set.0.clone())
     }
 
+    /// Where `marker` sits in the world, on the skinning `rows` of its node.
+    fn marker_world(
+        rows: &[[f32; 4]],
+        marker: &crate::app::model_preview::animation::ik::solve::IkMarker,
+    ) -> [f32; 3] {
+        let skin = &rows[marker.node * 3..marker.node * 3 + 3];
+        let at = [
+            marker.bind.m[0][3],
+            marker.bind.m[1][3],
+            marker.bind.m[2][3],
+        ];
+        crate::app::model_preview::common::math::transform_point(skin, at)
+    }
+
     /// With `BLAM_TEST_H4EK` (the kit's tags): the Chief holding the AR in
     /// `combat:rifle:idle` puts each IK set point's marker on the weapon's, the
     /// left hand on `left_hand_spartan`, within a millimetre.
@@ -284,17 +295,7 @@ mod tests {
         let points = ik_set(&state);
         assert!(!points.is_empty(), "the clip's IK set");
         let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
-        let posed = |marker: &crate::app::model_preview::animation::ik::solve::IkMarker| {
-            let skin = &rows[marker.node * 3..marker.node * 3 + 3];
-            let at = [
-                marker.bind.m[0][3],
-                marker.bind.m[1][3],
-                marker.bind.m[2][3],
-            ];
-            std::array::from_fn::<f32, 3, _>(|row| {
-                skin[row][0] * at[0] + skin[row][1] * at[1] + skin[row][2] * at[2] + skin[row][3]
-            })
-        };
+        let posed = |marker| marker_world(&rows, marker);
         let markers = &data.preview.gen3.ik_markers;
         let find = |holder, name: &str| {
             markers
@@ -337,17 +338,7 @@ mod tests {
             .retain(|solver| solver.as_any().downcast_ref::<H4IkSet>().is_none());
         state.animation.pose = Some(Arc::new(pose));
         let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
-        let posed = |marker: &crate::app::model_preview::animation::ik::solve::IkMarker| {
-            let skin = &rows[marker.node * 3..marker.node * 3 + 3];
-            let at = [
-                marker.bind.m[0][3],
-                marker.bind.m[1][3],
-                marker.bind.m[2][3],
-            ];
-            std::array::from_fn::<f32, 3, _>(|row| {
-                skin[row][0] * at[0] + skin[row][1] * at[1] + skin[row][2] * at[2] + skin[row][3]
-            })
-        };
+        let posed = |marker| marker_world(&rows, marker);
         let point = &points[0];
         let (from, to) = (
             posed(

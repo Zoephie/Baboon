@@ -1,6 +1,6 @@
 //! A material's decoded textures and detail composition.
 
-use super::super::{SLOT_COUNT, TextureSlot};
+use crate::app::model_preview::materials::{SLOT_COUNT, TextureSlot};
 use super::{DX9_LAYER_COUNT, Dx9DrawPass, Gen3Material};
 use std::sync::Arc;
 
@@ -104,11 +104,55 @@ pub(crate) struct MaterialTextures {
     pub never_shield: bool,
     /// Why it draws bare unless its passes do.
     pub bare_without_passes: Option<String>,
+    /// Why one of its game passes' layers was left out (Halo 2's, when a
+    /// pass's `.psh` is missing or does not translate): the material then
+    /// draws without that layer, which with Game Shaders on is worth saying.
+    pub passes_dropped: Option<String>,
 }
 
 impl MaterialTextures {
     pub(crate) fn get(&self, slot: TextureSlot) -> Option<&TextureImage> {
         self.slots[slot as usize].as_ref()
+    }
+
+    /// Puts `image` in `slot`, or empties it.
+    pub(crate) fn set(&mut self, slot: TextureSlot, image: Option<TextureImage>) {
+        self.slots[slot as usize] = image;
+    }
+
+    /// Gives an empty alpha-test slot the base map's image, for a material
+    /// that cuts out on its base map's alpha.
+    pub(crate) fn alpha_test_from_base(&mut self) {
+        if self.get(TextureSlot::AlphaTest).is_none() {
+            let base = self.get(TextureSlot::Base).cloned();
+            self.set(TextureSlot::AlphaTest, base);
+        }
+    }
+
+    /// Whether the game's own passes draw this material with no face culled:
+    /// its translated gen3 material's rule ([`Gen3Material::draws_both_sides`]),
+    /// or a dx9 pass that culls nothing or draws the far side (Halo CE's
+    /// `two-sided`, drawn as one unculled pass or a back-and-front pair).
+    /// Only with Game Shaders on: the slots' own draw culls every material
+    /// alike.
+    pub(in crate::app::model_preview) fn draws_both_sides(
+        &self,
+        game_shaders: bool,
+        group: Option<u32>,
+        decorators_two_sided: bool,
+    ) -> bool {
+        use crate::app::model_preview::dx9::passes::Dx9Cull;
+        if !game_shaders {
+            return false;
+        }
+        self.gen3
+            .as_ref()
+            .is_some_and(|material| material.draws_both_sides(group, decorators_two_sided))
+            || self
+                .dx9_layers
+                .iter()
+                .flatten()
+                .any(|pass| matches!(pass.cull, Dx9Cull::None | Dx9Cull::Front))
     }
 
     pub(in crate::app::model_preview) fn failed(error: impl Into<String>) -> Self {

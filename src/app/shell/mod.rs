@@ -12,7 +12,8 @@ use crate::app::kits::{
     profile_location, remove_unreferenced_custom_icon, resolve_custom_icon_path, tag_tree_id,
     validate_custom_icon_source, validate_kit_layout,
 };
-use crate::app::tag_ops::{DuplicateBackupPaths, install_root_for_paks};
+use crate::app::tag_ops::DuplicateBackupPaths;
+use crate::core::source::install_root_for_paks;
 use crate::app::mods::{ClearStashConfirm, TagHistory};
 use crate::app::import::{
     BLAM_KEY, BLAM_TITLE, BlamLogKind, FolderConversionReport, ImportSourceFacts,
@@ -21,8 +22,8 @@ use crate::app::import::{
 use crate::app::references::ReferencesFeature;
 use crate::app::search::{FieldValueSearchWindow, FindOccurrence, SearchFeature};
 use crate::app::compare::{
-    GIT_REVIEW_KEY, GIT_REVIEW_TITLE, GitHistoryState, GitReviewView, TagCompareSource,
-    DiffViewState, TagDiffState, draw_git_review,
+    GIT_REVIEW_KEY, GIT_REVIEW_TITLE, GitReviewView, TagCompareSource,
+    TagDiffState, draw_git_review,
 };
 use crate::app::help::{DefDocs, HelpCommand};
 use crate::app::chimp::{
@@ -31,16 +32,20 @@ use crate::app::chimp::{
 };
 use crate::app::runtime_poke::{LastPoke, PokePlan, PokeReport};
 use crate::app::editor::{
-    DeferredFileAction, EditorCommand, EditorFeature, PaneInputs, apply_scroll_speed,
-    begin_wheel_gesture, draw_tag_pane, end_wheel_gesture, lost_focus_once,
-    search_clear_control_at, set_combo_scroll_cycle_enabled, set_zoom_speed, truncate_for_cell,
-    view_text_tab_button,
+    DeferredFileAction, EditorCommand, EditorFeature, PaneInputs, draw_tag_pane,
+    lost_focus_once, truncate_for_cell, view_text_tab_button,
+};
+use crate::app::ui_kit::wheel::{
+    apply_scroll_speed, begin_wheel_gesture, end_wheel_gesture, set_combo_scroll_cycle_enabled, set_zoom_speed,
 };
 use crate::app::export::ContainerDumpReport;
+use crate::app::references::RefOccurrence;
+use crate::app::search::TagQueryResults;
+use crate::app::kits::PaletteTable;
 use crate::app::browser::{
     BITMAP_LIBRARY_KEY, BITMAP_LIBRARY_TITLE, Bitmaps, BrowserAction, BrowserCommand,
-    BrowserFeature, BrowserMode, BrowserSort, FilterCache, FolderBrowserState, KeywordManager,
-    MODEL_LIBRARY_KEY, MODEL_LIBRARY_TITLE, Models, PaletteTable, RefOccurrence, TagQueryResults,
+    BrowserMode, BrowserSort, FilterCache, FolderBrowserState, KeywordManager,
+    MODEL_LIBRARY_KEY, MODEL_LIBRARY_TITLE, Models,
     ThumbnailImage, draw_folder_browser_pane, draw_kit_browser, draw_thumbnail_library,
     is_folder_pane_key, style_list_menu, tag_tab_label,
 };
@@ -55,9 +60,10 @@ pub(in crate::app) mod menus;
 pub(in crate::app) use menus::draw_menu_bar;
 pub(in crate::app) mod jobs;
 pub(in crate::app) mod session;
+pub(in crate::app) mod session_layout;
 pub(in crate::app) use session::{LastOpenedWindowsPrompt, RestoreKit};
 pub(in crate::app) mod frame;
-pub(in crate::app) use frame::{draw_keyword_bar, draw_scenario_launcher_buttons};
+pub(in crate::app) use frame::pane_header::draw_scenario_launcher_buttons;
 pub(in crate::app) mod workspace;
 pub(in crate::app) use workspace::IndexingNotice;
 pub(in crate::app) mod welcome;
@@ -95,25 +101,35 @@ pub(crate) use launch::{StartupArguments, parse_startup_arguments};
 pub(in crate::app) struct ShellFeature {
     pub(in crate::app) home_open: bool,
     pub(in crate::app) home_groups: HashSet<egui_tiles::TileId>,
-    /// The most recent check's result, kept only while it is actually an
-    /// update. The status line expires on a timer, so this is what keeps the
-    /// news reachable after a silent startup check.
-    pub(in crate::app) available_update: Option<UpdateCheckResult>,
     /// The most recent successful check, update or not, so Settings can report
-    /// the outcome after the status line has expired.
+    /// the outcome after the status line has expired. See
+    /// [`ShellFeature::available_update`].
     pub(in crate::app) last_update_check: Option<UpdateCheckResult>,
     /// Kits whose session-restore load has not landed yet, and the one the
-    /// session named as focused. Every load ends by making its own kit active,
-    /// so the focus can only be honoured once none are outstanding.
+    /// session named as focused. Starting each load leaves its own kit active,
+    /// and a load that lands puts back whatever was focused, so the named kit
+    /// is focused once, after none are outstanding.
     pub(in crate::app) restoring_kits: HashSet<KitId>,
     pub(in crate::app) restored_active_kit: Option<KitId>,
-    /// Blender's icon for the browser's Shortcuts list (decoded from its
-    /// embedded .ico at startup).
-    pub(in crate::app) blender_icon: Option<egui::TextureHandle>,
     pub(in crate::app) artwork: ArtworkCache,
     pub(in crate::app) last_pixels_per_point: f32,
     /// When the per-frame prefs check next runs (egui time).
     pub(in crate::app) prefs_next_check_at: f64,
+    /// Setup has not been finished, whether or not the wizard is showing (a
+    /// launch with startup arguments suppresses it). Every automatic prefs
+    /// write then records setup as unfinished, and none is made before a
+    /// storage location is chosen, so quitting or launching with a kit flag
+    /// cannot skip setup for good.
+    pub(in crate::app) first_run_pending: bool,
+    /// The preferences file exists but could not be read at startup, so the
+    /// defaults in use are never written over it automatically. Saving from
+    /// Settings still writes, as the user asked for it.
+    pub(in crate::app) prefs_writes_blocked: bool,
+    /// A saved session was to be restored at launch but none of its sources
+    /// could be reached (a drive not plugged in), so nothing opened. Quitting
+    /// before anything loads leaves the session file for the next launch,
+    /// rather than clearing it as an empty session would.
+    pub(in crate::app) unrestored_session_kept: bool,
 }
 
 /// Game and editing-kit artwork, each loaded the first time it is drawn.
@@ -124,7 +140,6 @@ pub(in crate::app) struct ShellFeature {
 #[derive(Default)]
 pub(in crate::app) struct ArtworkCache {
     game_banners: RefCell<HashMap<Option<GameId>, egui::TextureHandle>>,
-    game_emblems: RefCell<HashMap<GameId, egui::TextureHandle>>,
     custom_editing_kits: RefCell<HashMap<String, egui::TextureHandle>>,
     /// Custom editing kits whose icon would not load, so it is not retried
     /// every frame.
@@ -147,20 +162,6 @@ impl ArtworkCache {
             get_game_banner_bytes(game),
         )?;
         self.game_banners.borrow_mut().insert(game, texture.clone());
-        Some(texture)
-    }
-
-    pub(in crate::app) fn game_emblem(
-        &self,
-        ctx: &egui::Context,
-        game: GameId,
-    ) -> Option<egui::TextureHandle> {
-        if let Some(texture) = self.game_emblems.borrow().get(&game) {
-            return Some(texture.clone());
-        }
-        let bytes = get_game_emblem_bytes(game);
-        let texture = load_png_texture(ctx, &format!("game_emblem_{game}"), bytes)?;
-        self.game_emblems.borrow_mut().insert(game, texture.clone());
         Some(texture)
     }
 
@@ -224,7 +225,6 @@ impl ArtworkCache {
     /// Drop every texture, to load again at a new scale.
     pub(in crate::app) fn clear(&self) {
         self.game_banners.borrow_mut().clear();
-        self.game_emblems.borrow_mut().clear();
         self.custom_editing_kits.borrow_mut().clear();
         self.custom_editing_kit_failures.borrow_mut().clear();
     }

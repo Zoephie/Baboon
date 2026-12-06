@@ -13,7 +13,7 @@
 
 use super::*;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
-use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
+use crate::app::ui_kit::review_rows::{RowIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::import::copy_import::{ConflictPolicy, IncludePlace, PortTab};
 use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};
@@ -21,7 +21,7 @@ use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
 use crate::core::tag_path_completion::Wanted;
-use crate::core::tag_key::key_identity;
+use crate::core::tag_key::path_identity;
 
 const ROW_HEIGHT: f32 = 28.0;
 /// The space between the window's sections, across and down.
@@ -61,29 +61,22 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let ctx = cx.egui;
     let mut open = true;
     let mut action = None;
-    let mut help = false;
     let mut destination_focused = false;
     let running = dialog.running || dialog.copy.applying;
     let busy = running || dialog.copy.fixing || dialog.copy.deciding;
-    let game = GameId::from_id(&dialog.target_game);
+    let game = Some(dialog.target_game);
     // The window moves only by its header, as every pop-out window does.
     let window_id = egui::Id::unique("port_tags");
-    let window = egui::Window::new("Port Tags")
+    let help = WindowHeader::new("Port Tags").icon(ButtonIcon::Port).close(&mut open)
+        .help("About Porting Tags", egui::Id::unique("port_tags_about")).no_gap()
+        .show(ctx, |window| window
         .constrain_to(window_work_area(ctx))
         .id(window_id)
-        .title_bar(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 860.0))
         .default_height(window_work_area(ctx).height().min(640.0))
-        .resizable([true, true]);
-    window.show(ctx, |ui| {
-        help = crate::app::search::draw_icon_window_header_with_help(
-            ui,
-            "Port Tags",
-            ButtonIcon::Port,
-            &mut open,
-            ("About Porting Tags", egui::Id::unique("port_tags_about")),
-        );
+        .resizable([true, true]),
+        |ui| {
         // The footer's height last time.
         let footer_id = egui::Id::unique("port_tags_footer_room");
         let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(52.0);
@@ -145,7 +138,7 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
         let room = ui.min_rect().bottom() - top;
         ui.data_mut(|data| data.insert_temp(footer_id, room));
-    });
+    }).help;
     if dialog.copy.deciding {
         decide_for_each(ctx, dialog, game, &mut action);
     }
@@ -157,7 +150,7 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         action = None;
     }
     if let Some(action) = action {
-        dispatch_import_action(dialog, action, cx);
+        dispatch_import_action(dialog, &action, cx);
     }
     if std::mem::take(&mut dialog.copy.undo_requested) {
         cx.send(ImportCommand::UndoImport);
@@ -177,21 +170,20 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     open || running || dialog.copy.fixing
 }
 
-/// "Halo 2" for `halo2_mcc`; the id itself for a game Baboon doesn't know.
-fn game_name(id: &str) -> String {
-    GameId::from_id(id).map_or_else(|| id.to_owned(), |game| game.display_name().to_owned())
+/// "Halo 2" for [`GameId::Halo2`].
+fn game_name(game: GameId) -> &'static str {
+    game.display_name()
 }
 
 /// A game's tiny engine icon, where it has one.
-fn game_icon(ui: &Ui, id: &str) -> Option<egui::Image<'static>> {
+fn game_icon(ui: &Ui, game: GameId) -> Option<egui::Image<'static>> {
     let size = ui.text_style_height(&egui::TextStyle::Body).max(14.0);
-    GameId::from_id(id)
-        .and_then(|game| crate::app::ui_kit::game_assets::tiny_game_icon(ui.ctx(), game, size))
+    crate::app::ui_kit::game_assets::tiny_game_icon(ui.ctx(), game, size)
 }
 
 /// A game's name, led by a placeholder badge (a short label on one colour)
 /// when it has no engine icon yet.
-fn game_label(ui: &Ui, id: &str) -> egui::text::LayoutJob {
+fn game_label(ui: &Ui, id: GameId) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let style = ui.style().clone();
     if game_icon(ui, id).is_some() {
@@ -203,8 +195,8 @@ fn game_label(ui: &Ui, id: &str) -> egui::text::LayoutJob {
         );
         return job;
     }
-    let badge = match GameId::from_id(id) {
-        Some(GameId::CampaignEvolved) => "EV",
+    let badge = match id {
+        GameId::CampaignEvolved => "EV",
         _ => "?",
     };
     RichText::new(format!(" {badge} "))
@@ -284,7 +276,7 @@ fn mode_box(ui: &mut Ui, id: &str, chosen: &str, enabled: bool, options: impl Fn
 
 /// A game, greyed out where Baboon knows it, with where it knows it from
 /// muted at its right.
-fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choices: &[String], chosen: &mut String) {
+fn game_box(ui: &mut Ui, id: &str, game: GameId, note: &str, enabled: bool, choices: &[GameId], chosen: &mut GameId) {
     ui.add_enabled_ui(enabled, |ui| {
         crate::app::ui_kit::ValueComboBox::from_id_salt(id)
             .selected_image(game_icon(ui, game))
@@ -293,8 +285,8 @@ fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choice
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for choice in choices {
-                    let (icon, label) = (game_icon(ui, choice), game_label(ui, choice));
-                    ui.selectable_value_with_image(chosen, choice.clone(), icon, label);
+                    let (icon, label) = (game_icon(ui, *choice), game_label(ui, *choice));
+                    ui.selectable_value_with_image(chosen, *choice, icon, label);
                 }
             });
     });
@@ -307,7 +299,7 @@ fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choice
 fn kit_box(
     ui: &mut Ui,
     id: &str,
-    game: &str,
+    game: GameId,
     kits: &[OtherKit],
     chosen: Option<(&str, &Path)>,
     this: Option<&Path>,
@@ -315,14 +307,14 @@ fn kit_box(
 ) -> Option<OtherKit> {
     let mut picked = None;
     let same = |a: &Path, b: &Path| {
-        key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
+        path_identity(a) == path_identity(b)
     };
     let response = ui.add_enabled_ui(enabled, |ui| {
         let icon = chosen.and_then(|_| game_icon(ui, game));
         crate::app::ui_kit::ValueComboBox::from_id_salt(id)
             .selected_image(icon)
             .selected_text(chosen.map_or("Choose a kit".to_owned(), |(name, _)| name.to_owned()))
-            .selected_note(&game_name(game))
+            .selected_note(game_name(game))
             .width(ui.available_width())
             .truncate()
             .show_ui(ui, |ui| {
@@ -346,7 +338,7 @@ fn kit_box(
                         None => kit.tags.display().to_string(),
                     };
                     ui.add_enabled_ui(refusal.is_none(), |ui| {
-                        let icon = game_icon(ui, kit.game.as_str());
+                        let icon = game_icon(ui, kit.game);
                         let mut label = egui::text::LayoutJob::default();
                         let style = ui.style().clone();
                         RichText::new(&kit.name).append_to(
@@ -355,7 +347,7 @@ fn kit_box(
                             egui::FontSelection::Default,
                             egui::Align::Center,
                         );
-                        if kit.game.as_str() != game {
+                        if kit.game != game {
                             RichText::new(format!("   {}", kit.game.display_name()))
                                 .small()
                                 .color(subtle_dark())
@@ -415,17 +407,6 @@ fn path_row(
     .inner
 }
 
-/// `path` inside the tags folder `kit`, as a tag path; `None` outside it.
-fn rel_in_kit(kit: &Path, path: &str) -> Option<String> {
-    let root = kit.to_string_lossy();
-    let (root_key, key) = (key_identity(&root), key_identity(path));
-    if key == root_key {
-        return Some(String::new());
-    }
-    key.starts_with(&format!("{root_key}\\"))
-        .then(|| path.get(root.len()..).unwrap_or_default().trim_start_matches(['\\', '/']).replace('/', "\\"))
-}
-
 /// Change where the Source picks from. A path the new mode can show is
 /// kept; otherwise the source is cleared.
 fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &mut Option<ImportDialogAction>) {
@@ -436,20 +417,23 @@ fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &
         dialog.source_rel.clear();
         return;
     }
-    let kits = GameId::from_id(&dialog.target_game)
-        .map(|game| port_source_kits(cx.model, game))
-        .unwrap_or_default();
+    let kits = port_source_kits(cx.model, dialog.target_game);
     let holding = (!input.is_empty())
         .then(|| kit_holding(&kits, Path::new(&input)))
         .flatten()
-        .filter(|(kit, _)| !dialog.target_tags_root.starts_with(&kit.tags));
+        // In any letter case, as `kit_holding` found it: a destination spelled
+        // `d:\HREK\tags` is still the kit at `D:\HREK\tags`.
+        .filter(|(kit, _)| !crate::core::tag_key::path_within(&dialog.target_tags_root, &kit.tags));
     match holding {
         Some((kit, rel)) => {
             dialog.source_kit = Some(kit.tags.clone());
             dialog.source_rel = rel;
         }
         None => {
-            let kit = dialog.source_kit.clone().filter(|tags| kits.iter().any(|kit| &kit.tags == tags));
+            let kit = dialog.source_kit.clone().filter(|tags| {
+                let remembered = crate::core::tag_key::path_identity(tags);
+                kits.iter().any(|kit| crate::core::tag_key::path_identity(&kit.tags) == remembered)
+            });
             *action = Some(ImportDialogAction::ClearSource);
             dialog.source_kit = kit;
             dialog.source_rel.clear();
@@ -478,26 +462,23 @@ fn source_panel(
         switch_source(dialog, cx, from, action);
     }
     ui.add_space(6.0);
-    let game = GameId::from_id(&dialog.target_game);
     let kit_mode = dialog.port_from.is_kit();
     if kit_mode {
-        let kits = game.map(|game| port_source_kits(cx.model, game)).unwrap_or_default();
+        let kits = port_source_kits(cx.model, dialog.target_game);
         let chosen_kit = dialog.source_kit.as_deref().and_then(|tags| {
             kits.iter()
-                .find(|kit| key_identity(&kit.tags.to_string_lossy()) == key_identity(&tags.to_string_lossy()))
+                .find(|kit| path_identity(&kit.tags) == path_identity(tags))
         });
         let chosen = dialog.source_kit.as_deref().map(|tags| {
             let name = chosen_kit.map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
             (name, tags)
         });
         // The chosen kit's game; the kit's own before one is chosen.
-        let shown_game = chosen_kit
-            .map(|kit| kit.game.as_str().to_owned())
-            .unwrap_or_else(|| dialog.target_game.clone());
+        let shown_game = chosen_kit.map_or(dialog.target_game, |kit| kit.game);
         let picked = kit_box(
             ui,
             "port_tags_source_kit",
-            &shown_game,
+            shown_game,
             &kits,
             chosen.as_ref().map(|(name, tags)| (name.as_str(), *tags)),
             Some(&dialog.target_tags_root),
@@ -510,25 +491,34 @@ fn source_panel(
         }
         // The tags are the kit's game: copied as they are, or converted.
         if let Some(kit) = chosen_kit
-            && dialog.source_game != kit.game.as_str()
+            && dialog.source_game != kit.game
         {
-            dialog.source_game = kit.game.as_str().to_owned();
+            dialog.source_game = kit.game;
             dialog.source_game_note = format!("From {}", kit.name);
+            dialog.source_game_origin = SourceGameOrigin::Kit;
             dialog.copy = CopyImport::default();
         }
     } else {
-        // Known from a kit or the tags themselves, the game is shown, not asked.
-        let known = dialog.copied_from.is_some()
-            || dialog.facts.as_ref().is_some_and(|facts| facts.detected_game.is_some());
-        let mut choices = vec![dialog.target_game.clone()];
-        choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
-        let mut chosen = dialog.source_game.clone();
-        let game = dialog.source_game.clone();
-        let note = if dialog.facts_are_current() { dialog.source_game_note.clone() } else { String::new() };
-        game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
+        // Known for a fact, from the kit it was copied from (while that is
+        // still the source) or from the tags themselves, the game is shown,
+        // not asked. A guess among several profiles stays the user's to
+        // change: its note asks them to confirm it.
+        let copied = dialog
+            .copied_from
+            .as_ref()
+            .is_some_and(|(source, _)| normalize_import_input(source) == dialog.resolved_input);
+        let known = copied || dialog.facts.as_ref().is_some_and(|facts| facts.game_is_settled);
+        let mut choices = vec![dialog.target_game];
+        choices.extend(import_sources_for(dialog.target_game));
+        let mut chosen = dialog.source_game;
+        let game = dialog.source_game;
+        let origin = if dialog.facts_are_current() { dialog.source_game_origin } else { SourceGameOrigin::Unknown };
+        game_box(ui, "port_tags_source_game", game, short_note(origin), !known && !busy, &choices, &mut chosen);
         if chosen != dialog.source_game {
             dialog.source_game = chosen;
-            dialog.source_game_note = "Chosen by hand".to_owned();
+            "Chosen by hand".clone_into(&mut dialog.source_game_note);
+            dialog.source_game_origin = SourceGameOrigin::ByHand;
+            dialog.source_game_by_hand = true;
             dialog.copy = CopyImport::default();
         }
     }
@@ -540,7 +530,7 @@ fn source_panel(
         let input = normalize_import_input(&dialog.source_input);
         let typing = ui.ctx().memory(|memory| memory.has_focus(edit_id));
         if !typing && !input.is_empty() {
-            match rel_in_kit(&kit, &input) {
+            match crate::core::tag_key::rel_within(Path::new(&input), &kit) {
                 Some(rel) => dialog.source_rel = rel,
                 None => {
                     dialog.port_from = PortFrom::Folder;
@@ -549,11 +539,8 @@ fn source_panel(
             }
         }
         let open_kit = cx.model.kits.iter().position(|open| {
-            open.source.as_ref().is_some_and(|source| match &source.source {
-                TagSource::LooseFolder { root, .. } => {
-                    key_identity(&root.to_string_lossy()) == key_identity(&kit.to_string_lossy())
-                }
-                _ => false,
+            open.source.as_ref().and_then(|source| source.source.loose_root()).is_some_and(|root| {
+                path_identity(root) == path_identity(&kit)
             })
         });
         let completion = open_kit
@@ -590,10 +577,10 @@ fn source_panel(
             *action = Some(if rel.is_empty() { ImportDialogAction::ClearSource } else { ImportDialogAction::Resolve });
         }
         if browse {
-            // The picker opens at the source, so at the kit when it is empty.
-            if dialog.source_input.is_empty() {
-                dialog.source_input = kit.display().to_string();
-            }
+            // The picker opens at the source, so at the kit when it is empty;
+            // `import_picker_directory` falls back to the kit itself, rather
+            // than the kit being written into the path box, where a cancelled
+            // picker left it as a source nobody chose.
             *action = Some(ImportDialogAction::BrowseFolder);
         }
         if clear {
@@ -667,15 +654,12 @@ fn source_panel(
 }
 
 /// The note beside a known game: "from its kit", not the whole sentence.
-fn short_note(note: &str) -> String {
-    if note.starts_with("From ") || note.contains("kit") {
-        "from its kit".to_owned()
-    } else if note == "Chosen by hand" || note.is_empty() {
-        String::new()
-    } else if note.starts_with("Couldn't tell") {
-        "couldn't tell, so assumed".to_owned()
-    } else {
-        "from its tags".to_owned()
+fn short_note(origin: SourceGameOrigin) -> &'static str {
+    match origin {
+        SourceGameOrigin::Kit => "from its kit",
+        SourceGameOrigin::Tags => "from its tags",
+        SourceGameOrigin::Assumed => "couldn't tell, so assumed",
+        SourceGameOrigin::Unknown | SourceGameOrigin::ByHand => "",
     }
 }
 
@@ -696,14 +680,12 @@ fn destination_panel(
     // it keeps the two sides' rows level.
     mode_box(ui, "port_tags_to", PortFrom::Kit.label(), false, |_| {});
     ui.add_space(6.0);
-    let kits = GameId::from_id(&dialog.target_game)
-        .map(|game| kits_of_game(cx.model, game))
-        .unwrap_or_default();
+    let kits = kits_of_game(cx.model, dialog.target_game);
     let this_name = kits
         .iter()
         .find(|kit| {
-            key_identity(&kit.tags.to_string_lossy())
-                == key_identity(&dialog.target_tags_root.to_string_lossy())
+            path_identity(&kit.tags)
+                == path_identity(&dialog.target_tags_root)
         })
         .map(|kit| kit.name.clone())
         .or_else(|| {
@@ -712,14 +694,14 @@ fn destination_panel(
                 .map(|index| crate::app::kits::kit_strip_label(&cx.model.kits[index]))
         })
         .unwrap_or_default();
-    let target_game = dialog.target_game.clone();
+    let target_game = dialog.target_game;
     let root = dialog.target_tags_root.clone();
     // The kit Port Tags was opened in: tags are ported into it, and to
     // port into another, Port Tags is opened there.
     kit_box(
         ui,
         "port_tags_destination_kit",
-        &target_game,
+        target_game,
         &kits,
         Some((&this_name, &root)),
         None,
@@ -784,9 +766,9 @@ enum Look {
 /// The Tag Compatibility banner: how near the two games' engines are, and
 /// once the tags are converted, how many went through the games between.
 fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
-    let source = game_name(&dialog.source_game);
-    let target = game_name(&dialog.target_game);
-    let (look, title, mut text) = match engine_gap(&dialog.source_game, &dialog.target_game) {
+    let source = game_name(dialog.source_game);
+    let target = game_name(dialog.target_game);
+    let (look, title, mut text) = match engine_gap(dialog.source_game, dialog.target_game) {
         EngineGap::Same => (
             Look::Good,
             "Full Tag Compatibility",
@@ -834,38 +816,37 @@ fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
 fn routed_line(dialog: &TagImportDialog) -> Option<String> {
     let staged = dialog.staged()?;
     let review = dialog.copy.review.as_ref()?;
-    let ported: HashSet<String> =
-        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect();
+    let ported = &review.lookups().ported;
     let routed: Vec<_> = staged
         .routed_rows(dialog.copy.include_missing)
         .into_iter()
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(output)))
         })
         .collect();
     if routed.is_empty() {
         return None;
     }
     // The games between, once each, in travel order.
-    let mut via: Vec<&str> = Vec::new();
-    for game in routed.iter().flat_map(|row| row.via.iter()) {
-        if !via.contains(&game.as_str()) {
+    let mut via: Vec<GameId> = Vec::new();
+    for &game in routed.iter().flat_map(|row| row.via.iter()) {
+        if !via.contains(&game) {
             via.push(game);
         }
     }
-    let order = |game: &&str| {
-        blam_tags::convert::CONVERSION_CHAIN.iter().position(|entry| entry == game).unwrap_or(usize::MAX)
+    let order = |game: &GameId| {
+        blam_tags::convert::CONVERSION_CHAIN.iter().position(|entry| *entry == game.as_str()).unwrap_or(usize::MAX)
     };
     via.sort_by_key(order);
-    if order(&dialog.source_game.as_str()) > order(&dialog.target_game.as_str()) {
+    if order(&dialog.source_game) > order(&dialog.target_game) {
         via.reverse();
     }
-    let names: Vec<String> = via.iter().map(|game| game_name(game)).collect();
+    let names: Vec<&str> = via.iter().map(|game| game_name(*game)).collect();
     let games = match names.as_slice() {
         [] => return None,
-        [one] => one.clone(),
+        [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
     Some(match routed.len() {
@@ -940,26 +921,23 @@ fn draw_review(
         return;
     }
     let include = dialog.copy.include_missing;
-    let target_name = game_name(&dialog.target_game);
+    let target_name = game_name(dialog.target_game);
     let nothing_converted = dialog.staged().is_some_and(|staged| staged.picked.is_none());
     if dialog.copy.review.is_none() && !nothing_converted {
         return;
     }
     // The converted copies the port takes: a tag unticked leaves Field
     // Losses too.
-    let ported: HashSet<String> = dialog.copy.review.as_ref().map_or_else(HashSet::new, |review| {
-        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect()
-    });
+    let no_lookups = HashSet::new();
+    let ported: &HashSet<String> =
+        dialog.copy.review.as_ref().map_or(&no_lookups, |review| &review.lookups().ported);
     let (cant_port, losses, complete) = dialog.staged().map_or((0, 0, 0), |staged| {
-        let losses = ported_losses(staged, include, &ported).len();
+        let losses = ported_losses(staged, include, ported).len();
         let ported_count = dialog.copy.review.as_ref().map_or(0, |review| review.items.len());
         (staged.cant_port_rows(include).len(), losses, ported_count.saturating_sub(losses))
     });
     let (all_ticks, missing_ticks): (Vec<bool>, Vec<bool>) = match dialog.copy.review.as_ref() {
-        Some(review) => (
-            review.all.iter().map(|tag| dialog.port_tag_ticked(&tag.rel)).collect(),
-            review.chain.iter().map(|row| dialog.missing_ticked(&row.path)).collect(),
-        ),
+        Some(review) => dialog.review_ticks(review),
         None => (Vec::new(), Vec::new()),
     };
     let review = dialog.copy.review.as_ref();
@@ -999,7 +977,7 @@ fn draw_review(
         complete,
         losses,
         cant_port,
-        &target_name,
+        target_name,
     );
     // The bullets are laid out at the panel's width to know their height,
     // as a long one wraps in a narrow window; the rest of the panel is
@@ -1026,10 +1004,10 @@ fn draw_review(
         let height =
             (ui.available_height() - footer_room - below - summary_room - GAP).max(MIN_BOXES_HEIGHT);
         let width = ui.available_width();
-        let source_game = game_name(&dialog.source_game);
-        let target_game = game_name(&dialog.target_game);
+        let source_game = game_name(dialog.source_game);
+        let target_game = game_name(dialog.target_game);
         // Their rows are the source's tags, so they take its game's icons.
-        let source_id = GameId::from_id(&dialog.source_game);
+        let source_id = Some(dialog.source_game);
         ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
             let mut header = |ui: &mut Ui| {
                 let (clicked, bar) = tab_strip(ui, &tabs, tab);
@@ -1042,26 +1020,22 @@ fn draw_review(
                     ui,
                     &mut header,
                     review,
-                    &all_ticks,
-                    names,
-                    game,
-                    busy,
-                    &mut toggles,
+                    BoxCx { names, game, busy },
+                    TickRows { ticks: &all_ticks, toggles: &mut toggles },
                     &mut tick_all,
                 ),
                 (PortTab::MissingReferences, Some(review)) => missing_box(
                     ui,
                     &mut header,
-                    &mut copy.include_missing,
-                    &mut copy.include_place,
-                    &mut copy.missing_chosen,
+                    MissingChoice {
+                        include: &mut copy.include_missing,
+                        place: &mut copy.include_place,
+                        answered: &mut copy.missing_chosen,
+                    },
                     review,
                     copy.staged.as_ref(),
-                    names,
-                    game,
-                    busy,
-                    &missing_ticks,
-                    &mut missing_toggles,
+                    BoxCx { names, game, busy },
+                    TickRows { ticks: &missing_ticks, toggles: &mut missing_toggles },
                 ),
                 (PortTab::Conflicts, Some(review)) => conflicts_box(
                     ui,
@@ -1074,13 +1048,18 @@ fn draw_review(
                 ),
                 (PortTab::CantPort, _) => {
                     if let Some(staged) = copy.staged.as_ref() {
-                        cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id);
+                        cant_port_box(ui, &mut header, staged, copy.include_missing, source_game, source_id);
                     }
                 }
                 (PortTab::FieldLosses, _) => {
                     if let Some(staged) = copy.staged.as_ref() {
-                        let rows = ported_losses(staged, copy.include_missing, &ported);
-                        losses_box(ui, &mut header, rows, &target_game, source_id);
+                        let no_lookups = HashSet::new();
+                        let ported = copy
+                            .review
+                            .as_ref()
+                            .map_or(&no_lookups, |review| &review.lookups().ported);
+                        let rows = ported_losses(staged, copy.include_missing, ported);
+                        losses_box(ui, &mut header, &rows, target_game, source_id);
                     }
                 }
                 _ => {}
@@ -1232,7 +1211,7 @@ fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(output)))
         })
         .collect()
 }
@@ -1268,27 +1247,46 @@ fn tick_row(ui: &mut Ui, ticked: &mut bool, enabled: bool, rest: impl FnOnce(&mu
     changed
 }
 
+/// What every review box draws with: the kit's names for its icons, the
+/// game whose icons they are, and whether a port is running, which greys
+/// the controls.
+#[derive(Clone, Copy)]
+struct BoxCx<'a> {
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    busy: bool,
+}
+
+/// A box's ticked rows, and the ticks the user changed this frame.
+struct TickRows<'a> {
+    ticks: &'a [bool],
+    toggles: &'a mut Vec<(String, bool)>,
+}
+
+/// The Missing References choice: include the tags or fix them later, where
+/// included tags go, and whether the user has answered.
+struct MissingChoice<'a> {
+    include: &'a mut bool,
+    place: &'a mut IncludePlace,
+    answered: &'a mut bool,
+}
+
 /// All Tags: every tag picked, each with a checkbox. Unticking one leaves
 /// it out of the port and every list; one the ticked tags still need then
 /// shows under Missing References, and its row here says so.
-#[allow(clippy::too_many_arguments)]
 fn all_tags_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     review: &CopyReview,
-    ticks: &[bool],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    busy: bool,
-    toggles: &mut Vec<(String, bool)>,
+    cx: BoxCx<'_>,
+    rows: TickRows<'_>,
     tick_all: &mut Option<bool>,
 ) {
+    let BoxCx { names, game, busy } = cx;
+    let TickRows { ticks, toggles } = rows;
     let total = review.all.len();
     let ticked = ticks.iter().filter(|ticked| **ticked).count();
-    let clashes: HashMap<String, &Clash> =
-        review.items.iter().map(|item| (key_identity(&item.rel), &item.clash)).collect();
-    let needed: HashMap<String, usize> =
-        review.chain.iter().map(|row| (key_identity(&row.path), row.needed_by.len())).collect();
+    let lookups = review.lookups();
     let group = |path: &str| {
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
@@ -1300,10 +1298,10 @@ fn all_tags_box(
         total,
         |ui, index| {
             let tag = &review.all[index];
-            let id = key_identity(&tag.rel);
+            let id = &lookups.all_ids[index];
             let mut on = ticks.get(index).copied().unwrap_or(true);
             let (note, color, hover) = if on {
-                match clashes.get(&id) {
+                match lookups.item_by_id.get(id).map(|&item| &review.items[item].clash) {
                     Some(Clash::None) => ("new".to_owned(), subtle_dark(), "New to this kit".to_owned()),
                     Some(Clash::Identical) => (
                         "already here".to_owned(),
@@ -1318,7 +1316,7 @@ fn all_tags_box(
                     None => (String::new(), subtle_dark(), String::new()),
                 }
             } else {
-                match needed.get(&id).copied().unwrap_or(0) {
+                match lookups.needed_by_id.get(id).copied().unwrap_or(0) {
                     0 => ("left out".to_owned(), subtle_dark(), "Unticked, so it isn't ported".to_owned()),
                     count => (
                         format!("left out \u{b7} needed by {count}"),
@@ -1332,7 +1330,7 @@ fn all_tags_box(
                 }
             };
             let hover = if hover.is_empty() { tag.rel.clone() } else { format!("{}\n{hover}", tag.rel) };
-            let icon = RenameIcon::Tag(Some(tag.group_tag).filter(|group| *group != 0).or_else(|| group(&tag.rel)));
+            let icon = RowIcon::Tag(Some(tag.group_tag).filter(|group| *group != 0).or_else(|| group(&tag.rel)));
             if tick_row(ui, &mut on, !busy, |ui| box_row(ui, icon, game, &tag.rel, &note, color, &hover)) {
                 toggles.push((tag.rel.clone(), on));
             }
@@ -1363,7 +1361,7 @@ fn all_tags_box(
 /// their places but empty, so the window keeps its shape and the lists
 /// arrive into it. The panel says what is happening and how far it has got.
 fn draw_review_placeholder(ui: &mut Ui, dialog: &TagImportDialog, footer_room: f32) {
-    let target = game_name(&dialog.target_game);
+    let target = game_name(dialog.target_game);
     let converting = dialog.copy.staging.is_some() || dialog.is_including();
     let progress = dialog
         .progress
@@ -1469,10 +1467,9 @@ const TAB_RULE_GAP: f32 = 1.0;
 
 /// One row of a box: the tag's icon, its path with the folder muted, and a
 /// note at the right in `color`. `hover` is its tooltip.
-#[allow(clippy::too_many_arguments)]
 fn box_row(
     ui: &mut Ui,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     path: &str,
     note: &str,
@@ -1644,21 +1641,18 @@ const INCLUDE_ALONGSIDE: &str = "Include Alongside";
 /// the ones the source has. Under Fix Later, the rows only an included tag
 /// needs are greyed, as they don't matter then. Under an Include option,
 /// an included row shows where it lands.
-#[allow(clippy::too_many_arguments)]
 fn missing_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
-    include: &mut bool,
-    place: &mut IncludePlace,
-    answered: &mut bool,
+    choice: MissingChoice<'_>,
     review: &CopyReview,
     staged: Option<&Staged>,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    busy: bool,
-    ticks: &[bool],
-    toggles: &mut Vec<(String, bool)>,
+    cx: BoxCx<'_>,
+    rows: TickRows<'_>,
 ) {
+    let MissingChoice { include, place, answered } = choice;
+    let BoxCx { names, game, busy } = cx;
+    let TickRows { ticks, toggles } = rows;
     let chain = &review.chain;
     // With nothing the source has, there is nothing to choose: Fix Later.
     let in_source = chain.iter().filter(|row| row.in_source).count();
@@ -1674,6 +1668,10 @@ fn missing_box(
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
     let target_name = game.map_or("this kit's game", GameId::display_name);
+    // Where each included tag lands, by the identity of its source path:
+    // worked out once for the review, where each visible row searched the
+    // whole list.
+    let lookups = review.lookups();
     let hint = if fixed_later {
         "None of these are in the source. Baboon will offer Fix Dependencies after porting.".to_owned()
     } else if !*answered {
@@ -1703,11 +1701,10 @@ fn missing_box(
             let mut ticked = !tickable || ticks.get(index).copied().unwrap_or(true);
             let needed_by = row.needed_by.join("\n");
             // Where an included row lands, which Include Alongside moves.
-            let lands = review
-                .included
-                .iter()
-                .find(|tag| key_identity(&tag.from) == key_identity(&row.path))
-                .filter(|_| including && row.in_source);
+            let lands = (including && row.in_source)
+                .then(|| lookups.included_by_id.get(&lookups.chain_ids[index]))
+                .flatten()
+                .map(|&included| &review.included[included]);
             let shown_path = lands.map_or(row.path.as_str(), |tag| tag.to.as_str());
             let (note, color, hover) = match (row.in_source, including) {
                 (true, true) if !ticked => (
@@ -1762,7 +1759,7 @@ fn missing_box(
             };
             if tickable {
                 let shown = |ui: &mut Ui| {
-                    box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                    box_row(ui, RowIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
                 };
                 if tick_row(ui, &mut ticked, !busy, shown) {
                     toggles.push((row.path.clone(), ticked));
@@ -1782,7 +1779,7 @@ fn missing_box(
                         if !including && !row.direct {
                             ui.set_opacity(0.4);
                         }
-                        box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                        box_row(ui, RowIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
                     },
                 );
             });
@@ -1879,7 +1876,7 @@ fn conflicts_box(
                     ),
                     _ => format!("{}\nA folder here has this name", item.target_rel),
                 };
-                let icon = RenameIcon::Tag(Some(item.group_tag));
+                let icon = RowIcon::Tag(Some(item.group_tag));
                 box_row(ui, icon, game, &item.target_rel, note, color, &hover);
             }
         },
@@ -1914,9 +1911,9 @@ fn note_footer(ui: &mut Ui, hint: &str) {
 /// The icon for one of `game`'s tag paths, by what that game calls its
 /// extension: the source's, which can differ from the kit's (Halo CE's
 /// `model` is `mode`, Halo 3's is `hlmt`).
-fn path_icon(game: Option<GameId>, path: &str) -> RenameIcon {
+fn path_icon(game: Option<GameId>, path: &str) -> RowIcon {
     let groups = crate::app::help::bundled_group_hierarchy(game);
-    RenameIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
+    RowIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
 }
 
 /// The tags a conversion leaves out: the source's tags that don't convert,
@@ -1959,10 +1956,6 @@ enum LossLine {
     Field(usize, usize),
 }
 
-/// The tags a conversion ports without some of their fields: whatever the
-/// kit's game has no place for, audited or not. Each tag opens with its
-/// chevron to list its fields, each with the converter's reason, as Compare
-/// lists a tag's differing fields.
 /// Where a Field Losses row's second column starts: the lost fields'
 /// reasons, and the tag rows' counts above them.
 fn loss_split(rect: egui::Rect) -> f32 {
@@ -1970,16 +1963,23 @@ fn loss_split(rect: egui::Rect) -> f32 {
     left + ((rect.right() - left) * 0.42).max(120.0)
 }
 
+/// The tags a conversion ports without some of their fields: whatever the
+/// kit's game has no place for, audited or not. Each tag opens with its
+/// chevron to list its fields, each with the converter's reason, as Compare
+/// lists a tag's differing fields.
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
-    rows: Vec<&FieldLoss>,
+    rows: &[&FieldLoss],
     target_game: &str,
     game: Option<GameId>,
 ) {
     // Which tags are open, by path, kept while the window is.
     let open_id = egui::Id::unique("port_tags_field_losses_open");
-    let mut open: HashSet<String> = ui.data(|data| data.get_temp(open_id)).unwrap_or_default();
+    // Taken out and put back each frame rather than cloned out: it holds a
+    // path per open tag, and this draws every frame.
+    let mut open: HashSet<String> =
+        ui.data_mut(|data| data.remove_temp::<HashSet<String>>(open_id)).unwrap_or_default();
     let mut lines = Vec::new();
     for (tag, row) in rows.iter().enumerate() {
         lines.push(LossLine::Tag(tag));
@@ -2116,7 +2116,7 @@ fn losses_box(
         }
         (None, Some(true)) => open = rows.iter().map(|row| row.path.clone()).collect(),
         (None, Some(false)) => open.clear(),
-        (None, None) => return,
+        (None, None) => {}
     }
     ui.data_mut(|data| data.insert_temp(open_id, open));
 }
@@ -2139,21 +2139,15 @@ fn show_ported(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let busy = dialog.copy.fixing;
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Tags Ported")
+    WindowHeader::new(if undone { "Port Undone" } else { "Tags Ported" }).window_title("Tags Ported")
+        .icon(ButtonIcon::Port).close(&mut open).no_gap().show(ctx, |window| window
         .id(egui::Id::unique("port_tags_done"))
-        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 480.0))
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header(
-                ui,
-                if undone { "Port Undone" } else { "Tags Ported" },
-                ButtonIcon::Port,
-                &mut open,
-            );
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+        |ui| {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
                 .show(ui, |ui| {
@@ -2245,7 +2239,7 @@ fn show_ported(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
 }
 
 /// Why Port can't run yet, if it can't.
-fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
+pub(super) fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if !current {
         return Some("Choose the tags to port first".to_owned());
     }
@@ -2253,15 +2247,15 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
         if !dialog.conversion_supported() {
             return Some(format!(
                 "{} tags can't be converted to {} yet",
-                game_name(&dialog.source_game),
-                game_name(&dialog.target_game)
+                game_name(dialog.source_game),
+                game_name(dialog.target_game)
             ));
         }
         match dialog.staged() {
             None => {
                 return Some(format!(
                     "Converting the tags to {} first",
-                    game_name(&dialog.target_game)
+                    game_name(dialog.target_game)
                 ));
             }
             Some(staged) if staged.picked.is_none() => {
@@ -2343,7 +2337,7 @@ fn decide_for_each(
     let item = &review.items[index];
     let (path, icon, clash, unsaved) = (
         item.target_rel.clone(),
-        RenameIcon::Tag(Some(item.group_tag)),
+        RowIcon::Tag(Some(item.group_tag)),
         item.clash.clone(),
         review.unsaved[index],
     );
@@ -2352,13 +2346,9 @@ fn decide_for_each(
     let modal = egui::Modal::new(egui::Id::unique("port_tags_decide"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
-            ui.set_width(window_width(ctx, 560.0));
-            crate::app::search::draw_icon_window_header_without_close(
-                ui,
-                &format!("Conflict {} of {total}", total + 1 - left),
-                ButtonIcon::Port,
-            );
-            ui.add_space(12.0);
+            let title = format!("Conflict {} of {total}", total + 1 - left);
+            WindowHeader::new(&title).icon(ButtonIcon::Port)
+                .width(window_width(ctx, 560.0)).gap(12.0).draw(ui);
             ui.label("This is already in the place you're porting to.");
             ui.add_space(4.0);
             draw_item_row(ui, icon, game, &path, ROW_HEIGHT);

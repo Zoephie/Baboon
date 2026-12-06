@@ -5,17 +5,16 @@
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::fields::elements;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::{set_value, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::screen_lights::screen_to_relative_world;
-use super::super::gen3::shaders::Gen3Pass;
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gen3::state::Gen3State;
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::{set_value, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
+use crate::app::model_preview::gen3::shaders::Gen3Pass;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use super::lights::{H4LightBlend, H4LitLight};
-use super::pass_hooks::h4_matrix;
+use super::pass_hooks::set_h4_matrix;
 use super::render::H4Game;
 use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::h4::lights::{
@@ -35,7 +34,7 @@ impl H4Game {
         for (index, light) in frame.preview.h4.lights.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::H4_LIGHTS, index)
+                .is(crate::app::model_preview::common::features::paths::H4_LIGHTS, index)
             {
                 continue;
             }
@@ -45,7 +44,7 @@ impl H4Game {
         }
         for (index, light) in frame.preview.h4.cheap_lights.iter().enumerate() {
             if !frame.shown.is(
-                super::super::common::features::paths::H4_CHEAP_LIGHTS,
+                crate::app::model_preview::common::features::paths::H4_CHEAP_LIGHTS,
                 index,
             ) {
                 continue;
@@ -65,6 +64,10 @@ impl H4Game {
     /// the falloff reaches zero within it, so the picture's whole is the same
     /// \[inferred\], save a physically correct light whose radius from its
     /// colour outreaches its end, which the volume would cut.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_lights(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -110,7 +113,7 @@ impl H4Game {
                 else {
                     continue;
                 };
-                let linked = state.with_program(core, gl, &pass, |_, this, program| {
+                let _ = state.with_program(core, gl, &pass, |_, this, program| {
                     gl.blend_equation(match light.blend() {
                         H4LightBlend::Add => glow::FUNC_ADD,
                         H4LightBlend::Subtract => glow::FUNC_REVERSE_SUBTRACT,
@@ -126,21 +129,13 @@ impl H4Game {
                             gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
                             continue;
                         }
-                        if let Some(matrix) = h4_matrix(frame, name) {
-                            match matrix.len() {
-                                9 => {
-                                    gl.uniform_matrix_3_f32_slice(location.as_ref(), false, &matrix)
-                                }
-                                _ => {
-                                    gl.uniform_matrix_4_f32_slice(location.as_ref(), false, &matrix)
-                                }
-                            }
+                        if set_h4_matrix(gl, location.as_ref(), frame, name) {
                             continue;
                         }
-                        // Its blend state is additive (1).
+                        // Its blend state is additive.
                         let value = if name == "ps_material_blend_constant" {
                             Some(Gen3Value::Floats(super::materials::submit::blend_constant(
-                                1,
+                                blam_tags::material::MaterialAlphaBlendMode::Additive,
                             )))
                         } else {
                             h4_frame_values(frame, name, size, 0.0)
@@ -158,9 +153,6 @@ impl H4Game {
                     });
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 });
-                if linked.is_none() {
-                    continue;
-                }
             }
             Gen3State::end_screen_lights(gl);
         }
@@ -194,38 +186,39 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
     }
     let mut programs = HashMap::new();
     for key in wanted {
-        let program = programs
-            .entry(key.0)
-            .or_insert_with(|| h4_light_program(reader, key.0));
+        let program = programs.entry(key.0).or_insert_with(|| {
+            h4_light_program(reader, key.0)
+                .map_err(|error| reader.note(format!("Halo 4 light shader not read: {error}")))
+                .ok()
+        });
         let Some(program) = program.as_ref() else {
             continue;
         };
-        if let Ok(pass) = h4_light_pass(program, key.1) {
-            preview.h4.light_passes.insert(key, Arc::new(pass));
+        match h4_light_pass(program, key.1) {
+            Ok(pass) => {
+                preview.h4.light_passes.insert(key, Arc::new(pass));
+            }
+            Err(error) => reader.note(format!(
+                "Halo 4 light pass {} not translated: {error}",
+                key.1
+            )),
         }
     }
 }
 
-/// Explicit 204's effect when `physical`, else 187's, parsed.
+/// Explicit 204's effect when `physical`, else 187's, parsed, or why not.
 pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
-) -> Option<crate::core::hlsl::parse::Program> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
-        .ok()?;
+) -> Result<Arc<crate::core::hlsl::parse::Program>, String> {
+    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
     let index = if physical {
         POINT_PHYSICALLY_CORRECT
     } else {
         GOBO_SPECULAR
     };
-    let explicit = elements(globals.root(), "explicit shaders");
-    let path = explicit
-        .get(index)?
-        .read_tag_ref_path("explicit pixel shader")
-        .filter(|path| !path.is_empty())?;
-    let shader = super::materials::shaders::H4ShaderSource::read(reader, &path).ok()?;
-    shader.program(&super::materials::shaders::H4_DEFINES).ok()
+    let path = h4_explicit_path(reader, index, ExplicitStage::Pixel)?;
+    h4_program(reader, &path).map_err(|error| format!("{path}: {error}"))
 }
 
 /// A technique's `tiny_position` pixel shader over a full-screen triangle.
@@ -241,7 +234,7 @@ pub(crate) fn h4_light_pass(
     )?;
     Ok(Gen3Pass {
         fullscreen: true,
-        vertex: super::super::h4::materials::h4_screen_vertex().to_owned(),
+        vertex: crate::app::model_preview::h4::materials::h4_screen_vertex().to_owned(),
         pixel: pixel.source,
         uniforms: pixel.uniforms,
         textures: pixel.textures,

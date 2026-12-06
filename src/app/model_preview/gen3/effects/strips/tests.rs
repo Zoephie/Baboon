@@ -1,11 +1,12 @@
-use super::super::super::super::gen3::pipeline::{stops_alt_exposure, stops_exposure};
-use super::super::super::super::{TagSource, load_referenced_tag_from_source};
-use super::super::super::pipeline::EXPOSURE as FIXED_EXPOSURE;
-use super::super::super::shaders::Gen3Blend;
+use crate::app::model_preview::gen3::pipeline::{stops_alt_exposure, stops_exposure};
+use crate::app::{TagSource, export::load_referenced_tag_from_source};
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::harness::kit::kit_source;
+use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
 use crate::core::game::GameId;
 use std::sync::Arc;
 
@@ -203,13 +204,26 @@ fn a_fade_gets_profiles_at_both_its_ends() {
     assert_eq!(lengths, [0.25, 0.75, 1.0]);
 }
 
+/// A draw at `time` with no values, bones, onset or exposure.
+fn at<'a>(view: &'a ViewFrame, lighting: &'a [[f32; 4]; 10], time: f32) -> ParticleDraw<'a> {
+    ParticleDraw {
+        values: None,
+        bones: None,
+        view,
+        lighting,
+        time,
+        onset: 0.0,
+        stops: 0.0,
+    }
+}
+
 fn carried_strip() -> Arc<Gen3StripAt> {
     Arc::new(Gen3StripAt {
         object: 0,
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        world_oriented: false,
+        follow: crate::app::model_preview::common::view::PartFollow::Turned,
         carried: true,
         end: None,
         only_under: None,
@@ -238,14 +252,15 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     let lighting = [[0.0; 4]; 10];
     let mut advance = |field: &mut Gen3StripField, place: Option<[f32; 3]>, time: f32| {
         let tracks = |_: &Arc<Gen3StripAt>| place.map(|place| (7, place)).into_iter().collect();
-        field.advance(&strips, |_| None, &mut onsets, tracks, None, time);
+        let to = SimFrame { bones: None, eye: view.eye, time, load: 0 };
+        field.advance(&strips, |_| None, &mut onsets, tracks, to);
     };
     advance(&mut field, Some([0.0; 3]), 0.0);
     for step in 1..=10 {
         let time = step as f32 / 30.0;
         advance(&mut field, Some([time, 0.0, 0.0]), time);
     }
-    let drawn = field.vertices(0, &strip, None, None, &view, &lighting, 0.33, 0.0, 0.0);
+    let drawn = field.vertices(0, &strip, at(&view, &lighting, 0.33));
     assert!(!drawn.is_empty(), "a moving particle leaves a trail");
     let reach = drawn
         .iter()
@@ -255,7 +270,7 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     advance(&mut field, None, 0.4);
     assert!(
         !field
-            .vertices(0, &strip, None, None, &view, &lighting, 0.4, 0.0, 0.0)
+            .vertices(0, &strip, at(&view, &lighting, 0.4))
             .is_empty(),
         "it outlives the particle"
     );
@@ -264,7 +279,7 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     }
     assert!(
         field
-            .vertices(0, &strip, None, None, &view, &lighting, 3.5, 0.0, 0.0)
+            .vertices(0, &strip, at(&view, &lighting, 3.5))
             .is_empty()
     );
     assert!(field.carried[0].is_empty(), "nothing is left to run");
@@ -416,19 +431,30 @@ fn reach_holds_a_contrails_emission_rate_down() {
     assert_eq!(laid(&look(None)), 5);
 }
 
+/// Halo 3 leaves the emission rate uncapped, so a long step can owe more
+/// profiles than an `f32` counts down by ones: the count stops once the
+/// contrail is full, as every profile after would be refused.
+#[test]
+fn an_uncapped_rate_over_a_long_step_stops_once_the_contrail_is_full() {
+    let contrail = contrail(1.0e9, 10.0);
+    let mut running = RunningContrail {
+        initialized: true,
+        ..Default::default()
+    };
+    running.pulse(&contrail, &look(None), &StripState::default(), [1.0, 0.0, 0.0], 1.0);
+    assert_eq!(running.profiles.len(), MOST_PROFILES);
+    assert!(running.accumulator < 1.0, "{}", running.accumulator);
+}
+
 fn reach_kit() -> Option<TagSource> {
-    let root = kit_root(GameId::HaloReach)?;
-    Some(super::super::super::super::particles::loose_kit(
-        &root,
-        GameId::HaloReach,
-    ))
+    kit_source(GameId::HaloReach)
 }
 
 fn looks_of(
     source: &TagSource,
     path: &str,
     group: &str,
-    code: &[u8; 4],
+    code: [u8; 4],
     blocks: &str,
 ) -> Vec<StripLook> {
     let tag = load_referenced_tag_from_source(source, path, group, code).expect(path);
@@ -458,10 +484,10 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "objects\\weapons\\rifle\\focus_rifle\\fx\\projectile_3p",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
-    use super::super::super::super::particles::ParticleAlbedo;
+    use crate::app::model_preview::particles::ParticleAlbedo;
     assert_eq!(beams[1].shader.albedo, ParticleAlbedo::Palette2dPlasma);
     assert_eq!(beams[2].shader.albedo, ParticleAlbedo::PalettePlasma);
     for plasma in &beams[1..3] {
@@ -479,7 +505,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
     assert_eq!(
@@ -491,7 +517,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "cinematics\\050lb_reunited\\fx\\missile_trail",
         "contrail_system",
-        b"cntl",
+        *b"cntl",
         "contrails",
     );
     assert!(
@@ -516,7 +542,7 @@ fn kit_halo_3_beams_keep_their_own_look() {
         &source,
         "objects\\equipment\\autoturret\\fx\\projectile",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
     assert!(!beams.is_empty());
@@ -540,4 +566,37 @@ fn profiles_age_out() {
     assert!(!running.profiles.is_empty());
     running.update(&contrail, &state, 0.25);
     assert!(running.profiles.is_empty());
+}
+
+/// WP16-a-S4-04: a beam's end was the first marker of its name wherever it
+/// hung. It is the one under the start's region and permutation, else one
+/// under any, else the first; and `root` on a model without a `root` marker
+/// still lands, on the object's origin, as a start's does.
+#[test]
+fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
+    use crate::app::model_preview::data::RenderModelPreviewMarker;
+    let marker = |name: &str, x: f32, under: Option<(&str, &str)>| RenderModelPreviewMarker {
+        name: name.to_owned(),
+        node_index: 0,
+        position: [x, 0.0, 0.0],
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        scale: 1.0,
+        only_under: under.map(|(region, permutation)| (region.to_owned(), permutation.to_owned())),
+    };
+    let ends = [
+        marker("tip", 1.0, Some(("barrel", "short"))),
+        marker("tip", 2.0, None),
+        marker("tip", 3.0, Some(("barrel", "long"))),
+    ];
+    let x = |start: &RenderModelPreviewMarker| beam_end(&ends, start).map(|end| end.position[0]);
+    assert_eq!(x(&marker("muzzle", 0.0, Some(("barrel", "long")))), Some(3.0), "the start's own permutation");
+    assert_eq!(x(&marker("muzzle", 0.0, Some(("barrel", "other")))), Some(2.0), "one under any");
+    assert_eq!(x(&marker("muzzle", 0.0, None)), Some(2.0), "a start under any takes one under any");
+    assert_eq!(beam_end(&ends[..1], &marker("muzzle", 0.0, None)).map(|end| end.position[0]), Some(1.0), "else the first");
+    assert!(beam_end(&[], &marker("muzzle", 0.0, None)).is_none());
+
+    // `root` answers on a model with no `root` marker, through `part_markers`.
+    let roots = crate::app::model_preview::effects::part_markers(&ends, "root", false);
+    let end = beam_end(&roots, &marker("muzzle", 0.0, None)).expect("root always lands");
+    assert_eq!(end.position, [0.0; 3]);
 }

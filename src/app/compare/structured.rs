@@ -28,6 +28,25 @@ pub(in crate::app) enum DiffSide {
     After,
 }
 
+impl DiffSide {
+    /// The column this side is shown in: the other one when the view is
+    /// swapped.
+    pub(in crate::app) fn shown(self, swapped: bool) -> Self {
+        match (self, swapped) {
+            (side, false) => side,
+            (DiffSide::Before, true) => DiffSide::After,
+            (DiffSide::After, true) => DiffSide::Before,
+        }
+    }
+}
+
+/// A before and after pair as shown, left then right. A comparison is kept
+/// one way round, and a swapped view reads it the other way through this,
+/// rather than through a second, mirrored copy of the whole tree.
+fn shown_pair<T>(swapped: bool, before: T, after: T) -> (T, T) {
+    if swapped { (after, before) } else { (before, after) }
+}
+
 /// A field's value on one side.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum DiffValue {
@@ -75,6 +94,7 @@ pub(in crate::app) struct DiffEntry {
     /// (its blocks and entry numbers), so it stays open when the same
     /// comparison is rebuilt while the entries keep their places (one added
     /// above it passes its open state to its neighbour). Stable across a swap.
+    /// Built as 0; [`place_ids`] names every node once the tree is built.
     pub(in crate::app) id: u64,
     pub(in crate::app) before: Option<EntrySide>,
     pub(in crate::app) after: Option<EntrySide>,
@@ -90,6 +110,21 @@ pub(in crate::app) struct DiffEntry {
 }
 
 impl DiffEntry {
+    /// Its two sides as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<&EntrySide>, Option<&EntrySide>) {
+        shown_pair(swapped, self.before.as_ref(), self.after.as_ref())
+    }
+
+    /// The column an added or removed entry is shown in.
+    pub(in crate::app) fn only_side_shown(&self, swapped: bool) -> Option<DiffSide> {
+        self.only_side().map(|side| side.shown(swapped))
+    }
+
+    /// [`Self::moved_by`] as shown: a swapped view moves it the other way.
+    pub(in crate::app) fn moved_by_shown(&self, swapped: bool) -> Option<i64> {
+        self.moved_by().map(|by| if swapped { -by } else { by })
+    }
+
     /// The side an added or removed entry is on.
     pub(in crate::app) fn only_side(&self) -> Option<DiffSide> {
         match (&self.before, &self.after) {
@@ -120,12 +155,33 @@ pub(in crate::app) struct DiffField {
     pub(in crate::app) flags: Vec<FlagChange>,
 }
 
+impl DiffField {
+    /// Its two values as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<&DiffValue>, Option<&DiffValue>) {
+        shown_pair(swapped, self.before.as_ref(), self.after.as_ref())
+    }
+}
+
 /// One flag of a flags field, ticked or not on each side that has it.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) struct FlagChange {
     pub(in crate::app) name: String,
     pub(in crate::app) before: Option<bool>,
     pub(in crate::app) after: Option<bool>,
+}
+
+impl FlagChange {
+    /// Its two states as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<bool>, Option<bool>) {
+        shown_pair(swapped, self.before, self.after)
+    }
+}
+
+impl DiffGroup {
+    /// Its entry counts as shown, left then right.
+    pub(in crate::app) fn counts_shown(&self, swapped: bool) -> Option<(usize, usize)> {
+        self.counts.map(|(before, after)| shown_pair(swapped, before, after))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -190,18 +246,9 @@ impl DiffTree {
         self
     }
 
-    /// The same comparison with its sides swapped.
-    pub(in crate::app) fn mirrored(&self) -> Self {
-        Self {
-            nodes: self.nodes.iter().map(mirror_node).collect(),
-            changes: self.changes,
-            capped: self.capped,
-            whole_tag: self.whole_tag.map(|side| match side {
-                DiffSide::Before => DiffSide::After,
-                DiffSide::After => DiffSide::Before,
-            }),
-            generation: self.generation,
-        }
+    /// The side a tag on one side only is shown on.
+    pub(in crate::app) fn whole_tag_shown(&self, swapped: bool) -> Option<DiffSide> {
+        self.whole_tag.map(|side| side.shown(swapped))
     }
 
     /// Every entry id that opens and closes: the added and removed entries,
@@ -251,60 +298,25 @@ impl DiffTree {
 
     /// The comparison as plain text, in the same shape as the view: block and
     /// entry headings, then each change, indented beneath them.
+    #[cfg(test)]
     pub(in crate::app) fn copy_text(&self, before_label: &str, after_label: &str) -> String {
-        let mut lines = vec![format!("{before_label} → {after_label}")];
-        match self.whole_tag {
-            Some(DiffSide::After) => lines.push(format!("New tag, only in {after_label}")),
-            Some(DiffSide::Before) => lines.push(format!("Removed tag, only in {before_label}")),
+        self.copy_text_shown(false, before_label, after_label)
+    }
+
+    /// [`Self::copy_text`] the way round it is shown: `left_label` names the
+    /// left column.
+    pub(in crate::app) fn copy_text_shown(&self, swapped: bool, left_label: &str, right_label: &str) -> String {
+        let mut lines = vec![format!("{left_label} → {right_label}")];
+        match self.whole_tag_shown(swapped) {
+            Some(DiffSide::After) => lines.push(format!("New tag, only in {right_label}")),
+            Some(DiffSide::Before) => lines.push(format!("Removed tag, only in {left_label}")),
             None => {}
         }
-        write_nodes(&self.nodes, 0, &mut lines);
+        write_nodes(&self.nodes, swapped, 0, &mut lines);
         if self.capped {
             lines.push("(cut short at its size limit; more differences exist)".to_owned());
         }
         lines.join("\n")
-    }
-}
-
-fn mirror_side<T: Clone>(before: &Option<T>, after: &Option<T>) -> (Option<T>, Option<T>) {
-    (after.clone(), before.clone())
-}
-
-fn mirror_node(node: &DiffNode) -> DiffNode {
-    match node {
-        DiffNode::Group(group) => DiffNode::Group(DiffGroup {
-            label: group.label.clone(),
-            counts: group.counts.map(|(before, after)| (after, before)),
-            children: group.children.iter().map(mirror_node).collect(),
-        }),
-        DiffNode::Entry(entry) => {
-            let (before, after) = mirror_side(&entry.before, &entry.after);
-            DiffNode::Entry(DiffEntry {
-                id: entry.id,
-                before,
-                after,
-                moved: entry.moved,
-                fields: entry.fields,
-                children: entry.children.iter().map(mirror_node).collect(),
-            })
-        }
-        DiffNode::Field(field) => {
-            let (before, after) = mirror_side(&field.before, &field.after);
-            DiffNode::Field(DiffField {
-                label: field.label.clone(),
-                before,
-                after,
-                flags: field
-                    .flags
-                    .iter()
-                    .map(|flag| FlagChange {
-                        name: flag.name.clone(),
-                        before: flag.after,
-                        after: flag.before,
-                    })
-                    .collect(),
-            })
-        }
     }
 }
 
@@ -331,26 +343,26 @@ pub(in crate::app) fn moved_text(by: i64) -> String {
 }
 
 /// An added or removed entry's summary: `added 10 fields`.
-pub(in crate::app) fn one_sided_entry_text(entry: &DiffEntry) -> String {
-    let verb = match entry.only_side() {
+pub(in crate::app) fn one_sided_entry_text(entry: &DiffEntry, swapped: bool) -> String {
+    let verb = match entry.only_side_shown(swapped) {
         Some(DiffSide::After) => "added",
         _ => "removed",
     };
     format!("{verb} {}", fields_text(entry.fields))
 }
 
-fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
+fn write_nodes(nodes: &[DiffNode], swapped: bool, depth: usize, lines: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     for node in nodes {
         match node {
             DiffNode::Group(group) => {
-                lines.push(match group.counts {
+                lines.push(match group.counts_shown(swapped) {
                     Some(counts) => format!("{indent}{} ({})", group.label, entry_counts_text(counts)),
                     None => format!("{indent}{}", group.label),
                 });
-                write_nodes(&group.children, depth + 1, lines);
+                write_nodes(&group.children, swapped, depth + 1, lines);
             }
-            DiffNode::Entry(entry) => match (&entry.before, &entry.after) {
+            DiffNode::Entry(entry) => match entry.sides(swapped) {
                 (None, Some(after)) => lines.push(format!(
                     "{indent}+ {} ({})",
                     after.label,
@@ -362,7 +374,7 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                     fields_text(entry.fields)
                 )),
                 (Some(before), Some(after)) => {
-                    match entry.moved_by() {
+                    match entry.moved_by_shown(swapped) {
                         Some(by) => lines.push(format!(
                             "{indent}{} → {} ({})",
                             before.label,
@@ -374,14 +386,14 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                         }
                         None => lines.push(format!("{indent}{}", after.label)),
                     }
-                    write_nodes(&entry.children, depth + 1, lines);
+                    write_nodes(&entry.children, swapped, depth + 1, lines);
                 }
                 (None, None) => {}
             },
             DiffNode::Field(field) if !field.flags.is_empty() => {
                 let state = |set: bool| if set { "on" } else { "off" };
                 for flag in &field.flags {
-                    lines.push(match (flag.before, flag.after) {
+                    lines.push(match flag.sides(swapped) {
                         (Some(before), Some(after)) => format!(
                             "{indent}{}: {} {} → {}",
                             field.label,
@@ -394,7 +406,7 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                     });
                 }
             }
-            DiffNode::Field(field) => lines.push(match (&field.before, &field.after) {
+            DiffNode::Field(field) => lines.push(match field.sides(swapped) {
                 (Some(before), Some(after)) => {
                     let (before, after) = (before.text(), after.text());
                     match numeric_change(&before, &after) {
@@ -415,12 +427,14 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
 fn decimal_places(value: &str) -> usize {
     let (mantissa, exponent) = value
         .split_once(['e', 'E'])
-        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i32>().unwrap_or(0)))
+        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i64>().unwrap_or(0)))
         .unwrap_or((value, 0));
+    // Wide and saturating: the text can come from a string field, so an
+    // exponent near the integer limits must not overflow before the clamp.
     let fraction = mantissa
         .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len()) as i32;
-    (fraction - exponent).clamp(0, 15) as usize
+        .map_or(0, |(_, fraction)| i64::try_from(fraction.len()).unwrap_or(i64::MAX));
+    fraction.saturating_sub(exponent).clamp(0, 15) as usize
 }
 
 /// How a number changed, signed: `+4`, `−0.25`. `Greater` is an increase.
@@ -496,16 +510,16 @@ impl<'n> Builder<'n> {
         self.nodes += 1;
     }
 
-    /// A placeholder: `place_ids` names entries once the tree is built.
-    fn id(&mut self) -> u64 {
-        0
-    }
-
     fn value(&self, field: &TagField<'_>) -> Option<DiffValue> {
         if let Some(data) = field.as_data() {
             return Some(DiffValue::Text(data_text(data)));
         }
-        Some(match field.value()? {
+        Some(self.value_of(field.value()?))
+    }
+
+    /// A decoded value as the diff shows it.
+    fn value_of(&self, value: TagFieldData) -> DiffValue {
+        match value {
             // The path as the field editor writes it, with the tag type's
             // extension, empty for none.
             TagFieldData::TagReference(reference) => DiffValue::Reference {
@@ -518,7 +532,18 @@ impl<'n> Builder<'n> {
             value => DiffValue::Text(
                 crate::app::editor::fields::format_foundation_scalar_value(self.names, &value),
             ),
-        })
+        }
+    }
+
+    /// Two values that store different bits, as the diff shows them: a
+    /// reference by its path, anything else by [`changed_value_texts`], which
+    /// keeps every digit when the editor's rounding would show both the same.
+    fn changed_values(&self, before: TagFieldData, after: TagFieldData) -> (DiffValue, DiffValue) {
+        if matches!(before, TagFieldData::TagReference(_)) || matches!(after, TagFieldData::TagReference(_)) {
+            return (self.value_of(before), self.value_of(after));
+        }
+        let (before, after) = changed_value_texts(self.names, &before, &after);
+        (DiffValue::Text(before), DiffValue::Text(after))
     }
 
     fn entry_side(&self, element: Option<TagStruct<'_>>, index: usize) -> EntrySide {
@@ -542,7 +567,9 @@ impl<'n> Builder<'n> {
             if !self.room() {
                 break;
             }
-            let label = display_field_name(fa.name());
+            // Named only for a row that is pushed: most fields of two similar
+            // tags are the same, and naming each parsed its name for nothing.
+            let label = || display_field_name(fa.name());
             if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
                 let pairs = pair_block_elements(&ba, &bb, self.names);
                 // Looked up once per entry: a re-sorted block moves most.
@@ -565,7 +592,7 @@ impl<'n> Builder<'n> {
                             if moved || !inner.is_empty() {
                                 self.nodes += 1;
                                 children.push(DiffNode::Entry(DiffEntry {
-                                    id: self.id(),
+                                    id: 0,
                                     before: Some(self.entry_side(Some(ea), ai)),
                                     after: Some(self.entry_side(Some(eb), bi)),
                                     moved,
@@ -592,7 +619,7 @@ impl<'n> Builder<'n> {
                                 DiffSide::Before => (Some(entry_side), None),
                             };
                             children.push(DiffNode::Entry(DiffEntry {
-                                id: self.id(),
+                                id: 0,
                                 before,
                                 after,
                                 moved: false,
@@ -607,7 +634,7 @@ impl<'n> Builder<'n> {
                 if !children.is_empty() || counts.is_some() {
                     self.nodes += 1;
                     out.push(DiffNode::Group(DiffGroup {
-                        label,
+                        label: label(),
                         counts,
                         children,
                     }));
@@ -623,7 +650,7 @@ impl<'n> Builder<'n> {
                     if !inner.is_empty() {
                         self.nodes += 1;
                         children.push(DiffNode::Entry(DiffEntry {
-                            id: self.id(),
+                            id: 0,
                             before: Some(self.entry_side(Some(ea), index)),
                             after: Some(self.entry_side(Some(eb), index)),
                             moved: false,
@@ -635,14 +662,14 @@ impl<'n> Builder<'n> {
                 if !children.is_empty() {
                     self.nodes += 1;
                     out.push(DiffNode::Group(DiffGroup {
-                        label,
+                        label: label(),
                         counts: None,
                         children,
                     }));
                 }
             } else if let (Some(sa), Some(sb)) = (fa.as_struct(), fb.as_struct()) {
                 let children = self.diff_struct(&sa, &sb);
-                push_struct_group(&mut out, label, children);
+                push_struct_group(&mut out, label(), children);
                 self.nodes += 1;
             } else if let (Some(da), Some(db)) = (fa.as_data(), fb.as_data()) {
                 // Raw data -- function curves, shader source, import info --
@@ -655,41 +682,48 @@ impl<'n> Builder<'n> {
                         data_text(db)
                     };
                     out.push(DiffNode::Field(DiffField {
-                        label,
+                        label: label(),
                         before: Some(DiffValue::Text(data_text(da))),
                         after: Some(DiffValue::Text(after)),
                         flags: Vec::new(),
                     }));
                 }
-            } else if let (Some((ra, names)), Some((rb, _))) = (flag_bits(&fa), flag_bits(&fb)) {
-                // Flags list only the ones that flipped.
-                if ra != rb {
+            } else if let (Some(va), Some(vb)) = (fa.value(), fb.value()) {
+                // Each side decoded once. Flags compare their bits, and are
+                // named only when some flipped; anything else compares as the
+                // editor shows it.
+                if let (Some(ra), Some(rb)) = (flag_raw(&va), flag_raw(&vb)) {
+                    if ra != rb {
+                        self.change();
+                        let names = flag_names(&fa, &va);
+                        let flags = (0..64)
+                            .filter(|bit| (ra ^ rb) >> bit & 1 == 1)
+                            .map(|bit| FlagChange {
+                                name: flag_name(&names, bit),
+                                before: Some(ra >> bit & 1 == 1),
+                                after: Some(rb >> bit & 1 == 1),
+                            })
+                            .collect();
+                        out.push(DiffNode::Field(DiffField {
+                            label: label(),
+                            before: Some(self.value_of(va)),
+                            after: Some(self.value_of(vb)),
+                            flags,
+                        }));
+                    }
+                } else if stored_values_differ(&va, &vb) {
+                    // Decided on the stored values, not the text: an angle
+                    // shows rounded to six digits, and a change below that
+                    // is still a change.
                     self.change();
-                    let flags = (0..64)
-                        .filter(|bit| (ra ^ rb) >> bit & 1 == 1)
-                        .map(|bit| FlagChange {
-                            name: flag_name(&names, bit),
-                            before: Some(ra >> bit & 1 == 1),
-                            after: Some(rb >> bit & 1 == 1),
-                        })
-                        .collect();
+                    let (before, after) = self.changed_values(va, vb);
                     out.push(DiffNode::Field(DiffField {
-                        label,
-                        before: self.value(&fa),
-                        after: self.value(&fb),
-                        flags,
+                        label: label(),
+                        before: Some(before),
+                        after: Some(after),
+                        flags: Vec::new(),
                     }));
                 }
-            } else if let (Some(va), Some(vb)) = (self.value(&fa), self.value(&fb))
-                && va != vb
-            {
-                self.change();
-                out.push(DiffNode::Field(DiffField {
-                    label,
-                    before: Some(va),
-                    after: Some(vb),
-                    flags: Vec::new(),
-                }));
             }
         }
         out
@@ -741,7 +775,7 @@ impl<'n> Builder<'n> {
                         DiffSide::After => (None, Some(entry_side)),
                     };
                     children.push(DiffNode::Entry(DiffEntry {
-                        id: self.id(),
+                        id: 0,
                         before,
                         after,
                         moved: false,
@@ -795,14 +829,31 @@ impl<'n> Builder<'n> {
 }
 
 /// Names every entry by its place: its parent's id, the heading it sits
-/// under and its entry numbers on each side.
+/// under and its entry numbers on each side -- and, where siblings would share
+/// that, how many came before it. Two block fields can show the same heading
+/// (two fields whose display names match, or struct groups folded to the same
+/// text), and an entry pair can repeat; without the count they shared an id,
+/// so opening one opened the other and egui saw the clash. Counting in order
+/// keeps the ids the same each time the tree is built, so what is open stays
+/// open.
 fn place_ids(nodes: &mut [DiffNode], parent: u64) {
     use std::hash::{Hash, Hasher};
-    let key = |parts: &dyn Fn(&mut std::hash::DefaultHasher)| {
+    let mut seen = HashMap::<u64, u32>::new();
+    let mut key = |parts: &dyn Fn(&mut std::hash::DefaultHasher)| {
         let mut hasher = std::hash::DefaultHasher::new();
         parent.hash(&mut hasher);
         parts(&mut hasher);
-        hasher.finish()
+        let base = hasher.finish();
+        let repeat = seen.entry(base).or_insert(0);
+        let id = if *repeat == 0 {
+            base
+        } else {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (base, *repeat).hash(&mut hasher);
+            hasher.finish()
+        };
+        *repeat += 1;
+        id
     };
     for node in nodes {
         match node {
@@ -823,20 +874,41 @@ fn place_ids(nodes: &mut [DiffNode], parent: u64) {
     }
 }
 
+/// A flags value's bits, or `None` for any other value. Reads the bits alone:
+/// the names are wanted only for a flags field that changed.
+fn flag_raw(value: &TagFieldData) -> Option<u64> {
+    Some(match value {
+        TagFieldData::ByteFlags { value, .. } => *value as u64,
+        TagFieldData::WordFlags { value, .. } => *value as u64,
+        TagFieldData::LongFlags { value, .. } => u64::from(*value),
+        TagFieldData::ByteBlockFlags(value) => *value as u64,
+        TagFieldData::WordBlockFlags(value) => *value as u64,
+        TagFieldData::LongBlockFlags(value) => u64::from(*value),
+        _ => return None,
+    })
+}
+
 /// A flags field's bits and its flags' names, as the editor names them.
 fn flag_bits(field: &TagField<'_>) -> Option<(u64, Vec<(u32, String)>)> {
-    let (raw, names) = crate::app::editor::fields::flag_value_parts(&field.value()?)?;
-    let names = match field.options() {
+    let value = field.value()?;
+    let raw = flag_raw(&value)?;
+    Some((raw, flag_names(field, &value)))
+}
+
+/// A flags field's names, as the editor names them: the schema's options, or
+/// the names the decoded value carries.
+fn flag_names(field: &TagField<'_>, value: &TagFieldData) -> Vec<(u32, String)> {
+    let names = || crate::app::editor::fields::flag_value_parts(value).map(|(_, names)| names).unwrap_or_default();
+    match field.options() {
         Some(blam_tags::TagOptions::Flags(options)) if !options.is_empty() => options
             .iter()
             .map(|option| (option.bit, display_field_name(option.name)))
             .collect(),
-        _ => names
-            .into_iter()
-            .map(|(bit, name)| (bit, display_field_name(&name)))
+        _ => names()
+            .iter()
+            .map(|(bit, name)| (*bit, display_field_name(name)))
             .collect(),
-    };
-    Some((raw, names))
+    }
 }
 
 fn flag_name(names: &[(u32, String)], bit: u32) -> String {
@@ -943,6 +1015,24 @@ mod tests {
         out
     }
 
+    /// A changed reference reads as the field editor writes it, with its
+    /// tag type's extension, which takes the kit's group names: with none
+    /// (as every other test here passes) the extension cannot be found.
+    #[test]
+    fn a_changed_reference_reads_with_its_tag_types_extension() {
+        use crate::app::loose_fixture::{LooseKit, definition, group_tag, set_reference};
+        let kit = LooseKit::new("compare-named-reference", "halo3_mcc");
+        let names = kit.names();
+        let render = group_tag("halo3_mcc", "render_model");
+        let mut a = TagFile::new(definition("halo3_mcc", "model")).unwrap();
+        let mut b = TagFile::new(definition("halo3_mcc", "model")).unwrap();
+        set_reference(&mut a, "render model", render, "objects\\a");
+        set_reference(&mut b, "render model", render, "objects\\b");
+        let text = DiffTree::between(&a, &b, &names).copy_text("Before", "After");
+        assert!(text.contains("objects\\a.render_model"), "{text}");
+        assert!(text.contains("objects\\b.render_model"), "{text}");
+    }
+
     #[test]
     fn identical_tags_have_no_changes() {
         let names = TagNameIndex::default();
@@ -977,13 +1067,9 @@ mod tests {
         assert_eq!(tree.collapsible_entries(), vec![entry.id]);
 
         // Swapped, the same entry reads as removed.
-        let mirrored = tree.mirrored();
-        let entry = entries(&mirrored.nodes)[0];
-        assert_eq!(entry.only_side(), Some(DiffSide::Before));
-        let DiffNode::Group(group) = &mirrored.nodes[0] else {
-            unreachable!()
-        };
-        assert_eq!(group.counts, Some((1, 0)));
+        assert_eq!(entry.only_side_shown(true), Some(DiffSide::Before));
+        assert_eq!(group.counts_shown(true), Some((1, 0)));
+        assert!(tree.copy_text_shown(true, "After", "Before").contains("− "), "read the other way round");
     }
 
     fn added(id: u64, index: usize, children: Vec<DiffNode>) -> DiffNode {
@@ -1060,6 +1146,41 @@ mod tests {
         assert!(view.expanded.is_empty());
     }
 
+    /// Siblings that would share an id -- two headings with the same text, an
+    /// entry pair that repeats -- get ids of their own, and the same ones each
+    /// time the tree is built.
+    #[test]
+    fn same_named_siblings_get_ids_of_their_own() {
+        let side = |index| EntrySide { index, label: String::new(), named_by_path: false };
+        let entry = || DiffNode::Entry(DiffEntry {
+            id: 0,
+            before: Some(side(0)),
+            after: Some(side(0)),
+            moved: false,
+            fields: 0,
+            children: Vec::new(),
+        });
+        let group = || DiffNode::Group(DiffGroup { label: "regions".to_owned(), counts: None, children: vec![entry(), entry()] });
+        let ids = || {
+            let mut nodes = vec![group(), group()];
+            place_ids(&mut nodes, 7);
+            nodes
+                .iter()
+                .flat_map(|node| match node {
+                    DiffNode::Group(group) => group.children.iter().filter_map(|child| match child {
+                        DiffNode::Entry(entry) => Some(entry.id),
+                        _ => None,
+                    }).collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = ids();
+        let distinct: std::collections::HashSet<_> = first.iter().collect();
+        assert_eq!(distinct.len(), 4, "entries under same-named headings share ids: {first:?}");
+        assert_eq!(ids(), first, "the ids changed from one build to the next");
+    }
+
     #[test]
     fn flags_list_only_the_flags_that_flipped_by_name() {
         let names = TagNameIndex::default();
@@ -1073,6 +1194,7 @@ mod tests {
                     input: input.to_owned(),
                 }],
                 &mut Dirty::default(),
+                Some(crate::core::game::GameId::Halo3),
             );
             assert!(applied.status.is_some(), "the edit has to land");
             tag
@@ -1099,11 +1221,9 @@ mod tests {
         assert!(text.contains("flags: plays during pause on → off"), "{text}");
 
         // Swapped, the boxes swap too.
-        let mirrored = tree.mirrored();
-        let DiffNode::Field(field) = &entries(&mirrored.nodes)[0].children[0] else {
-            unreachable!()
-        };
-        assert_eq!((field.flags[0].before, field.flags[0].after), (Some(false), Some(true)));
+        assert_eq!(field.flags[0].sides(true), (Some(false), Some(true)));
+        let text = tree.copy_text_shown(true, "After", "Before");
+        assert!(text.contains("flags: plays during pause off → on"), "{text}");
 
         // An added entry lists the flags it has set.
         let tree = DiffTree::between(&TagFile::new(SOUND_CLASSES).unwrap(), &with_flags("6"), &names);
@@ -1135,6 +1255,7 @@ mod tests {
                 input: "7".to_owned(),
             }],
             &mut dirty,
+            Some(crate::core::game::GameId::Halo3),
         );
         assert!(applied.status.is_some(), "the edit has to land");
         let tree = DiffTree::between(&a, &b, &names);
@@ -1157,6 +1278,16 @@ mod tests {
         assert_eq!(numeric_change("1", "1"), None);
         assert_eq!(numeric_change("NONE", "1"), None);
         assert_eq!(numeric_change("inf", "1"), None);
+    }
+
+    /// An exponent at the integer limit parses as a finite number, and its
+    /// precision must clamp rather than overflow.
+    #[test]
+    fn an_extreme_exponent_does_not_overflow_the_precision() {
+        assert_eq!(decimal_places("1.5e-2147483647"), 15);
+        assert_eq!(decimal_places("1.5e-9223372036854775808"), 15);
+        assert_eq!(decimal_places("1.5e9223372036854775807"), 0);
+        assert!(numeric_change("1.5e-2147483647", "1").is_some());
     }
 
     /// A new tag lists its blocks' entries as rows to open, not every field.
@@ -1203,7 +1334,7 @@ mod tests {
             "Before → After\n3. ammo pack → 1. ammo pack (↑ 2)"
         );
         assert_eq!(
-            tree.mirrored().copy_text("Before", "After"),
+            tree.copy_text_shown(true, "Before", "After"),
             "Before → After\n1. ammo pack → 3. ammo pack (↓ 2)"
         );
     }

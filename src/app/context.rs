@@ -63,8 +63,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Replace the status line once this frame's drawing is over.
-    pub(in crate::app) fn set_status(&self, status: impl Into<String>) {
-        self.commands.send(Command::Status(status.into()));
+    pub(in crate::app) fn set_status(&self, status: Status) {
+        self.commands.send(Command::Status(status));
     }
 
     /// Change the live preferences with `edit` once this frame's drawing is
@@ -138,7 +138,7 @@ impl CommandQueue {
 /// feature's own command type.
 pub(in crate::app) enum Command {
     /// Replace the status line.
-    Status(String),
+    Status(Status),
     /// Show a folder in the platform's file manager; `label` names it in the
     /// status line if that fails.
     OpenFolder { path: PathBuf, label: String },
@@ -166,148 +166,65 @@ pub(in crate::app) enum Command {
     OpenDialog(Box<dyn Dialog>),
 }
 
-impl From<HelpCommand> for Command {
-    fn from(command: HelpCommand) -> Self {
-        Command::Help(command)
-    }
+/// `impl From<$command> for Command`, wrapping it in `Command::$variant`.
+macro_rules! command_from {
+    ($($command:ty => $variant:ident),* $(,)?) => {
+        $(impl From<$command> for Command {
+            fn from(command: $command) -> Self {
+                Command::$variant(command)
+            }
+        })*
+    };
 }
 
-impl From<ChimpCommand> for Command {
-    fn from(command: ChimpCommand) -> Self {
-        Command::Chimp(command)
-    }
-}
-
-impl From<CompareCommand> for Command {
-    fn from(command: CompareCommand) -> Self {
-        Command::Compare(command)
-    }
-}
-
-impl From<SearchCommand> for Command {
-    fn from(command: SearchCommand) -> Self {
-        Command::Search(command)
-    }
-}
-
-impl From<ReferencesCommand> for Command {
-    fn from(command: ReferencesCommand) -> Self {
-        Command::References(command)
-    }
-}
-
-impl From<ExportCommand> for Command {
-    fn from(command: ExportCommand) -> Self {
-        Command::Export(command)
-    }
-}
-
-impl From<ModsCommand> for Command {
-    fn from(command: ModsCommand) -> Self {
-        Command::Mods(command)
-    }
-}
-
-impl From<TagOpsCommand> for Command {
-    fn from(command: TagOpsCommand) -> Self {
-        Command::TagOps(command)
-    }
-}
-
-impl From<ImportCommand> for Command {
-    fn from(command: ImportCommand) -> Self {
-        Command::Import(command)
-    }
-}
-
-impl From<DocumentsCommand> for Command {
-    fn from(command: DocumentsCommand) -> Self {
-        Command::Documents(command)
-    }
-}
-
-impl From<EditorCommand> for Command {
-    fn from(command: EditorCommand) -> Self {
-        Command::Editor(command)
-    }
-}
-
-impl From<BrowserCommand> for Command {
-    fn from(command: BrowserCommand) -> Self {
-        Command::Browser(command)
-    }
-}
-
-impl From<KitsCommand> for Command {
-    fn from(command: KitsCommand) -> Self {
-        Command::Kits(command)
-    }
-}
-
-impl From<AudioCommand> for Command {
-    fn from(command: AudioCommand) -> Self {
-        Command::Audio(command)
-    }
-}
-
-impl From<AppAction> for Command {
-    fn from(action: AppAction) -> Self {
-        Command::App(action)
-    }
-}
-
-impl From<SettingsCommand> for Command {
-    fn from(command: SettingsCommand) -> Self {
-        Command::Settings(command)
-    }
-}
-
-impl From<FirstRunCommand> for Command {
-    fn from(command: FirstRunCommand) -> Self {
-        Command::FirstRun(command)
-    }
-}
-
-impl From<PokeCommand> for Command {
-    fn from(command: PokeCommand) -> Self {
-        Command::Poke(command)
-    }
+command_from! {
+    HelpCommand => Help,
+    ChimpCommand => Chimp,
+    CompareCommand => Compare,
+    SearchCommand => Search,
+    ReferencesCommand => References,
+    ExportCommand => Export,
+    ModsCommand => Mods,
+    TagOpsCommand => TagOps,
+    ImportCommand => Import,
+    DocumentsCommand => Documents,
+    EditorCommand => Editor,
+    BrowserCommand => Browser,
+    KitsCommand => Kits,
+    AudioCommand => Audio,
+    AppAction => App,
+    SettingsCommand => Settings,
+    FirstRunCommand => FirstRun,
+    PokeCommand => Poke,
 }
 
 impl Baboon {
     /// Apply every command queued this frame, in the order sent. A command
-    /// may queue more; those run in the same pass rather than a frame late.
+    /// may queue more; those run in the same frame rather than a frame late.
     /// Drawing has already happened by now, so a command that changed
     /// something repaints. Some are sent every frame something is open and
     /// usually change nothing; repainting for those would draw the next
     /// frame, which sends them again, for as long as it stays open.
     pub(in crate::app) fn apply_commands(&mut self, ctx: &egui::Context) {
-        loop {
-            let commands = self.commands.take();
-            if commands.is_empty() {
-                return;
-            }
-            let mut changed = false;
-            for command in commands {
-                changed |= self.apply_command(command, ctx);
-            }
-            if changed {
-                ctx.request_repaint();
-            }
+        let repaint = run_command_passes(self, |app| app.commands.take(), |app, command| app.apply_command(command, ctx));
+        if repaint {
+            ctx.request_repaint();
         }
     }
 
     /// Apply one command, returning whether it may have changed what the
-    /// next frame draws.
+    /// next frame draws. Only the editor and Chimp commands can tell; every
+    /// other command reports a change, so a draw must send those only when
+    /// something actually changes, or the frame it causes sends them again.
     fn apply_command(&mut self, command: Command, ctx: &egui::Context) -> bool {
         match command {
             Command::Editor(command) => return self.apply_editor_command(command, ctx),
             Command::Chimp(command) => return self.apply_chimp_command(command, ctx),
-            Command::Status(status) => self.model.status = status,
-            Command::OpenFolder { path, label } => self.open_folder_in_explorer(path, &label),
+            Command::Status(status) => self.model.set_status(status),
+            Command::OpenFolder { path, label } => self.open_folder_in_explorer(&path, &label),
             Command::EditPrefs(edit) => edit(&mut self.model.prefs),
             Command::Help(command) => self.apply_help_command(command),
-            Command::Poke(command) => self.apply_poke_command(command, ctx),
+            Command::Poke(command) => self.apply_poke_command(&command, ctx),
             Command::Compare(command) => self.apply_compare_command(command, ctx),
             Command::Search(command) => self.apply_search_command(command, ctx),
             Command::References(command) => self.apply_references_command(command, ctx),
@@ -328,10 +245,69 @@ impl Baboon {
     }
 }
 
+/// How many rounds of commands queued by commands one frame applies.
+const MAX_COMMAND_PASSES: usize = 32;
+
+/// Runs the queued commands through `apply`, then any they queued, until none
+/// are left; whether the next frame should be drawn. A command that queues
+/// itself again, or two that queue each other, would otherwise hang the UI
+/// thread here; past [`MAX_COMMAND_PASSES`] the rest are left queued for the
+/// next frame instead, which is drawn so they still run.
+fn run_command_passes<S, C>(
+    state: &mut S,
+    mut take: impl FnMut(&mut S) -> Vec<C>,
+    mut apply: impl FnMut(&mut S, C) -> bool,
+) -> bool {
+    let mut changed = false;
+    for _ in 0..MAX_COMMAND_PASSES {
+        let commands = take(state);
+        if commands.is_empty() {
+            return changed;
+        }
+        for command in commands {
+            changed |= apply(state, command);
+        }
+    }
+    eprintln!("Commands were still queuing more after {MAX_COMMAND_PASSES} passes; the rest wait for the next frame");
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::help::HelpWindow;
+
+    /// A command that queues itself again stops after a bounded number of
+    /// passes, leaving the latest one queued and asking for a frame to run
+    /// it, instead of looping forever on the UI thread.
+    #[test]
+    fn a_command_that_requeues_itself_cannot_hang_the_frame() {
+        let mut queue = vec![0_usize];
+        let repaint = run_command_passes(&mut queue, std::mem::take, |queue, pass| {
+            queue.push(pass + 1);
+            false
+        });
+        assert!(repaint, "the leftover command needs another frame");
+        assert_eq!(queue, [MAX_COMMAND_PASSES], "the rest are left queued");
+    }
+
+    /// Commands that queue a bounded chain run it all in one frame, and a
+    /// frame that changed nothing asks for no repaint.
+    #[test]
+    fn a_bounded_chain_of_commands_runs_in_one_frame() {
+        let mut queue = vec![0_usize];
+        let mut applied = Vec::new();
+        let repaint = run_command_passes(&mut queue, std::mem::take, |queue, step| {
+            applied.push(step);
+            if step < 3 {
+                queue.push(step + 1);
+            }
+            false
+        });
+        assert!(!repaint);
+        assert_eq!(applied, [0, 1, 2, 3]);
+        assert!(queue.is_empty());
+    }
 
     /// A draw's request changes nothing until the frame applies it — which is
     /// what lets every draw in a frame see the same model.
@@ -340,7 +316,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let egui = egui::Context::default();
         let before = app.model.status.clone();
-        cx!(app, &egui).set_status("from a draw");
+        cx!(app, &egui).set_status(Status::info("from a draw"));
         assert_eq!(app.model.status, before);
         app.apply_commands(&egui);
         assert_eq!(app.model.status, "from a draw");

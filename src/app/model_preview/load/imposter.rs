@@ -2,11 +2,14 @@
 //! game swaps in far away, its look baked into each vertex. Drawn on its own
 //! tab, and where its `.model` is under the Imposter toggle.
 
-use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::{
-    ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry, TagFile, model_preview_data,
+use crate::app::model_preview::common::geometry::{
+    Overflow, empty_preview, part_indices, push_vertices, valid_triangles,
 };
+use crate::app::{
+    model_preview::data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data},
+    TagEntry,
+};
+use blam_tags::TagFile;
 use super::render_model::{point3_to_array, vector3_to_array};
 use super::stand_in::StandIn;
 use super::{TagReader, merge_preview_append};
@@ -63,7 +66,7 @@ pub(super) fn append_imposter(
         .ok_or_else(|| "The imposter needs a loaded editing kit.".to_owned())
         .and_then(|reader| {
             reader
-                .load(&found.path, "imposter_model", b"impo")
+                .load(&found.path, "imposter_model", *b"impo")
                 .map_err(|error| format!("Could not load {}.imposter_model: {error}", found.path))
         })
         .and_then(|tag| build_imposter_preview(&tag));
@@ -137,10 +140,12 @@ pub(in crate::app::model_preview) fn build_imposter_preview(
     let meshes =
         extract_render_geometry_meshes_at(&root, GEOMETRY).map_err(|error| error.to_string())?;
     let colors = baked_colors(tag, &meshes);
+    // One material of its own, which every batch names: merged into its
+    // model, the batches then point at a slot of theirs, not at the next
+    // object attached after them.
     let mut preview = RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        ..Default::default()
+        materials: vec![RenderModelPreviewMaterial::default()],
+        ..empty_preview()
     };
     let regions = root.field("regions").and_then(|field| field.as_block());
     for region_index in 0..regions.as_ref().map_or(0, |regions| regions.len()) {
@@ -253,41 +258,24 @@ fn append_mesh(
     region_name: &str,
     permutation_name: &str,
 ) {
-    let Some(base) = VertexBase::of(
-        preview.vertices.len(),
-        mesh.vertices.len(),
-        Overflow::DropsTriangle,
-    ) else {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        position: point3_to_array(vertex.position),
+        normal: vector3_to_array(vertex.normal),
+        texcoord: [vertex.texcoord.x, vertex.texcoord.y],
+        tangent: vector3_to_array(vertex.tangent),
+        binormal: vector3_to_array(vertex.binormal),
+        // Not posed: no weight draws it at its bind position.
+        node_indices: [0.0; 4],
+        node_weights: [0.0; 4],
+    });
+    let Some(base) = push_vertices(preview, vertices, Overflow::DropsTriangle) else {
         return;
     };
-    for vertex in &mesh.vertices {
-        let position = point3_to_array(vertex.position);
-        expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-        preview.vertices.push(RenderModelPreviewVertex {
-            position,
-            normal: vector3_to_array(vertex.normal),
-            texcoord: [vertex.texcoord.x, vertex.texcoord.y],
-            tangent: vector3_to_array(vertex.tangent),
-            binormal: vector3_to_array(vertex.binormal),
-            // Not posed: no weight draws it at its bind position.
-            node_indices: [0.0; 4],
-            node_weights: [0.0; 4],
-        });
-    }
     let mut by_color: BTreeMap<[u8; 3], Vec<u32>> = BTreeMap::new();
     for part in &mesh.parts {
-        let start = part.index_start as usize;
-        let end = start
-            .saturating_add(part.index_count as usize)
-            .min(mesh.indices.len());
-        for triangle in mesh.indices.get(start..end).unwrap_or_default().chunks_exact(3) {
-            let corners = [triangle[0], triangle[1], triangle[2]];
-            let offsets = corners.map(|index| {
-                ((index as usize) < mesh.vertices.len())
-                    .then(|| base.checked_offset(index))
-                    .flatten()
-            });
-            let [Some(a), Some(b), Some(c)] = offsets else {
+        let indices = part_indices(&mesh.indices, part.index_start as usize, part.index_count as usize);
+        for corners in valid_triangles(indices, mesh.vertices.len()) {
+            let [Some(a), Some(b), Some(c)] = corners.map(|index| base.checked_offset(index)) else {
                 continue;
             };
             by_color
@@ -336,7 +324,7 @@ fn triangle_color(colors: &[[f32; 3]], corners: [u32; 3]) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::triangle_color;
-    use crate::app::model_preview::ModelPreviewLayer;
+    use crate::app::model_preview::data::ModelPreviewLayer;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
 
@@ -358,7 +346,7 @@ mod tests {
             return;
         };
         let path = r"objects\vehicles\covenant\banshee\banshee";
-        let alone = kit_preview(&root, GameId::HaloReach, path, "imposter_model", b"impo");
+        let alone = kit_preview(&root, GameId::HaloReach, path, "imposter_model", *b"impo");
         let preview = &alone.preview;
         assert!(preview.indices.len() / 3 > 100, "{} triangles", preview.indices.len() / 3);
         assert!(preview.regions.iter().any(|region| region.name == "region_00"));
@@ -366,12 +354,18 @@ mod tests {
             preview.batches.iter().filter_map(|batch| batch.flat_color).collect();
         assert!(colors.len() > 4, "{colors:?}");
 
-        let model = kit_preview(&root, GameId::HaloReach, path, "model", b"hlmt");
+        let model = kit_preview(&root, GameId::HaloReach, path, "model", *b"hlmt");
         let imposter = model.preview.imposter.as_ref().expect("an imposter");
         assert_eq!(imposter.missing, None);
         assert_eq!(imposter.triangles, preview.indices.len() / 3);
         let on_layer = |layer| model.preview.batches.iter().filter(move |batch| batch.layer == layer);
         assert!(on_layer(ModelPreviewLayer::Imposter).count() > 0);
+        // Every imposter batch names a material that exists, its own.
+        assert!(preview.batches.iter().all(|batch| usize::from(batch.material_index) < preview.materials.len()));
+        assert!(
+            on_layer(ModelPreviewLayer::Imposter)
+                .all(|batch| usize::from(batch.material_index) < model.preview.materials.len())
+        );
         assert!(on_layer(ModelPreviewLayer::Render).count() > 0);
         assert!(
             !model.preview.regions.iter().any(|region| region.name.starts_with("region_")),
@@ -394,7 +388,7 @@ mod tests {
     #[test]
     fn an_imposter_out_of_step_with_its_model_is_left_out() {
         use super::take_model_names;
-        use crate::app::model_preview::{RenderModelPreview, RenderModelPreviewRegion};
+        use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewRegion};
         let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
             name: name.to_owned(),
             permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),

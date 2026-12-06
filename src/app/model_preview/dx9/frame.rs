@@ -1,8 +1,8 @@
 //! What the dx9 passes read off a frame: which layers draw, which lightmap
 //! layer lights them, and which way the object's light comes from.
 
-use super::super::camera_light;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::common::camera::camera_light;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use super::passes::{Dx9Layer, object_light_direction};
 
 impl ModelGpuFrame {

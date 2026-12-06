@@ -26,8 +26,8 @@ pub(in crate::app) enum ImportMode {
     /// converted before they can land. `draft` is the analyzed conversion once
     /// one exists; `None` means it has not been run, or cannot be.
     Convert {
-        source_game: String,
-        draft: Option<TagConversionDraft>,
+        source_game: GameId,
+        draft: Option<Box<TagConversionDraft>>,
     },
 }
 
@@ -39,7 +39,7 @@ pub(in crate::app) enum ImportMode {
 /// wrong answer for "can these bytes be copied?" — a Halo Reach animation graph
 /// earns a clean `Match` against Campaign Evolved because their root structs are
 /// identical, while four nested structs are the wrong size.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::app) enum ProfileFit {
     /// Wire-identical all the way down. Bytes written against this profile can
     /// be read as this game's version of the group without reinterpretation.
@@ -72,8 +72,8 @@ pub(in crate::app) struct ImportTagDialog {
     pub(in crate::app) folder_rel: String,
     pub(in crate::app) name: String,
     pub(in crate::app) group_tag: u32,
+    /// The group's name, which is also the tag's extension.
     pub(in crate::app) group_name: String,
-    pub(in crate::app) extension: String,
     /// The parsed imported tag; `take()`n when the user confirms.
     pub(in crate::app) tag: Option<TagFile>,
     /// How this file has to be landed.
@@ -81,10 +81,12 @@ pub(in crate::app) struct ImportTagDialog {
     /// Every profile that defines this group, with how the imported tag's own
     /// layout fits it. Evidence rather than a decision: it seeds `mode` and
     /// lets the user correct the guess when the file is unusual.
-    pub(in crate::app) profile_verdicts: Vec<(String, ProfileFit)>,
+    pub(in crate::app) profile_verdicts: Vec<(GameId, ProfileFit)>,
     pub(in crate::app) error: Option<String>,
 }
 
+/// A parsed imported tag awaiting a "discard unsaved edits?" confirmation before
+/// it overwrites an already-open, dirty document at `target_key`.
 pub(in crate::app) struct PendingImport {
     /// Workspace this was raised from. The confirm applies against the active
     /// kit, and a modeless dialog outlives the frame that opened it, so the

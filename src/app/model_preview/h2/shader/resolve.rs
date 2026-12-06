@@ -2,15 +2,16 @@
 //! textures the preview draws.
 
 use super::decorator_stage::{DecoratorSlot, decorator_vertex_source, is_decorator_vertex_shader};
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::common::fields::has_flag;
-use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
-use super::super::super::materials::{
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::common::fields::has_flag;
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
+use crate::app::model_preview::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
-    SlotBitmap, TextureSlot, cached_bitmap, decode_image,
+    SlotBitmap, cached_bitmap, decode_image,
 };
-use super::super::super::{TagFile, TagReader, TagSource, TagStruct, tag_path};
-use super::super::shader::{
+use blam_tags::{TagFile, TagStruct};
+use crate::app::{model_preview::load::TagReader, tag_path};
+use crate::app::model_preview::h2::shader::{
     h2_pass_needs_frame_texture, prepare_draw_pass, resolve_h2_layer_passes,
 };
 use super::template::Dx9ParameterValue;
@@ -35,7 +36,7 @@ pub(in crate::app::model_preview) struct H2ResolveCaches {
     pub(in crate::app::model_preview) templates: HashMap<String, Option<Arc<H2TemplateDefaults>>>,
     /// The kit's `global shader`, read at most once; see
     /// [`prepare_h2_camo_passes`].
-    pub(in crate::app::model_preview) camo_shader: Option<Option<Arc<TagFile>>>,
+    pub(in crate::app::model_preview) camo_shader: crate::app::model_preview::common::lazy::Tried<Arc<TagFile>>,
     /// Decorator vertex stages, translated, by vertex shader and slot.
     pub(in crate::app::model_preview) decorator_stages: HashMap<(String, DecoratorSlot), Result<Arc<str>, String>>,
 }
@@ -97,7 +98,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
             repeat_y: true,
             scale,
         };
-        textures.slots[slot as usize] = cached_bitmap(reader, &binding, caches);
+        textures.set(slot, cached_bitmap(reader, &binding, caches));
     }
     // Inferred from the templates rather than read from their passes: the
     // `*alpha_test*` templates that declare no `alpha_test_map`
@@ -106,10 +107,8 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
     if template
         .as_ref()
         .is_some_and(|template| template.alpha_tested)
-        && textures.slots[TextureSlot::AlphaTest as usize].is_none()
     {
-        textures.slots[TextureSlot::AlphaTest as usize] =
-            textures.slots[TextureSlot::Base as usize].clone();
+        textures.alpha_test_from_base();
     }
     // Without the template, what the shader authors still resolves; what is
     // lost is the defaults, the same as a render method without its definition.
@@ -125,17 +124,19 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         let has_texaccum = [Dx9Layer::Texaccum, Dx9Layer::LightAlbedo]
             .iter()
             .any(|layer| !textures.dx9_layers[*layer as usize].is_empty());
-        textures.dx9_layers[layer as usize] = prepare_h2_passes(
-            reader,
+        let source = H2ShaderSource {
             shader,
-            &parameters,
-            template.as_deref(),
-            caches,
+            parameters: &parameters,
+            template: template.as_deref(),
+        };
+        let request = H2LayerRequest {
             layer,
             has_texaccum,
-            None,
+            camo_bump: None,
             decorator,
-        );
+        };
+        let prepared = prepare_h2_passes(reader, source, caches, request);
+        textures.dx9_layers[layer as usize] = keep_passes(&mut textures, layer, prepared);
     }
     if !has_flag(root, "flags", "no active camo") {
         const BUMP: &str = "active_camo_bump_map";
@@ -147,8 +148,9 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
                 let defaults = template.as_ref()?.parameters.get(BUMP)?;
                 Some(defaults.default_bitmap.clone()).filter(|path| !path.is_empty())
             });
+        let prepared = prepare_h2_camo_passes(reader, bump, caches);
         textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
-            prepare_h2_camo_passes(reader, bump, caches);
+            keep_passes(&mut textures, Dx9Layer::ActiveCamo, prepared);
     }
     // Passes draw it with Game Shaders on, transparent ones too: an emblem's
     // overlay does, and is only off for want of a player. Without them, and
@@ -164,6 +166,22 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         }
     }
     textures
+}
+
+/// A layer's prepared passes, or none when preparing them failed, with the
+/// first failure kept on the material so the panel can say why a layer is
+/// missing (a console line is invisible in a Windows release build).
+fn keep_passes(
+    textures: &mut MaterialTextures,
+    layer: Dx9Layer,
+    prepared: Result<Vec<Dx9DrawPass>, String>,
+) -> Vec<Dx9DrawPass> {
+    prepared.unwrap_or_else(|error| {
+        textures
+            .passes_dropped
+            .get_or_insert_with(|| format!("its {} passes were left out: {error}", layer.tag_name()));
+        Vec::new()
+    })
 }
 
 /// A shader's `parameters` block by name, the first of a name winning.
@@ -187,38 +205,42 @@ fn prepare_h2_camo_passes(
     reader: &TagReader,
     bump: Option<String>,
     caches: &mut ResolveCaches,
-) -> Vec<Dx9DrawPass> {
+) -> Result<Vec<Dx9DrawPass>, String> {
     let shader = caches
         .h2
         .camo_shader
-        .get_or_insert_with(|| {
-            let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+        .get_or_try(|| {
+            let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
             let root = globals.root();
             let path = root
                 .descend("rasterizer data[0]")?
                 .read_tag_ref_path("global shader")?;
-            reader.load(&path, "shader", b"shad").ok()
+            reader.load(&path, "shader", *b"shad").ok()
         })
-        .clone();
+        .cloned();
+    // A kit without the global camo shader draws no camo passes, which is
+    // the slots' camo and not a failure of this material's.
     let Some(shader) = shader else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let root = shader.root();
     let template = root
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
         .and_then(|path| cached_h2_template(reader, &path, &mut caches.h2.templates));
-    prepare_h2_passes(
-        reader,
-        &shader,
-        &h2_shader_parameters(root),
-        template.as_deref(),
-        caches,
-        Dx9Layer::ActiveCamo,
-        false,
-        bump,
-        None,
-    )
+    let parameters = h2_shader_parameters(root);
+    let source = H2ShaderSource {
+        shader: &shader,
+        parameters: &parameters,
+        template: template.as_deref(),
+    };
+    let request = H2LayerRequest {
+        layer: Dx9Layer::ActiveCamo,
+        has_texaccum: false,
+        camo_bump: bump,
+        decorator: None,
+    };
+    prepare_h2_passes(reader, source, caches, request)
 }
 
 /// A parameter's tiling: what the shader authors over the template's default.
@@ -241,25 +263,55 @@ fn h2_bitmap_scale(
         .unwrap_or([inherited, inherited])
 }
 
-/// A shader's transparent passes, ready to draw. A pass that cannot be
+/// The shader a material's passes are prepared from: its tag, its
+/// `parameters` by name, and its template's defaults when it has one.
+#[derive(Clone, Copy)]
+struct H2ShaderSource<'a, 'tag> {
+    shader: &'a TagFile,
+    parameters: &'a HashMap<String, TagStruct<'tag>>,
+    template: Option<&'a H2TemplateDefaults>,
+}
+
+/// Which of a shader's layers [`prepare_h2_passes`] prepares, and for what.
+struct H2LayerRequest {
+    layer: Dx9Layer,
+    /// Whether this material's own texaccum or light albedo pass fills the
+    /// texaccum target, so a pass that samples it can draw.
+    has_texaccum: bool,
+    /// Active camo's: the bump map that takes the place of `bump_map`.
+    camo_bump: Option<String>,
+    /// A decorator's: which classification of its vertex shader draws it.
+    decorator: Option<DecoratorSlot>,
+}
+
+/// A shader's passes on the request's layer, ready to draw. A pass that cannot be
 /// prepared drops them all, and the material keeps its slot drawing rather
-/// than losing a layer: this needs a loose kit's `.psh` files.
+/// than losing a layer: the error says why, for the panel. None outside a
+/// loose kit, whose `.psh` files this needs, and none where a pass needs a
+/// frame texture this preview does not draw: both are what the preview
+/// does, not failures.
 fn prepare_h2_passes(
     reader: &TagReader,
-    shader: &TagFile,
-    parameters: &HashMap<String, TagStruct<'_>>,
-    template: Option<&H2TemplateDefaults>,
+    source: H2ShaderSource<'_, '_>,
     caches: &mut ResolveCaches,
-    layer: Dx9Layer,
-    has_texaccum: bool,
-    camo_bump: Option<String>,
-    decorator: Option<DecoratorSlot>,
-) -> Vec<Dx9DrawPass> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
-        return Vec::new();
+    request: H2LayerRequest,
+) -> Result<Vec<Dx9DrawPass>, String> {
+    let H2ShaderSource {
+        shader,
+        parameters,
+        template,
+    } = source;
+    let H2LayerRequest {
+        layer,
+        has_texaccum,
+        camo_bump,
+        decorator,
+    } = request;
+    let Some(root) = reader.source.loose_root() else {
+        return Ok(Vec::new());
     };
     let load =
-        |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, group).ok();
+        |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, *group).ok();
     // A decorator's lightmap pass (`lightmap\\decorator`) has one
     // implementation, which the decorator renderer draws, where an object's
     // takes the second or third.
@@ -267,14 +319,7 @@ fn prepare_h2_passes(
         (Some(_), Dx9Layer::Lightmap | Dx9Layer::ObjectLightmap) => 0,
         _ => layer.implementation(),
     };
-    let mut passes =
-        match resolve_h2_layer_passes(shader, load, layer.tag_name(), implementation) {
-            Ok(passes) => passes,
-            Err(error) => {
-                eprintln!("model preview: {error}");
-                return Vec::new();
-            }
-        };
+    let mut passes = resolve_h2_layer_passes(shader, load, layer.tag_name(), implementation)?;
     if let Some(path) = camo_bump {
         for pass in &mut passes {
             pass.parameters.retain(|(name, _)| name != "bump_map");
@@ -307,16 +352,10 @@ fn prepare_h2_passes(
         // The texaccum target and friends need a frame this preview does not
         // render, so such a material keeps the slots.
         if layer != Dx9Layer::Transparent && h2_pass_needs_frame_texture(pass, has_texaccum) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let file = directory.join(pass.pixel_shader_file());
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                eprintln!("model preview: {}: {error}", file.display());
-                return Vec::new();
-            }
-        };
+        let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let psh = String::from_utf8_lossy(&bytes);
         // A decorator draws through its class's classification of its vertex
         // shader, translated from the tag.
@@ -329,13 +368,7 @@ fn prepare_h2_passes(
                     .entry(key)
                     .or_insert_with(|| decorator_vertex_source(reader, &pass.vertex_shader, slot))
                     .clone();
-                match source {
-                    Ok(source) => Some((Dx9VertexStage::Decorator(slot), source)),
-                    Err(error) => {
-                        eprintln!("model preview: {error}");
-                        return Vec::new();
-                    }
-                }
+                Some((Dx9VertexStage::Decorator(slot), source?))
             }
             None => None,
         };
@@ -361,17 +394,9 @@ fn prepare_h2_passes(
             },
             vertex,
         );
-        match drawn {
-            Ok(drawn) => prepared.push(drawn),
-            Err(error) => {
-                if layer == Dx9Layer::Transparent {
-                    eprintln!("model preview: {}: {error}", pass.path);
-                }
-                return Vec::new();
-            }
-        }
+        prepared.push(drawn.map_err(|error| format!("{}: {error}", pass.path))?);
     }
-    prepared
+    Ok(prepared)
 }
 
 /// A Halo 2 parameter's own tiling, per axis, from its animation properties:
@@ -404,7 +429,7 @@ fn cached_h2_template(
         return cached.clone();
     }
     let loaded = reader
-        .load(path, "shader_template", b"stem")
+        .load(path, "shader_template", *b"stem")
         .ok()
         .map(|template| {
             let mut parameters = HashMap::new();
@@ -439,4 +464,30 @@ fn cached_h2_template(
         });
     cache.insert(path.to_owned(), loaded.clone());
     loaded
+}
+
+#[cfg(test)]
+mod keep_passes_tests {
+    use super::*;
+
+    /// A layer that failed to prepare draws nothing, and the material keeps
+    /// the first reason for the panel instead of losing it to the console.
+    #[test]
+    fn a_layer_that_fails_to_prepare_leaves_its_reason_on_the_material() {
+        let mut textures = MaterialTextures::default();
+        let kept = keep_passes(&mut textures, Dx9Layer::Transparent, Ok(Vec::new()));
+        assert!(kept.is_empty());
+        assert_eq!(textures.passes_dropped, None, "no passes is not a failure");
+        let kept = keep_passes(
+            &mut textures,
+            Dx9Layer::Transparent,
+            Err("pixel_shaders_dx9\\a.psh: not found".to_owned()),
+        );
+        assert!(kept.is_empty());
+        let first = textures.passes_dropped.clone().expect("the reason is kept");
+        assert!(first.contains("a.psh: not found"), "{first}");
+        assert!(first.contains(Dx9Layer::Transparent.tag_name()), "{first}");
+        keep_passes(&mut textures, Dx9Layer::Lightmap, Err("later".to_owned()));
+        assert_eq!(textures.passes_dropped, Some(first), "the first reason stands");
+    }
 }

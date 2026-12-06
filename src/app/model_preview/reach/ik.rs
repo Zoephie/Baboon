@@ -1,7 +1,7 @@
 //! Reach's IK chains (`apply_ik_chains`), which Halo 4 solves too: after a
 //! data-driven graph's animation, each chain's hand or foot is solved to a
 //! marker, mostly the held weapon's, at the offset and weight its animation
-//! carries for it. See `docs/reach-preview-research/ik.md`.
+//! carries for it.
 
 use std::sync::Arc;
 
@@ -11,17 +11,11 @@ use blam_tags::{Skeleton, TagFile};
 use crate::app::model_preview::animation::ik::solve::{
     IkHolder, IkMarker, PoseSolver, transform_point, two_bone_ik, unscaled,
 };
-use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::fields::{elements, has_flag};
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
 
-use crate::app::model_preview::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 
-/// `e_animation_ik_chain_event_usage`: whose markers a target names.
-const USAGE_SELF: i128 = 2;
-const USAGE_PRIMARY_WEAPON: i128 = 4;
-const USAGE_SECONDARY_WEAPON: i128 = 5;
-/// `disable ik chains`, of an animation's `user flags`.
-const DISABLE_IK_CHAINS: i128 = 1 << 11;
 /// `apply_ik_chains` solves ranks 0 to 3.
 const MOST_RANKS: usize = 4;
 const SMALLEST_WEIGHT: f32 = 1e-4;
@@ -33,6 +27,10 @@ pub(crate) struct ReachIkTrack {
     pub(crate) rank: usize,
     /// The effector node, by name.
     pub(crate) effector: String,
+    /// Where the graph's skeleton has it: where the posed nodes have it too
+    /// whenever their order is the skeleton's, which saves a search by name
+    /// each frame ([`effector_index`]).
+    pub(crate) effector_node: Option<usize>,
     pub(crate) holder: IkHolder,
     pub(crate) marker: String,
     /// The effector, in the marker's space.
@@ -45,7 +43,9 @@ pub(crate) struct ReachIkTrack {
 /// One graph `ik chains` entry, its nodes by name.
 struct GraphChain {
     name: String,
-    kind: i128,
+    /// Its `animation_ik_chain_type_enumeration` option, which an event's
+    /// `chain type` must name too.
+    kind: Option<String>,
     start: String,
     effector: String,
     rank: usize,
@@ -77,7 +77,7 @@ fn graph_chains(graphs: &[&TagFile]) -> Vec<GraphChain> {
                 let start = chain.read_int_any("start node").unwrap_or(-1);
                 let chain = GraphChain {
                     name: chain.read_string_id("name").unwrap_or_default(),
-                    kind: chain.read_int_any("type").unwrap_or(0),
+                    kind: chain.read_enum_option("type"),
                     start: node_name(&skeleton, start),
                     effector: node_name(
                         &skeleton,
@@ -123,10 +123,7 @@ pub(crate) fn read_reach_ik_tracks(
     }) else {
         return Vec::new();
     };
-    if clip
-        .read_int_any("user flags")
-        .is_some_and(|flags| flags & DISABLE_IK_CHAINS != 0)
-    {
+    if has_flag(clip, "user flags", "disable ik chains") {
         return Vec::new();
     }
     let Some(shared) = elements(clip, "shared animation data").first().copied() else {
@@ -151,15 +148,13 @@ pub(crate) fn read_reach_ik_tracks(
             continue;
         }
         let name = event.read_string_id("chain name").unwrap_or_default();
-        let kind = event.read_int_any("chain type").unwrap_or(0);
+        let kind = event.read_enum_option("chain type");
         let start = node_name(
             &skeleton,
             event.read_int_any("chain start node").unwrap_or(-1),
         );
-        let effector = node_name(
-            &skeleton,
-            event.read_int_any("chain effector node").unwrap_or(-1),
-        );
+        let effector_node = event.read_int_any("chain effector node").unwrap_or(-1);
+        let effector = node_name(&skeleton, effector_node);
         // An event naming no chain of the graph is deleted at load.
         let Some(chain) = chains.iter().find(|chain| {
             chain.name == name
@@ -172,10 +167,11 @@ pub(crate) fn read_reach_ik_tracks(
         if chain.rank >= MOST_RANKS {
             continue;
         }
-        let holder = match event.read_int_any("chain usage") {
-            Some(USAGE_SELF) => IkHolder::Unit,
-            Some(USAGE_PRIMARY_WEAPON) => IkHolder::Weapon(1),
-            Some(USAGE_SECONDARY_WEAPON) => IkHolder::Weapon(2),
+        // `e_animation_ik_chain_event_usage`: whose markers a target names.
+        let holder = match event.read_enum_option("chain usage").as_deref() {
+            Some("self") => IkHolder::Unit,
+            Some("primary weapon") => IkHolder::Weapon(1),
+            Some("secondary weapon") => IkHolder::Weapon(2),
             // World, parent and assassination targets have nothing to find
             // in a preview.
             _ => continue,
@@ -222,6 +218,7 @@ pub(crate) fn read_reach_ik_tracks(
         tracks.push(ReachIkTrack {
             rank: chain.rank,
             effector: chain.effector.clone(),
+            effector_node: usize::try_from(effector_node).ok(),
             holder,
             marker: event.read_string_id("proxy marker").unwrap_or_default(),
             effector_frames,
@@ -274,16 +271,14 @@ pub(crate) fn apply_reach_ik(
         let Some(((qa, ta), (qb, tb))) = sampled(&track.effector_frames, a, b) else {
             continue;
         };
-        let offset = (0..3)
-            .map(|axis| ta[axis] + (tb[axis] - ta[axis]) * blend)
-            .collect::<Vec<_>>();
+        let offset: [f32; 3] = std::array::from_fn(|axis| ta[axis] + (tb[axis] - ta[axis]) * blend);
         let point = RealPoint3d {
             x: offset[0],
             y: offset[1],
             z: offset[2],
         };
         let desired = unscaled(&on) * Matrix4::from_loc_rot_scale(point, qa.nlerp(qb, blend), 1.0);
-        let Some(effector) = nodes.iter().position(|node| node.name == track.effector) else {
+        let Some(effector) = effector_index(nodes, track) else {
             continue;
         };
         if solved.contains(&effector) {
@@ -301,6 +296,21 @@ pub(crate) fn apply_reach_ik(
             });
         two_bone_ik(nodes, worlds, effector, desired, weight, pole);
     }
+}
+
+/// Where `nodes` has `track`'s effector: at the graph skeleton's index when
+/// the node there has its name, else wherever the name is, else nowhere.
+fn effector_index(nodes: &[RenderModelPreviewNode], track: &ReachIkTrack) -> Option<usize> {
+    #[cfg(test)]
+    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::IK_EFFECTOR_LOOKUPS);
+    track
+        .effector_node
+        .filter(|at| nodes.get(*at).is_some_and(|node| node.name == track.effector))
+        .or_else(|| {
+            #[cfg(test)]
+            crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::IK_EFFECTOR_SCANS);
+            nodes.iter().position(|node| node.name == track.effector)
+        })
 }
 
 /// A clip's IK chains, solved after its IK set.
@@ -356,6 +366,29 @@ impl PoseSolver for ReachIkChains {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The skeleton's index finds the effector when the posed nodes keep the
+    /// skeleton's order; when they do not, the name still does (WP17b-13).
+    #[test]
+    fn an_effector_is_found_at_its_skeleton_index_else_by_name() {
+        let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
+        let nodes = [node("pelvis"), node("l_hand"), node("r_hand")];
+        let track = |at: Option<usize>| ReachIkTrack {
+            rank: 0,
+            effector: "r_hand".to_owned(),
+            effector_node: at,
+            holder: IkHolder::Unit,
+            marker: String::new(),
+            effector_frames: Vec::new(),
+            weights: Vec::new(),
+            poles: None,
+        };
+        assert_eq!(effector_index(&nodes, &track(Some(2))), Some(2));
+        assert_eq!(effector_index(&nodes, &track(Some(1))), Some(2), "another node at the index");
+        assert_eq!(effector_index(&nodes, &track(Some(9))), Some(2), "an index past the nodes");
+        assert_eq!(effector_index(&nodes, &track(None)), Some(2));
+        assert_eq!(effector_index(&nodes[..2], &track(Some(2))), None);
+    }
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::core::game::GameId;
 

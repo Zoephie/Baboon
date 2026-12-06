@@ -3,6 +3,7 @@
 //! follows its `extends` chain and fills every token.
 
 use super::file::{Report, ThemeFile, parse_color, parse_theme};
+use super::color_math::relative_luminance;
 use super::{Appearance, BuiltIn, ThemeColors, Token};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -236,6 +237,54 @@ impl ThemeLibrary {
         self.themes.get(id)
     }
 
+    /// The files of `id`'s `extends` chain that the folder holds, child
+    /// first, as far as the chain can be followed: up to a built-in, a
+    /// missing or unparseable theme (whose file is included), or a loop. A
+    /// theme that fails to resolve usually fails in a parent, so this is what
+    /// has to be watched for the fix.
+    pub(in crate::app) fn chain_files(&self, id: &str) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut current = id.to_owned();
+        while files.len() <= MOST_CHAIN_LINKS {
+            let Some(listed) = self.themes.get(current.as_str()) else {
+                break;
+            };
+            if files.contains(&listed.path) {
+                break;
+            }
+            files.push(listed.path.clone());
+            match &listed.parsed {
+                Ok((file, _)) => match &file.extends {
+                    Some(parent) => current = parent.clone(),
+                    None => break,
+                },
+                Err(_) => break,
+            }
+        }
+        files
+    }
+
+    /// The first theme `id`'s `extends` chain names that neither the folder
+    /// nor the built-ins hold, `id` itself included: the theme whose file
+    /// arriving would change what `id` resolves to. `None` when every link
+    /// is there, or the chain stops first at an unreadable file or a loop.
+    pub(in crate::app) fn missing_link(&self, id: &str) -> Option<String> {
+        let mut current = id.to_owned();
+        for _ in 0..=MOST_CHAIN_LINKS + 1 {
+            if BuiltIn::from_id(&current).is_some() {
+                return None;
+            }
+            let Some(listed) = self.themes.get(current.as_str()) else {
+                return Some(current);
+            };
+            match &listed.parsed {
+                Ok((file, _)) => current.clone_from(file.extends.as_ref()?),
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     /// The theme `id` resolved, or why it cannot be applied.
     pub(in crate::app) fn resolve(&self, id: &str) -> Result<Resolved, Report> {
         self.resolve_with_renames(id, RENAMES)
@@ -394,7 +443,7 @@ impl ThemeLibrary {
             .or(root_built_in.map(BuiltIn::appearance))
             .unwrap_or_else(|| {
                 let guess = match explicit.get(&Token::Background) {
-                    Some(background) if luminance(*background) > 0.2 => Appearance::Light,
+                    Some(background) if relative_luminance(*background) > 0.2 => Appearance::Light,
                     _ => Appearance::Dark,
                 };
                 reports.push(Report::new(
@@ -476,12 +525,6 @@ fn file_name(library: &ThemeLibrary, id: &str) -> String {
             || format!("{id}.json"),
             |name| name.to_string_lossy().into_owned(),
         )
-}
-
-/// Relative luminance, 0 for black and 1 for white.
-pub(in crate::app) fn luminance(color: eframe::egui::Color32) -> f32 {
-    let linear = eframe::egui::Rgba::from(color);
-    0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
 }
 
 /// What is wrong with a rename table: a rename to an id no token has, or one

@@ -15,22 +15,23 @@ pub(in crate::app) fn export_tag_json(
     Ok(format!("Wrote JSON {}", output.display()))
 }
 
+/// Dump every tag under `rel_path` of a loose kit. Read through the kit's own
+/// source, which knows its game: a classic (Halo CE, Halo 2) tag cannot be
+/// parsed without one.
 pub(in crate::app) fn export_loose_folder_json(
-    root: &Path,
+    source: &TagSource,
     rel_path: &Path,
     names: &TagNameIndex,
     output: &Path,
 ) -> anyhow::Result<String> {
+    let Some(root) = source.loose_root() else {
+        anyhow::bail!("Dump Folder JSON reads a loose folder of tags");
+    };
     let entries = scan_folder_subtree_entries(root, rel_path, names)?;
     if entries.is_empty() {
         anyhow::bail!("no tag files found in {}", root.join(rel_path).display());
     }
-    let source = TagSource::LooseFolder {
-        root: root.to_path_buf(),
-        game: None,
-        definitions_root: PathBuf::new(),
-    };
-    export_tag_json_entries(&source, &entries, output)
+    export_tag_json_entries(source, &entries, output)
 }
 
 pub(in crate::app) fn export_tag_json_entries(
@@ -79,7 +80,7 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
         return json!({
             "name": clean_field_name(field.name()),
             "type": field.type_name(),
-            "value": field_value_to_json(value),
+            "value": field_value_to_json(&value),
         });
     }
     if let Some(block) = field.as_block() {
@@ -124,75 +125,92 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
     })
 }
 
-pub(in crate::app) fn field_value_to_json(value: TagFieldData) -> Value {
-    match value {
-        TagFieldData::String(s) | TagFieldData::LongString(s) => json!(s),
-        TagFieldData::StringId(s) | TagFieldData::OldStringId(s) => {
-            json!({ "string": s.string })
+/// A field's value as JSON, by the engine's one rendering of every value
+/// kind: reals as numbers, vectors, colors and bounds as objects.
+///
+/// Enum and flag option names are given as the editors show them: the
+/// definitions spell them with markup (`#help`, `!`, `{alias}`), which field
+/// names already have stripped here.
+pub(in crate::app) fn field_value_to_json(value: &TagFieldData) -> Value {
+    let mut json = value.to_json();
+    let shown = |name: &mut Value| {
+        if let Some(text) = name.as_str() {
+            *name = Value::String(blam_tags::option_display_name(text).into_owned());
         }
-        TagFieldData::TagReference(reference) => match reference.group_tag_and_name {
-            Some((group_tag, path)) => json!({
-                "group": format_group_tag(group_tag),
-                "path": path,
-            }),
-            None => Value::Null,
-        },
-        TagFieldData::CharInteger(v) => json!(v),
-        TagFieldData::ShortInteger(v) => json!(v),
-        TagFieldData::LongInteger(v) => json!(v),
-        TagFieldData::Int64Integer(v) => json!(v),
-        TagFieldData::ByteInteger(v) => json!(v),
-        TagFieldData::WordInteger(v) => json!(v),
-        TagFieldData::DwordInteger(v) => json!(v),
-        TagFieldData::QwordInteger(v) => json!(v),
-        TagFieldData::Tag(v) => json!(format_group_tag(v)),
-        TagFieldData::CharEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::ShortEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::LongEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::ByteFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::WordFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::LongFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::Data(bytes) => json!({ "bytes": bytes.len() }),
-        TagFieldData::ApiInterop(value) => json!({ "raw_bytes": value.raw.len() }),
-        TagFieldData::Custom(bytes) => json!({ "bytes": bytes.len() }),
-        other => json!(format!("{other:?}")),
+    };
+    match value {
+        TagFieldData::CharEnum { .. } | TagFieldData::ShortEnum { .. } | TagFieldData::LongEnum { .. } => {
+            if let Some(name) = json.get_mut("name") {
+                shown(name);
+            }
+        }
+        TagFieldData::ByteFlags { .. } | TagFieldData::WordFlags { .. } | TagFieldData::LongFlags { .. } => {
+            if let Some(Value::Array(set)) = json.get_mut("set") {
+                set.iter_mut().for_each(shown);
+            }
+        }
+        _ => {}
     }
+    json
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     #[test]
-    fn import_info_paths_are_sanitized_to_relative_paths() {
-        assert_eq!(
-            sanitize_import_info_path(r"c:\mcc\source\objects\brute\brute.jms"),
-            PathBuf::from("mcc")
-                .join("source")
-                .join("objects")
-                .join("brute")
-                .join("brute.jms")
-        );
-        assert_eq!(
-            sanitize_import_info_path(r"..\..\escape.jms"),
-            PathBuf::from("escape.jms")
-        );
-        assert_eq!(sanitize_import_info_path(""), PathBuf::from("file"));
+    fn option_names_dump_without_their_markup() {
+        let value = TagFieldData::ShortEnum { value: 1, name: Some("second#the help text".to_owned()) };
+        assert_eq!(field_value_to_json(&value)["name"], json!("second"));
+        let flags = TagFieldData::WordFlags { value: 1, names: vec![(0, "first!".to_owned())] };
+        assert_eq!(field_value_to_json(&flags)["set"], json!(["first"]));
     }
 
+    /// Dump Tag JSON writes reals and composites as JSON numbers and
+    /// objects, not as the Debug text of the value.
     #[test]
-    fn h2_render_model_import_info_resolves_from_root_block() {
-        let mut tag = TagFile::new(test_definition_path("halo2_mcc/render_model.json")).unwrap();
-        {
-            let mut root = tag.root_mut();
-            let mut import_info_field = root.field_path_mut("import info").unwrap();
-            let mut import_info = import_info_field.as_block_mut().unwrap();
-            import_info.add_element();
+    fn reals_and_vectors_dump_as_numbers_not_debug_text() {
+        assert_eq!(field_value_to_json(&TagFieldData::Real(0.5)), json!(0.5));
+        assert_eq!(
+            field_value_to_json(&TagFieldData::RealVector3d(blam_tags::math::RealVector3d {
+                i: 0.0,
+                j: 1.0,
+                k: 0.0,
+            })),
+            json!({ "i": 0.0, "j": 1.0, "k": 0.0 })
+        );
+    }
+
+    /// A classic tag parses only against its game's profile, so a folder
+    /// of a Halo 2 kit dumps through the kit's own source and writes JSON.
+    /// `BLAM_TEST_H2EK` to the kit's tags folder.
+    #[test]
+    fn a_halo_2_kit_folder_dumps_its_tags_to_json() {
+        let kit = crate::core::test_kits::h2ek_tags();
+        let tag = kit.join("globals").join("collision.damage_effect");
+        if !tag.is_file() {
+            eprintln!("skipped: set BLAM_TEST_H2EK to a Halo 2 editing kit's tags folder");
+            return;
         }
-
-        let root = tag.root();
-        let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
-
-        assert!(import_info.field("files").is_some());
+        let root = crate::core::test_kits::unique_temp_dir("h2_folder_json");
+        std::fs::create_dir_all(root.join("globals")).unwrap();
+        std::fs::copy(&tag, root.join("globals").join("collision.damage_effect")).unwrap();
+        let output = root.join("out");
+        let source = TagSource::LooseFolder {
+            root: root.clone(),
+            game: Some(crate::core::game::GameId::Halo2),
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+        };
+        let status = export_loose_folder_json(
+            &source,
+            Path::new("globals"),
+            &TagNameIndex::load_game(&crate::core::bundled::locate_definitions_root(), crate::core::game::GameId::Halo2)
+                .expect("the bundled Halo 2 names"),
+            &output,
+        )
+        .unwrap();
+        assert!(status.starts_with("Wrote 1 JSON"), "{status}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -7,13 +7,13 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::render::Gen3Batch;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shadow::shadow_casters;
-use super::super::gen3::state::Gen3State;
-use super::super::gl::target::{Made, Sampling, Texels};
-use super::super::renderer::RenderCore;
-use super::pass_hooks::h4_matrix;
+use crate::app::model_preview::gen3::render::Gen3Batch;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::shadow::{ShadowDepthMap, shadow_casters};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
+use crate::app::model_preview::renderer::RenderCore;
+use super::pass_hooks::h4_normal_axis;
 use super::render::H4Game;
 use super::shadow::{DEPTH_BIAS, FADE, H4ShadowCamera, SLOPE_BIAS, VSM};
 use crate::app::model_preview::gl::screen::screen_program;
@@ -34,73 +34,23 @@ const VERTICAL_FRAGMENT: &str = include_str!("shaders/shadow_vertical.frag");
 const APPLY_FRAGMENT: &str = include_str!("shaders/shadow_apply.frag");
 
 /// The depth map, its two blurs, and the mask, kept between frames.
-pub(in crate::app::model_preview) struct H4ShadowTargets {
-    map_size: i32,
-    depth: glow::NativeTexture,
-    depth_framebuffer: glow::NativeFramebuffer,
-    blurs: [(glow::NativeTexture, glow::NativeFramebuffer); 2],
-    mask_size: [i32; 2],
-    mask: glow::NativeTexture,
-    mask_framebuffer: glow::NativeFramebuffer,
-}
+pub(in crate::app::model_preview) type H4ShadowTargets = ShadowTargets<2>;
 
-impl H4ShadowTargets {
-    unsafe fn new(gl: &glow::Context, map_size: i32, mask_size: [i32; 2]) -> Option<Self> {
-        let mut made = Made::new(gl);
-        unsafe {
-            let square = [map_size, map_size];
-            let depth = made.depth(
-                square,
-                Texels::DEPTH24,
-                Sampling::NEAREST,
-                glow::DEPTH_ATTACHMENT,
-            )?;
-            // Both blurs read filtered: the vertical one, and the apply.
-            let mut blur = || made.color(square, Texels::RG32F, Sampling::LINEAR_CLAMPED);
-            let [first, second] = [blur()?, blur()?];
-            let mask = made.color(mask_size, Texels::RGBA8, Sampling::NEAREST_CLAMPED)?;
-            let framebuffers = [
-                depth.framebuffer,
-                first.framebuffer,
-                second.framebuffer,
-                mask.framebuffer,
-            ];
-            if !made.complete(&framebuffers) {
-                return None;
-            }
-            made.keep();
-            Some(Self {
-                map_size,
-                depth: depth.texture,
-                depth_framebuffer: depth.framebuffer,
-                blurs: [
-                    (first.texture, first.framebuffer),
-                    (second.texture, second.framebuffer),
-                ],
-                mask_size,
-                mask: mask.texture,
-                mask_framebuffer: mask.framebuffer,
-            })
-        }
-    }
-
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
-        unsafe {
-            gl.delete_framebuffer(self.depth_framebuffer);
-            gl.delete_texture(self.depth);
-            for (texture, framebuffer) in self.blurs {
-                gl.delete_framebuffer(framebuffer);
-                gl.delete_texture(texture);
-            }
-            gl.delete_framebuffer(self.mask_framebuffer);
-            gl.delete_texture(self.mask);
-        }
-    }
-}
+/// The depth point sampled; both blurs read filtered (the vertical one, and
+/// the apply); the mask point sampled and clamped.
+const LAYOUT: ShadowLayout = ShadowLayout {
+    map: Sampling::NEAREST,
+    extra: (Texels::RG32F, Sampling::LINEAR_CLAMPED),
+    mask: Sampling::NEAREST_CLAMPED,
+};
 
 impl H4Game {
     /// The object's shadow into its mask, if it casts one: the mask, or none.
     /// Reads the depth and normals the albedo pass left.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_shadow(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -131,24 +81,24 @@ impl H4Game {
         if casters.is_empty() {
             return None;
         }
+        // What can fail is settled before any state changes: a failure later
+        // would leave depth testing and culling off and the mask's
+        // framebuffer bound.
+        let screen_to_world = Gen3State::shadow_screen_to_world(frame, size)?;
+        let axis = h4_normal_axis(frame);
         unsafe {
-            let stale = self.shadow.as_ref().is_some_and(|targets| {
-                targets.map_size != camera.pixels || targets.mask_size != size
-            });
-            if stale && let Some(old) = self.shadow.take() {
-                old.delete(gl);
-            }
-            if self.shadow.is_none() {
-                self.shadow = H4ShadowTargets::new(gl, camera.pixels, size);
-            }
-            let targets = self.shadow.as_ref()?;
-            let (depth, depth_framebuffer, blurs, mask, mask_framebuffer) = (
-                targets.depth,
-                targets.depth_framebuffer,
-                targets.blurs,
-                targets.mask,
-                targets.mask_framebuffer,
+            H4ShadowTargets::ensure(&mut self.pane.shadow, gl, camera.pixels, size, LAYOUT);
+            let targets = self.pane.shadow.as_ref()?;
+            let (depth, depth_framebuffer, mask, mask_framebuffer) = (
+                targets.map.texture,
+                targets.map.framebuffer,
+                targets.mask.texture,
+                targets.mask.framebuffer,
             );
+            let blurs = targets
+                .extra
+                .each_ref()
+                .map(|blur| (blur.texture, blur.framebuffer));
             if self.shadow_programs.is_none() {
                 self.shadow_programs = Some(
                     [HORIZONTAL_FRAGMENT, VERTICAL_FRAGMENT, APPLY_FRAGMENT]
@@ -167,10 +117,12 @@ impl H4Game {
                 frame,
                 slot,
                 &casters,
-                depth_framebuffer,
-                camera.pixels,
-                view_projection,
-                bias,
+                ShadowDepthMap {
+                    framebuffer: depth_framebuffer,
+                    pixels: camera.pixels,
+                    view_projection,
+                    bias,
+                },
             );
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -205,17 +157,14 @@ impl H4Game {
             ];
             Gen3State::begin_shadow_apply(
                 gl,
-                frame,
-                size,
                 mask_framebuffer,
                 [1.0; 4],
                 apply,
                 textures,
                 &view_projection,
-            )?;
+                &screen_to_world,
+            );
             let at = |name: &str| gl.get_uniform_location(apply, name);
-            let axis = h4_matrix(frame, "ps_worldspace_normal_axis")?;
-            let axis: [f32; 9] = axis.try_into().ok()?;
             gl.uniform_3_f32_slice(at("shadow_direction").as_ref(), &camera.direction_in(&axis));
             // `min(1, 2·fade)` with the fade byte full at a preview's framing
             // [inferred: its H4 formula is not read].
@@ -224,7 +173,7 @@ impl H4Game {
             gl.uniform_3_f32_slice(at("vsm").as_ref(), &VSM);
             // No level puts the object in no sun.
             gl.uniform_1_f32(at("knockout").as_ref(), 0.0);
-            gl.uniform_1_i32(at("normal_test").as_ref(), i32::from(!caster.hires));
+            gl.uniform_1_i32(at("normal_test").as_ref(), i32::from(!caster.blob));
             // Green and blue alone.
             state.draw_shadow_apply(core, gl, slot, [false, true, true, false]);
             Some(mask)

@@ -1,6 +1,7 @@
 //! Playing an animation: its entry, playback state and the frames it samples.
 
-use super::pose::{ANIMATION_FRAME_RATE, PreviewAnimationPose};
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use super::pose::PreviewAnimationPose;
 
 /// One row of the preview's animation list.
 #[derive(Debug, Clone)]
@@ -36,9 +37,6 @@ pub(crate) struct PreviewAnimationPlayback {
     pub error: Option<String>,
     /// The one-shot guard on the list request for this load.
     pub requested_list: bool,
-    /// Case-insensitive substring filter for the animation picker; a graph
-    /// can list a thousand animations.
-    pub filter: String,
     /// The egui pass the clock last advanced in. Two panes showing the same
     /// tag share this state, and each advanced the clock, so playback ran at
     /// twice the speed.
@@ -63,7 +61,6 @@ impl Default for PreviewAnimationPlayback {
             decoding: None,
             error: None,
             requested_list: false,
-            filter: String::new(),
             advanced_in_pass: None,
             resume_on_decode: false,
         }
@@ -84,7 +81,6 @@ impl PreviewAnimationPlayback {
             time: self.time,
             pose: self.pose.clone(),
             error: self.error.clone(),
-            filter: self.filter.clone(),
             ..Self::default()
         }
     }
@@ -97,7 +93,7 @@ pub(in crate::app::model_preview) fn playback_frame_position(
     playback: &PreviewAnimationPlayback,
     frame_count: usize,
 ) -> f32 {
-    let mut position = (playback.time * ANIMATION_FRAME_RATE).max(0.0);
+    let mut position = (playback.time * TICKS_PER_SECOND).max(0.0);
     if playback.looped && frame_count > 1 {
         position = looped_frame_position(playback, position, frame_count);
     } else {

@@ -7,7 +7,7 @@
 //! pass. GL cannot write a stencil value from a shader without an extension,
 //! so this draws one pass a value, each keeping only that value's pixels.
 
-use super::super::gl::link::link;
+use crate::app::model_preview::gl::link::link;
 use super::Stipple;
 use eframe::glow::{self, HasContext as _};
 
@@ -42,9 +42,14 @@ pub(in crate::app::model_preview) struct StippleWriter {
     program: glow::NativeProgram,
     array: glow::NativeVertexArray,
     written: Option<Written>,
+    /// `u_pattern`, `u_size` and `u_value`, looked up once.
+    locations: [Option<glow::NativeUniformLocation>; 3],
 }
 
 impl StippleWriter {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn new(gl: &glow::Context) -> Option<Self> {
         unsafe {
             let program = match link(
@@ -65,16 +70,35 @@ impl StippleWriter {
                 gl.delete_program(program);
                 return None;
             };
+            let locations =
+                ["u_pattern", "u_size", "u_value"].map(|name| gl.get_uniform_location(program, name));
             Some(Self {
                 program,
                 array,
                 written: None,
+                locations,
             })
+        }
+    }
+
+    /// Its program and vertex array, deleted.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be the context they were made in, and current.
+    pub(in crate::app::model_preview) unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_program(self.program);
+            gl.delete_vertex_array(self.array);
         }
     }
 
     /// `stipple` in the bound target's stencil, within `mask`, unless this
     /// frame already gave it; the state it changes put back.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn write(
         &mut self,
         gl: &glow::Context,
@@ -98,19 +122,27 @@ impl StippleWriter {
                 return;
             }
             self.written = Some(written);
-            let enabled: Vec<(u32, bool)> = [
+            let enabled = [
                 glow::DEPTH_TEST,
                 glow::BLEND,
                 glow::CULL_FACE,
                 glow::STENCIL_TEST,
             ]
-            .into_iter()
-            .map(|capability| (capability, gl.is_enabled(capability)))
-            .collect();
+            .map(|capability| (capability, gl.is_enabled(capability)));
             let depth_write = gl.get_parameter_i32(glow::DEPTH_WRITEMASK) != 0;
             let mut color_write = [0; 4];
             gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut color_write);
             let stencil_write = gl.get_parameter_i32(glow::STENCIL_WRITEMASK) as u32;
+            // The front-face test and operations, which the pattern's draws
+            // set for themselves.
+            let stencil_func = [glow::STENCIL_FUNC, glow::STENCIL_REF, glow::STENCIL_VALUE_MASK]
+                .map(|name| gl.get_parameter_i32(name));
+            let stencil_op = [
+                glow::STENCIL_FAIL,
+                glow::STENCIL_PASS_DEPTH_FAIL,
+                glow::STENCIL_PASS_DEPTH_PASS,
+            ]
+            .map(|name| gl.get_parameter_i32(name) as u32);
             let program = gl.get_parameter_program(glow::CURRENT_PROGRAM);
             let array = gl.get_parameter_vertex_array(glow::VERTEX_ARRAY_BINDING);
 
@@ -128,13 +160,15 @@ impl StippleWriter {
             for (slot, value) in pattern.iter_mut().zip(&stipple.values) {
                 *slot = i32::from(*value);
             }
-            let location = |name: &str| gl.get_uniform_location(self.program, name);
-            gl.uniform_1_i32_slice(location("u_pattern").as_ref(), &pattern);
-            gl.uniform_2_i32(location("u_size").as_ref(), width as i32, height as i32);
-            let value_location = location("u_value");
-            let mut values: Vec<u8> = stipple.values.clone();
-            values.sort_unstable();
-            values.dedup();
+            let [pattern_location, size_location, value_location] = &self.locations;
+            gl.uniform_1_i32_slice(pattern_location.as_ref(), &pattern);
+            gl.uniform_2_i32(size_location.as_ref(), width as i32, height as i32);
+            // Each value the pattern holds, once, lowest first.
+            let mut held = [false; 256];
+            for value in &stipple.values {
+                held[usize::from(*value)] = true;
+            }
+            let values = (0..=u8::MAX).filter(|value| held[usize::from(*value)]);
             for value in values {
                 gl.uniform_1_i32(value_location.as_ref(), i32::from(value));
                 gl.stencil_func(glow::ALWAYS, i32::from(value), mask);
@@ -152,7 +186,10 @@ impl StippleWriter {
             let [red, green, blue, alpha] = color_write.map(|channel| channel != 0);
             gl.color_mask(red, green, blue, alpha);
             gl.stencil_mask(stencil_write);
-            gl.stencil_func(glow::ALWAYS, 0, !0);
+            let [func, reference, value_mask] = stencil_func;
+            gl.stencil_func(func as u32, reference, value_mask as u32);
+            let [fail, depth_fail, pass] = stencil_op;
+            gl.stencil_op(fail, depth_fail, pass);
             gl.use_program(program);
             gl.bind_vertex_array(array);
         }

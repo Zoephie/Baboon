@@ -2,6 +2,45 @@
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::app) enum FirstRunPage {
+    Storage,
+    Interface,
+    EditingKits,
+}
+
+pub(in crate::app) struct FirstRunWizardState {
+    pub(in crate::app) page: FirstRunPage,
+    pub(in crate::app) selected_storage: Option<crate::core::storage::StorageMode>,
+    pub(in crate::app) committed_storage: Option<crate::core::storage::StorageMode>,
+    pub(in crate::app) editing_kit_detection_ran: bool,
+    pub(in crate::app) validation_error: Option<String>,
+    /// The UI scale while its slider is dragged, applied on release.
+    pub(in crate::app) pending_ui_scale: f32,
+}
+
+impl FirstRunWizardState {
+    /// Setup from the start, or from the interface page when a storage mode
+    /// was already chosen; its inputs start from `prefs`.
+    pub(in crate::app) fn new(
+        existing_mode: Option<crate::core::storage::StorageMode>,
+        prefs: &GuiPrefs,
+    ) -> Self {
+        Self {
+            page: if existing_mode.is_some() {
+                FirstRunPage::Interface
+            } else {
+                FirstRunPage::Storage
+            },
+            selected_storage: existing_mode,
+            committed_storage: existing_mode,
+            editing_kit_detection_ran: false,
+            validation_error: None,
+            pending_ui_scale: prefs.ui_scale,
+        }
+    }
+}
+
 /// Whether the scale the slider is showing should be applied to the window yet.
 ///
 /// The value this slider edits is the zoom factor of the window the slider is
@@ -23,7 +62,7 @@ pub(in crate::app) fn commit_ui_scale_now(response: &egui::Response, pending: f3
 /// What the wizard draws on: a draft of the preferences, the state it owns
 /// and what its buttons asked for, held until the draft has been sent.
 struct FirstRunDraw<'a> {
-    prefs: GuiPrefs,
+    prefs: crate::app::shell::settings::PrefsDraft,
     wizard: &'a mut FirstRunWizardState,
     app: &'a AppReads<'a>,
     effects: Vec<FirstRunCommand>,
@@ -51,6 +90,7 @@ impl Baboon {
         match command {
             FirstRunCommand::CommitStorage(mode) => {
                 crate::core::storage::activate(mode);
+                self.adopt_committed_storage();
                 match self.save_first_run_checkpoint(false) {
                     Ok(()) => {
                         if let Some(state) = self.dialogs.get_mut::<FirstRunWizardState>() {
@@ -79,19 +119,57 @@ impl Baboon {
                 }
                 Err(error) => self.first_run_failed(error),
             },
-            FirstRunCommand::Finish => match self.save_first_run_checkpoint(true) {
-                Ok(()) => {
-                    self.dialogs.close::<FirstRunWizardState>();
-                    self.model.status = "Setup complete".to_owned();
+            // The kit paths typed on the last page become profiles here, in
+            // the same save that finishes setup: a path that does not
+            // validate, or a save that fails, keeps the page up with the
+            // reason and the profiles as they were.
+            FirstRunCommand::Finish => {
+                let previous = match self.commit_typed_editing_kit_paths() {
+                    Ok(previous) => previous,
+                    Err(error) => return self.first_run_failed(error),
+                };
+                match self.save_first_run_checkpoint(true) {
+                    Ok(()) => {
+                        self.refresh_editing_kit_validation();
+                        self.shell.first_run_pending = false;
+                        self.dialogs.close::<FirstRunWizardState>();
+                        self.model.info("Setup complete");
+                    }
+                    Err(error) => {
+                        self.model.prefs.custom_editing_kit_profiles = previous;
+                        self.first_run_failed(error);
+                    }
                 }
-                Err(error) => self.first_run_failed(error),
-            },
+            }
             FirstRunCommand::SetEditingKitPath(shortcut, input) => {
                 self.set_editing_kit_path_input(shortcut, input)
             }
             FirstRunCommand::ChooseEditingKitPath(shortcut) => self.choose_editing_kit_path(shortcut),
             FirstRunCommand::ForgetUpdateCheck => self.forget_update_check(),
         }
+    }
+
+    /// Point what startup bound to a storage location at the one just
+    /// chosen. The keyword catalog keeps the path it was loaded from, which at
+    /// startup was the Installed default, so choosing Portable left
+    /// `keywords.json` behind in the Installed folder. The legacy deleted-tags
+    /// migration waits for the choice for the same reason.
+    fn adopt_committed_storage(&mut self) {
+        use crate::core::keyword_catalog::KeywordCatalog;
+        // Tests keep the catalog in memory: they run side by side.
+        if !cfg!(test) && !self.model.keyword_catalog.is_dirty() {
+            std::sync::Arc::make_mut(&mut self.model.keyword_catalog)
+                .load_at(Some(KeywordCatalog::default_path()));
+        }
+        if let Err(error) =
+            crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
+        {
+            self.model.error(format!("Deleted-tags migration: {error}"));
+        }
+        // The theme library read its folder at startup, before this choice;
+        // left there, a theme saved or dropped into the chosen folder was
+        // never found this session.
+        crate::app::ui_kit::themes::state::use_folder(crate::app::ui_kit::themes::state::themes_folder());
     }
 
     fn first_run_failed(&mut self, error: String) {
@@ -101,11 +179,7 @@ impl Baboon {
     }
 
     fn save_first_run_checkpoint(&mut self, complete: bool) -> Result<(), String> {
-        let prefs = self.current_prefs();
-        save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, complete)?;
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
-        Ok(())
+        self.write_prefs(complete)
     }
 }
 
@@ -118,31 +192,28 @@ impl Dialog for FirstRunWizardState {
         let page = self.page;
         let ctx = cx.egui;
         let mut s = FirstRunDraw {
-            prefs: cx.model.prefs.clone(),
+            prefs: crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs),
             wizard: self,
             app,
             effects: Vec::new(),
         };
 
-        egui::Window::new("Welcome to Baboon")
+        WindowHeader::new("Welcome to Baboon").icon(ButtonIcon::Home).show(ctx, |window| window
             .id(egui::Id::unique("first_run_wizard"))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
-            .default_width(window_width(ctx, 720.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header_without_close(ui, "Welcome to Baboon", ButtonIcon::Home);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 720.0)),
+            |ui| {
                 match page {
-                FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
-                FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
-                FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
-            }
+                    FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
+                    FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
+                    FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
+                }
             });
         let FirstRunDraw { prefs, effects, .. } = s;
-        if prefs != cx.model.prefs {
-            cx.edit_prefs(move |live| *live = prefs);
+        if prefs != crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs) {
+            cx.edit_prefs(move |live| prefs.apply(live));
         }
         for effect in effects {
             cx.send(effect);
@@ -161,9 +232,7 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
     ui.label("Choose where Baboon should keep its automatic settings and cache files.");
     ui.add_space(8.0);
 
-    let locked = Some(&*s.wizard)
-        .and_then(|state| state.committed_storage)
-        .is_some();
+    let locked = s.wizard.committed_storage.is_some();
     let state = &mut *s.wizard;
     ui.add_enabled_ui(!locked, |ui| {
         ui.baboon_radio_value(
@@ -172,7 +241,7 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
             "Installed mode (recommended)",
         );
         ui.indent("installed_description", |ui| {
-            ui.label("Store preferences, sessions, indexes, keywords, and logs in AppData.");
+            ui.label(installed_mode_description());
         });
         ui.add_space(6.0);
         ui.baboon_radio_value(
@@ -191,15 +260,22 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
     draw_first_run_error(ui, s.wizard);
     ui.add_space(14.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let selected = Some(&*s.wizard).and_then(|state| state.selected_storage);
-        if ui
-            .add_enabled(selected.is_some(), egui::Button::new("Next"))
-            .clicked()
+        let selected = s.wizard.selected_storage;
+        if ui.add_enabled(selected.is_some(), egui::Button::new("Next")).clicked()
+            && let Some(mode) = selected
         {
-            let mode = selected.expect("enabled only with a selection");
             s.effects.push(FirstRunCommand::CommitStorage(mode));
         }
     });
+}
+
+/// What Installed mode offers, naming the folder it will really use: it is
+/// AppData only on Windows, and `~/.config/baboon` on macOS and Linux.
+fn installed_mode_description() -> String {
+    format!(
+        "Store preferences, sessions, indexes, keywords, and logs in {}.",
+        crate::core::storage::root_for(crate::core::storage::StorageMode::Installed).display()
+    )
 }
 
 fn draw_first_run_interface(ui: &mut Ui, s: &mut FirstRunDraw) {
@@ -254,7 +330,7 @@ fn draw_first_run_interface(ui: &mut Ui, s: &mut FirstRunDraw) {
 
 fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
     ui.heading("Editing kits");
-    ui.label("Detected paths fill only empty entries. Every editing-kit path is optional.");
+    ui.label("Detected paths fill only empty entries. Every editing-kit path is optional; each becomes an editing kit when you finish.");
     ui.add_space(8.0);
     crate::app::ScrollArea::vertical()
         .max_height(360.0)
@@ -264,11 +340,11 @@ fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
                     .app
                     .kit_tools
                     .editing_kit_path_inputs
-                    .get(shortcut.game.as_str())
+                    .get(&shortcut.game)
                     .cloned()
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label));
+                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label()));
                     if ui
                         .add(crate::app::ui_kit::singleline_text_edit(&mut input).desired_width(382.0))
                         .changed()
@@ -308,6 +384,99 @@ fn draw_first_run_error(ui: &mut Ui, wizard: &FirstRunWizardState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Installed mode names the folder it will really use. It said "AppData"
+    /// everywhere, a folder that doesn't exist on macOS or Linux.
+    #[test]
+    fn the_installed_mode_description_names_the_folder_it_will_use() {
+        let root = crate::core::storage::root_for(crate::core::storage::StorageMode::Installed);
+        let text = installed_mode_description();
+        assert!(text.contains(&root.display().to_string()), "{text}");
+    }
+
+    fn halo3() -> EditingKitShortcut {
+        EDITING_KIT_SHORTCUTS
+            .into_iter()
+            .find(|shortcut| shortcut.game == GameId::Halo3)
+            .unwrap()
+    }
+
+    fn wizard_on_the_kits_page() -> Baboon {
+        let mut app = Baboon::for_test();
+        app.model.prefs.custom_editing_kit_profiles.clear();
+        let mut wizard = FirstRunWizardState::new(
+            Some(crate::core::storage::StorageMode::Installed),
+            &app.model.prefs,
+        );
+        wizard.page = FirstRunPage::EditingKits;
+        app.dialogs.open(wizard);
+        app.shell.first_run_pending = true;
+        app
+    }
+
+    /// A kit path typed on the last page changes nothing while it is typed;
+    /// Finish makes it its game's standard profile, named for the kit, in the
+    /// save that finishes setup, and the kit menu lists that profile's row.
+    #[test]
+    fn finishing_the_wizard_makes_a_typed_kit_path_a_profile() {
+        let root = crate::core::test_kits::unique_temp_dir("first-run-typed-kit");
+        let kit = root.join("H3EK");
+        std::fs::create_dir_all(kit.join("tags")).unwrap();
+        let mut app = wizard_on_the_kits_page();
+
+        app.set_editing_kit_path_input(halo3(), kit.display().to_string());
+        assert!(app.model.prefs.custom_editing_kit_profiles.is_empty(), "typing alone saves nothing");
+        app.apply_first_run_command(FirstRunCommand::Finish);
+
+        assert!(app.dialogs.get::<FirstRunWizardState>().is_none(), "Finish closes the wizard");
+        assert!(!app.shell.first_run_pending);
+        let profiles = &app.model.prefs.custom_editing_kit_profiles;
+        assert_eq!(profiles.len(), 1, "{profiles:?}");
+        assert_eq!(profiles[0].game, GameId::Halo3);
+        assert_eq!(profiles[0].name, halo3().label());
+        assert!(same_recent_path(&profiles[0].root, &crate::app::kits::canonical_or_clean(&kit)));
+        assert_eq!(app.saved_prefs.custom_editing_kit_profiles, *profiles, "saved with the setup");
+        let id = profiles[0].id.clone();
+        assert!(app.kit_tools.editing_kit_validation.custom_status(&id).0.is_some());
+
+        let ctx = egui::Context::default();
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
+        assert_eq!(app.menu_state(&ctx).editing_kit_ids(), [id]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A typed path that is not a kit keeps the page up with the reason, the
+    /// profiles as they were and setup unfinished.
+    #[test]
+    fn an_invalid_typed_kit_path_keeps_the_wizard_open() {
+        let root = crate::core::test_kits::unique_temp_dir("first-run-invalid-kit");
+        let mut app = wizard_on_the_kits_page();
+        app.set_editing_kit_path_input(halo3(), root.join("missing").display().to_string());
+        app.apply_first_run_command(FirstRunCommand::Finish);
+
+        let wizard = app.dialogs.get::<FirstRunWizardState>().expect("the wizard stays open");
+        let error = wizard.validation_error.as_deref().unwrap_or_default();
+        assert!(error.starts_with(halo3().label()), "{error}");
+        assert!(app.shell.first_run_pending);
+        assert!(app.model.prefs.custom_editing_kit_profiles.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A box the wizard filled from an existing profile (whatever its state
+    /// on disk) is not a new kit: Finish leaves the profiles alone.
+    #[test]
+    fn a_box_showing_an_existing_profile_adds_nothing() {
+        let mut app = wizard_on_the_kits_page();
+        let gone = std::env::temp_dir().join("baboon-first-run-gone-kit");
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &gone);
+        let before = app.model.prefs.custom_editing_kit_profiles.clone();
+        let root = before[0].root.display().to_string();
+        app.set_editing_kit_path_input(halo3(), root);
+        app.apply_first_run_command(FirstRunCommand::Finish);
+        assert!(app.dialogs.get::<FirstRunWizardState>().is_none());
+        assert_eq!(app.model.prefs.custom_editing_kit_profiles, before);
+    }
 
     #[test]
     fn fresh_wizard_requires_storage_first() {

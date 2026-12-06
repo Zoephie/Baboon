@@ -1,9 +1,10 @@
 //! Halo CE's collision overlay: its object tag is its model wrapper, naming
 //! the gbxmodel and the collision geometry directly.
 
-use super::super::load::overlays::Overlay;
-use super::super::load::{TagReader, build_collision_preview};
-use super::super::{TagFile, object_reference, render_model_skeleton};
+use crate::app::model_preview::load::overlays::Overlay;
+use crate::app::model_preview::load::{TagReader, build_collision_preview};
+use blam_tags::TagFile;
+use crate::app::{editor::object_reference, export::render_model_skeleton};
 
 /// Halo CE's object tag is its model wrapper. Resolve the gbxmodel bind pose
 /// with CE's corrected quaternion convention and use it to place the direct
@@ -19,10 +20,10 @@ pub(in crate::app::model_preview) fn halo1_object_collision_overlay(
         return Ok(None);
     };
     let render = reader
-        .load(&model_reference, "gbxmodel", b"mod2")
+        .load(&model_reference, "gbxmodel", *b"mod2")
         .map_err(|error| format!("Could not load {model_reference}.gbxmodel: {error}"))?;
     let collision = reader
-        .load(&collision_reference, "model_collision_geometry", b"coll")
+        .load(&collision_reference, "model_collision_geometry", *b"coll")
         .map_err(|error| {
             format!("Could not load {collision_reference}.model_collision_geometry: {error}")
         })?;

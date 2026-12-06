@@ -41,7 +41,7 @@ mods* below):
 
 The MCC game is also detected from a folder literally named after the game id
 (e.g. `halo3_mcc`), and **custom editing-kit folder names** can be mapped to a
-game in *File → Settings* for non-standard layouts.
+game in *Edit → Settings* for non-standard layouts.
 
 † **Halo: Campaign Evolved** is not an MCC editing kit — it's the UE5 remake of
 Halo 1 on a modified Reach engine, whose Reach-format tags are cooked into UE5
@@ -807,7 +807,7 @@ per game:
 - **tag_test** — the game-specific build (`halo_tag_test.exe`,
   `halo2_tag_test.exe`, `halo3_tag_test.exe`, `atlas_tag_test.exe`,
   `reach_tag_test.exe`, `halo4_tag_test.exe`, or the generic `tag_test.exe`).
-- **Blender** — at a user-configured path (set in *File → Settings*).
+- **Blender** — at a user-configured path (set in *Edit → Settings*).
 
 Launchers are disabled until the relevant executable is found in the kit.
 
@@ -876,7 +876,7 @@ launch. Themes of your own are JSON files in its `themes` folder: see
 On launch Baboon can reopen the windows from your previous session. **Every
 workspace** is restored, each with its own tags and its own project, and the
 reopen prompt lists them grouped by game. The startup behaviour is a three-way
-choice in *File → Settings* — **Ask** which windows to reopen, **Always** reopen
+choice in *Edit → Settings* — **Ask** which windows to reopen, **Always** reopen
 automatically, or **Never** — and the prompt itself carries a *Don't ask again*
 option (OK remembers *Always*, Cancel remembers *Never*).
 

@@ -1,20 +1,21 @@
 //! Reach's antennas: a widget's line of sprites whose far end its spring
 //! moves, read as `antenna_new` and `widgets_new` read them.
 
+use crate::app::model_preview::common::marker::markers_named;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::antennas::{
+use crate::app::model_preview::antennas::{
     Antenna, AntennaCurve, AntennaSpring, AntennaSprite, AntennaVertex, antenna_sprite,
 };
-use super::super::common::attached::Attached as _;
-use super::super::common::fields::{argb, elements, object_block};
-use super::super::common::marker::MarkerFrame;
-use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::materials::decode_image;
-use super::super::{RenderModelPreviewMarker, TagReader};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::common::attached::Attached as _;
+use crate::app::model_preview::common::fields::{argb, elements, object_block};
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::materials::decode_image;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::core::shader_translate::SamplerKind;
 
 /// What Reach takes off a sprite's pixels besides its spacing:
 /// `get_vertex_scale_by_distance` (the 360's 0x82C93A88, its
@@ -33,14 +34,13 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
 ) -> Option<Antenna> {
     /// What `antenna_postprocess` (0x84C26A00) floors a total length at.
     const SHORTEST: f32 = 1e-4;
-    let tag = reader.load(path, "antenna", b"ant!").ok()?;
+    let tag = reader.load(path, "antenna", *b"ant!").ok()?;
     let root = tag.root();
     let name = root
         .read_string_id("attachment marker name")
         .or_else(|| root.read_string("attachment marker name"))?;
-    let marker = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&name))?;
+    let marker = markers_named(markers, &name)
+        .next()?;
     let listed = elements(root, "vertices");
     if listed.len() < 2 {
         return None;
@@ -48,7 +48,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     let bitmap_path = root
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     let texel_scale = root.read_real("texel to world width scale").unwrap_or(0.0);
     // `falloff pixels`, `cutoff pixels`, `LOD color`, `angles` and `vector to
     // next` are read by nothing that draws or moves it.
@@ -104,7 +104,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     let physics = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "point_physics", b"pphy").ok())
+        .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| crate::app::model_preview::common::point_physics::PointPhysics::read(&tag));
     let reach = AntennaSpring {
         strength: root.read_real("spring strength coefficient").unwrap_or(0.0),
@@ -113,12 +113,10 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     };
     let image_index = image_index.unwrap_or(0);
     let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, image_index)?;
-    let gen3_bitmap = read_gen3_bitmap(
-        reader,
-        &bitmap_path,
-        image_index as i16,
-        SamplerKind::Texture2D,
-    );
+    // An image past what an `i16` can name is no image the card can read.
+    let gen3_bitmap = i16::try_from(image_index).ok().and_then(|index| {
+        read_gen3_bitmap(reader, &bitmap_path, index, SamplerKind::Texture2D)
+    });
     let (place, node) = frame(marker);
     Some(Antenna {
         node,

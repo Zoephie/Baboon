@@ -39,6 +39,34 @@ pub(in crate::app::model_preview) struct ObjectAttachment {
     pub(in crate::app::model_preview) force_on: bool,
 }
 
+/// Each entry of `object`'s `attachments` block (found where its object
+/// definition holds it) that names a tag: the tag's group and path, and the
+/// entry, for what else a reader wants of it. An entry with no type or an
+/// empty path is skipped, as every reader skips it.
+pub(in crate::app::model_preview) fn attachment_refs(
+    object: &blam_tags::TagFile,
+) -> impl Iterator<Item = (u32, String, blam_tags::TagStruct<'_>)> {
+    use crate::app::model_preview::common::fields::{elements, object_block};
+    object_block(object, "attachments")
+        .map(|block| elements(block, "attachments"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|attachment| {
+            let (group, path) = attachment.read_tag_ref_with_group("type")?;
+            (!path.is_empty()).then_some((group, path, attachment))
+        })
+}
+
+/// [`attachment_refs`] of one `group`: each one's path and entry.
+pub(in crate::app::model_preview) fn attachments_of(
+    object: &blam_tags::TagFile,
+    group: u32,
+) -> impl Iterator<Item = (String, blam_tags::TagStruct<'_>)> {
+    attachment_refs(object)
+        .filter(move |(found, ..)| *found == group)
+        .map(|(_, path, attachment)| (path, attachment))
+}
+
 /// `object`'s attachments whose type is one of `groups`, with a path, as
 /// Reach and Halo 4 read them. Halo 3 and earlier read theirs differently
 /// (no root default, the change colour as stored) and keep their own scans.
@@ -46,18 +74,11 @@ pub(in crate::app::model_preview) fn object_attachments(
     object: &blam_tags::TagFile,
     groups: &[u32],
 ) -> Vec<ObjectAttachment> {
-    use crate::app::model_preview::common::fields::{
-        elements, function_slot_of, has_flag, object_block,
-    };
+    use crate::app::model_preview::common::fields::{function_slot_of, has_flag};
     use crate::app::model_preview::effects::marker_name;
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
-    elements(block, "attachments")
-        .into_iter()
-        .filter_map(|attachment| {
-            let (group, path) = attachment.read_tag_ref_with_group("type")?;
-            if path.is_empty() || !groups.contains(&group) {
+    attachment_refs(object)
+        .filter_map(|(group, path, attachment)| {
+            if !groups.contains(&group) {
                 return None;
             }
             let marker = marker_name(attachment, "marker");
@@ -80,6 +101,125 @@ pub(in crate::app::model_preview) fn object_attachments(
             })
         })
         .collect()
+}
+
+/// Where one attachment hangs: a marker's frame and node, and the region it
+/// shows only under.
+pub(in crate::app::model_preview) struct Placement {
+    pub(in crate::app::model_preview) place: crate::app::model_preview::common::marker::MarkerFrame,
+    pub(in crate::app::model_preview) node: usize,
+    pub(in crate::app::model_preview) only_under: Option<(String, String)>,
+}
+
+/// An attachment on `name`, placed at each of its markers as `part_markers`
+/// finds them (`root` the object's origin when it has no marker of the
+/// name), each framed by `frame`.
+pub(in crate::app::model_preview) fn placed_at_markers(
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    name: &str,
+    frame: &impl Fn(&crate::app::model_preview::data::RenderModelPreviewMarker) -> (
+        crate::app::model_preview::common::marker::MarkerFrame,
+        usize,
+    ),
+) -> Vec<Placement> {
+    crate::app::model_preview::effects::part_markers(markers, name, false)
+        .into_iter()
+        .map(|marker| {
+            let (place, node) = frame(&marker);
+            Placement {
+                place,
+                node,
+                only_under: marker.only_under,
+            }
+        })
+        .collect()
+}
+
+/// What each attached tag read to, by path, so an object that attaches one
+/// tag at several markers (or several times) reads it once: Halo 4's and
+/// Reach's lights, cheap lights and lens flares.
+pub(in crate::app::model_preview) struct MemoByPath<T>(std::collections::HashMap<String, T>);
+
+impl<T> Default for MemoByPath<T> {
+    fn default() -> Self {
+        Self(std::collections::HashMap::new())
+    }
+}
+
+impl<T: Clone> MemoByPath<T> {
+    /// What `path` read to, by `read` the first time it is asked for.
+    pub(in crate::app::model_preview) fn get_or_read(
+        &mut self,
+        path: &str,
+        read: impl FnOnce(&str) -> T,
+    ) -> T {
+        if let Some(known) = self.0.get(path) {
+            return known.clone();
+        }
+        let read = read(path);
+        self.0.insert(path.to_owned(), read.clone());
+        read
+    }
+}
+
+/// How a game reads its attached lights: a `light` tag (none when it cannot
+/// be read), whether that tag is first-person only, a `cheap_light` tag, and
+/// each placed at one marker of its attachment.
+pub(in crate::app::model_preview) struct AttachedLightReaders<ReadLight, FirstPerson, ReadCheap, PlaceLight, PlaceCheap> {
+    pub(in crate::app::model_preview) read_light: ReadLight,
+    pub(in crate::app::model_preview) first_person_only: FirstPerson,
+    pub(in crate::app::model_preview) read_cheap: ReadCheap,
+    pub(in crate::app::model_preview) place_light: PlaceLight,
+    pub(in crate::app::model_preview) place_cheap: PlaceCheap,
+}
+
+/// An object's attached `light`s and `cheap_light`s, as Reach and Halo 4
+/// read them (`light_new_attached`): each tag read once by path, every
+/// marker of its attachment's name given one, and a first-person-only light
+/// left out of a third-person view.
+pub(in crate::app::model_preview) fn read_attached_lights<Tag, Light, Cheap: Clone>(
+    object: &blam_tags::TagFile,
+    markers: &[crate::app::model_preview::data::RenderModelPreviewMarker],
+    frame: &impl Fn(&crate::app::model_preview::data::RenderModelPreviewMarker) -> (
+        crate::app::model_preview::common::marker::MarkerFrame,
+        usize,
+    ),
+    readers: AttachedLightReaders<
+        impl Fn(&str) -> Option<Tag>,
+        impl Fn(&Tag) -> bool,
+        impl Fn(&str) -> Option<Cheap>,
+        impl FnMut(&ObjectAttachment, Placement, &std::sync::Arc<Tag>) -> Light,
+        impl FnMut(&ObjectAttachment, Placement, &Cheap) -> Cheap,
+    >,
+) -> (Vec<Light>, Vec<Cheap>) {
+    let AttachedLightReaders {
+        read_light,
+        first_person_only,
+        read_cheap,
+        mut place_light,
+        mut place_cheap,
+    } = readers;
+    let (mut lights, mut cheap) = (Vec::new(), Vec::new());
+    let light_group = u32::from_be_bytes(*b"ligh");
+    let cheap_group = u32::from_be_bytes(*b"gldf");
+    let mut light_tags: MemoByPath<Option<std::sync::Arc<Tag>>> = MemoByPath::default();
+    let mut cheap_lights: MemoByPath<Option<Cheap>> = MemoByPath::default();
+    for attachment in object_attachments(object, &[light_group, cheap_group]) {
+        if attachment.group == light_group {
+            let tag = light_tags.get_or_read(&attachment.path, |path| read_light(path).map(std::sync::Arc::new));
+            let Some(tag) = tag.filter(|tag| !first_person_only(tag)) else {
+                continue;
+            };
+            for placement in placed_at_markers(markers, &attachment.marker, frame) {
+                lights.push(place_light(&attachment, placement, &tag));
+            }
+        } else if let Some(read) = cheap_lights.get_or_read(&attachment.path, &read_cheap) {
+            for placement in placed_at_markers(markers, &attachment.marker, frame) {
+                cheap.push(place_cheap(&attachment, placement, &read));
+            }
+        }
+    }
+    (lights, cheap)
 }
 
 /// What an attached object brings, renamed after it when it has a name, so
@@ -129,3 +269,24 @@ macro_rules! attached {
     };
 }
 pub(in crate::app::model_preview) use attached;
+
+#[cfg(test)]
+mod tests {
+    use super::MemoByPath;
+
+    /// A tag attached at several markers reads once, and another path reads
+    /// on its own (WP17a-22).
+    #[test]
+    fn a_path_asked_for_again_is_not_read_again() {
+        let mut memo = MemoByPath::default();
+        let mut reads = Vec::new();
+        for path in ["objects\\light\\a", "objects\\light\\a", "objects\\light\\b"] {
+            let read = memo.get_or_read(path, |path| {
+                reads.push(path.to_owned());
+                Some(path.len())
+            });
+            assert_eq!(read, Some(path.len()));
+        }
+        assert_eq!(reads, ["objects\\light\\a", "objects\\light\\b"]);
+    }
+}

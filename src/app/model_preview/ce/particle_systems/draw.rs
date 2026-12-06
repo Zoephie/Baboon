@@ -1,21 +1,38 @@
 //! A particle system's sprite quads.
 
-use super::read::{COLOR, CePctlDef, SCALE};
+use super::read::CePctlDef;
 use super::sim::{CeParticleState, CeRunningSystem};
 use super::{CeRandom, CeSecondaryDraw, FramebufferBlend, ViewFrame, dot, unit_or_unchanged};
+use crate::app::model_preview::ce::sprite_sheet::SpritePlaced;
+
+/// How a system's particles are seen this frame: the view, the world size
+/// of a pixel at a place (`pixel`), and the game's time.
+pub(super) struct SeenAt<'a, P: Fn([f32; 3]) -> f32> {
+    pub(super) view: &'a ViewFrame,
+    pub(super) pixel: &'a P,
+    pub(super) time: f32,
+}
+
+// By hand: a derive would ask `P` itself to be `Copy`, where only a
+// reference to it is held.
+impl<P: Fn([f32; 3]) -> f32> Clone for SeenAt<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Fn([f32; 3]) -> f32> Copy for SeenAt<'_, P> {}
 
 /// `particle_system_render` for one system.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn system_quads(
     def: &CePctlDef,
     running: &mut CeRunningSystem,
     index: usize,
-    view: &ViewFrame,
-    pixel: &impl Fn([f32; 3]) -> f32,
+    seen: SeenAt<'_, impl Fn([f32; 3]) -> f32>,
     random: &mut CeRandom,
-    time: f32,
     quads: &mut Vec<CePctlQuad>,
 ) {
+    let SeenAt { view, pixel, time } = seen;
     let lighting = running.lighting;
     for (kind, run) in def.types.iter().zip(&mut running.types) {
         if run.state.is_none() || kind.flags.disabled {
@@ -40,21 +57,19 @@ pub(super) fn system_quads(
                     0.0
                 };
             }
-            let mix = |at: usize| match next {
-                Some(_) => {
-                    particle.transition_variables[at] * (1.0 - fade) + particle.variables[at] * fade
-                }
-                None => particle.variables[at],
+            let mixed = match next {
+                Some(_) => particle.variables.mix(&particle.transition_variables, fade),
+                None => particle.variables,
             };
             let mut color: [f32; 4] =
-                std::array::from_fn(|channel| mix(3 + channel) * multipliers[COLOR + channel]);
+                std::array::from_fn(|channel| mixed.color[channel] * multipliers.color[channel]);
             // Alpha blend takes the light where the system is.
             if current.blend == FramebufferBlend::AlphaBlend {
                 for channel in 0..3 {
                     color[1 + channel] *= lighting[channel];
                 }
             }
-            let scale = mix(0) * multipliers[SCALE];
+            let scale = mixed.scale * multipliers.scale;
             let mut fade_next = 0.0;
             match next {
                 Some(next)
@@ -67,7 +82,10 @@ pub(super) fn system_quads(
                 _ => fade = 1.0,
             }
             let sequence = current.sequence + i32::from(kind.rotational);
-            let count = current.sheet.count(sequence);
+            let count = current
+                .sheet
+                .as_ref()
+                .map_or(0, |(sheet, _)| sheet.count(sequence));
             if count == 0 {
                 continue;
             }
@@ -88,6 +106,19 @@ pub(super) fn system_quads(
                 (next.unwrap_or(current), fade_next, 0.001),
             ] {
                 if fade <= 0.01 {
+                    continue;
+                }
+                // The frame is picked once, against the current state's
+                // sequence, and handed unchanged to the next state's draw:
+                // `particle_system_render` (sub_529E90 in haloce_mcc_tag_test)
+                // passes the same index to both, and `build_sprite`
+                // (sub_832620) draws nothing when it is past that sequence's
+                // end rather than wrapping it. `sheet.corners` returns None
+                // for such an index, so the quad is skipped the same way.
+                let frames = state.sheet.as_ref().map_or(0, |(sheet, _)| {
+                    sheet.count(state.sequence + i32::from(kind.rotational))
+                });
+                if frames == 0 {
                     continue;
                 }
                 // The second sits a thousandth nearer, in view space.
@@ -152,30 +183,39 @@ struct Shown<'a> {
     group: usize,
 }
 
+/// One sprite of a particle's sheet as `build_sprite` draws it: its
+/// sequence and sprite, turned by `rotation`, faded by `fade` and mirrored
+/// across or not.
+#[derive(Clone, Copy)]
+struct SpritePick {
+    sequence: i32,
+    sprite: usize,
+    rotation: f32,
+    fade: f32,
+    mirror: bool,
+}
+
 impl Shown<'_> {
     /// `build_sprite`'s color: the fade is the alpha unless the blend is alpha
     /// blend or the tint nonlinear.
-    #[allow(clippy::too_many_arguments)]
-    fn push(
-        &self,
-        sequence: i32,
-        sprite: usize,
-        rotation: f32,
-        fade: f32,
-        mirror: bool,
-        view: &ViewFrame,
-        system: usize,
-        quads: &mut Vec<CePctlQuad>,
-    ) {
-        let Some((image, corners)) = self.state.sheet.corners(
+    fn push(&self, pick: SpritePick, view: &ViewFrame, system: usize, quads: &mut Vec<CePctlQuad>) {
+        let SpritePick {
             sequence,
             sprite,
-            self.center,
             rotation,
-            self.size,
+            fade,
             mirror,
-            view,
-        ) else {
+        } = pick;
+        let Some((sheet, sheet_index)) = &self.state.sheet else {
+            return;
+        };
+        let placed = SpritePlaced {
+            center: self.center,
+            rotation,
+            scale: self.size,
+            mirror,
+        };
+        let Some((image, corners)) = sheet.corners(sequence, sprite, placed, view) else {
             return;
         };
         let [alpha, red, green, blue] = self.color;
@@ -195,7 +235,7 @@ impl Shown<'_> {
         quads.push(CePctlQuad {
             system,
             group: self.group,
-            sheet: self.state.sheet_index,
+            sheet: *sheet_index,
             image,
             blend: self.state.blend,
             nonlinear_tint: self.state.nonlinear_tint,
@@ -207,16 +247,14 @@ impl Shown<'_> {
     }
 
     fn simple(&self, sprite: usize, view: &ViewFrame, system: usize, quads: &mut Vec<CePctlQuad>) {
-        self.push(
-            self.state.sequence,
+        let pick = SpritePick {
+            sequence: self.state.sequence,
             sprite,
-            self.rotation,
-            self.fade,
-            false,
-            view,
-            system,
-            quads,
-        );
+            rotation: self.rotation,
+            fade: self.fade,
+            mirror: false,
+        };
+        self.push(pick, view, system, quads);
     }
 
     /// `build_sprite_rotational`: end on, the next sequence's sprite; side
@@ -230,7 +268,9 @@ impl Shown<'_> {
         system: usize,
         quads: &mut Vec<CePctlQuad>,
     ) {
-        let sheet = &self.state.sheet;
+        let Some((sheet, _)) = &self.state.sheet else {
+            return;
+        };
         let first = self.state.sequence;
         let toward = unit_or_unchanged(std::array::from_fn(|axis| {
             self.center[axis] - view.eye[axis]
@@ -238,19 +278,13 @@ impl Shown<'_> {
         let axis = unit_or_unchanged(self.axis);
         let angle = dot(toward, axis).clamp(-1.0, 1.0).acos();
         let off = angle - std::f32::consts::FRAC_PI_2;
-        let end_on = (off * off * 0.405_284_7).clamp(0.0, 1.0);
-        let turns = self.rotation * 0.159_154_94;
+        let end_on = (off * off * (4.0 / (std::f32::consts::PI * std::f32::consts::PI))).clamp(0.0, 1.0);
+        let turns = self.rotation * (std::f32::consts::FRAC_1_PI * 0.5);
         // `fmod` keeps the sign, and `build_sprite` draws no sprite below 0.
         if end_on > 0.05 {
             let (sprite, rotation, mirror) = if sideways {
-                let count = sheet.count(first + 1) as f32;
-                let at = ((count * turns + 0.5) % count + sprite as f32) as i32;
                 (
-                    if off < 0.0 {
-                        count as i32 - sprite as i32
-                    } else {
-                        at
-                    },
+                    sideways_sprite(sheet.count(first + 1), turns, sprite, off),
                     0.0,
                     false,
                 )
@@ -258,16 +292,14 @@ impl Shown<'_> {
                 (sprite as i32, self.rotation, off < 0.0)
             };
             if let Ok(sprite) = usize::try_from(sprite) {
-                self.push(
-                    first + 1,
+                let pick = SpritePick {
+                    sequence: first + 1,
                     sprite,
                     rotation,
-                    end_on * self.fade,
+                    fade: end_on * self.fade,
                     mirror,
-                    view,
-                    system,
-                    quads,
-                );
+                };
+                self.push(pick, view, system, quads);
             }
         }
         if 1.0 - end_on > 0.05 {
@@ -276,18 +308,31 @@ impl Shown<'_> {
             let screen = [dot(axis, view.right), dot(axis, view.up)];
             let rotation = screen[1].atan2(screen[0]);
             if let Ok(at) = usize::try_from(at) {
-                self.push(
-                    first,
-                    at,
+                let pick = SpritePick {
+                    sequence: first,
+                    sprite: at,
                     rotation,
-                    (1.0 - end_on) * self.fade,
-                    false,
-                    view,
-                    system,
-                    quads,
-                );
+                    fade: (1.0 - end_on) * self.fade,
+                    mirror: false,
+                };
+                self.push(pick, view, system, quads);
             }
         }
+    }
+}
+
+/// `build_sprite_rotational`'s end-on sprite when sprites animate sideways
+/// (HCEX 0x837ECBC8): the angle turned through, from the sprite, or `count -
+/// sprite` when seen from behind. The game wraps neither, so this can land
+/// past the sequence (`count` itself for sprite 0 from behind, up to
+/// `2 * count - 1` otherwise), and `build_sprite` then draws nothing; so
+/// does [`CeSpriteSheet::corners`](crate::app::model_preview::ce::sprite_sheet::CeSpriteSheet::corners).
+pub(super) fn sideways_sprite(count: usize, turns: f32, sprite: usize, off: f32) -> i32 {
+    let count = count as f32;
+    if off < 0.0 {
+        count as i32 - sprite as i32
+    } else {
+        ((count * turns + 0.5) % count + sprite as f32) as i32
     }
 }
 
@@ -302,6 +347,11 @@ pub(crate) fn unattached_quads(
     time: f32,
 ) -> Vec<CePctlQuad> {
     let mut quads = Vec::new();
-    system_quads(def, running, index, view, &pixel, random, time, &mut quads);
+    let seen = SeenAt {
+        view,
+        pixel: &pixel,
+        time,
+    };
+    system_quads(def, running, index, seen, random, &mut quads);
     quads
 }

@@ -3,21 +3,6 @@
 
 use super::*;
 
-pub(in crate::app) struct TerminalState {
-    pub(in crate::app) input: String,
-    pub(in crate::app) lines: Vec<TerminalLineEntry>,
-    pub(in crate::app) history: Vec<String>,
-    pub(in crate::app) history_cursor: Option<usize>,
-    pub(in crate::app) refocus_input: bool,
-    pub(in crate::app) running: bool,
-    pub(in crate::app) running_id: Option<u64>,
-    pub(in crate::app) next_run_id: u64,
-    pub(in crate::app) running_command: Option<String>,
-    pub(in crate::app) last_log_path: Option<PathBuf>,
-    pub(in crate::app) process: Option<TerminalProcess>,
-    pub(in crate::app) scroll_to_bottom: bool,
-}
-
 pub(in crate::app) struct TerminalLineEntry {
     pub(in crate::app) text: String,
     pub(in crate::app) severity: TerminalLineSeverity,

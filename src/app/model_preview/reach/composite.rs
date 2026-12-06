@@ -4,20 +4,24 @@
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::HALF_LENS;
-use super::super::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::HALF_LENS;
+use crate::app::model_preview::gen3::render::Gen3Cx;
 use super::render::ReachGame;
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::image::Sampler;
-use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};
 use crate::app::model_preview::gl::texture::upload_image_linear;
 use crate::app::model_preview::load::TagReader;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 impl ReachGame {
     /// Reach's `final_composite`: see [`REACH_COMPOSITE_FRAGMENT`].
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_composite(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -30,72 +34,80 @@ impl ReachGame {
         let state = &mut *cx.state;
         let noise = cx.frame.preview.reach.screen_noise.as_ref();
         unsafe {
-            if self.noise.is_none()
-                && let Some((image, texels, mips)) = noise
-            {
+            let held = self.noise.as_ref().map(|(image, _)| std::sync::Arc::as_ptr(image));
+            if held != noise.map(|(image, ..)| std::sync::Arc::as_ptr(image)) {
+                if let Some((_, Some(texture))) = self.noise.take() {
+                    gl.delete_texture(texture);
+                }
                 // Sampler 7: wrapped, point.
                 let sampler = Sampler {
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Point,
                 };
-                self.noise = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), Some(sampler));
+                self.noise = noise.map(|(image, texels, mips)| {
+                    let uploaded = upload_image_linear(gl, image, *texels, mips.as_deref(), Some(sampler));
+                    (std::sync::Arc::clone(image), uploaded)
+                });
             }
+            let noise_texture = self.noise.as_ref().and_then(|(_, texture)| *texture);
             if self.composite_program.is_none() {
-                self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT);
+                self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.composite_program else {
+            let Some(linked) = self.composite_program.as_ref() else {
                 return;
             };
-            let at = |name: &str| gl.get_uniform_location(program, name);
+            let program = linked.program;
+            let at = |name: &str| linked.location(gl, name);
             PassState::new()
                 .use_program(program)
-                .sampler(0, glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
-                .sampler(1, glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
-                .sampler(2, glow::TEXTURE_2D, depth, at("scene_depth"))
+                .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
+                .sampler(TextureUnit(1), glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
+                .sampler(TextureUnit(2), glow::TEXTURE_2D, depth, at("scene_depth"))
                 .sampler(
-                    3,
+                    TextureUnit(3),
                     glow::TEXTURE_2D,
-                    self.noise.or(core.black_flat),
+                    noise_texture.or(core.black_flat),
                     at("noise"),
                 )
-                .active_texture(glow::TEXTURE0)
+                .active_texture(TextureUnit(0))
                 .apply(gl);
             let matrix = screen.color_matrix();
             let columns: [f32; 16] = std::array::from_fn(|at| matrix[at % 4][at / 4]);
             gl.uniform_matrix_4_f32_slice(
-                gl.get_uniform_location(program, "hue_saturation").as_ref(),
+                at("hue_saturation").as_ref(),
                 false,
                 &columns,
             );
             let gamma = reach_composite_gamma(screen.gamma());
-            gl.uniform_1_f32(gl.get_uniform_location(program, "gamma").as_ref(), gamma);
+            gl.uniform_1_f32(at("gamma").as_ref(), gamma);
             // With no map to read, no noise.
-            let [bright, dark] = if self.noise.is_some() {
+            let [bright, dark] = if noise_texture.is_some() {
                 screen.noise()
             } else {
                 [0.0; 2]
             };
             let params = reach_noise_params(bright, dark);
             gl.uniform_4_f32_slice(
-                gl.get_uniform_location(program, "noise_params").as_ref(),
+                at("noise_params").as_ref(),
                 &params,
             );
             // `real_random`'s two draws, new each frame.
             self.noise_frame = self.noise_frame.wrapping_add(1);
             let frame_number = self.noise_frame as f32;
             let random =
-                [0, 1].map(|salt| super::super::gen3::shield::real_random(frame_number, salt));
+                [0, 1].map(|salt| crate::app::model_preview::common::random::hashed_real(frame_number, salt));
             let [x, y] = reach_noise_offset(self.noise_frame, random);
             gl.uniform_2_f32(
-                gl.get_uniform_location(program, "noise_offset").as_ref(),
+                at("noise_offset").as_ref(),
                 x,
                 y,
             );
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "dark_multiplier").as_ref(),
+                at("dark_multiplier").as_ref(),
                 REACH_DARK_MULTIPLIER,
             );
-            core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
+            core.set_composite_window(gl, linked, screen.view_scale(HALF_LENS));
             premultiplied_over(state.empty_array(gl)).apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             PassState::new().enable(glow::DEPTH_TEST).apply(gl);
@@ -146,16 +158,16 @@ pub(in crate::app::model_preview) const REACH_COMPOSITE_FRAGMENT: &str =
 /// its bright and dark noise from (sampler 7 of MCC `sub_140841DE0`).
 pub(in crate::app::model_preview) fn read_reach_screen_noise(
     reader: &TagReader,
-) -> Option<super::super::gen3::materials::Gen3Bitmap> {
+) -> Option<crate::app::model_preview::gen3::materials::Gen3Bitmap> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let defaults = elements(globals.root(), "default bitmaps");
     let noise = defaults.get(REACH_SCREEN_NOISE_BITMAP)?;
     let path = noise
         .read_tag_ref_path("default bitmaps")
         .filter(|path| !path.is_empty())?;
-    super::super::gen3::materials::read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
+    crate::app::model_preview::gen3::materials::read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
 }
 
 #[cfg(test)]

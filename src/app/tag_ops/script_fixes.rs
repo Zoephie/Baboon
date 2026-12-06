@@ -2,13 +2,16 @@
 //! windows show, and the fix their jobs apply. The logic is
 //! [`crate::core::script_paths`]; this is how the windows and jobs use it.
 use super::*;
-use crate::app::browser::bulk_rename::ScriptRows;
+use crate::app::ui_kit::review_rows::ScriptRows;
 use crate::core::folder_merge::Transaction;
 use crate::core::script_paths::{
     ChangeKind, ScriptChanges, ScriptFixSummary, ScriptKit, ScriptReport, check_scripts,
     fix_scripts,
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::fmt::Write as _;
 
 fn loose_source(root: &Path, game: Option<GameId>) -> TagSource {
     TagSource::LooseFolder {
@@ -28,34 +31,78 @@ pub(in crate::app) fn renames(old: &[TagEntry], new: &[TagEntry]) -> ScriptChang
 }
 
 /// Which scripts `changes` affects, for a review. A game without checked
-/// scripts, or a check that fails, reports none.
+/// scripts reports none. `data` is the kit's data folder from its layout
+/// (`LoadedSourceData::kit_layout`); `None` means the standard one beside
+/// `root`.
 pub(in crate::app) fn check(
     root: &Path,
+    data: Option<&Path>,
     game: Option<GameId>,
     entries: &[TagEntry],
     changes: &ScriptChanges,
     cancelled: &dyn Fn() -> bool,
-) -> ScriptReport {
-    let empty = ScriptReport {
-        kind: changes.kind(),
-        scripts: Vec::new(),
+) -> Result<ScriptReport, String> {
+    let Some(game) = game else {
+        return Ok(ScriptReport {
+            kind: changes.kind(),
+            ..ScriptReport::default()
+        });
     };
-    let Some(game) = game else { return empty };
     let source = loose_source(root, Some(game));
     let kit = ScriptKit {
         tags_root: root,
+        data,
         game,
         source: &source,
         entries,
     };
-    check_scripts(&kit, changes, cancelled).unwrap_or(empty)
+    check_scripts(&kit, changes, cancelled)
+}
+
+/// A review's script rows from [`check`]. A check that failed says so rather
+/// than reporting that no script is affected, since the apply may then find
+/// scripts it cannot fix.
+pub(in crate::app) fn check_rows(
+    root: &Path,
+    data: Option<&Path>,
+    game: Option<GameId>,
+    entries: &[TagEntry],
+    changes: &ScriptChanges,
+    cancelled: &dyn Fn() -> bool,
+) -> ScriptRows {
+    let report = check(root, data, game, entries, changes, cancelled);
+    rows_from(game, changes.kind(), Some(&report))
+}
+
+/// Script rows for a finished check (`Some`) or one still running (`None`).
+fn rows_from(
+    game: Option<GameId>,
+    kind: ChangeKind,
+    report: Option<&Result<ScriptReport, String>>,
+) -> ScriptRows {
+    match report {
+        None => ScriptRows::new(game, kind, None),
+        Some(Ok(report)) => ScriptRows::new(game, kind, Some(report)),
+        Some(Err(error)) => {
+            let empty = ScriptReport {
+                kind,
+                ..ScriptReport::default()
+            };
+            let mut rows = ScriptRows::new(game, kind, Some(&empty));
+            if !rows.notes.iter().any(|note| note == crate::core::script_paths::NOT_CHECKED_NOTE) {
+                rows.notes.push(format!("Could not check scripts: {error}"));
+            }
+            rows
+        }
+    }
 }
 
 /// Rewrite the script paths a rename or move changes, recording every file
 /// in `transaction`. `relocate` maps a tag's path before the operation to
-/// where it is now.
+/// where it is now. `data` is as for [`check`].
 pub(in crate::app) fn fix(
     root: &Path,
+    data: Option<&Path>,
     game: Option<GameId>,
     entries: &[TagEntry],
     changes: &ScriptChanges,
@@ -68,6 +115,7 @@ pub(in crate::app) fn fix(
     let source = loose_source(root, Some(game));
     let kit = ScriptKit {
         tags_root: root,
+        data,
         game,
         source: &source,
         entries,
@@ -82,16 +130,12 @@ pub(in crate::app) fn report(
     lines: &mut Vec<String>,
 ) {
     if summary.fixed > 0 {
-        status.push_str(&format!(
-            ", and {} path(s) in {} script(s)",
-            summary.fixed, summary.scripts
-        ));
+        let _ = write!(status, ", and {} path(s) in {} script(s)",
+            summary.fixed, summary.scripts);
     }
     if summary.cant_fix > 0 {
-        status.push_str(&format!(
-            "; {} script path(s) could not be fixed (see terminal)",
-            summary.cant_fix
-        ));
+        let _ = write!(status, "; {} script path(s) could not be fixed (see terminal)",
+            summary.cant_fix);
     }
     lines.extend(summary.line());
 }
@@ -100,8 +144,20 @@ pub(in crate::app) fn report(
 pub(in crate::app) struct ScriptCheck {
     game: Option<GameId>,
     kind: ChangeKind,
-    pending: Option<Receiver<ScriptReport>>,
-    report: Option<ScriptReport>,
+    pending: Option<Receiver<Result<ScriptReport, String>>>,
+    report: Option<Result<ScriptReport, String>>,
+    /// The rows for `report`, worked out once it lands rather than each
+    /// frame the window draws (each row and tooltip is formatted text).
+    rows: Option<ScriptRows>,
+    /// Set when the window lets go of the check, so a scan nobody will read
+    /// stops instead of running on beside the next one.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ScriptCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl ScriptCheck {
@@ -110,41 +166,48 @@ impl ScriptCheck {
     pub fn start(
         ctx: &egui::Context,
         root: PathBuf,
+        data: Option<PathBuf>,
         game: Option<GameId>,
-        entries: Vec<TagEntry>,
+        entries: Arc<Vec<TagEntry>>,
         changes: ScriptChanges,
     ) -> Self {
         let kind = changes.kind();
         let checked = crate::core::script_paths::script_support(game)
             == Some(crate::core::script_paths::ScriptSupport::Checked);
+        let cancel = Arc::new(AtomicBool::new(false));
         if !checked || changes.is_empty() {
             return Self {
                 game,
                 kind,
                 pending: None,
-                report: Some(ScriptReport {
+                report: Some(Ok(ScriptReport {
                     kind,
-                    scripts: Vec::new(),
-                }),
+                    ..ScriptReport::default()
+                })),
+                rows: None,
+                cancel,
             };
         }
         let (sender, receiver) = mpsc::channel();
-        // A check that panics reports no scripts rather than leaving the
-        // window checking.
+        // A check that panics says so rather than leaving the window checking.
+        let worker_cancel = Arc::clone(&cancel);
         crate::app::shell::spawn_worker(
             &sender,
             ctx,
-            move || check(&root, game, &entries, &changes, &|| false),
-            move |_| ScriptReport {
-                kind,
-                scripts: Vec::new(),
+            move || {
+                check(&root, data.as_deref(), game, &entries, &changes, &|| {
+                    worker_cancel.load(Ordering::Relaxed)
+                })
             },
+            move |_| Err("the check stopped unexpectedly".to_owned()),
         );
         Self {
             game,
             kind,
             pending: Some(receiver),
             report: None,
+            rows: None,
+            cancel,
         }
     }
 
@@ -169,13 +232,10 @@ impl ScriptCheck {
             let TagSource::LooseFolder { root, game, .. } = &source.source else {
                 return ScriptRows::default();
             };
-            let entries = if source.all_entries.is_empty() {
-                source.entries.clone()
-            } else {
-                source.all_entries.clone()
-            };
+            let entries = source.shared_full_entry_set();
             let changes = changes(&entries);
-            *slot = Some(Self::start(cx.egui, root.clone(), *game, entries, changes));
+            let data = source.kit_layout().map(|layout| layout.data);
+            *slot = Some(Self::start(cx.egui, root.clone(), data, *game, entries, changes));
         }
         slot.as_mut().map(Self::rows).unwrap_or_default()
     }
@@ -189,16 +249,17 @@ impl ScriptCheck {
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.report = Some(ScriptReport {
-                        kind: self.kind,
-                        scripts: Vec::new(),
-                    });
+                    self.report = Some(Err("the check stopped unexpectedly".to_owned()));
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        ScriptRows::new(self.game, self.kind, self.report.as_ref())
+        if self.report.is_none() {
+            return rows_from(self.game, self.kind, None);
+        }
+        let (game, kind, report) = (self.game, self.kind, self.report.as_ref());
+        self.rows.get_or_insert_with(|| rows_from(game, kind, report)).clone()
     }
 }
 
@@ -309,17 +370,17 @@ mod tests {
 
     fn rename_folder(kit: &LooseKit) -> Result<crate::app::shell::FolderRefactorFinished, String> {
         let (tx, _rx) = mpsc::channel();
-        run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/characters/grunt"),
-            kit.path("objects/characters"),
-            Some("grunt_v2".into()),
-            true,
-            "Renaming folder".into(),
-            kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
+        run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/characters/grunt"), destination_parent: &kit.path("objects/characters"), new_name: Some("grunt_v2"), move_folder: true },
+            "Renaming folder",
+            None,
             &tx,
         )
     }
@@ -328,15 +389,19 @@ mod tests {
     fn moving_one_tag_fixes_the_paths_that_mean_it_in_data_and_the_scenario() {
         let kit = kit("script-fixes-move-tag");
         let (tx, _rx) = mpsc::channel();
-        let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry(&kit, "objects/characters/grunt/grunt.biped"),
-            COVENANT.into(),
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            None,
+            &entry(&kit, "objects/characters/grunt/grunt.biped"),
+            COVENANT,
+            crate::app::shell::LockKind::Move,
             "Moving tag".into(),
-            kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
             &tx,
         )
         .unwrap();
@@ -411,18 +476,18 @@ mod tests {
         let context = folder_merge_ops::MergeContext {
             recovery: Err("Rename must not overwrite anything".into()),
             control: std::sync::Arc::new(super::super::folder_merge_review::MergeControl::default()),
+            data: None,
         };
-        let done = folder_merge_ops::run_renames(
-            kit.root.clone(),
-            vec![(
-                kit.path("objects/characters/grunt"),
-                kit.path("objects/characters/grunt_v2"),
-            )],
-            kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
-            context,
+        let done = folder_merge_ops::run_renames_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            &[( kit.path("objects/characters/grunt"), kit.path("objects/characters/grunt_v2"), )],
+            &context,
             &tx,
         )
         .unwrap();
@@ -479,7 +544,7 @@ mod tests {
 
     #[test]
     fn script_rows_say_what_breaks_and_what_cannot_be_fixed() {
-        use crate::app::browser::bulk_rename::ScriptRows;
+        use crate::app::ui_kit::review_rows::ScriptRows;
         let kit = kit("script-fixes-rows");
         let entries = kit.entries();
         let biped = r"objects\characters\grunt\grunt.biped";
@@ -487,9 +552,10 @@ mod tests {
             biped,
             Some(r"objects\characters\covenant\grunt\grunt.biped"),
         )]);
-        let report = check(&kit.root, Some(GameId::Halo2), &entries, &changes, &|| {
+        let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &changes, &|| {
             false
-        });
+        })
+        .unwrap();
         let rows = ScriptRows::new(Some(GameId::Halo2), changes.kind(), Some(&report));
         assert_eq!(rows.rows.len(), 1);
         let row = &rows.rows[0];
@@ -508,9 +574,10 @@ mod tests {
         );
 
         let deleting = ScriptChanges::deleting([biped]);
-        let report = check(&kit.root, Some(GameId::Halo2), &entries, &deleting, &|| {
+        let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &deleting, &|| {
             false
-        });
+        })
+        .unwrap();
         let rows = ScriptRows::new(Some(GameId::Halo2), deleting.kind(), Some(&report));
         assert_eq!(
             (rows.rows[0].count.as_str(), rows.rows[0].problem.as_deref()),
@@ -528,6 +595,25 @@ mod tests {
         assert_eq!(
             ScriptRows::new(Some(GameId::Halo4), ChangeKind::Rename, Some(&report)).notes,
             [crate::core::script_paths::NOT_CHECKED_NOTE]
+        );
+    }
+
+    /// A script check that fails tells the review so instead of reporting
+    /// that no script is affected.
+    #[test]
+    fn a_script_check_that_fails_says_so_rather_than_reporting_no_scripts() {
+        let kit = kit("script-fixes-failed-check");
+        let entries = kit.entries();
+        let changes = ScriptChanges::renaming([(
+            r"objects\characters\grunt\grunt.biped",
+            Some(r"objects\characters\covenant\grunt\grunt.biped"),
+        )]);
+        let rows = check_rows(&kit.root, None, Some(GameId::Halo2), &entries, &changes, &|| true);
+        assert!(rows.rows.is_empty());
+        assert!(
+            rows.notes.iter().any(|note| note.starts_with("Could not check scripts")),
+            "{:?}",
+            rows.notes
         );
     }
 }

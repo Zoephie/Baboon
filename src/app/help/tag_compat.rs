@@ -4,10 +4,10 @@
 //! `crate::tag_compat_build` and acting on it to `app::conversion`.
 
 use super::*;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 const TAG_COMPAT_FILE: &str = "tag_compat.sqlite3";
-const TAG_COMPAT_SCHEMA_VERSION: i64 = 1;
+use crate::core::artifacts::{TAG_COMPAT_SCHEMA_VERSION, csv_row};
 
 /// What happens to a field, struct or group crossing a profile pair. Mirrors
 /// the generator's `CompatVerdict`; kept separate so the read side does not
@@ -61,7 +61,7 @@ impl CompatVerdict {
             Self::HardBlocked => "cannot be converted",
             Self::Unknown => "not known to this version of Baboon; treat it as lost",
             Self::SourceOnly => "dropped — the target has no such field",
-            Self::OptionLoss => "some options have no counterpart",
+            Self::OptionLoss => "some values or options may not fit in the target",
             Self::TypeChangedSafe => "the same value, re-encoded",
             Self::RenamedProvable => "renamed, and the rename is recorded",
             Self::TargetOnly => "left at its default — the source has no such field",
@@ -135,8 +135,8 @@ fn lossless_verdict_sql() -> String {
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::app) struct CompatPair {
     pub(in crate::app) id: i64,
-    pub(in crate::app) source_game: String,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) source_game: GameId,
+    pub(in crate::app) target_game: GameId,
 }
 
 impl CompatPair {
@@ -168,14 +168,8 @@ pub(in crate::app) struct CompatFieldRow {
     pub(in crate::app) detail: String,
 }
 
-enum CompatDatabase {
-    Unloaded,
-    Loaded(Connection),
-    Failed(String),
-}
-
 pub(in crate::app) struct TagCompatUiState {
-    database: CompatDatabase,
+    database: LazyDatabase,
     pub(in crate::app) pairs: Vec<CompatPair>,
     pub(in crate::app) pair: usize,
     pub(in crate::app) losses_only: bool,
@@ -185,12 +179,16 @@ pub(in crate::app) struct TagCompatUiState {
     pub(in crate::app) fields: Vec<CompatFieldRow>,
     last_query: Option<(usize, bool, String)>,
     last_group: Option<(usize, String, bool)>,
+    /// The source and target games a focus asked for when the database has
+    /// no rows for that pair. The window says so and shows nothing, rather
+    /// than answering for whichever pair was selected before.
+    pub(in crate::app) unavailable_pair: Option<(GameId, GameId)>,
 }
 
 impl Default for TagCompatUiState {
     fn default() -> Self {
         Self {
-            database: CompatDatabase::Unloaded,
+            database: LazyDatabase::Unloaded,
             pairs: Vec::new(),
             pair: 0,
             // A reader opens this to find out what they will lose. Thirty
@@ -202,20 +200,18 @@ impl Default for TagCompatUiState {
             fields: Vec::new(),
             last_query: None,
             last_group: None,
+            unavailable_pair: None,
         }
     }
 }
 
 impl TagCompatUiState {
     pub(in crate::app) fn error(&self) -> Option<&str> {
-        match &self.database {
-            CompatDatabase::Failed(error) => Some(error),
-            _ => None,
-        }
+        self.database.error()
     }
 
     pub(in crate::app) fn ensure_loaded(&mut self, docs_root: &Path) {
-        if !matches!(self.database, CompatDatabase::Unloaded) {
+        if !matches!(self.database, LazyDatabase::Unloaded) {
             return;
         }
         let path = docs_root.join(TAG_COMPAT_FILE);
@@ -223,38 +219,57 @@ impl TagCompatUiState {
             Ok(connection) => match query_pairs(&connection) {
                 Ok(pairs) => {
                     self.pairs = pairs;
-                    CompatDatabase::Loaded(connection)
+                    LazyDatabase::Loaded(connection)
                 }
-                Err(error) => CompatDatabase::Failed(error),
+                Err(error) => LazyDatabase::Failed(error),
             },
-            Err(error) => CompatDatabase::Failed(error),
+            Err(error) => LazyDatabase::Failed(error),
         };
     }
 
     /// Point the window at a specific pair and group — the hook the import and
     /// conversion dialogs use so "what transfers for this group?" lands on the
     /// answer rather than on a search box.
-    pub(in crate::app) fn focus(&mut self, source_game: &str, target_game: &str, group: &str) {
-        if let Some(index) = self
+    ///
+    /// Returns whether the database covers the pair. When it does not, the
+    /// window shows that instead of rows: the link promised this group in
+    /// this direction, and another pair's rows would answer a different
+    /// question.
+    pub(in crate::app) fn focus(&mut self, source_game: GameId, target_game: GameId, group: &str) -> bool {
+        let Some(index) = self
             .pairs
             .iter()
             .position(|pair| pair.source_game == source_game && pair.target_game == target_game)
-        {
-            self.pair = index;
-        }
+        else {
+            self.unavailable_pair = Some((source_game, target_game));
+            group.clone_into(&mut self.search);
+            self.selected_group = None;
+            self.groups.clear();
+            self.fields.clear();
+            self.last_query = None;
+            self.last_group = None;
+            return false;
+        };
+        self.pair = index;
+        self.unavailable_pair = None;
         // A focused group is one the caller already knows is interesting, so
         // show all of it rather than only its losses.
         self.losses_only = false;
-        self.search = group.to_owned();
+        group.clone_into(&mut self.search);
         self.selected_group = Some(group.to_owned());
         self.last_query = None;
         self.last_group = None;
+        true
     }
 
     pub(in crate::app) fn refresh(&mut self) {
-        let query = (self.pair, self.losses_only, self.search.clone());
-        if self.last_query.as_ref() != Some(&query) {
-            let CompatDatabase::Loaded(connection) = &self.database else {
+        // Compared in place: this runs every frame the tab is drawn.
+        let unchanged = self.last_query.as_ref().is_some_and(|(pair, losses_only, search)| {
+            *pair == self.pair && *losses_only == self.losses_only && *search == self.search
+        });
+        if !unchanged {
+            let query = (self.pair, self.losses_only, self.search.clone());
+            let LazyDatabase::Loaded(connection) = &self.database else {
                 return;
             };
             let Some(pair) = self.pairs.get(self.pair) else {
@@ -274,21 +289,24 @@ impl TagCompatUiState {
                     }
                 }
                 Err(error) => {
-                    self.database = CompatDatabase::Failed(error);
+                    self.database = LazyDatabase::Failed(error);
                     return;
                 }
             }
         }
 
-        let Some(group) = self.selected_group.clone() else {
+        let Some(group) = self.selected_group.as_deref() else {
             self.fields.clear();
             return;
         };
-        let key = (self.pair, group.clone(), self.losses_only);
-        if self.last_group.as_ref() == Some(&key) {
+        if self.last_group.as_ref().is_some_and(|(pair, last, losses_only)| {
+            *pair == self.pair && last == group && *losses_only == self.losses_only
+        }) {
             return;
         }
-        let CompatDatabase::Loaded(connection) = &self.database else {
+        let group = group.to_owned();
+        let key = (self.pair, group.clone(), self.losses_only);
+        let LazyDatabase::Loaded(connection) = &self.database else {
             return;
         };
         let Some(pair) = self.pairs.get(self.pair) else {
@@ -299,7 +317,7 @@ impl TagCompatUiState {
                 self.fields = fields;
                 self.last_group = Some(key);
             }
-            Err(error) => self.database = CompatDatabase::Failed(error),
+            Err(error) => self.database = LazyDatabase::Failed(error),
         }
     }
 
@@ -346,39 +364,13 @@ impl TagCompatUiState {
     }
 }
 
-fn csv_row(cells: &[&str]) -> String {
-    cells
-        .iter()
-        .map(|cell| {
-            if cell.contains([',', '"', '\n']) {
-                format!("\"{}\"", cell.replace('"', "\"\""))
-            } else {
-                (*cell).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 fn open_database(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open_with_flags(
+    let (connection, version) = crate::core::bundled::open_readonly_with_schema_version(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-    let version: Option<String> = connection
-        .query_row(
-            "SELECT value FROM meta WHERE key='schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| format!("Could not read the tag compatibility schema: {error}"))?;
-    if version
-        .as_deref()
-        .and_then(|value| value.parse::<i64>().ok())
-        != Some(TAG_COMPAT_SCHEMA_VERSION)
-    {
+        "meta",
+        "the tag compatibility",
+    )?;
+    if version != Some(TAG_COMPAT_SCHEMA_VERSION) {
         return Err(format!(
             "Unsupported tag compatibility schema in {} (expected version {}). \
              Rebuild it with `cargo run --bin build_tag_compat`.",
@@ -395,10 +387,18 @@ fn query_pairs(connection: &Connection) -> Result<Vec<CompatPair>, String> {
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
+            // A game this build does not know fails the read, naming it,
+            // rather than leaving its pair out unannounced.
+            let game = |column: usize| -> rusqlite::Result<GameId> {
+                let id: String = row.get(column)?;
+                id.parse().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
+                })
+            };
             Ok(CompatPair {
                 id: row.get(0)?,
-                source_game: row.get(1)?,
-                target_game: row.get(2)?,
+                source_game: game(1)?,
+                target_game: game(2)?,
             })
         })
         .map_err(|error| error.to_string())?;
@@ -417,7 +417,7 @@ fn query_groups(
          FROM groups
          WHERE pair_id=?1
            AND (?2=0 OR verdict NOT IN ({}))
-           AND (?3='' OR group_name LIKE '%'||?3||'%')
+           AND (?3='' OR group_name LIKE '%'||?3||'%' ESCAPE '\\')
          ORDER BY group_name",
         lossless_verdict_sql(),
     );
@@ -425,7 +425,7 @@ fn query_groups(
         .prepare(&sql)
         .map_err(|error| error.to_string())?;
     let rows = statement
-        .query_map(params![pair, losses_only as i64, search.trim()], |row| {
+        .query_map(params![pair, losses_only as i64, super::escape_like(search.trim())], |row| {
             Ok(CompatGroupRow {
                 group: row.get(0)?,
                 verdict: CompatVerdict::parse(&row.get::<_, String>(1)?),
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn the_animation_graph_reports_its_losses_with_locations() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         state.refresh();
 
         assert_eq!(
@@ -604,11 +604,11 @@ mod tests {
     #[test]
     fn focusing_a_group_selects_it_and_shows_everything() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "sound_looping");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "sound_looping");
         state.refresh();
         assert!(!state.losses_only);
         assert_eq!(state.selected_group.as_deref(), Some("sound_looping"));
-        assert_eq!(state.pairs[state.pair].source_game, "haloreach_mcc");
+        assert_eq!(state.pairs[state.pair].source_game, GameId::HaloReach);
     }
 
     /// The export is the "sheet" deliverable, and it exports what is on screen —
@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn the_export_matches_what_is_on_screen() {
         let mut state = loaded();
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         state.refresh();
         let csv = state.visible_csv();
 
@@ -678,16 +678,35 @@ mod tests {
         );
 
         // A group selected, with rows for the grid to lay out.
-        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         render(&mut state);
         assert!(!state.fields.is_empty(), "the grid had rows to lay out");
 
         // And the clean case, where the grid is empty and the "nothing to report"
         // message takes its place.
-        state.focus("haloreach_mcc", "haloce_evolved", "sound_looping");
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "sound_looping");
         state.losses_only = true;
         render(&mut state);
         assert!(state.fields.is_empty(), "sound_looping loses nothing");
+    }
+
+    /// A pair the database does not cover is said to be missing, and no other
+    /// pair's rows stand in for it.
+    #[test]
+    fn focusing_a_pair_without_data_shows_nothing_rather_than_another_pair() {
+        let mut state = loaded();
+        state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
+        state.refresh();
+        assert!(!state.fields.is_empty());
+        assert!(!state.focus(GameId::Halo3, GameId::CampaignEvolved, "model_animation_graph"));
+        assert_eq!(
+            state.unavailable_pair,
+            Some((GameId::Halo3, GameId::CampaignEvolved))
+        );
+        assert!(state.groups.is_empty() && state.fields.is_empty());
+        assert!(state.selected_group.is_none());
+        assert!(state.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph"));
+        assert!(state.unavailable_pair.is_none());
     }
 
     /// The reverse direction is a different question with a different answer, and
@@ -695,10 +714,10 @@ mod tests {
     #[test]
     fn the_two_directions_disagree_about_what_is_dropped() {
         let mut forward = loaded();
-        forward.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        forward.focus(GameId::HaloReach, GameId::CampaignEvolved, "model_animation_graph");
         forward.refresh();
         let mut backward = loaded();
-        backward.focus("haloce_evolved", "haloreach_mcc", "model_animation_graph");
+        backward.focus(GameId::CampaignEvolved, GameId::HaloReach, "model_animation_graph");
         backward.refresh();
 
         let dropped = |state: &TagCompatUiState| -> Vec<String> {
@@ -751,5 +770,35 @@ mod tests {
             ]
         );
         assert_eq!(query_groups(&connection, 1, false, "").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_cell_holding_a_carriage_return_is_quoted() {
+        assert_eq!(csv_row(&["a\rb", "c"]), "\"a\rb\",c");
+    }
+
+    #[test]
+    fn the_group_filter_matches_an_underscore_literally() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE groups (pair_id INTEGER, group_name TEXT, verdict TEXT,
+                 size_diff_structs INTEGER, source_only_fields INTEGER,
+                 target_only_fields INTEGER, blocked_reason TEXT);
+             INSERT INTO groups VALUES (1, 'sound_looping', 'identical', 0, 0, 0, NULL);
+             INSERT INTO groups VALUES (1, 'soundXlooping', 'identical', 0, 0, 0, NULL);
+             INSERT INTO groups VALUES (1, 'sound%looping', 'identical', 0, 0, 0, NULL);",
+            )
+            .unwrap();
+        let names = |search: &str| -> Vec<String> {
+            query_groups(&connection, 1, false, search)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.group)
+                .collect()
+        };
+        assert_eq!(names("sound_looping"), ["sound_looping"]);
+        assert_eq!(names("sound%"), ["sound%looping"]);
+        assert_eq!(names("looping").len(), 3);
     }
 }

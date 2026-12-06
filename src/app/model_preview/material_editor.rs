@@ -13,7 +13,9 @@
 //! (`editor::material_editor`); this is what it reads from the preview, and
 //! what the viewport draws for its hover.
 
-use super::{ModelPreviewLayer, RenderModelPreview};
+use crate::app::model_preview::data::{
+    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
+};
 
 /// One shader the preview draws with: its group and tag path, the path
 /// compared without case or slash style, as tag paths are.
@@ -27,7 +29,7 @@ impl MaterialKey {
     pub(in crate::app) fn new(group: u32, path: &str) -> Self {
         Self {
             group,
-            path: path.replace('/', "\\").to_ascii_lowercase(),
+            path: crate::core::tag_path::comparable(path),
         }
     }
 }
@@ -74,6 +76,9 @@ pub(in crate::app) struct MaterialLive {
     /// The key of each material's shader tag in the kit, once looked up,
     /// or why it has none.
     pub(in crate::app) documents: std::collections::BTreeMap<MaterialKey, Result<String, String>>,
+    /// The definition docs of each held shader, by its key: the card draws a
+    /// shader with its own group's explanations, not the previewed model's.
+    pub(in crate::app) docs: std::collections::HashMap<String, std::sync::Arc<crate::app::help::DefDocs>>,
     /// Each held document as the drawn materials were resolved from it. A
     /// document missing here is drawn as its file, which a clean one is.
     pub(in crate::app) drawn: std::collections::HashMap<String, DrawnFrom>,
@@ -103,10 +108,37 @@ pub(in crate::app) struct EditorRenderModel {
     /// The groups its shader reference takes, as its definition lists them
     /// (empty: any).
     pub(in crate::app) allowed: Vec<u32>,
-    /// Its document's content stamp the preview was last drawn from (`None`
-    /// inside: no document; `None` outside: not yet seen).
-    pub(in crate::app) drawn: Option<Option<(u64, u64)>>,
+    /// Its document's content stamp the preview was last drawn from.
+    pub(in crate::app) drawn: DrawnStamp,
 }
+
+/// The content stamp of a document the preview was last drawn from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum DrawnStamp {
+    /// Not seen yet: nothing to compare with.
+    #[default]
+    Unseen,
+    /// Seen with no document open.
+    NoDocument,
+    /// Seen at this stamp.
+    Stamp(crate::core::document::ContentStamp),
+}
+
+impl DrawnStamp {
+    /// What was seen: a document's stamp, or no document.
+    pub(in crate::app) fn of(stamp: Option<crate::core::document::ContentStamp>) -> Self {
+        stamp.map_or(Self::NoDocument, Self::Stamp)
+    }
+
+    /// Whether what was seen differs from `now`; not before anything was.
+    pub(in crate::app) fn changed_to(self, now: Option<crate::core::document::ContentStamp>) -> bool {
+        self != Self::Unseen && self != Self::of(now)
+    }
+}
+
+/// A material's shader slots by index and reference, and the reference the first of
+/// them writes.
+pub(in crate::app) type ShaderSlots = (Vec<(u16, String)>, Option<(u32, String)>);
 
 /// The slots of a render model's material block that name the shader `key`:
 /// each one's index and field path, as the preview reads them (a Halo CE
@@ -116,7 +148,7 @@ pub(in crate::app) struct EditorRenderModel {
 pub(in crate::app) fn shader_slots(
     tag: &blam_tags::TagFile,
     key: &MaterialKey,
-) -> (Vec<(u16, String)>, Option<(u32, String)>) {
+) -> ShaderSlots {
     let root = tag.root();
     let mut slots = Vec::new();
     let mut reference = None;
@@ -142,13 +174,13 @@ pub(in crate::app) fn shader_slots(
 pub(in crate::app) struct DrawnFrom {
     /// The document's content stamp, or `None` for its file (the document
     /// gone, its edits discarded).
-    pub(in crate::app) stamp: Option<(u64, u64)>,
+    pub(in crate::app) stamp: Option<crate::core::document::ContentStamp>,
     /// The picker draft drawn over it, by [`DraftPreview::seq`]; 0 for none.
     pub(in crate::app) draft: u64,
 }
 
 impl DrawnFrom {
-    pub(in crate::app) fn document(stamp: Option<(u64, u64)>) -> Self {
+    pub(in crate::app) fn document(stamp: Option<crate::core::document::ContentStamp>) -> Self {
         Self { stamp, draft: 0 }
     }
 }
@@ -163,7 +195,7 @@ pub(in crate::app) struct DraftPreview {
     pub(in crate::app) ops: crate::core::document::apply::DeferredOps,
     /// The document's layout stamp the picker opened on: a draft for a
     /// layout since changed is dropped, as OK would refuse it.
-    pub(in crate::app) layout_stamp: Option<(u64, u64)>,
+    pub(in crate::app) layout_stamp: Option<crate::core::document::LayoutStamp>,
     /// Bumped with each draft, so each is drawn.
     pub(in crate::app) seq: u64,
 }
@@ -171,7 +203,7 @@ pub(in crate::app) struct DraftPreview {
 impl MaterialLive {
     /// A load has begun: what was resolved belonged to the one before, and
     /// the held documents are drawn as the load reads them, at `stamps`.
-    pub(in crate::app) fn restart(&mut self, stamps: std::collections::HashMap<String, Option<(u64, u64)>>) {
+    pub(in crate::app) fn restart(&mut self, stamps: std::collections::HashMap<String, Option<crate::core::document::ContentStamp>>) {
         self.drawn = stamps.into_iter().map(|(document, stamp)| (document, DrawnFrom::document(stamp))).collect();
         self.caches = None;
     }
@@ -207,59 +239,68 @@ impl EditorMaterial {
     }
 }
 
+/// [`editor_materials`] of `data`'s preview, found once for it: the Material
+/// Editor and the frame's highlight both ask on every paint, and a scenario
+/// names hundreds of materials over thousands of parts.
+pub(in crate::app) fn editor_materials_of(data: &crate::app::model_preview::data::ModelPreviewData) -> std::sync::Arc<[EditorMaterial]> {
+    data.editor_materials.get_or_find(data, 0, || editor_materials(&data.preview).into())
+}
+
 /// The shaders `preview` draws with, in the order it first names them.
 /// Materials with no shader (collision, physics) are left out.
 pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<EditorMaterial> {
     let mut list: Vec<EditorMaterial> = Vec::new();
+    let mut listed: std::collections::HashMap<MaterialKey, usize> = std::collections::HashMap::new();
+    // Each preview material's place in `list`, so a part finds its shader by
+    // index rather than by searching every shader's materials.
+    let mut listed_at: Vec<Option<usize>> = vec![None; preview.materials.len()];
     for (index, material) in preview.materials.iter().enumerate() {
         if material.shader_path.trim().is_empty() {
             continue;
         }
         let key = MaterialKey::new(material.shader_group, &material.shader_path);
-        let at = match list.iter().position(|listed| listed.key == key) {
-            Some(at) => at,
-            None => {
-                let label = material
-                    .shader_path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or(&material.shader_path)
-                    .to_owned();
-                list.push(EditorMaterial {
-                    key,
-                    path: material.shader_path.clone(),
-                    label,
-                    places: Vec::new(),
-                    indices: Vec::new(),
-                    overlay: false,
-                });
-                list.len() - 1
-            }
-        };
+        let at = *listed.entry(key.clone()).or_insert_with(|| {
+            let label = crate::core::tag_path::name(&material.shader_path).to_owned();
+            list.push(EditorMaterial {
+                key,
+                path: material.shader_path.clone(),
+                label,
+                places: Vec::new(),
+                indices: Vec::new(),
+                overlay: false,
+            });
+            list.len() - 1
+        });
         list[at].indices.push(index as u16);
+        listed_at[index] = Some(at);
     }
-    for material in &mut list {
-        material.overlay = !preview
-            .batches
-            .iter()
-            .any(|batch| material.indices.contains(&batch.material_index));
-        material.places = places(preview, material);
+    // The parts each shader draws, in part order.
+    let mut parts: Vec<Vec<&RenderModelPreviewBatch>> = vec![Vec::new(); list.len()];
+    for batch in &preview.batches {
+        if let Some(Some(at)) = listed_at.get(usize::from(batch.material_index)) {
+            parts[*at].push(batch);
+        }
+    }
+    for (material, parts) in list.iter_mut().zip(&parts) {
+        material.overlay = parts.is_empty();
+        material.places = places(preview, material.overlay, parts);
     }
     list
 }
 
-/// Where `material` draws besides the opened model's own parts.
-fn places(preview: &RenderModelPreview, material: &EditorMaterial) -> Vec<String> {
+/// Where a material draws besides the opened model's own parts, from the
+/// `parts` it draws.
+fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelPreviewBatch]) -> Vec<String> {
     let mut places = Vec::new();
     let mut add = |place: String| {
         if !places.contains(&place) {
             places.push(place);
         }
     };
-    if material.overlay {
+    if overlay {
         add("overlay".to_owned());
     }
-    for batch in preview.batches.iter().filter(|batch| material.indices.contains(&batch.material_index)) {
+    for batch in parts {
         let object = preview
             .materials
             .get(usize::from(batch.material_index))
@@ -308,7 +349,7 @@ pub(in crate::app) fn highlighted_batches(preview: &RenderModelPreview, material
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::{RenderModelPreviewBatch, RenderModelPreviewMaterial};
+    use crate::app::model_preview::data::{RenderModelPreviewBatch, RenderModelPreviewMaterial};
 
     fn material(path: &str, object: u8) -> RenderModelPreviewMaterial {
         RenderModelPreviewMaterial {

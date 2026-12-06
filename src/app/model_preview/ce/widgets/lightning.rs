@@ -1,15 +1,15 @@
 //! Lightning widgets: their markers, bolts and quads.
 
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::{
     CeRandom, FramebufferBlend, Image, SamplerKind, ViewFrame, argb, cross, decode_image, elements,
-    function_slot_of, has_flag, nonzero_unit, object_block, posed_on,
+    function_slot_of, has_flag, nonzero_unit, posed_on,
 };
 use blam_tags::TagFile;
 use std::sync::Arc;
 
-impl super::super::functions::ReadsOutputs for CeLightning {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLightning {
     fn object(&self) -> u8 {
         self.object
     }
@@ -76,7 +76,7 @@ fn read_lightning(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeLightning> {
-    let tag = reader.load(path, "lightning", b"elec").ok()?;
+    let tag = reader.load(path, "lightning", *b"elec").ok()?;
     let root = tag.root();
     // `lightning_submit` draws nothing unless the first marker is found; an
     // empty name counts, as the object's origin.
@@ -160,24 +160,19 @@ pub(in crate::app::model_preview) fn read_ce_lightning(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeLightning> {
-    let Some(block) = object_block(object, "widgets") else {
-        return Vec::new();
-    };
-    let group = u32::from_be_bytes(*b"elec");
-    elements(block, "widgets")
-        .iter()
-        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
-        .filter(|(kind, path)| *kind == group && !path.is_empty())
-        .filter_map(|(_, path)| read_lightning(reader, &path, owner, markers))
+    super::ce_widget_paths(object, *b"elec")
+        .into_iter()
+        .filter_map(|path| read_lightning(reader, &path, owner, markers))
         .collect()
 }
 
-pub(super) struct Lcg(pub(super) CeRandom);
-
-impl Lcg {
-    fn next(&mut self) -> f32 {
-        self.0.next()
-    }
+/// What the lightning's functions make of every bolt this frame: its
+/// thickness and brightness scales and its tint.
+#[derive(Clone, Copy)]
+struct BoltLook {
+    thickness_scale: f32,
+    brightness_scale: f32,
+    tint: [f32; 3],
 }
 
 /// A point of a bolt: place, thickness, and tint (alpha first).
@@ -190,7 +185,8 @@ struct BoltPoint {
 
 impl CeLightning {
     /// `lightning_submit`: `count` bolts through the markers, each displaced
-    /// across the view at every octave, drawn wherever one ends.
+    /// across the view at every octave, drawn wherever one ends. Added to
+    /// `quads`, which the caller keeps from one lightning to the next.
     pub(crate) fn quads(
         &self,
         outputs: &[f32; 4],
@@ -198,8 +194,9 @@ impl CeLightning {
         bones: Option<&[[f32; 4]]>,
         view: &ViewFrame,
         seed: u32,
-    ) -> Vec<CeLightningQuad> {
-        let mut random = Lcg(CeRandom(seed | 1));
+        quads: &mut Vec<CeLightningQuad>,
+    ) {
+        let mut random = CeRandom(seed | 1);
         let value = |source: Option<usize>| source.map_or(1.0, |slot| outputs[slot]);
         let jitter_scale = value(self.jitter_source);
         let thickness_scale = value(self.thickness_source);
@@ -208,7 +205,7 @@ impl CeLightning {
             .tint_source
             .map_or([1.0; 3], |slot| change_colors[slot]);
         // `lightning_offset_marker_position`, within the marker's bounds.
-        let placed = |marker: &LightningMarker, random: &mut Lcg| -> [f32; 3] {
+        let placed = |marker: &LightningMarker, random: &mut CeRandom| -> [f32; 3] {
             let random: [f32; 3] =
                 std::array::from_fn(|axis| (random.next() * 2.0 - 1.0) * marker.bounds[axis]);
             let local: [f32; 3] = std::array::from_fn(|axis| {
@@ -219,9 +216,9 @@ impl CeLightning {
             });
             posed_on(marker.node, local, [0.0; 3], bones).0
         };
-        let mut quads = Vec::new();
+        // Each bolt clears it before its first point.
+        let mut points: Vec<BoltPoint> = Vec::new();
         for _ in 0..self.count {
-            let mut points: Vec<BoltPoint> = Vec::new();
             let mut fresh = true;
             for (at, marker) in self.markers.iter().enumerate() {
                 if fresh {
@@ -233,19 +230,20 @@ impl CeLightning {
                     });
                     fresh = false;
                 }
+                // `lightning_submit` (HCEX 0x8380A0C0) draws a chain only
+                // past its third point, and starts afresh only when it drew:
+                // a shorter chain carries on, its next hop from the last
+                // point placed.
                 if marker.ends || at + 1 == self.markers.len() {
-                    if points.len() > 2 {
-                        self.strip(
-                            &points,
+                    if points.len() > 3 {
+                        let look = BoltLook {
                             thickness_scale,
                             brightness_scale,
                             tint,
-                            view,
-                            random.next(),
-                            &mut quads,
-                        );
+                        };
+                        self.strip(&points, look, view, random.next(), quads);
+                        fresh = true;
                     }
-                    fresh = true;
                     continue;
                 }
                 // To the next marker, `1 << octaves` steps, by halves.
@@ -288,21 +286,22 @@ impl CeLightning {
                 }
             }
         }
-        quads
     }
 
     /// One strip of a bolt, facing the camera, `u` started at random.
-    #[allow(clippy::too_many_arguments)]
     fn strip(
         &self,
         points: &[BoltPoint],
-        thickness_scale: f32,
-        brightness_scale: f32,
-        tint: [f32; 3],
+        look: BoltLook,
         view: &ViewFrame,
         start_u: f32,
         quads: &mut Vec<CeLightningQuad>,
     ) {
+        let BoltLook {
+            thickness_scale,
+            brightness_scale,
+            tint,
+        } = look;
         let last = points.len() - 1;
         let step = 1.0 / points.len() as f32;
         let vertex = |at: usize| {
@@ -342,27 +341,79 @@ impl CeLightning {
     }
 }
 
-impl Default for Lcg {
-    fn default() -> Self {
-        Lcg(CeRandom(1))
-    }
-}
+#[cfg(test)]
+mod tests {
+    use crate::app::model_preview::materials::TextureImage;
+    use super::*;
 
-impl std::fmt::Debug for Lcg {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_tuple("Lcg").field(&self.0.0).finish()
+    fn marker(x: f32, octaves: u32, ends: bool) -> LightningMarker {
+        LightningMarker {
+            node: 0,
+            position: [x, 0.0, 0.0],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            ends,
+            octaves,
+            bounds: [0.0; 3],
+            jitter: 0.0,
+            thickness: 0.1,
+            tint: [1.0; 4],
+        }
     }
-}
 
-impl Clone for Lcg {
-    fn clone(&self) -> Self {
-        Lcg(self.0)
+    fn lightning(markers: Vec<LightningMarker>) -> CeLightning {
+        CeLightning {
+            object: 0,
+            markers,
+            count: 1,
+            jitter_source: None,
+            thickness_source: None,
+            tint_source: None,
+            brightness_source: None,
+            blend: FramebufferBlend::default(),
+            nonlinear_tint: false,
+            sort_bias: false,
+            image: Arc::new(Image::Flat(TextureImage {
+                rgba: vec![0; 4].into(),
+                width: 1,
+                height: 1,
+                repeat_x: true,
+                repeat_y: true,
+                scale: [1.0, 1.0],
+            })),
+        }
     }
-}
 
-impl Lcg {
-    /// `real_seed_random_range`.
-    pub(super) fn range(&mut self, lower: f32, upper: f32) -> f32 {
-        lower + (upper - lower) * self.next()
+    fn quads(lightning: &CeLightning) -> usize {
+        let view = ViewFrame {
+            eye: [0.0, -10.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        };
+        let mut quads = Vec::new();
+        lightning.quads(&[1.0; 4], &[[1.0; 3]; 4], None, &view, 1, &mut quads);
+        quads.len()
+    }
+
+    #[test]
+    fn a_bolt_of_three_points_or_fewer_is_not_drawn() {
+        // One hop at no octaves: two points.
+        assert_eq!(quads(&lightning(vec![marker(0.0, 0, false), marker(1.0, 0, false)])), 0);
+        // One hop at two octaves: five points, four quads.
+        assert_eq!(quads(&lightning(vec![marker(0.0, 2, false), marker(1.0, 0, false)])), 4);
+    }
+
+    #[test]
+    fn a_chain_too_short_to_draw_carries_on_into_the_next() {
+        // The first marker's chain ends after one plain hop (two points), so
+        // it carries on: the third marker's two-octave hop starts from the
+        // last point placed, and the whole run of six points draws as one.
+        let markers = vec![
+            marker(0.0, 0, false),
+            marker(1.0, 0, true),
+            marker(2.0, 2, false),
+            marker(3.0, 0, false),
+        ];
+        assert_eq!(quads(&lightning(markers)), 5);
     }
 }

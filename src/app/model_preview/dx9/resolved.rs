@@ -2,7 +2,7 @@
 //! an object's overlay and damage shaders share with every material of it,
 //! the object lightmap's fallback, and the preview's shadow passes.
 
-use super::super::{MaterialTextures, RenderModelPreviewMaterial};
+use crate::app::model_preview::{materials::MaterialTextures, data::RenderModelPreviewMaterial};
 use super::passes::{Dx9DrawPass, Dx9Layer};
 use super::stage::Dx9VertexStage;
 
@@ -17,8 +17,8 @@ pub(in crate::app::model_preview) fn finish_dx9_layers(
     for texture in textures {
         // A pass with no object implementation still has the fallback's.
         if texture.dx9_layers[Dx9Layer::ObjectLightmap as usize].is_empty() {
-            texture.dx9_layers[Dx9Layer::ObjectLightmap as usize] =
-                texture.dx9_layers[Dx9Layer::Lightmap as usize].clone();
+            let lightmap = texture.dx9_layers[Dx9Layer::Lightmap as usize].clone();
+            texture.dx9_layers[Dx9Layer::ObjectLightmap as usize] = lightmap;
         }
         let lit = [Dx9Layer::Lightmap, Dx9Layer::Prt]
             .iter()
@@ -115,7 +115,7 @@ mod tests {
             material(1, false, None),
         ];
         let mut textures = vec![MaterialTextures::default(); materials.len()];
-        let [(_, pass), ..] = super::super::passes::dx9_shadow_passes();
+        let [(_, pass), ..] = crate::app::model_preview::dx9::passes::dx9_shadow_passes();
         textures[1].dx9_layers[Dx9Layer::Transparent as usize] = vec![pass.clone()];
         textures[2].dx9_layers[Dx9Layer::Transparent as usize] = vec![pass];
         share_object_layers(&materials, &mut textures);

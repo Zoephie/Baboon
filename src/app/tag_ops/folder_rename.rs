@@ -65,9 +65,7 @@ pub(in crate::app) fn outside_referrer_keys(
         .collect::<HashSet<_>>();
     let mut out = BTreeSet::new();
     for entry in inside {
-        let Some(rel) = dependency_entry_reference_path(entry, names) else {
-            continue;
-        };
+        let rel = dependency_entry_reference_path(entry, names);
         for key in index.dependents_for(entry.group_tag, &rel) {
             if !inside_keys.contains(key.as_str()) {
                 out.insert(key.clone());
@@ -77,25 +75,44 @@ pub(in crate::app) fn outside_referrer_keys(
     out
 }
 
+/// The display paths of the tags outside `inside` that reference a tag in
+/// it, in natural order. `None` when `source` has no reverse-dependency index.
+pub(in crate::app) fn outside_referrer_paths(
+    source: &LoadedSourceData,
+    inside: &[TagEntry],
+    names: &TagNameIndex,
+) -> Option<Vec<String>> {
+    let index = source.reverse_dependencies.as_ref()?;
+    let keys = outside_referrer_keys(inside, index, names);
+    let mut paths = source
+        .full_entry_set()
+        .iter()
+        .filter(|entry| keys.contains(&entry.key))
+        .map(|entry| entry.display_path.clone())
+        .collect::<Vec<_>>();
+    paths.sort_by_cached_key(|path| crate::core::source::natural_key(path));
+    Some(paths)
+}
+
 impl Baboon {
     /// Open Rename Folder for a loose folder, with what it would change
     /// counted up front.
-    pub(in crate::app) fn open_loose_folder_rename(&mut self, rel_path: PathBuf, label: String) {
+    pub(in crate::app) fn open_loose_folder_rename(&mut self, rel_path: &Path, label: &str) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A folder move/rename is already running".to_owned();
+            self.model.warning("A folder move/rename is already running");
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Rename requires a loaded tags folder".to_owned();
+            self.model.warning("Rename requires a loaded tags folder");
             return;
         };
-        let rel_path = match validate_relative_folder_path(&rel_path) {
+        let rel_path = match validate_relative_folder_path(rel_path) {
             Ok(rel_path) => rel_path,
             Err(_) => {
-                self.model.status = "The tags root itself cannot be renamed".to_owned();
+                self.model.error("The tags root itself cannot be renamed");
                 return;
             }
         };
@@ -103,7 +120,7 @@ impl Baboon {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
         else {
-            self.model.status = format!("Cannot rename {label}");
+            self.model.error(format!("Cannot rename {label}"));
             return;
         };
         // From the workspace's tag list when it holds every tag: walking a
@@ -131,23 +148,15 @@ impl Baboon {
             None => match scan_folder_subtree_entries(&root, &rel_path, &names) {
                 Ok(entries) => entries,
                 Err(error) => {
-                    self.model.status = format!("Could not scan {label}: {error}");
+                    self.model.error(format!("Could not scan {label}: {error}"));
                     return;
                 }
             },
         };
-        let outside_referrers = self.model.source().and_then(|source| {
-            let index = source.reverse_dependencies.as_ref()?;
-            let keys = outside_referrer_keys(&inside, index, &names);
-            let mut paths = source
-                .full_entry_set()
-                .iter()
-                .filter(|entry| keys.contains(&entry.key))
-                .map(|entry| entry.display_path.clone())
-                .collect::<Vec<_>>();
-            paths.sort_by_cached_key(|path| crate::core::source::natural_key(path));
-            Some(paths)
-        });
+        let outside_referrers = self
+            .model
+            .source()
+            .and_then(|source| outside_referrer_paths(source, &inside, &names));
         let parent_display = rel_path
             .parent()
             .map(tag_path::relative_tag_path)
@@ -177,14 +186,14 @@ impl Baboon {
         let old_name = state.old_name.clone();
         let raw = state.name_input.clone();
         if !self.focus_navigation_kit(kit) {
-            self.model.status = "The workspace this rename came from is closed".to_owned();
+            self.model.warning("The workspace this rename came from is closed");
             return true;
         }
         if self.refuse_read_only_edit(self.model.active) {
             return true;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Rename requires a loaded tags folder".to_owned();
+            self.model.warning("Rename requires a loaded tags folder");
             return true;
         };
         let reject = |this: &mut Self, error: String| {
@@ -228,6 +237,7 @@ impl Baboon {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     fn siblings(names: &[&str]) -> Vec<String> {
@@ -239,16 +249,16 @@ mod tests {
         let root = crate::core::test_kits::unique_temp_dir("empty-folder-rename");
         fs::create_dir_all(root.join("old/nested")).unwrap();
         let (tx, _rx) = mpsc::channel();
-        let result = run_folder_refactor_job(
-            root.clone(),
-            "old".into(),
-            root.clone(),
-            Some("new".into()),
-            true,
-            "Renaming".into(),
-            TagNameIndex::default(),
-            None,
-            Vec::new(),
+        let result = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &root.clone(),
+                names: &TagNameIndex::default(),
+                game: None,
+                all_entries: Vec::new().into(),
+                reverse_dependencies: None,
+            },
+            FolderMove { rel_path: std::path::Path::new("old"), destination_parent: &root, new_name: Some("new"), move_folder: true },
+            "Renaming",
             None,
             &tx,
         );
@@ -303,7 +313,7 @@ mod tests {
             key: "file:tags/objects/vehicles/creep/shadow.vehicle".to_owned(),
             display_path: r"objects\vehicles\creep\shadow.vehicle".to_owned(),
             group_tag: vehicle,
-            group_name: Some("vehicle".to_owned()),
+            group_name: Some("vehicle".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(
                 "tags/objects/vehicles/creep/shadow.vehicle",
             )),
@@ -312,7 +322,7 @@ mod tests {
             key: "file:tags/objects/vehicles/creep/shadow.model".to_owned(),
             display_path: r"objects\vehicles\creep\shadow.model".to_owned(),
             group_tag: model,
-            group_name: Some("model".to_owned()),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(
                 "tags/objects/vehicles/creep/shadow.model",
             )),
@@ -401,16 +411,16 @@ mod tests {
         let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::from_id(game).unwrap()).unwrap();
         let (tx, _rx) = mpsc::channel();
         let rel = PathBuf::from(vehicle).join(folder);
-        let done = run_folder_refactor_job(
-            root.clone(),
-            rel.clone(),
-            root.join(vehicle),
-            Some(format!("{folder}_renamed")),
-            true,
-            "Renaming".to_owned(),
-            names,
-            GameId::from_id(game),
-            Vec::new(),
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &root.clone(),
+                names: &names,
+                game: GameId::from_id(game),
+                all_entries: Vec::new().into(),
+                reverse_dependencies: None,
+            },
+            FolderMove { rel_path: &rel, destination_parent: &root.join(vehicle), new_name: Some(&format!("{folder}_renamed")), move_folder: true },
+            "Renaming",
             None,
             &tx,
         )

@@ -1,57 +1,8 @@
 //! Application state, subsystem composition, and top-level eframe integration.
 //! It owns composition of long-lived application state; subsystem-specific behavior and widget implementation belong in child modules.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::rc::Rc;
-
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, Receiver, Sender},
-};
-
-use blam_tags::bitmap::decode::decode_to_rgba8;
-use blam_tags::paths::{derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path};
-use blam_tags::render_method::{
-    GlobalRenderMethodFlags, Halo2ShaderAnimationType, RenderMethod, RenderMethodAnimatedParameter,
-    RenderMethodAnimatedParameterType, RenderMethodDefinition, RenderMethodOption,
-    RenderMethodOptionParameter, RenderMethodParameter, RenderMethodParameterType,
-    compile_real_constant,
-};
-use blam_tags::{
-    AssFile, Bitmap, BlobFunction, ColorGraphType, CurvePointMode, CurveSegmentType, Endian,
-    FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionFlags, FunctionKind,
-    FunctionType, H2Function, JmsFile, PeriodicParams, RenderModel, SchemaEnum, StringIdData,
-    TagBlock, TagField, TagFieldData, TagFieldType, TagFile, TagFunction, TagFunctionEditor,
-    TagReferenceData, TagResource, TagResourceKind, TagStruct, TransitionParams, format_group_tag,
-    parse_group_tag,
-};
-use eframe::egui::{
-    self, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId, Frame, RichText,
-    Sense, Stroke, TextStyle, Ui, Vec2,
-};
-use ui_kit::scroll::KeyboardScrollArea as ScrollArea;
-use serde_json::{Value, json};
-
-use crate::core::bundled::{
-    definitions_missing_message, locate_definitions_root, locate_help_docs_root,
-};
-use crate::core::tag_path;
-use crate::core::tag_key::{file_entry_key, file_key_path, key_label, new_tag_entry_key};
-use crate::core::game::{GameFacts, GameId, game_for_launch_flag, game_for_saved_id};
-use crate::core::format::{TagNameIndex, format_value, group_label};
-use crate::core::process::background_command;
-use crate::core::source::{
-    DependencyRef, EkFolderAlias, EntryIndexRefresh, KitLayout, LoadedSourceData,
-    NewContainerTemplate, ReverseDependencyIndex, TagEntry, TagEntryLocation,
-    TagSource, TagTree, TagTreeNode, load_editing_kit_layout, load_folder,
-    load_folder_node_entries, load_iostore_container, load_iostore_container_set,
-    load_monolithic_blob_index, load_single_file, loose_file_entry, read_entry, read_entry_stamped,
-    resolve_folder_root, scan_folder_subtree_entries, scan_folder_subtree_entries_with_progress,
-};
+mod prelude;
+use prelude::*;
 
 pub(super) const BABOON_GITHUB_URL: &str = "https://github.com/Zoephie/Baboon";
 /// The newest `v*` release. GitHub never returns a prerelease here, so this
@@ -69,17 +20,16 @@ pub(super) const BABOON_RELEASES_URL: &str = "https://github.com/Zoephie/Baboon/
 /// working tree had uncommitted changes.
 pub(super) const BABOON_BUILD_COMMIT: &str = env!("BABOON_BUILD_COMMIT");
 
-use crate::core::document::journal::*;
-use crate::core::document::ops::*;
-use crate::core::document::TagDocument;
-use crate::core::document::disk::{DiskCheck, DiskStamp};
-#[cfg(test)]
-use crate::core::document::Dirty;
-use crate::core::keywords::*;
 mod prefs;
 use prefs::*;
+use shell::first_run::FirstRunWizardState;
+use shell::settings::SettingsTab;
+use kits::profiles::{
+    CustomEditingKitDraft, CustomEditingKitIconDraft, CustomEditingKitInput, CustomEditingKitRemoval, EditingKitFormTab,
+};
 pub(in crate::app) mod browser;
-use browser::{BrowserFeature, KitBrowser, KitToolDragState};
+use browser::KitBrowser;
+use kits::KitToolDragState;
 mod export;
 use export::ExportFeature;
 pub(in crate::app) mod model_preview;
@@ -92,15 +42,20 @@ use audio::AudioCommand;
 mod runtime_poke;
 use runtime_poke::PokeFeature;
 mod chimp;
+mod strings_syntax;
 use chimp::ChimpFeature;
 #[cfg(test)]
 mod loose_fixture;
 #[cfg(test)]
 mod source_scan;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod test_support;
 use crate::core::created_tags::{CreatedTagLedger, CreatedTagRecord};
 use mods::container_write::ContainerLeaseId;
 mod help;
-use help::{HelpDocsState, HelpFeature, TutorialsState};
+use help::{HelpDocsState, HelpFeature, HelpPanelTab, TutorialsState};
 mod compare;
 mod search;
 use search::{FindDialogState, SearchFeature};
@@ -113,7 +68,7 @@ use mods::ModsFeature;
 pub(in crate::app) mod tag_ops;
 use tag_ops::TagOpsFeature;
 pub(in crate::app) mod kits;
-use kits::{EditingKitValidationCache, Kit, KitId, KitView, KitViews, KitsFeature, TerminalState};
+use kits::{EditingKitValidationCache, Kit, KitId, KitView, KitViews, KitsFeature};
 pub(in crate::app) mod documents;
 use documents::DocumentsFeature;
 pub(in crate::app) mod shell;
@@ -123,6 +78,8 @@ mod ui_kit;
 use ui_kit::*;
 mod model;
 use model::Model;
+mod status;
+use status::{Status, StatusKind};
 mod context;
 use context::{CommandQueue, Ctx, cx};
 mod dialogs;
@@ -142,6 +99,48 @@ pub(crate) fn run_ui_test(
     let mut output = ctx.run_ui(input, run_ui);
     output.textures_delta.clear();
     output
+}
+
+/// Every piece of text a pass painted, in paint order, with the rect each
+/// was laid out in.
+#[cfg(test)]
+pub(crate) fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where a pass painted `text` (the topmost copy, as a click lands on it), or
+/// `None` when it painted no such text.
+#[cfg(test)]
+pub(crate) fn text_rect(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    output.shapes.iter().rev().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shown) if shown.galley.text() == text => {
+            Some(egui::Rect::from_min_size(shown.pos, shown.galley.size()))
+        }
+        _ => None,
+    })
+}
+
+/// A primary click at `pos`, in one frame: the pointer moves there, presses
+/// and releases.
+#[cfg(test)]
+pub(crate) fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
 }
 
 /// The text a pass put on the clipboard, or empty when it copied nothing.
@@ -191,13 +190,13 @@ pub struct Baboon {
     /// is assigned from well over a hundred places, so rather than route them
     /// all through a setter, the change is detected by comparison — which
     /// cannot be bypassed by a new assignment site.
-    status_shown: String,
+    status_shown: Status,
     status_changed_at: f64,
     /// Sound-tag audition: FMOD bank playback (rodio output + bank cache).
     audio: audio::AudioState,
     /// The bundled UE reflection mappings, parsed once on first use — needed to
     /// decode a cooked `AkAudioEvent`.
-    ce_usmap: Option<Arc<blam_tags::iostore::usmap::Usmap>>,
+    ce_usmap: Option<Arc<blam_tags::iostore::object::usmap::Usmap>>,
     /// Memory poking: the record that undoes the last poke, and whether a
     /// poke or its undo is running.
     pub(in crate::app) poke: PokeFeature,
@@ -236,8 +235,6 @@ pub struct Baboon {
     /// References: a reference jump waiting for its referrer, field
     /// navigation, and a referenced tag waiting to open.
     pub(in crate::app) references: ReferencesFeature,
-    /// The browser: the keyword chooser and a tag waiting to be revealed.
-    pub(in crate::app) browser: BrowserFeature,
     /// Documents: the save-changes prompt.
     pub(in crate::app) documents: DocumentsFeature,
     /// The shell: settings and first run, update checks, the session being
@@ -264,27 +261,35 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
-        let prefs = load_gui_prefs();
-        let terminal_open_games = load_terminal_open_games();
+        let StoredPrefs {
+            prefs,
+            notice: prefs_notice,
+            first_run_complete,
+            writes_blocked: prefs_writes_blocked,
+        } = load_stored_prefs();
         let suppress_startup_popups = startup_arguments.suppresses_startup_popups();
-        let first_run_wizard = (!suppress_startup_popups && !load_first_run_complete())
+        let first_run_pending = !first_run_complete;
+        let first_run_wizard = (!suppress_startup_popups && first_run_pending)
             .then(|| FirstRunWizardState::new(storage.mode, &prefs));
         let (theme, slot) = prefs.active_theme(cc.egui_ctx.system_theme());
-        crate::app::ui_kit::apply_theme(theme, slot);
+        // A chosen theme that could not be applied says so once, here: every
+        // later frame applies the same id and slot, which raises no status.
+        let theme_status = crate::app::ui_kit::apply_theme(theme, slot);
         cc.egui_ctx.set_theme(crate::app::ui_kit::style::egui_theme());
         cc.egui_ctx.set_visuals(foundation_visuals());
         let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
-        names.publish_as_process_group_names();
         let last_session = (!suppress_startup_popups && first_run_wizard.is_none())
             .then(load_last_session)
             .flatten()
             .and_then(|session| {
-                let mut prompt = LastOpenedWindowsPrompt::from_session(session, &prefs.custom_editing_kit_profiles)?;
+                let mut prompt = LastOpenedWindowsPrompt::from_session(session, &prefs.custom_editing_kit_profiles, &prefs.ek_folder_aliases)?;
                 prompt.recents_token = shell::session::last_session_recents_token();
                 Some(prompt)
             });
         let skipped_session = (prefs.session_restore == SessionRestore::Never)
             .then(|| last_session.as_ref().map(|prompt| prompt.skipped_recents(&prefs, false))).flatten();
+        let unrestored_session_kept = prefs.session_restore == SessionRestore::Always
+            && last_session.as_ref().is_some_and(|prompt| !prompt.has_reopenable_kits());
         let (last_opened_windows, auto_restore_session) = match prefs.session_restore {
             SessionRestore::Always => match last_session {
                 Some(prompt) if prompt.has_reopenable_kits() => (None, Some(prompt.checked_kits())),
@@ -298,18 +303,27 @@ impl Baboon {
         let mut app = Self::assemble(
             &cc.egui_ctx,
             window_state,
-            prefs,
-            terminal_open_games,
+            &prefs,
             first_run_wizard,
             names,
             last_opened_windows,
         );
-        if let Err(error) = crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags")) {
-            app.model.status = format!("Deleted-tags migration: {error}");
+        app.shell.first_run_pending = first_run_pending;
+        app.shell.prefs_writes_blocked = prefs_writes_blocked;
+        app.shell.unrestored_session_kept = unrestored_session_kept;
+        if let Some(notice) = prefs_notice.or(theme_status) {
+            app.model.warning(notice);
+        }
+        // Before setup chooses a storage location, `data_path` means the
+        // Installed folder; the wizard runs this migration once one is chosen.
+        if crate::core::storage::active_mode().is_some()
+            && let Err(error) = crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
+        {
+            app.model.error(format!("Deleted-tags migration: {error}"));
             eprintln!("{}", app.model.status);
         }
         if let Some(kits) = auto_restore_session {
-            app.begin_last_session_restore(kits, cc.egui_ctx.clone());
+            app.begin_last_session_restore(kits, &cc.egui_ctx.clone());
         }
         if let Some(skipped) = skipped_session { skipped.apply(&mut app.model.prefs); }
         match startup_arguments {
@@ -318,11 +332,11 @@ impl Baboon {
                 app.begin_command_line_launch(launch, cc.egui_ctx.clone())
             }
             StartupArguments::Invalid(error) => {
-                app.model.status = format!("Command line: {error}");
+                app.model.error(format!("Command line: {error}"));
             }
         }
         if app.model.should_check_updates_on_startup() {
-            app.begin_check_for_updates(cc.egui_ctx.clone(), true);
+            app.begin_check_for_updates(&cc.egui_ctx.clone(), true);
         }
         app
     }
@@ -345,14 +359,7 @@ impl Baboon {
         }
         egui_extras::install_image_loaders(ctx);
         // Pop-out windows move only by their headers.
-        let registered = egui::Id::unique("window_header_moves_registered");
-        if !ctx.data(|data| data.get_temp::<bool>(registered).unwrap_or(false)) {
-            ctx.data_mut(|data| data.insert_temp(registered, true));
-            ctx.on_begin_pass(
-                "window_header_moves",
-                std::sync::Arc::new(|ui: &mut egui::Ui| crate::app::search::find_window::keep_windows_to_header_drags(ui.ctx())),
-            );
-        }
+        ui_kit::window_header::install(ctx);
         install_focus_outlines(ctx);
         install_text_focus(ctx);
         ui_kit::autoscroll::install(ctx);
@@ -380,12 +387,10 @@ impl Baboon {
     /// which owns the side effects — context setup, reading prefs and the last
     /// session off disk, startup restores and update checks — so tests can
     /// build an app without any of them.
-    #[allow(clippy::too_many_arguments)]
     fn assemble(
         ctx: &egui::Context,
         window_state: crate::app::shell::window_state::WindowStateTracker,
-        prefs: GuiPrefs,
-        terminal_open_games: HashSet<String>,
+        prefs: &GuiPrefs,
         first_run_wizard: Option<FirstRunWizardState>,
         names: TagNameIndex,
         last_opened_windows: Option<LastOpenedWindowsPrompt>,
@@ -399,10 +404,7 @@ impl Baboon {
             dialogs.open(prompt);
         }
         let (tx, rx) = mpsc::channel();
-        let editing_kit_validation = EditingKitValidationCache::new(
-            &prefs.editing_kit_paths,
-            &prefs.custom_editing_kit_profiles,
-        );
+        let editing_kit_validation = EditingKitValidationCache::new(&prefs.custom_editing_kit_profiles);
         // What the file holds, brought into range. `saved_prefs` keeps the
         // file's own values, so a correction here is written back once.
         let mut live_prefs = prefs.clone();
@@ -420,12 +422,13 @@ impl Baboon {
             egui_ctx: ctx.clone(),
             kit_tree: egui_tiles::Tree::empty(egui::Id::unique("kit_tree")),
             saved_prefs: prefs.clone(),
-            status_shown: String::new(),
+            status_shown: Status::default(),
             status_changed_at: 0.0,
             audio: audio::AudioState::default(),
             ce_usmap: None,
             poke: PokeFeature {
                 last_poke: None,
+                earlier_pokes: Vec::new(),
                 poke_direct_running: false,
                 poke_undo_running: false,
             },
@@ -437,13 +440,14 @@ impl Baboon {
             },
             help: HelpFeature {
                 docs: Rc::new(HelpDocsState::load()),
-                tutorials: Rc::new(TutorialsState::load(&ctx)),
+                tutorials: Rc::new(TutorialsState::load()),
                 def_docs_cache: HashMap::new(),
             },
             import: ImportFeature {
                 pending_copy: None,
                 undo: None,
                 undoing: false,
+                undoing_kit: None,
                 undo_lost: false,
                 undo_held: None,
             },
@@ -454,12 +458,16 @@ impl Baboon {
                 created_tags: CreatedTagLedger::load(),
                 folder_refactor: None,
                 folder_merge: None,
+                refactor_apply: None,
             },
             mods: ModsFeature {
                 container_write_leases: HashMap::new(),
                 next_container_lease: 0,
                 pending_chimp_remounts: Vec::new(),
                 last_mod_export_name: None,
+                in_place_saves_running: Vec::new(),
+                mod_export_in_flight: None,
+                next_mod_export_request: 0,
             },
             export: ExportFeature {
                 container_dump_job: None,
@@ -469,28 +477,13 @@ impl Baboon {
             chimp: ChimpFeature {
                 chimp_level_job: None,
                 chimp_writes: HashMap::new(),
+                exports_in_flight: HashMap::new(),
             },
             kit_tools: KitsFeature {
                 editing_kit_validation,
-                editing_kit_path_inputs: editing_kit_path_inputs(&prefs.editing_kit_paths),
-                editing_kit_path_attention: None,
+                editing_kit_path_inputs: editing_kit_path_inputs(prefs),
                 kit_tool_drag: KitToolDragState::default(),
-                terminal: TerminalState {
-                    input: String::new(),
-                    lines: Vec::new(),
-                    history: Vec::new(),
-                    history_cursor: None,
-                    refocus_input: false,
-                    running: false,
-                    running_id: None,
-                    next_run_id: 1,
-                    running_command: None,
-                    last_log_path: None,
-                    process: None,
-                    scroll_to_bottom: false,
-                },
-                saved_terminal_open_games: terminal_open_games.clone(),
-                terminal_open_games,
+                next_terminal_run_id: 1,
                 pending_tool_import: None,
             },
             editor: EditorFeature {
@@ -504,9 +497,6 @@ impl Baboon {
                 field_nav: None,
                 pending_open: None,
             },
-            browser: BrowserFeature {
-                reveal_target: None,
-            },
             documents: DocumentsFeature {
                 allow_app_close_once: false,
                 window_focused: true,
@@ -514,16 +504,13 @@ impl Baboon {
             shell: ShellFeature {
                 home_open: false,
                 home_groups: HashSet::new(),
-                available_update: None,
                 last_update_check: None,
                 restoring_kits: HashSet::new(),
                 restored_active_kit: None,
                 prefs_next_check_at: 0.0,
-                blender_icon: load_ico_texture(
-                    &ctx,
-                    "blender_icon",
-                    include_root_bytes!("assets/Quick access/blender.ico"),
-                ),
+                first_run_pending: false,
+                prefs_writes_blocked: false,
+                unrestored_session_kept: false,
                 artwork: ArtworkCache::default(),
                 last_pixels_per_point: ctx.pixels_per_point(),
             },
@@ -536,12 +523,12 @@ impl Baboon {
                 KitBrowser::new(prefs.browser_mode, prefs.browser_sort, prefs.browser_search_scope),
             )),
             model: Model {
-                default_names: names.clone(),
-                kits: vec![Kit::empty(KitId(0), names.clone())],
+                default_names: Arc::new(names.clone()),
+                kits: vec![Kit::empty(KitId(0), names)],
                 active: 0,
                 next_kit_id: 1,
                 prefs: live_prefs,
-                status: "Ready".to_owned(),
+                status: Status::info("Ready"),
                 keyword_catalog: {
                     use crate::core::keyword_catalog::KeywordCatalog;
                     let mut catalog = KeywordCatalog::default();
@@ -549,7 +536,7 @@ impl Baboon {
                     if !cfg!(test) {
                         catalog.load_at(Some(KeywordCatalog::default_path()));
                     }
-                    catalog
+                    std::sync::Arc::new(catalog)
                 },
             },
         }
@@ -562,8 +549,7 @@ impl Baboon {
         Self::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
-            GuiPrefs::default(),
-            HashSet::new(),
+            &GuiPrefs::default(),
             None,
             TagNameIndex::default(),
             None,
@@ -576,56 +562,18 @@ impl Baboon {
             return;
         }
         self.shell.last_pixels_per_point = pixels_per_point;
-        self.shell.blender_icon = load_ico_texture(
-            ctx,
-            "blender_icon",
-            include_root_bytes!("assets/Quick access/blender.ico"),
-        );
         self.shell.artwork.clear();
         ctx.request_repaint();
     }
 }
 
-/// Decode an embedded `.ico` into an egui texture for a toolbar button.
-fn load_ico_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico).ok()?;
-    let rgba = image.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
-}
-
-fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    let rgba = image.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(
-        name,
-        color,
-        egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
-    ))
-}
-
-fn editing_kit_path_inputs(paths: &HashMap<String, PathBuf>) -> HashMap<String, String> {
-    EDITING_KIT_SHORTCUTS
+/// One box per built-in kit, holding the kit Baboon has configured for it.
+fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<GameId, String> {
+    let mut inputs: HashMap<GameId, String> = EDITING_KIT_SHORTCUTS
         .into_iter()
-        .map(|shortcut| {
-            (
-                shortcut.game.as_str().to_owned(),
-                paths
-                    .get(shortcut.game.as_str())
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-            )
-        })
-        .collect()
+        .map(|shortcut| (shortcut.game, String::new()))
+        .collect();
+    crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, prefs);
+    inputs
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}

@@ -1,15 +1,127 @@
 //! Reading an object's functions: their flags, clocks, switches and inputs.
 
-use super::{elements, has_flag, high16_over_65535, lcg_step, object_block, tag_function_at};
+use crate::app::model_preview::common::fields::{elements, has_flag, object_block};
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What the panel has set, by object geometry and input name.
-pub(crate) type FunctionInputs = HashMap<(u64, String), f32>;
+/// What the panel has set, by object geometry and then input name: a lookup
+/// by name borrows it rather than building a key, which every slider, every
+/// frame, would otherwise do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FunctionInputs(HashMap<u64, HashMap<String, f32>>);
+
+impl FunctionInputs {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// What is set of `name` for the object of `geometry_id`.
+    pub(crate) fn get(&self, geometry_id: u64, name: &str) -> Option<f32> {
+        self.0.get(&geometry_id)?.get(name).copied()
+    }
+
+    pub(crate) fn get_mut(&mut self, geometry_id: u64, name: &str) -> Option<&mut f32> {
+        self.0.get_mut(&geometry_id)?.get_mut(name)
+    }
+
+    pub(crate) fn contains(&self, geometry_id: u64, name: &str) -> bool {
+        self.get(geometry_id, name).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, geometry_id: u64, name: impl Into<String>, value: f32) {
+        self.0.entry(geometry_id).or_default().insert(name.into(), value);
+    }
+
+    pub(crate) fn remove(&mut self, geometry_id: u64, name: &str) {
+        if let Some(names) = self.0.get_mut(&geometry_id) {
+            names.remove(name);
+            if names.is_empty() {
+                self.0.remove(&geometry_id);
+            }
+        }
+    }
+
+    /// Every input set, over every object.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.values().map(HashMap::len).sum()
+    }
+
+    /// The names set for the object of `geometry_id`.
+    pub(crate) fn names_of(&self, geometry_id: u64) -> impl Iterator<Item = &str> {
+        self.0.get(&geometry_id).into_iter().flat_map(|names| names.keys().map(String::as_str))
+    }
+
+    /// Keeps of the object of `geometry_id`'s inputs those `keep` names.
+    pub(crate) fn retain_of(&mut self, geometry_id: u64, mut keep: impl FnMut(&str) -> bool) {
+        if let Some(names) = self.0.get_mut(&geometry_id) {
+            names.retain(|name, _| keep(name));
+            if names.is_empty() {
+                self.0.remove(&geometry_id);
+            }
+        }
+    }
+
+    /// Keeps the inputs of the objects whose geometry `live` holds, and
+    /// drops every other object's: a load's geometry id is never drawn
+    /// again once its page is gone.
+    pub(crate) fn retain_objects(&mut self, live: &[u64]) {
+        self.0.retain(|geometry_id, _| live.contains(geometry_id));
+    }
+
+    /// Sets for the object of `to` what is set for `from`, by name, over
+    /// what `to` has of the same names.
+    pub(crate) fn carry(&mut self, from: u64, to: u64) {
+        if from == to {
+            return;
+        }
+        if let Some(names) = self.0.get(&from).cloned() {
+            self.0.entry(to).or_default().extend(names);
+        }
+    }
+}
+
+impl FromIterator<((u64, String), f32)> for FunctionInputs {
+    fn from_iter<I: IntoIterator<Item = ((u64, String), f32)>>(iter: I) -> Self {
+        let mut inputs = Self::new();
+        for ((geometry_id, name), value) in iter {
+            inputs.insert(geometry_id, name, value);
+        }
+        inputs
+    }
+}
 
 /// Every name an object answers to this frame.
 pub(crate) type FunctionValues = HashMap<String, f32>;
+
+// How many function-value maps were copied out of a frame, per thread, under `cfg(test)`
+// only. The preview's steps read them by reference now (the audit's WP13a-03), so the answer
+// for a frame has to be zero, and this is what a test asserts does not move.
+#[cfg(test)]
+thread_local! {
+    static FUNCTION_VALUE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn function_value_copies() -> usize {
+    FUNCTION_VALUE_COPIES.with(std::cell::Cell::get)
+}
+
+/// `Option::cloned`, counted under `cfg(test)` — the shape a step used to take on every
+/// frame: once per particle system, per emitter list, per strip field, keys allocated each
+/// time. Nothing on a draw path should call it; a caller that truly has to hold a map past
+/// the frame it read it in can, and there is exactly one such caller in production — the
+/// screen shader's `alpha` overlay in `gen3::pipeline` — which is why the counting lives
+/// here rather than behind `cfg(test)`: the tests that keep the frame paths quiet have to
+/// be able to watch the one copy that is allowed.
+pub(crate) fn copied_function_values(values: Option<&FunctionValues>) -> Option<FunctionValues> {
+    #[cfg(test)]
+    FUNCTION_VALUE_COPIES.with(|copies| copies.set(copies.get() + 1));
+    values.cloned()
+}
 
 /// What an object's type exports to its functions, where its game says
 /// (only Halo 2's are known).
@@ -164,6 +276,15 @@ pub(crate) struct ObjectFunctions {
     pub(super) exports: Option<Arc<dyn TypeExporter>>,
 }
 
+impl ObjectFunctions {
+    /// Whether it holds nothing: no functions, no switches and no exporter,
+    /// as an attached object without Game Shaders is given.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.switches.is_empty() && self.exports.is_none()
+    }
+}
+
 /// An object's functions, or none on a tag with no such block. An empty block
 /// still counts: its shaders can read what the object's type exports. `model`
 /// is the object's, whose damage info and variants some exports report.
@@ -189,7 +310,7 @@ pub(crate) fn read_object_functions(
             })
         })
         .collect();
-    let rules = super::super::load::function_rules(blam_tags::game::Game::of(object));
+    let rules = crate::app::model_preview::load::function_rules(blam_tags::game::Game::of(object));
     let switches = object_block(object, "function switches")
         .map(|block| read_function_switches(block, &name))
         .unwrap_or_default();
@@ -197,7 +318,7 @@ pub(crate) fn read_object_functions(
         functions,
         switches,
         rules,
-        exports: super::super::load::type_exports(object, model),
+        exports: crate::app::model_preview::load::type_exports(object, model),
     })
 }
 

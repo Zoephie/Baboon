@@ -3,7 +3,23 @@ use super::*;
 use std::hash::{Hash, Hasher};
 /// A row's key and name, the entry or folder it shows, and in a search the
 /// folder path below this one that it is in.
-type FlatRow = (String, String, Option<usize>, Option<usize>, Option<String>);
+/// One row of a flat listing.
+struct FlatRow {
+    key: String,
+    name: String,
+    item: FlatItem,
+    /// The folder the row is in below the listed one, as shown before its
+    /// name (`sub\`), when it is not the listed folder itself.
+    shown_folder: Option<String>,
+}
+
+/// What a flat row lists: a tag, by its index in the source's entries, or a
+/// folder, by its index in the listing's nodes.
+#[derive(Clone, Copy)]
+enum FlatItem {
+    Tag(usize),
+    Folder(usize),
+}
 struct FlatListing {
     rows: Vec<FlatRow>,
     nodes: Vec<TagTreeNode>,
@@ -11,25 +27,71 @@ struct FlatListing {
     selection_rows: Arc<Vec<(String, String)>>,
 }
 
-fn path_key(path: &Path) -> String {
+/// A folder's key in this listing: its tag path in lowercase. Named apart
+/// from bulk rename's `path_key`, which is `tag_key::path_identity`.
+fn folder_listing_key(path: &Path) -> String {
     tag_path::relative_tag_path(path).to_ascii_lowercase()
 }
+/// Whether `path` is `folder` or lies beneath it. Folder names compare
+/// without regard to ASCII case, one component at a time, so the check
+/// allocates nothing.
+fn within_folder(path: &Path, folder: &Path) -> bool {
+    let mut parts = path.components();
+    folder.components().all(|part| {
+        parts
+            .next()
+            .is_some_and(|other| other.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+    })
+}
+/// The children of the folder at `path`. The listing asks for this every
+/// frame, so it walks down the one branch that holds the folder rather than
+/// searching the whole tree.
 fn children<'a>(nodes: &'a [TagTreeNode], path: &Path) -> Option<&'a [TagTreeNode]> {
-    for node in nodes {
-        if path_key(&node.rel_path) == path_key(path) {
+    let depth = path.components().count();
+    let mut nodes = nodes;
+    loop {
+        let node = nodes
+            .iter()
+            .find(|node| within_folder(path, &node.rel_path))?;
+        if node.rel_path.components().count() >= depth {
             return Some(&node.children);
         }
-        if let Some(found) = children(&node.children, path) {
-            return Some(found);
-        }
+        nodes = &node.children;
     }
-    None
+}
+/// The folder with its whole subtree, as the folder menu needs it. Building
+/// it walks every entry in the kit, and the menu draws every frame it is open,
+/// so it is built once per folder and kit generation and kept in temp data.
+fn folder_menu_node(
+    ui: &Ui,
+    kit: KitId,
+    generation: u64,
+    entries: &[TagEntry],
+    node: &TagTreeNode,
+) -> Arc<TagTreeNode> {
+    let id = egui::Id::unique(("flat_folder_menu_tree", kit))
+        .with((generation, entries.as_ptr() as usize, entries.len()))
+        .with(folder_listing_key(&node.rel_path));
+    if let Some(cached) = ui.data(|data| data.get_temp::<Arc<TagTreeNode>>(id)) {
+        return cached;
+    }
+    let tree = crate::core::source::build_tree_beneath(entries, &node.rel_path);
+    let menu_node = Arc::new(TagTreeNode {
+        label: node.label.clone(),
+        rel_path: node.rel_path.clone(),
+        children: tree.children,
+        entries: tree.entries,
+        pending: node.pending,
+        ..Default::default()
+    });
+    ui.data_mut(|data| data.insert_temp(id, menu_node.clone()));
+    menu_node
 }
 pub(super) fn immediate_folders<'a>(
     pane: &'a FolderBrowserState,
     source: &'a LoadedSourceData,
 ) -> &'a [TagTreeNode] {
-    if matches!(source.source, TagSource::LooseFolder { .. }) {
+    if source.source.is_loose_folder() {
         &pane.tree.children
     } else if pane.rel_path.as_os_str().is_empty() {
         &source.tree.children
@@ -38,29 +100,38 @@ pub(super) fn immediate_folders<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ui: &mut Ui,
     pane: &mut FolderBrowserState,
-    pane_key: &str,
-    kit: KitId,
     source: &LoadedSourceData,
-    generation: u64,
-    folders_first: bool,
-    double_click: bool,
-    favorites: &HashSet<String>,
-    keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
-    search_root: Option<&Path>,
+    reads: &super::panel::FolderPaneTree<'_>,
     need_scan: &mut bool,
     action: &mut Option<BrowserAction>,
 ) {
-    if matches!(source.source, TagSource::LooseFolder { .. }) && !source.complete_scan {
-        *need_scan = true;
-        ui.spinner();
-        ui.label("Indexing folder contents…");
+    let super::panel::FolderPaneTree {
+        pane_key,
+        kit,
+        generation,
+        folders_before_tags: folders_first,
+        double_click_to_open: double_click,
+        favorite_keys: favorites,
+        keywords,
+        search_root,
+        scanning,
+        scan_failure,
+        ..
+    } = *reads;
+    if source.source.is_loose_folder() && !source.complete_scan {
+        // Asked for once: while the scan runs, asking every frame (the
+        // spinner repaints) is a command per frame for nothing.
+        *need_scan = !scanning;
+        if scan_failure.is_none() {
+            ui.spinner();
+        }
+        ui.label(super::panel::index_wait_label(scan_failure, "Indexing folder contents…"));
         return;
     }
-    let prefix = path_key(&pane.rel_path);
+    let prefix = folder_listing_key(&pane.rel_path);
     let entries = source.full_entry_set();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let sort = folder_table_sort_signature(ui);
@@ -71,12 +142,14 @@ pub(super) fn draw(
     if searching {
         pane.filter_cache.refresh_scoped_async(
             generation,
-            &query,
-            entries,
-            false,
-            &pane.rel_path,
-            search_root,
-            pane.search_scope,
+            &source.shared_full_entry_set(),
+            ScopedSearch {
+                query: &query,
+                groups: false,
+                folder: &pane.rel_path,
+                root: search_root,
+                scope: pane.search_scope,
+            },
             keywords,
             ui.ctx(),
         );
@@ -101,6 +174,10 @@ pub(super) fn draw(
         sort,
         Arc::as_ptr(keywords) as usize,
         searching.then_some(pane.filter_cache.serial),
+        // The tab's own tree, which a loose folder's subfolders come from:
+        // navigating empties it for a rebuild that lands next frame, and a
+        // listing cached in between would keep missing the empty subfolders.
+        pane.cached_generation,
     )
         .hash(&mut hasher);
     let signature = hasher.finish();
@@ -127,20 +204,23 @@ pub(super) fn draw(
         let mut indices = Vec::new();
         // The folder each listed tag is in, below this one ("" for this one).
         let mut tag_folder = HashMap::<usize, String>::new();
+        // Built once: this walks every entry in the kit to list one folder,
+        // and display paths already hold `\`, so nothing is allocated per
+        // entry to test where it lies.
+        let prefix_sep = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}{}", tag_path::SEPARATOR)
+        };
         for (index, entry) in entries.iter().enumerate() {
-            let display = entry.display_path.replace('/', "\\");
-            let parent = tag_path::parent(&display).unwrap_or("");
+            let display = entry.display_path.as_str();
+            let parent = tag_path::parent(display).unwrap_or("");
             if parent.eq_ignore_ascii_case(&prefix) {
                 if !searching || matched.contains(entry.key.as_str()) {
                     indices.push(index);
                 }
-            } else if let Some(relative) = display.get(prefix.len()..).filter(|_| {
-                prefix.is_empty()
-                    || display
-                        .to_ascii_lowercase()
-                        .starts_with(&(prefix.clone() + "\\"))
-            }) {
-                let relative = relative.trim_start_matches('\\');
+            } else if search_entry_is_beneath(entry, &prefix_sep) {
+                let relative = &display[prefix_sep.len()..];
                 if let Some((name, _)) = relative.split_once('\\') {
                     folders
                         .entry(name.to_ascii_lowercase())
@@ -163,7 +243,7 @@ pub(super) fn draw(
                 .found_folders
                 .iter()
                 .filter(|path| !paths_match_case_insensitive(path, &pane.rel_path))
-                .map(|path| (path_key(path), path.clone()))
+                .map(|path| (folder_listing_key(path), path.clone()))
                 .collect();
         }
         match pane.sort {
@@ -172,12 +252,7 @@ pub(super) fn draw(
             }),
             BrowserSort::Name => indices
                 .sort_by_cached_key(|&i| tag_path::name(&entries[i].display_path).to_lowercase()),
-            BrowserSort::Type => indices.sort_by_cached_key(|&i| {
-                (
-                    entries[i].group_name.clone(),
-                    tag_path::name(&entries[i].display_path).to_lowercase(),
-                )
-            }),
+            BrowserSort::Type => indices.sort_by_cached_key(|&i| type_sort_key(&entries[i])),
         }
         if let Some(order) = table_order_entries(ui, &indices, entries) {
             indices = order;
@@ -209,25 +284,23 @@ pub(super) fn draw(
             .into_iter()
             .map(|i| {
                 let folder = node_folder(&nodes[i]);
-                let row = (
-                    folder_pane_key(&nodes[i].rel_path),
-                    nodes[i].label.clone(),
-                    None,
-                    Some(i),
-                    shown_path(&folder),
-                );
+                let row = FlatRow {
+                    key: folder_pane_key(&nodes[i].rel_path),
+                    name: nodes[i].label.clone(),
+                    item: FlatItem::Folder(i),
+                    shown_folder: shown_path(&folder),
+                };
                 (folder, true, row)
             })
             .collect();
         let tags = indices.into_iter().map(|i| {
             let folder = tag_folder.remove(&i).unwrap_or_default();
-            let row = (
-                entries[i].key.clone(),
-                tag_path::name(&entries[i].display_path).into(),
-                Some(i),
-                None,
-                shown_path(&folder),
-            );
+            let row = FlatRow {
+                key: entries[i].key.clone(),
+                name: tag_path::name(&entries[i].display_path).into(),
+                item: FlatItem::Tag(i),
+                shown_folder: shown_path(&folder),
+            };
             (folder, false, row)
         });
         if folders_first {
@@ -245,7 +318,7 @@ pub(super) fn draw(
         let rows: Vec<FlatRow> = listed.into_iter().map(|(_, _, row)| row).collect();
         let selection_rows = Arc::new(
             rows.iter()
-                .map(|row| (row.0.clone(), row.1.clone()))
+                .map(|row| (row.key.clone(), row.name.clone()))
                 .collect(),
         );
         let value = Arc::new((
@@ -256,11 +329,21 @@ pub(super) fn draw(
                 selection_rows,
             },
         ));
-        ui.data_mut(|data| data.insert_temp(cache_id, value.clone()));
+        ui.data_mut(|data| {
+            data.insert_temp(cache_id, value.clone());
+            // The signature hashes the keyword map's address. Held here for
+            // as long as the listing is cached, so that address cannot be
+            // freed and handed to a later map with other contents.
+            data.insert_temp(cache_id.with("keywords"), Arc::clone(keywords));
+        });
         value
     };
     let rows = &listing.1.rows;
     let nodes = &listing.1.nodes;
+    // Pruning the selection builds a set of every row, so it runs when the
+    // rows change, not every frame: a selection made among unchanged rows
+    // holds nothing to prune.
+    let rows_changed = !Arc::ptr_eq(&pane.selection.rows, &listing.1.selection_rows);
     pane.selection.rows = listing.1.selection_rows.clone();
     // An import's tags, selected once the refreshed index lists them. The
     // index is replaced whole, so the first listing holding any holds all.
@@ -272,26 +355,36 @@ pub(super) fn draw(
             .filter(|row| wanted.contains(&crate::core::tag_key::key_identity(&row.0)))
             .map(|row| row.0.clone())
             .collect();
-        if !listed.is_empty() {
+        if let Some(first) = listed.first().cloned() {
             pane.selection.clear();
-            pane.selection.anchor = listed.first().cloned();
-            pane.selection.focus = listed.first().cloned();
+            pane.selection.anchor = Some(first.clone());
+            pane.selection.focus = Some(first.clone());
             pane.selection.keys = listed.into_iter().collect();
             pane.select_when_listed = None;
+            // Named and scrolled to, as Alt+Up does: a landing folder longer
+            // than the view otherwise selects rows the user cannot see, and
+            // the single-selection paths would still read the row clicked
+            // before.
+            pane.selected_tag = Some(first.clone());
+            // The panel reads the selected tag back from here after drawing.
+            set_browser_selected_tag(ui, Some(first.clone()));
+            request_browser_selection(ui.ctx(), egui::Id::unique(("folder_navigation", kit, pane_key)), first);
         }
     }
-    pane.selection.retain_rows();
+    if rows_changed {
+        pane.selection.retain_rows();
+    }
     begin_multi(ui, pane_key, kit, &pane.selection, false);
     // Whether drops may change this kit's files.
     let writable =
-        matches!(source.source, TagSource::LooseFolder { .. }) && !operation_read_only(ui);
+        source.source.is_loose_folder() && !operation_read_only(ui);
     let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let mut scroll = ScrollArea::vertical()
         .id_salt(("flat_folder", pane_key))
         .auto_shrink([false, false]);
     let viewport_id = egui::Id::unique(("flat_browser_viewport", kit, pane_key));
-    if let Some((key, _)) = browser_navigation_target(ui) {
-        if let Some(index) = rows.iter().position(|row| row.0 == key) {
+    if let Some((key, _)) = browser_navigation_target(ui)
+        && let Some(index) = rows.iter().position(|row| row.key == key) {
             let (offset, height) = ui
                 .data(|data| data.get_temp::<(f32, f32)>(viewport_id))
                 .unwrap_or((0.0, ui.available_height()));
@@ -308,15 +401,14 @@ pub(super) fn draw(
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }
-    }
     let output = scroll.show_rows(
         ui,
         row_height - ui.spacing().item_spacing.y,
         rows.len(),
         |ui, visible| {
             if browser_navigation_building(ui) {
-                for (key, label, entry, _, _) in rows {
-                    let id = if entry.is_some() {
+                for FlatRow { key, name: label, item, .. } in rows {
+                    let id = if matches!(item, FlatItem::Tag(_)) {
                         ui.make_persistent_id(("browser_tag", key))
                     } else {
                         ui.make_persistent_id(("flat_folder", key))
@@ -326,23 +418,22 @@ pub(super) fn draw(
                 }
             }
             let at_end = visible.end == rows.len();
-            for (key, label, entry, folder, path) in &rows[visible] {
-                if let Some(i) = entry {
+            for FlatRow { key, name: label, item, shown_folder: path } in &rows[visible] {
+                if let FlatItem::Tag(i) = item {
                     if let Some(request) = draw_entry_in(
                         ui,
                         &entries[*i],
                         path.as_deref(),
-                        None,
-                        false,
-                        double_click,
-                        None,
-                        Some(favorites),
-                        false,
-                        source.game,
+                        EntryRow {
+                            double_click_to_open: double_click,
+                            favorite_keys: Some(favorites),
+                            game: source.game,
+                            ..EntryRow::default()
+                        },
                     ) {
                         *action = Some(request);
                     }
-                } else if let Some(i) = folder {
+                } else if let FlatItem::Folder(i) = item {
                     let node = &nodes[*i];
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(
@@ -426,22 +517,13 @@ pub(super) fn draw(
                         } else {
                             // Flat rows intentionally omit descendants, but the standard
                             // folder menu needs the complete subtree and matching indices.
-                            let tree =
-                                crate::core::source::build_tree_beneath(entries, &node.rel_path);
-                            let menu_node = TagTreeNode {
-                                label: node.label.clone(),
-                                rel_path: node.rel_path.clone(),
-                                children: tree.children,
-                                entries: tree.entries,
-                                pending: node.pending,
-                                ..Default::default()
-                            };
+                            let menu_node = folder_menu_node(ui, kit, generation, entries, node);
                             if let Some(request) = draw_folder_context_menu_contents(
                                 ui,
                                 &menu_node,
                                 entries,
                                 false,
-                                matches!(source.source, TagSource::IoStoreContainerSet { .. }),
+                                source.source.is_container_set(),
                                 browser_loose_source(ui).then_some(favorites),
                             ) {
                                 *action = Some(request);
@@ -487,6 +569,66 @@ pub(super) fn draw(
 mod tests {
     use super::*;
     use crate::app::loose_fixture::*;
+
+    #[test]
+    fn the_folder_menu_builds_its_subtree_once_per_generation() {
+        let entry = |path: &str| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let entries = vec![
+            entry("objects\\weapons\\rifle.model"),
+            entry("objects\\weapons\\pistol.model"),
+            entry("levels\\a10.scenario"),
+        ];
+        let node = TagTreeNode {
+            label: "objects".into(),
+            rel_path: PathBuf::from("objects"),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut built = Vec::new();
+        for generation in [1, 1, 2] {
+            crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                built.push(folder_menu_node(ui, KitId(7), generation, &entries, &node));
+            });
+        }
+        assert!(Arc::ptr_eq(&built[0], &built[1]), "an open menu reuses its subtree");
+        assert!(!Arc::ptr_eq(&built[1], &built[2]), "a new generation builds it again");
+        assert_eq!(built[2].children.len(), 1, "only the weapons folder is beneath objects");
+        assert_eq!(built[2].children[0].entries.len(), 2);
+    }
+    #[test]
+    fn a_folder_is_found_down_its_own_branch_whatever_its_letter_case() {
+        let folder = |path: &str, children: Vec<TagTreeNode>| TagTreeNode {
+            label: path.rsplit('/').next().unwrap_or(path).into(),
+            rel_path: path.split('/').collect(),
+            children,
+            ..Default::default()
+        };
+        let tree = vec![
+            folder("levels", vec![folder("levels/a10", vec![folder("levels/a10/bsp", vec![])])]),
+            folder(
+                "objects",
+                vec![
+                    folder("objects/weapons", vec![folder("objects/weapons/rifle", vec![])]),
+                    folder("objects/vehicles", vec![]),
+                ],
+            ),
+        ];
+        let path = |path: &str| path.split('/').collect::<PathBuf>();
+        let found = children(&tree, &path("OBJECTS/Weapons")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "rifle");
+        assert_eq!(children(&tree, &path("levels")).unwrap()[0].label, "a10");
+        assert!(children(&tree, &path("levels/a10/bsp")).unwrap().is_empty());
+        // A folder whose name only starts the same is not the folder asked for.
+        assert!(children(&tree, &path("objects/weapon")).is_none());
+        assert!(children(&tree, &path("sound")).is_none());
+    }
     struct Harness {
         app: Baboon,
         ctx: egui::Context,
@@ -553,7 +695,7 @@ mod tests {
                             ui,
                             kit,
                             1,
-                            self.source.full_entry_set(),
+                            self.source.shared_full_entry_set(),
                             false,
                             true,
                         );
@@ -572,17 +714,22 @@ mod tests {
                         draw(
                             ui,
                             &mut pane,
-                            &self.pane,
-                            kit,
                             &self.source,
-                            1,
-                            true,
-                            true,
-                            &HashSet::new(),
-                            &self.keywords,
-                            match &self.source.source {
-                                TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                                _ => None,
+                            &crate::app::browser::panel::FolderPaneTree {
+                                pane_key: &self.pane,
+                                kit,
+                                generation: 1,
+                                is_loose: false,
+                                is_container: false,
+                                scanning: false,
+                                scan_failure: None,
+                                selected: None,
+                                show_prefixes: false,
+                                folders_before_tags: true,
+                                double_click_to_open: true,
+                                favorite_keys: &HashSet::new(),
+                                search_root: self.source.source.loose_root(),
+                                keywords: &self.keywords,
                             },
                             &mut false,
                             &mut self.action,
@@ -602,6 +749,41 @@ mod tests {
                     .map(|(key, top)| (key.clone(), egui::pos2(100.0, top + 8.0)))
                     .collect()
             })
+        }
+        /// Draw the pane once over `source` and say whether it asked for
+        /// the kit's full scan.
+        fn asks_for_scan(&mut self, source: &LoadedSourceData, scanning: bool) -> bool {
+            let kit = self.app.model.active_kit_id();
+            let mut pane = self.app.views[kit].browser.folder_browsers.remove(&self.pane).unwrap();
+            let mut need_scan = false;
+            let mut action = None;
+            crate::app::run_ui_test(&self.ctx, egui::RawInput::default(), |ui| {
+                draw(
+                    ui,
+                    &mut pane,
+                    source,
+                    &crate::app::browser::panel::FolderPaneTree {
+                        pane_key: &self.pane,
+                        kit,
+                        generation: 1,
+                        is_loose: false,
+                        is_container: false,
+                        scanning,
+                        scan_failure: None,
+                        selected: None,
+                        show_prefixes: false,
+                        folders_before_tags: true,
+                        double_click_to_open: true,
+                        favorite_keys: &HashSet::new(),
+                        search_root: None,
+                        keywords: &self.keywords,
+                    },
+                    &mut need_scan,
+                    &mut action,
+                );
+            });
+            self.app.views[kit].browser.folder_browsers.insert(self.pane.clone(), pane);
+            need_scan
         }
         fn click(&mut self, pos: egui::Pos2, mods: egui::Modifiers) {
             self.frame(vec![
@@ -703,6 +885,10 @@ mod tests {
         assert!(
             h.app.views[kit_id].browser.folder_browsers[&pane].select_when_listed.is_none(),
             "selected once, so later clicks are the user's own"
+        );
+        assert!(
+            h.app.views[kit_id].browser.folder_browsers[&pane].selected_tag.is_some(),
+            "the first selected row is the pane's selected tag, so it is scrolled to and named"
         );
     }
 
@@ -866,7 +1052,7 @@ mod tests {
         let mut h = Harness::new(&kit);
         assert!(h.source.tree.children[0].children.is_empty());
         let id = h.app.model.active_kit_id();
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             h.app.views[id]
                 .browser
                 .folder_browsers
@@ -965,6 +1151,86 @@ mod tests {
             "kit A went up"
         );
     }
+    fn press_alt_up(app: &mut Baboon, ctx: &egui::Context) {
+        let alt_up = egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        let input = egui::RawInput {
+            events: vec![alt_up],
+            ..Default::default()
+        };
+        let _ = crate::app::run_ui_test(ctx, input, |_| app.handle_browser_selection_input(ctx));
+    }
+
+    fn open_folder_tab(app: &mut Baboon, ctx: &egui::Context, rel: &str) -> String {
+        app.handle_browser_action(
+            BrowserAction::OpenFolderBrowser {
+                rel_path: PathBuf::from(rel),
+                label: rel.into(),
+                open_in_new_tab: true,
+            },
+            ctx.clone(),
+        );
+        app.model.kits[app.model.active].current_pane.clone().unwrap()
+    }
+
+    /// A pane last clicked in a kit that has since closed must not stop Alt+Up
+    /// from working in the kit still open, and going up to the top of the tags
+    /// folder names the tab "tags" rather than leaving it blank.
+    #[test]
+    fn alt_up_still_works_after_the_last_clicked_kit_closes_and_names_the_root_tags() {
+        let kit_a = LooseKit::new("flat-up-closed-a", "halo3_mcc");
+        std::fs::create_dir_all(kit_a.path("a/inner")).unwrap();
+        let kit_b = LooseKit::new("flat-up-closed-b", "halo3_mcc");
+        std::fs::create_dir_all(kit_b.path("b/inner")).unwrap();
+        let mut app = app();
+        let ctx = ctx();
+        kit_a.install(&mut app);
+        let pane_a = open_folder_tab(&mut app, &ctx, "a");
+        let a = app.model.active_kit_id();
+        app.add_kit();
+        kit_b.install(&mut app);
+        let pane_b = open_folder_tab(&mut app, &ctx, "b/inner");
+        let b = app.model.active_kit_id();
+        ctx.data_mut(|data| {
+            data.insert_temp(browser_selection_owner_id().with("pane"), (b, pane_b.clone()));
+        });
+        app.remove_kit(b);
+        let index_a = app.model.kit_index(a).unwrap();
+        app.focus_kit(index_a);
+        press_alt_up(&mut app, &ctx);
+        let pane = &app.views[a].browser.folder_browsers[&pane_a];
+        assert_eq!(pane.rel_path, PathBuf::new(), "kit A went up");
+        assert_eq!(pane.label, "tags");
+    }
+
+    /// The last-clicked pane only takes Alt+Up while it is on screen: once
+    /// another tab of the same group is brought to the front, that tab moves.
+    #[test]
+    fn alt_up_moves_the_tab_in_front_not_a_hidden_last_clicked_one() {
+        let kit = LooseKit::new("flat-up-hidden-owner", "halo3_mcc");
+        std::fs::create_dir_all(kit.path("a/first")).unwrap();
+        std::fs::create_dir_all(kit.path("a/second")).unwrap();
+        let mut app = app();
+        let ctx = ctx();
+        kit.install(&mut app);
+        let id = app.model.active_kit_id();
+        let first = open_folder_tab(&mut app, &ctx, "a/first");
+        let second = open_folder_tab(&mut app, &ctx, "a/second");
+        assert!(!app.views[id].shows_pane(&first), "the second tab covers the first");
+        ctx.data_mut(|data| {
+            data.insert_temp(browser_selection_owner_id().with("pane"), (id, first.clone()));
+        });
+        press_alt_up(&mut app, &ctx);
+        let panes = &app.views[id].browser.folder_browsers;
+        assert_eq!(panes[&first].rel_path, PathBuf::from("a/first"), "hidden tab untouched");
+        assert_eq!(panes[&second].rel_path, PathBuf::from("a"), "front tab went up");
+    }
+
     #[test]
     fn alt_up_reselects_and_reveals_the_departed_folder_with_keyboard_focus() {
         let kit = LooseKit::new("flat-up-selection", "halo3_mcc");
@@ -974,7 +1240,7 @@ mod tests {
         std::fs::create_dir_all(kit.path("z_child/empty")).unwrap();
         let mut h = Harness::new(&kit);
         let id = h.app.model.active_kit_id();
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             h.app.views[id]
                 .browser
                 .folder_browsers
@@ -1123,5 +1389,17 @@ mod tests {
             .find(|pane| tag_path::relative_tag_path(&pane.rel_path).eq_ignore_ascii_case("objects\\deep"))
             .expect("a tab for the tag's folder");
         assert!(opened.selection.keys.contains(&wanted));
+        assert_eq!(opened.selected_tag.as_ref(), Some(&wanted), "the keyboard actions act on it");
+    }
+    /// A Flat pane over a loose kit that is still being indexed asks for the
+    /// scan only when none is running; asking every frame refocused the kit.
+    #[test]
+    fn a_flat_pane_does_not_ask_again_for_a_scan_already_running() {
+        let kit = LooseKit::new("flat-scan-once", "halo3_mcc");
+        let mut h = Harness::new(&kit);
+        let mut source = kit.source();
+        source.complete_scan = false;
+        assert!(!h.asks_for_scan(&source, true));
+        assert!(h.asks_for_scan(&source, false));
     }
 }

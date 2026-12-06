@@ -6,8 +6,8 @@
 //! A level names its wind; a set on its own has none, so the preview blows
 //! the globals' `default wind settings`.
 
-use super::super::common::named_function::tag_function_at;
-use super::super::load::TagReader;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::load::TagReader;
 use blam_tags::{TagFile, TagFunction};
 
 /// A `.wind` tag, as its functions and gust noise.
@@ -40,13 +40,13 @@ pub(crate) const WIND_STEP: f32 = 1.0 / 30.0;
 impl WindDefinition {
     /// The globals' default wind, if the kit has one that reads.
     pub(in crate::app::model_preview) fn default_for(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
         let path = globals
             .root()
             .read_tag_ref_path("default wind settings")?
             .trim()
             .to_owned();
-        let wind = reader.load(&path, "wind", b"wind").ok()?;
+        let wind = reader.load(&path, "wind", *b"wind").ok()?;
         Some(Self::read(&wind, path))
     }
 
@@ -88,11 +88,14 @@ pub(crate) struct WindClock {
 
 impl WindClock {
     /// Run the wind on to `time`, in steps of [`WIND_STEP`]; a clock that ran
-    /// back starts over.
+    /// back starts over. A clock far behind (a fresh one, after an upload,
+    /// against a preview clock that runs to an hour) picks up a frame gap
+    /// short of `time` rather than replaying every step from where it was.
     pub(crate) fn advance(&mut self, wind: &WindDefinition, time: f32) {
         if time < self.time {
             *self = Self::default();
         }
+        self.time = crate::app::model_preview::common::clock::resume_point(self.time, time, 0.0);
         while self.time + WIND_STEP <= time {
             let (sin, cos) = direction(wind, self.time).sin_cos();
             let frequency = WindDefinition::evaluate(&wind.frequency, speed(wind, self.time));
@@ -135,4 +138,31 @@ fn direction(wind: &WindDefinition, time: f32) -> f32 {
 
 fn speed(wind: &WindDefinition, time: f32) -> f32 {
     WindDefinition::evaluate(&wind.speed, time) * SPEED_SCALE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh clock run to the preview clock's last minute takes a frame
+    /// gap's steps, not every step of the hour before it.
+    #[test]
+    fn a_fresh_wind_clock_does_not_replay_the_whole_preview_clock() {
+        let wind = WindDefinition {
+            path: String::new(),
+            direction: None,
+            speed: None,
+            bend: None,
+            oscillation: None,
+            frequency: None,
+            gust_size: 0.0,
+            gust_bitmap: String::new(),
+        };
+        let mut clock = WindClock::default();
+        clock.advance(&wind, 3599.0);
+        assert!(clock.time > 3597.0 && clock.time <= 3599.0, "{}", clock.time);
+        let before = clock.time;
+        clock.advance(&wind, before + 0.11);
+        assert!((clock.time - before - 3.0 * WIND_STEP).abs() < 1e-3, "a short frame steps through");
+    }
 }

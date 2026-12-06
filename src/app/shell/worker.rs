@@ -1,5 +1,8 @@
-//! worker application state.
-//! It owns state types only; drawing them and acting on them belong to the feature's other modules.
+//! Background work: the messages workers send back to the UI thread
+//! (`WorkerMessage`) and the payloads they carry, and the only ways Baboon
+//! starts a background thread, `spawn_worker` and `spawn_background`, which
+//! turn a crash into a message rather than a lost result. Applying the
+//! messages belongs to `jobs` and the features they name.
 
 use super::*;
 use crate::app::mods::in_place::{InPlaceOverwrite, InPlaceOverwriteJob};
@@ -8,7 +11,6 @@ use crate::app::compare::tag_compare::TagCompareGitUpdate;
 /// Completed in-place Campaign Evolved duplicate, ready for UI-thread source
 /// and document registration.
 pub(in crate::app) struct ContainerDuplicateResult {
-    pub(in crate::app) source_key: String,
     pub(in crate::app) target_container: usize,
     /// The `.utoc` the duplicate was actually written into. Checked against the
     /// live source before the result is applied, so a workspace that reloaded
@@ -54,6 +56,95 @@ pub(in crate::app) struct ContainerRenameResult {
     /// The ledger row for the tag's new home. Its origin is decided by
     /// `record_rename` from the row being replaced, not taken from here.
     pub(in crate::app) record: CreatedTagRecord,
+    /// The document's content stamp when its unsaved edits were serialized
+    /// into the rename, or `None` when the rename carried none. The editor is
+    /// not locked while the write runs, so the document is marked saved only
+    /// if it still has this stamp.
+    pub(in crate::app) carried_stamp: Option<crate::core::document::ContentStamp>,
+    /// The tag's bytes for the Export Mod stash, serialized on the worker,
+    /// with the stamp of the document version they came from: the carried
+    /// edits, or the open document when it had none. Taken by the finish
+    /// when the document still has that stamp.
+    pub(in crate::app) stash: Option<(crate::core::document::ContentStamp, Vec<u8>)>,
+}
+
+/// How a container rename ended. Both sides are boxed: each is hundreds of bytes,
+/// and the worker message would otherwise be as large as the larger.
+pub(in crate::app) type ContainerRenameOutcome = Result<Box<ContainerRenameResult>, Box<ContainerRenameFailure>>;
+
+/// A container rename that did not finish.
+pub(in crate::app) struct ContainerRenameFailure {
+    pub(in crate::app) message: String,
+    /// The write itself landed, and what failed was a step after it: the
+    /// container really was rewritten, so its lease is released as committed
+    /// and the user is told to reload rather than that nothing happened.
+    pub(in crate::app) landed: bool,
+    /// For a write that landed: the tag's old container path and its record
+    /// at the new one, so the ledger follows the tag even though this
+    /// workspace could not. The ledger compares paths ignoring case, so a
+    /// path predicted from the package names addresses the same row as the
+    /// container's own spelling.
+    pub(in crate::app) moved: Option<(String, CreatedTagRecord)>,
+}
+
+impl ContainerRenameFailure {
+    /// A failure before anything was written.
+    pub(in crate::app) fn unwritten(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: false, moved: None }
+    }
+
+    /// A failure after the container was already rewritten.
+    pub(in crate::app) fn after_write(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: true, moved: None }
+    }
+
+    /// The same failure, carrying where the tag moved for the ledger.
+    pub(in crate::app) fn with_move(mut self, moved: Option<(String, CreatedTagRecord)>) -> Self {
+        self.moved = moved;
+        self
+    }
+}
+
+/// Why an in-place container duplicate or delete failed, and whether its
+/// write had already landed. A step after the write (reopening the
+/// container, reading back the copy) can fail too, and then the container
+/// really was rewritten: its lease is released as committed, so the Unreal
+/// workspace stops reading the TOC from before it, and the user is told to
+/// reload rather than that nothing changed.
+pub(in crate::app) struct InPlaceWriteFailure {
+    pub(in crate::app) message: String,
+    pub(in crate::app) landed: bool,
+    /// For a delete that landed: the tag that is gone, so its ledger row and
+    /// browser entry go too although the container could not be reopened.
+    pub(in crate::app) retired: Option<RetiredTag>,
+}
+
+/// A tag an in-place delete removed: its key and its ledger row's address.
+pub(in crate::app) struct RetiredTag {
+    pub(in crate::app) key: String,
+    pub(in crate::app) target_utoc: PathBuf,
+    pub(in crate::app) ubulk_path: String,
+}
+
+impl InPlaceWriteFailure {
+    /// A failure before anything was written.
+    pub(in crate::app) fn unwritten(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: false, retired: None }
+    }
+
+    /// A failure after the container was already rewritten.
+    pub(in crate::app) fn after_write(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: true, retired: None }
+    }
+
+    /// The outcome the container write lease is released with.
+    pub(in crate::app) fn outcome(failure: Option<&Self>) -> crate::app::mods::ContainerWriteOutcome {
+        if failure.is_some_and(|failure| !failure.landed) {
+            crate::app::mods::ContainerWriteOutcome::Unchanged
+        } else {
+            crate::app::mods::ContainerWriteOutcome::Committed
+        }
+    }
 }
 
 /// Completed in-place Campaign Evolved deletion, ready for UI-thread teardown.
@@ -73,16 +164,24 @@ pub(in crate::app) struct ContainerDeleteResult {
 
 /// Results and progress events delivered from background work to the UI thread.
 ///
-/// Kit-scoped variants carry a [`KitStamp`] identifying which kit the job ran
-/// for and against which revision of it; handlers resolve the stamp and drop
-/// the result if the kit has closed or its source was replaced, while
-/// preserving receive order for current work.
+/// Most kit-scoped variants carry a [`KitStamp`] identifying which kit the job
+/// ran for and against which revision of it; handlers resolve the stamp and
+/// drop the result if the kit has closed or its source was replaced, while
+/// preserving receive order for current work. The rest carry a bare `kit:
+/// KitId`, which only says the kit is still open: `SourceLoaded` (the load
+/// reserves its kit), `TagLoaded` (which has its own epoch), and the Chimp,
+/// mod export and review, Git Review, reference-jump, bitmap reimport and
+/// poke results, so one of those from before a source reload in the same kit
+/// still resolves.
 pub(in crate::app) enum WorkerMessage {
-    BrowserBulkFinished { stamp: KitStamp, result: Result<crate::app::browser::bulk::BulkOutcome,String> },
+    BrowserBulkFinished { stamp: KitStamp, result: Result<Box<crate::app::browser::bulk::BulkOutcome>, String> },
+    /// Recompile's read of the scenarios beside a script tag: those that list
+    /// the script at `script_key`.
+    ScriptScenariosRead { stamp: KitStamp, script_key: String, result: Result<Vec<TagEntry>, String> },
     SourceLoaded {
         /// Which kit this load was started for.
         kit: KitId,
-        result: Result<LoadedSourceData, String>,
+        result: Result<Box<LoadedSourceData>, String>,
         recent_path: Option<PathBuf>,
     },
     /// A game's scenario palette table, read from the definitions for a drag
@@ -92,13 +191,27 @@ pub(in crate::app) enum WorkerMessage {
         game: GameId,
         palettes: Option<Vec<ScenarioPalette>>,
     },
+    /// `mount` is the id of the mount that answered (see
+    /// `ChimpState::mount_request`): a superseded mount's answer at the same
+    /// generation must not be taken for the current one's.
     ChimpMounted {
         stamp: KitStamp,
+        mount: u64,
         result: Result<Arc<blam_tags::iostore::world::World>, String>,
     },
     ChimpTypesIndexed {
         stamp: KitStamp,
+        mount: u64,
         index: ChimpTypeIndex,
+    },
+    /// An Export Mod container built at the staging path of the export
+    /// `request`, to be installed over its output on the UI thread. Applied
+    /// even when `kit` has closed: the write lease and the staging files are
+    /// settled either way.
+    ModExportBuilt {
+        kit: KitId,
+        request: u64,
+        result: Result<(), String>,
     },
     /// A Chimp mod container built and checked at `temporary`, to be
     /// installed over `output` on the UI thread.
@@ -129,16 +242,20 @@ pub(in crate::app) enum WorkerMessage {
         request: u64,
         view: Result<GitReviewView, String>,
     },
+    /// `mount` is the mount the package was read from, matched instead of
+    /// the generation: a tag created meanwhile does not change the world.
     ChimpPackageLoaded {
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
-        result: Result<(ChimpDocument, ChimpDocumentUi), String>,
+        result: Result<Box<(ChimpDocument, ChimpDocumentUi)>, String>,
     },
     /// A sweep for the packages that import `package`. There is no reverse
     /// index in the paks, so this reads every mounted header and cannot run on
     /// the UI thread.
     ChimpReferrersScanned {
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
         scan: Result<ChimpReferrerScan, String>,
     },
@@ -147,7 +264,7 @@ pub(in crate::app) enum WorkerMessage {
         epoch: u64,
         key: String,
         /// The tag, and its loose file as it was read.
-        result: Result<(TagFile, Option<DiskStamp>), String>,
+        result: Result<Box<(TagFile, Option<DiskStamp>)>, String>,
     },
     /// Open loose tags checked against their files on disk.
     OpenTagsChecked {
@@ -168,19 +285,23 @@ pub(in crate::app) enum WorkerMessage {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        /// The loose file's modified time, read before the job started.
+        modified: Option<std::time::SystemTime>,
     },
     /// One Model Library thumbnail, rasterized off the UI thread.
     ModelThumbnailRendered {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        /// The loose file's modified time, read before the job started.
+        modified: Option<std::time::SystemTime>,
     },
     /// Base model geometry and variant metadata, parsed off the UI thread.
     ModelPreviewLoaded {
         stamp: KitStamp,
         key: String,
         request_id: u64,
-        result: Result<ModelPreviewData, String>,
+        result: Result<Box<ModelPreviewData>, String>,
     },
     /// A `.model`'s animation-graph listing, read off the UI thread.
     ModelAnimationsListed {
@@ -210,10 +331,12 @@ pub(in crate::app) enum WorkerMessage {
         /// The base preview the overlays were built against; a reload in the
         /// meantime orphans the build.
         geometry_id: u64,
-        collision: Option<RenderModelPreview>,
-        physics: Option<RenderModelPreview>,
         /// What would not build, for the preview to say.
         notes: Vec<String>,
+        /// The preview with the overlays already merged, by the worker, and
+        /// the preview it merged them into: the UI swaps it in only while
+        /// that is still the one it shows. `None` when nothing built.
+        merged: Option<Box<crate::app::model_preview::MergedOverlays>>,
     },
     /// A unit's weapons, listed once its picker asked; `None` when the
     /// listing crashed.
@@ -239,7 +362,7 @@ pub(in crate::app) enum WorkerMessage {
     },
     /// The materials of one shader a Model Preview's Material Editor holds,
     /// resolved again from its document (`textures` for the whole model,
-    /// the rest as they were), or `None` when the resolve failed.
+    /// the rest as they were), or why the edit could not be drawn.
     MaterialsResolved {
         stamp: KitStamp,
         key: String,
@@ -248,12 +371,14 @@ pub(in crate::app) enum WorkerMessage {
         /// The shader document's key, and what of it the resolve read.
         document: String,
         drawn: crate::app::model_preview::material_editor::DrawnFrom,
-        textures: Option<Vec<MaterialTextures>>,
+        textures: Result<Vec<MaterialTextures>, String>,
     },
     BitmapReimportFinished {
+        /// The terminal run the reimport's tool ran as.
+        run_id: u64,
         kit: KitId,
         key: String,
-        result: Result<TagFile, String>,
+        result: Result<Box<TagFile>, String>,
     },
     /// A progress line from a running Blam! import: appended to the pane's
     /// log window, and (for Info lines) shown in its status bar as the
@@ -278,7 +403,7 @@ pub(in crate::app) enum WorkerMessage {
         /// and put back everything it took, on the failure path as well as the
         /// success one.
         lease: ContainerLeaseId,
-        result: Result<ContainerDuplicateResult, String>,
+        result: Result<Box<ContainerDuplicateResult>, InPlaceWriteFailure>,
     },
     ContainerRenameFinished {
         stamp: KitStamp,
@@ -286,7 +411,30 @@ pub(in crate::app) enum WorkerMessage {
         /// the completion handler can put back everything the lease took on the
         /// failure path as well as the success one.
         lease: ContainerLeaseId,
-        result: Result<ContainerRenameResult, String>,
+        result: ContainerRenameOutcome,
+    },
+    /// Loose sound tags read on a worker for Extract Sounds: the request to
+    /// queue, or the status saying why there is nothing to extract.
+    SoundExtractBuilt {
+        stamp: KitStamp,
+        result: Result<crate::app::export::sound_extract::ExtractRequest, crate::app::Status>,
+    },
+    /// A reviewed tag's field differences, computed on a worker.
+    ModReviewDiffed {
+        kit: KitId,
+        identity: String,
+        /// The digest of the overlay the diff was computed from, so a result
+        /// for bytes the review no longer holds is dropped.
+        digest: [u8; 32],
+        diff: Box<crate::app::mods::ModRowDiff>,
+    },
+    /// Whether reviewed overlays match the game's copies byte for byte,
+    /// checked on a worker: `(identity, digest, matches)` for each, with the
+    /// digest of the bytes checked, so an answer for bytes the review no
+    /// longer holds is dropped.
+    ModReviewShippedChecked {
+        kit: KitId,
+        results: Vec<(String, [u8; 32], bool)>,
     },
     /// A tag written into its own container on a worker.
     InPlaceOverwriteFinished {
@@ -299,13 +447,16 @@ pub(in crate::app) enum WorkerMessage {
         /// The container write this job holds, round-tripped like Duplicate's
         /// and Rename's so the handler can release it on every path.
         lease: ContainerLeaseId,
-        result: Result<ContainerDeleteResult, String>,
+        result: Result<ContainerDeleteResult, InPlaceWriteFailure>,
     },
     /// Exporting a level is minutes of work over thousands of cells and
     /// hundreds of meshes, so it reports where it has got to rather than going
     /// quiet for a quarter of an hour.
     ChimpLevelProgress {
         kit: KitId,
+        /// The [`ChimpLevelJob`](crate::app::chimp::ChimpLevelJob) id, so a
+        /// superseded export's progress cannot move the current one's bar.
+        job: u64,
         phase: ChimpLevelPhase,
         done: usize,
         total: usize,
@@ -324,6 +475,12 @@ pub(in crate::app) enum WorkerMessage {
         result: Result<ContainerDumpReport, String>,
     },
     ExportFinished(Result<String, String>),
+    /// A Chimp export that held `kit`'s mounted world finished. Reported as
+    /// `ExportFinished` is, and also ends the kit's count of such exports.
+    ChimpExportFinished {
+        kit: KitId,
+        result: Result<String, String>,
+    },
     /// A Chimp level export finished. Separate from `ExportFinished` because
     /// only this one may end `chimp_level_job`, and only the job it names.
     ChimpLevelExportFinished {
@@ -333,6 +490,8 @@ pub(in crate::app) enum WorkerMessage {
     PokePreflightFinished {
         kit: KitId,
         key: String,
+        /// The number of the preflight this answers, matched against the dialog.
+        preflight: u64,
         result: Result<PokePlan, String>,
     },
     PokeWriteFinished {
@@ -350,6 +509,36 @@ pub(in crate::app) enum WorkerMessage {
         /// The record an undo that crashed was given, returned so the undo
         /// can be offered again. `None` whenever the undo ran to an answer.
         unapplied: Option<LastPoke>,
+    },
+    /// A loose save written on a worker (Ctrl+S), routed to its kit.
+    LooseSaveFinished {
+        kit: KitId,
+        key: String,
+        save: Box<crate::app::documents::saving::LooseSave>,
+        result: Result<crate::app::documents::saving::LooseWritten, String>,
+    },
+    /// A new override container (a new Campaign Evolved tag's Save, or a
+    /// rename's export) built on a worker, to be swapped over `output`.
+    NewContainerWritten {
+        purpose: crate::app::mods::in_place::NewContainerPurpose,
+        output: PathBuf,
+        lease: ContainerLeaseId,
+        staging: PathBuf,
+        built: Result<(), String>,
+    },
+    /// A Save As copy written on a worker, routed to its kit.
+    SaveAsFinished {
+        kit: KitId,
+        key: String,
+        output: PathBuf,
+        result: Result<crate::app::documents::saving::LooseWritten, String>,
+    },
+    /// An autosave serialized, hashed and (if anything moved) written on a
+    /// worker; see `Baboon::handle_campaign_project_captured`.
+    CampaignProjectCaptured {
+        revision: u64,
+        path: PathBuf,
+        captured: Box<crate::app::mods::project::CapturedAutosave>,
     },
     CampaignProjectSaved {
         revision: u64,
@@ -421,65 +610,70 @@ pub(in crate::app) enum WorkerMessage {
     /// Undo Import finished: the kit it was in, or why not, with the import
     /// handed back when it can be tried again.
     ImportUndone(Result<KitId, (String, Option<Box<crate::app::import::ImportUndo>>)>),
-    // Full recursive entry scan finished for a loose-folder source.
+    /// Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,
         result: Result<Vec<TagEntry>, String>,
     },
-    /// A user-requested recursive folder materialization for bulk extractors.
-    FolderExtractablesLoaded {
-        stamp: KitStamp,
-        rel_path: PathBuf,
-        label: String,
-        result: Result<Vec<TagEntry>, String>,
-    },
-    // Full recursive entry scan progress for a loose-folder source.
+    /// Full recursive entry scan progress for a loose-folder source.
     EntryIndexScanProgress {
         stamp: KitStamp,
         processed: usize,
         total: usize,
         matched: usize,
     },
-    // Reverse-dependency reference index progress.
+    /// Reverse-dependency reference index progress.
     ReferenceIndexProgress {
         stamp: KitStamp,
         processed: usize,
         total: usize,
     },
-    // Incremental metadata-backed index refresh finished for a loose-folder source.
+    /// Incremental metadata-backed index refresh finished for a loose-folder source.
     EntryIndexRefreshed {
         stamp: KitStamp,
         result: Result<EntryIndexRefresh, String>,
     },
-    // Entry index cache save finished after a full scan or incremental refresh.
+    /// Entry index cache save finished after a full scan or incremental refresh.
     EntryIndexSaved {
         stamp: KitStamp,
         path: std::path::PathBuf,
         result: Result<(), String>,
     },
-    // One line of streamed terminal output.
+    /// One line of streamed terminal output.
     TerminalLine(String),
-    // Non-fatal terminal log failure.
+    /// One line of a terminal run's output, stamped with the run it came from
+    /// so a stopped run's last lines are not shown under the next one.
+    TerminalRunLine {
+        run_id: u64,
+        line: String,
+    },
+    /// Non-fatal terminal log failure.
     TerminalLogError(String),
-    // Terminal process finished.
+    /// Terminal process finished.
     TerminalDone {
         run_id: u64,
     },
-    // GitHub release lookup finished. `silent` marks the automatic check made
-    // at startup, which stays quiet unless it actually found an update.
+    /// GitHub release lookup finished. `silent` marks the automatic check made
+    /// at startup, which stays quiet unless it actually found an update.
     UpdateCheckFinished {
         silent: bool,
+        /// The channel the check asked about, so a result that lands after
+        /// the channel changed can be recognised and dropped.
+        channel: UpdateChannel,
         result: Result<UpdateCheckResult, String>,
     },
-    // Background field-value search finished; the stamp discards results for
-    // a kit that has since closed or reloaded.
+    /// Background field-value search finished; the stamp discards results for
+    /// a kit that has since closed or reloaded.
     FieldValueSearchFinished {
         stamp: KitStamp,
+        /// When the search started, from `next_query_request`, so results
+        /// overtaken by a newer query in the results window are dropped.
+        request: u64,
         query: String,
-        result: Result<Vec<FieldValueMatch>, String>,
+        result: Result<FieldValueSearch, String>,
     },
-    // Background field-value index build finished. `blobs` is (entry key,
-    // lowercased searchable text) pairs; the stamp guards against staleness.
+    /// Background field-value index build finished. `blobs` is (entry key,
+    /// lowercased searchable text) pairs; the stamp guards against staleness.
     FieldIndexBuilt {
         stamp: KitStamp,
         blobs: Result<Vec<(String, String)>, String>,
@@ -492,19 +686,34 @@ pub(in crate::app) enum WorkerMessage {
         total: usize,
     },
     /// Exact closed-document occurrences from an all-tag Find scan.
+    /// The worker half of a Find run over open documents, by the run's
+    /// hand-off id and results key.
+    FindRunFinished {
+        kit: KitId,
+        id: u64,
+        key: crate::app::search::FindResultsKey,
+        occurrences: Vec<FindOccurrence>,
+        capped: bool,
+    },
     FindAllFinished {
         stamp: KitStamp,
         request_id: u64,
         occurrences: Vec<FindOccurrence>,
         unreadable: usize,
+        /// Why the search stopped early: its worker crashed, so the closed
+        /// tags it had not reached were never searched.
+        error: Option<String>,
     },
-    // Background reverse-dependency index build finished; the stamp guards
-    // against staleness after a source reload.
     /// A whole-source listing from the Tools menu, read off the UI thread.
     SourceListingReady {
         stamp: KitStamp,
+        /// The waiting results window's request, so an answer overtaken by a
+        /// newer query is dropped rather than replacing it.
+        request: u64,
         results: TagQueryResults,
     },
+    /// Background reverse-dependency index build finished; the stamp guards
+    /// against staleness after a source reload.
     ReverseDependenciesBuilt {
         stamp: KitStamp,
         index: ReverseDependencyIndex,
@@ -521,7 +730,35 @@ pub(in crate::app) struct FieldValueMatch {
     pub(in crate::app) label: String,
 }
 
+/// What a live field-value search found, and how many tags it could not read
+/// (its "none found" holds only for the rest).
+pub(in crate::app) struct FieldValueSearch {
+    pub(in crate::app) matches: Vec<FieldValueMatch>,
+    pub(in crate::app) unreadable: usize,
+}
+
+/// What a folder-operation lock is for: its title, icon and the line under
+/// its progress bar follow from it, not from its label's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum LockKind {
+    /// A folder or selection being moved, copied, renamed, merged or deleted;
+    /// titled by its label.
+    Folder,
+    /// One tag being moved.
+    Move,
+    /// One tag being renamed.
+    Rename,
+    /// A bulk delete finding its referrers before it asks; nothing is
+    /// deleted yet.
+    DeleteReview,
+    /// Tags being ported in, which Cancel takes back out.
+    Port,
+    /// A port being undone.
+    UndoPort,
+}
+
 pub(in crate::app) struct FolderRefactorProgress {
+    pub(in crate::app) kind: LockKind,
     pub(in crate::app) label: String,
     pub(in crate::app) phase: String,
     pub(in crate::app) progress: Option<f32>,
@@ -542,14 +779,16 @@ pub(in crate::app) struct FolderRefactorFinished {
     pub(in crate::app) moved_folders: Vec<(PathBuf,PathBuf)>,
 }
 
-pub(in crate::app) struct FolderRefactorUiState {
-    pub(in crate::app) label: String,
-    pub(in crate::app) phase: String,
-    pub(in crate::app) progress: Option<f32>,
-}
+/// What the folder-refactor lock shows: the latest progress message, kept
+/// as it came rather than copied field by field into a twin struct.
+pub(in crate::app) type FolderRefactorUiState = FolderRefactorProgress;
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct FolderConversionProgress {
+    /// Which run sent it (`import::conversion::run_id` of its cancel flag),
+    /// so a message a superseded run had already queued is not drawn over
+    /// the current run's.
+    pub(in crate::app) run: usize,
     pub(in crate::app) phase: String,
     pub(in crate::app) current: String,
     pub(in crate::app) processed: usize,
@@ -603,6 +842,44 @@ pub(in crate::app) struct ReferenceIndexProgressState {
     pub(in crate::app) label: String,
     pub(in crate::app) processed: usize,
     pub(in crate::app) total: usize,
+}
+
+/// How far through its total a count is, 0 before the total is known.
+fn progress_fraction(processed: usize, total: usize) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        processed as f32 / total as f32
+    }
+}
+
+impl EntryIndexProgressState {
+    /// The bar's fill.
+    pub(in crate::app) fn fraction(&self) -> f32 {
+        progress_fraction(self.processed, self.total)
+    }
+
+    /// The bar's text: files and tags so far, or that files are still being
+    /// found.
+    pub(in crate::app) fn text(&self) -> String {
+        if self.total == 0 {
+            "Discovering files...".to_owned()
+        } else {
+            format!("{} / {} files, {} tags", self.processed, self.total, self.matched)
+        }
+    }
+}
+
+impl ReferenceIndexProgressState {
+    /// The bar's fill.
+    pub(in crate::app) fn fraction(&self) -> f32 {
+        progress_fraction(self.processed, self.total)
+    }
+
+    /// The bar's text: tags read so far.
+    pub(in crate::app) fn text(&self) -> String {
+        format!("{} / {} tags", self.processed, self.total)
+    }
 }
 
 /// A bulk container extraction in flight, and how far along it is.
@@ -672,6 +949,8 @@ pub(in crate::app) fn spawn_worker<M, J, P>(
     let (tx, ctx) = (tx.clone(), ctx.clone());
     #[cfg(test)]
     let inject_panic = INJECT_WORKER_PANICS.with(std::cell::Cell::get);
+    #[cfg(test)]
+    WORKERS_SPAWNED.with(|spawned| spawned.set(spawned.get() + 1));
     std::thread::spawn(move || {
         let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
@@ -708,10 +987,47 @@ pub(in crate::app) fn spawn_background(what: &'static str, job: impl FnOnce() + 
     });
 }
 
+/// Starts `command` and lets it run on its own: a tool, a file opened in its
+/// default app, a folder shown in the file manager. Returns its process id.
+///
+/// Dropping a `Child` does not reap it, so on Unix every such process that
+/// exited stayed a zombie until Baboon quit (`open` and `xdg-open` exit at
+/// once). A background job waits for it instead. On Windows nothing lingers
+/// once the handle is closed, so the child is simply dropped there.
+pub(in crate::app) fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u32> {
+    let child = command.spawn()?;
+    let id = child.id();
+    #[cfg(unix)]
+    {
+        let mut child = child;
+        spawn_background("reaping a detached process", move || {
+            let _ = child.wait();
+        });
+    }
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(id)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by [`with_panicking_workers`] on the thread that spawns the jobs.
     static INJECT_WORKER_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many [`spawn_worker`] jobs the calling thread has started.
+    static WORKERS_SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many [`spawn_worker`] jobs this thread has started so far. A test
+/// compares it across a dispatch to learn whether the dispatch started one,
+/// rather than waiting a moment for an answer, which a slow machine misses
+/// and a late answer from an earlier job fakes.
+#[cfg(test)]
+pub(in crate::app) fn workers_spawned_on_this_thread() -> usize {
+    WORKERS_SPAWNED.with(std::cell::Cell::get)
 }
 
 /// Run `f` with every [`spawn_worker`] job it starts panicking before it does
@@ -790,7 +1106,52 @@ pub(in crate::app) fn panic_detail(panic: &(dyn std::any::Any + Send)) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A detached process is waited for, so once it exits nothing of it is
+    /// left in the process table. `kill(pid, 0)` still finds a zombie; it
+    /// answers "no such process" only once the zombie was reaped.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_process_is_reaped_once_it_exits() {
+        let mut command = std::process::Command::new("true");
+        let pid = spawn_detached(&mut command).expect("start true");
+        let pid = i32::try_from(pid).expect("pid in range");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let gone = unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the exited process was never reaped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     use std::time::Duration;
+
+    /// The status bar and the indexing notice draw the same progress from
+    /// these, and a total not yet known is an empty bar, not a division by 0.
+    #[test]
+    fn index_progress_reads_the_same_everywhere() {
+        let entries = |processed, total| EntryIndexProgressState {
+            label: String::new(),
+            processed,
+            total,
+            matched: 7,
+        };
+        assert_eq!(entries(0, 0).fraction(), 0.0);
+        assert_eq!(entries(0, 0).text(), "Discovering files...");
+        assert_eq!(entries(5, 20).fraction(), 0.25);
+        assert_eq!(entries(5, 20).text(), "5 / 20 files, 7 tags");
+        let references = |processed, total| ReferenceIndexProgressState {
+            label: String::new(),
+            processed,
+            total,
+        };
+        assert_eq!(references(3, 0).fraction(), 0.0);
+        assert_eq!(references(3, 4).fraction(), 0.75);
+        assert_eq!(references(3, 4).text(), "3 / 4 tags");
+    }
 
     /// Every export and extraction reports through `ExportFinished`, and the
     /// status line says "Extracting ..." until it does. Each ran on a bare
@@ -799,12 +1160,12 @@ mod tests {
     fn an_export_that_panics_still_reports_and_replaces_its_status() {
         let mut app = crate::app::Baboon::for_test();
         let ctx = egui::Context::default();
-        app.model.status = "Extracting bitmap objects/rock".to_owned();
+        app.model.info("Extracting bitmap objects/rock");
         with_panicking_workers(|| {
             spawn_export(&app.tx, &ctx, || Ok("Extracted objects/rock".to_owned()))
         });
         assert!(apply_next_worker_message(&mut app), "the export answered");
-        assert!(app.model.status.starts_with("The export failed"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("The export failed"), "{}", app.model.status);
 
         // And one that runs reports its own result.
         spawn_export(&app.tx, &ctx, || Ok("Extracted objects/rock".to_owned()));

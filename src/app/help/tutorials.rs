@@ -47,16 +47,91 @@ pub(in crate::app) enum TutorialsState {
 }
 
 impl TutorialsState {
-    pub(in crate::app) fn load(ctx: &egui::Context) -> Self {
+    /// The catalog, with each thumbnail's file noted but not read: decoding
+    /// the two 1280x720 PNGs took 20 ms of every start (and of every test
+    /// app), on the UI thread, for a tab that is rarely opened. A thumbnail
+    /// is decoded on a worker when it is first drawn; see
+    /// [`TutorialEntry::thumbnail`].
+    pub(in crate::app) fn load() -> Self {
         let root = locate_help_docs_root();
         match load_tutorial_catalog(&root) {
             Ok(mut catalog) => {
-                hydrate_tutorial_thumbnails(ctx, &root, &mut catalog);
+                note_tutorial_thumbnails(&root, &mut catalog);
                 Self::Loaded(catalog)
             }
             Err(error) => Self::Failed(error),
         }
     }
+}
+
+/// Where a tutorial's thumbnail is: not read yet, being decoded, uploaded, or
+/// failed with the reason.
+#[derive(Default)]
+pub(in crate::app) enum TutorialThumbnail {
+    /// No thumbnail file, or not asked for yet.
+    #[default]
+    NotStarted,
+    Decoding(std::sync::mpsc::Receiver<Result<egui::ColorImage, String>>),
+    Ready(egui::TextureHandle),
+    Failed(String),
+}
+
+/// What a tutorial's thumbnail shows this frame.
+pub(in crate::app) enum ThumbnailView {
+    Ready(egui::TextureHandle),
+    Loading,
+    /// None to show, with the reason when there is one.
+    Unavailable(Option<String>),
+}
+
+impl TutorialEntry {
+    /// The thumbnail to draw: the first ask starts its decode on a worker,
+    /// later asks take the decoded image once it lands and upload it.
+    pub(in crate::app) fn thumbnail(&self, ctx: &egui::Context) -> ThumbnailView {
+        let mut state = self.thumbnail_state.borrow_mut();
+        if matches!(*state, TutorialThumbnail::NotStarted)
+            && let Some(path) = self.thumbnail_path.clone()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::app::shell::worker::spawn_worker(
+                &tx,
+                ctx,
+                move || decode_thumbnail(&path),
+                Err,
+            );
+            *state = TutorialThumbnail::Decoding(rx);
+        }
+        if let TutorialThumbnail::Decoding(rx) = &*state {
+            use std::sync::mpsc::TryRecvError;
+            *state = match rx.try_recv() {
+                Ok(Ok(image)) => TutorialThumbnail::Ready(ctx.load_texture(
+                    &self.thumbnail_name,
+                    image,
+                    egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+                )),
+                Ok(Err(error)) => TutorialThumbnail::Failed(error),
+                Err(TryRecvError::Empty) => return ThumbnailView::Loading,
+                Err(TryRecvError::Disconnected) => {
+                    TutorialThumbnail::Failed("The thumbnail decode ended without an answer".to_owned())
+                }
+            };
+        }
+        match &*state {
+            TutorialThumbnail::Ready(texture) => ThumbnailView::Ready(texture.clone()),
+            TutorialThumbnail::Failed(error) => ThumbnailView::Unavailable(Some(error.clone())),
+            _ => ThumbnailView::Unavailable(None),
+        }
+    }
+}
+
+/// The PNG at `path`, decoded for upload; the reason when it can't be.
+fn decode_thumbnail(path: &Path) -> Result<egui::ColorImage, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|_| format!("Could not decode {} as PNG", path.display()))?;
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
 #[derive(Deserialize)]
@@ -66,11 +141,11 @@ pub(in crate::app) struct TutorialCatalog {
 }
 
 impl TutorialCatalog {
-    pub(in crate::app) fn entries_for<'a>(
-        &'a self,
-        game: &'a str,
+    pub(in crate::app) fn entries_for(
+        &self,
+        game: GameId,
         category: TutorialCategory,
-    ) -> impl Iterator<Item = &'a TutorialEntry> {
+    ) -> impl Iterator<Item = &TutorialEntry> {
         self.tutorials
             .iter()
             .filter(move |tutorial| tutorial.game == game && tutorial.category == category)
@@ -79,7 +154,9 @@ impl TutorialCatalog {
 
 #[derive(Deserialize)]
 pub(in crate::app) struct TutorialEntry {
-    pub(in crate::app) game: String,
+    /// Read from its id; an id this build does not know fails the catalog,
+    /// naming it.
+    pub(in crate::app) game: GameId,
     pub(in crate::app) category: TutorialCategory,
     pub(in crate::app) kind: TutorialKind,
     pub(in crate::app) title: String,
@@ -89,10 +166,14 @@ pub(in crate::app) struct TutorialEntry {
     pub(in crate::app) thumbnail: Option<String>,
     #[serde(default)]
     pub(in crate::app) blocks: Vec<TutorialBlock>,
+    /// The thumbnail's file, under the help documents.
     #[serde(skip)]
-    pub(in crate::app) thumbnail_texture: Option<egui::TextureHandle>,
+    pub(in crate::app) thumbnail_path: Option<PathBuf>,
+    /// The texture name the thumbnail is uploaded under.
     #[serde(skip)]
-    pub(in crate::app) thumbnail_error: Option<String>,
+    pub(in crate::app) thumbnail_name: String,
+    #[serde(skip)]
+    pub(in crate::app) thumbnail_state: std::cell::RefCell<TutorialThumbnail>,
 }
 
 #[derive(Deserialize)]
@@ -138,10 +219,10 @@ fn validate_tutorial_catalog(catalog: &TutorialCatalog) -> Result<(), String> {
     for (index, tutorial) in catalog.tutorials.iter().enumerate() {
         if !EDITING_KIT_SHORTCUTS
             .iter()
-            .any(|shortcut| shortcut.game.as_str() == tutorial.game)
+            .any(|shortcut| shortcut.game == tutorial.game)
         {
             return Err(format!(
-                "tutorial {index} uses unknown game id {:?}",
+                "tutorial {index} uses {}, which has no editing kit",
                 tutorial.game
             ));
         }
@@ -236,26 +317,10 @@ fn validate_thumbnail_path(index: usize, thumbnail: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn hydrate_tutorial_thumbnails(ctx: &egui::Context, root: &Path, catalog: &mut TutorialCatalog) {
+fn note_tutorial_thumbnails(root: &Path, catalog: &mut TutorialCatalog) {
     for (index, tutorial) in catalog.tutorials.iter_mut().enumerate() {
-        let Some(thumbnail) = tutorial.thumbnail.as_deref() else {
-            continue;
-        };
-        let path = root.join(thumbnail);
-        let texture = std::fs::read(&path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))
-            .and_then(|bytes| {
-                load_png_texture(
-                    ctx,
-                    &format!("tutorial_thumbnail_{}_{}", tutorial.game, index),
-                    &bytes,
-                )
-                .ok_or_else(|| format!("Could not decode {} as PNG", path.display()))
-            });
-        match texture {
-            Ok(texture) => tutorial.thumbnail_texture = Some(texture),
-            Err(error) => tutorial.thumbnail_error = Some(error),
-        }
+        tutorial.thumbnail_path = tutorial.thumbnail.as_deref().map(|thumbnail| root.join(thumbnail));
+        tutorial.thumbnail_name = format!("tutorial_thumbnail_{}_{}", tutorial.game, index);
     }
 }
 
@@ -276,56 +341,41 @@ mod tests {
         }]
     }"#;
 
+    /// What every shipped entry must satisfy, whatever the catalog lists:
+    /// secure links, and a thumbnail that exists, decodes and is packaged.
+    /// Pinning its entries' counts and URLs failed on documentation edits
+    /// rather than on code that broke the catalog.
     #[test]
-    fn shipped_tutorial_catalog_and_thumbnail_are_valid() {
+    fn shipped_tutorial_catalog_and_thumbnails_are_valid() {
         let root = locate_help_docs_root();
         let catalog = load_tutorial_catalog(&root).expect("shipped tutorial catalog should load");
-        let campaign_evolved = catalog
-            .entries_for("haloce_evolved", TutorialCategory::ThreeD)
-            .collect::<Vec<_>>();
-        assert_eq!(campaign_evolved.len(), 2);
-        for shortcut in EDITING_KIT_SHORTCUTS {
-            if !shortcut.game.is_campaign_evolved() {
-                for category in TUTORIAL_CATEGORIES {
-                    assert_eq!(
-                        catalog.entries_for(shortcut.game.as_str(), category).count(),
-                        0,
-                        "{} {} should currently have an empty tutorial section",
-                        shortcut.game,
-                        category.label()
-                    );
-                }
+        assert!(!catalog.tutorials.is_empty(), "the shipped catalog lists nothing");
+        for entry in &catalog.tutorials {
+            let links = entry
+                .url
+                .iter()
+                .chain(&entry.title_url)
+                .map(String::as_str)
+                .chain(
+                    entry
+                        .blocks
+                        .iter()
+                        .flat_map(block_spans)
+                        .filter_map(|span| span.url.as_deref()),
+                );
+            for link in links {
+                assert!(link.starts_with("https://"), "{}: {link}", entry.title);
             }
-        }
-        let sound = catalog
-            .entries_for("haloce_evolved", TutorialCategory::Sound)
-            .collect::<Vec<_>>();
-        assert_eq!(sound.len(), 1);
-        assert_eq!(
-            catalog
-                .entries_for("haloce_evolved", TutorialCategory::Script)
-                .count(),
-            0
-        );
-
-        assert!(campaign_evolved.iter().any(
-            |entry| entry.url.as_deref() == Some("https://www.youtube.com/watch?v=2xL2AiuaFwE")
-        ));
-        assert!(campaign_evolved.iter().any(
-            |entry| entry.url.as_deref() == Some("https://www.youtube.com/watch?v=Vc_uxtYe-2U")
-        ));
-
-        for entry in campaign_evolved {
-            assert_eq!(entry.kind, TutorialKind::Video);
-            let thumbnail = entry
-                .thumbnail
-                .as_deref()
-                .expect("video tutorial should name a thumbnail");
+            if entry.kind == TutorialKind::Video {
+                assert!(entry.thumbnail.is_some(), "{}: a video names no thumbnail", entry.title);
+            }
+            let Some(thumbnail) = entry.thumbnail.as_deref() else {
+                continue;
+            };
             let bytes = std::fs::read(root.join(thumbnail))
-                .expect("shipped tutorial thumbnail should exist");
+                .unwrap_or_else(|error| panic!("{}: thumbnail {thumbnail}: {error}", entry.title));
             image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                .expect("shipped tutorial thumbnail should decode as PNG");
-
+                .unwrap_or_else(|error| panic!("{}: thumbnail {thumbnail}: {error}", entry.title));
             let build_thumbnail = Path::new(env!("OUT_DIR")).join("docs").join(thumbnail);
             assert!(
                 build_thumbnail.is_file(),
@@ -333,32 +383,26 @@ mod tests {
                 build_thumbnail.display()
             );
         }
+    }
 
-        let sound_guide = sound[0];
-        assert_eq!(sound_guide.kind, TutorialKind::Article);
-        assert_eq!(
-            sound_guide.title,
-            "Campaign Evolved Audio Replacement Guide"
-        );
-        assert_eq!(
-            sound_guide.title_url.as_deref(),
-            Some("https://discord.com/channels/615301822474878977/1531551984577155212")
-        );
-        assert_eq!(sound_guide.creator, "ellaviolet");
-        let article_links = sound_guide
-            .blocks
-            .iter()
-            .flat_map(block_spans)
-            .filter_map(|span| span.url.as_deref())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            article_links,
-            [
-                "https://www.nexusmods.com/site/mods/1812",
-                "https://drive.google.com/file/d/1XGGJC45ISYHR0yBbW27BpnkWSFdpqXgn/view?usp=sharing",
-                "https://grepwin.com/",
-            ]
-        );
+    /// Loading the catalog reads no thumbnail; the first draw's ask decodes
+    /// one on a worker, and once it answers the texture is uploaded at the
+    /// image's size and kept, with no second decode.
+    #[test]
+    fn shipped_thumbnails_decode_on_a_worker_when_first_asked_for() {
+        let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
+        let TutorialsState::Loaded(catalog) = TutorialsState::load() else { panic!("the shipped catalog should load") };
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned, "loading decoded a thumbnail");
+        let entry = catalog.tutorials.iter().find(|entry| entry.thumbnail.is_some()).expect("a shipped thumbnail");
+        let ctx = egui::Context::default();
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
+        let ThumbnailView::Ready(texture) = settled_thumbnail(entry, &ctx) else { panic!("the shipped thumbnail did not decode") };
+        let bytes = std::fs::read(entry.thumbnail_path.as_ref().unwrap()).unwrap();
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+        assert_eq!(texture.size(), [image.width() as usize, image.height() as usize]);
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Ready(_)));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "decoded once");
     }
 
     #[test]
@@ -370,22 +414,43 @@ mod tests {
             "\"title\": \"Tutorial\", \"title_url\": \"http://example.com\"",
         );
         assert!(parse_tutorial_catalog(&unknown_game).is_err());
+        // A game Baboon knows but has no editing kit for is refused too.
+        let kitless_game = VALID_CATALOG.replace("haloce_evolved", "halo5_guardians");
+        assert!(parse_tutorial_catalog(&kitless_game).is_err());
         assert!(parse_tutorial_catalog(&unknown_category).is_err());
         assert!(parse_tutorial_catalog(&insecure_title_link).is_err());
         assert!(parse_tutorial_catalog("{ not json }").is_err());
     }
 
+    /// Asks for `entry`'s thumbnail until its worker answers.
+    fn settled_thumbnail(entry: &TutorialEntry, ctx: &egui::Context) -> ThumbnailView {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match entry.thumbnail(ctx) {
+                ThumbnailView::Loading if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ThumbnailView::Loading => panic!("the thumbnail decode never answered"),
+                settled => return settled,
+            }
+        }
+    }
+
     #[test]
     fn missing_thumbnail_keeps_tutorial_metadata_available() {
         let mut catalog = parse_tutorial_catalog(VALID_CATALOG).unwrap();
-        hydrate_tutorial_thumbnails(
-            &egui::Context::default(),
-            Path::new("definitely-missing-tutorial-root"),
-            &mut catalog,
-        );
+        note_tutorial_thumbnails(Path::new("definitely-missing-tutorial-root"), &mut catalog);
         let entry = &catalog.tutorials[0];
-        assert!(entry.thumbnail_texture.is_none());
-        assert!(entry.thumbnail_error.is_some());
+        let ctx = egui::Context::default();
+        let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Loading), "the first ask decodes on a worker");
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1);
+        let ThumbnailView::Unavailable(Some(error)) = settled_thumbnail(entry, &ctx) else {
+            panic!("a missing thumbnail did not fail with its reason");
+        };
+        assert!(error.contains("definitely-missing-tutorial-root"), "{error}");
+        assert!(matches!(entry.thumbnail(&ctx), ThumbnailView::Unavailable(Some(_))));
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "a failure is not retried every frame");
         assert_eq!(entry.title, "Tutorial");
         assert_eq!(
             entry.url.as_deref(),

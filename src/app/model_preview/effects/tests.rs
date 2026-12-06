@@ -1,4 +1,4 @@
-use super::super::RenderModelPreviewMarker;
+use crate::app::model_preview::data::RenderModelPreviewMarker;
 use super::*;
 use blam_tags::{TagFieldData, TagFile};
 
@@ -8,6 +8,7 @@ fn location() -> MarkerFrame {
         axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         position: [1.0, 2.0, 3.0],
         node: 4,
+        bind: None,
     }
 }
 
@@ -21,6 +22,7 @@ fn times(events: &[([f32; 2], [f32; 2])], loop_start: usize, parallel: bool) -> 
         loop_start,
         parallel,
         once: false,
+        offset: 0.0,
     }
 }
 
@@ -168,11 +170,17 @@ fn a_delayed_tick_of_an_event_is_found_however_late_it_was_played() {
     };
     let inside = delayed.begins_within(0, 0.05, 0.11).unwrap();
     assert!(delayed.age(0, inside).is_some());
-    // The sum this must not go through: late enough, it rounds down.
-    let late = (0..3000)
-        .map(|at| 100.0 + at as f32 * 0.1169)
-        .any(|onset: f32| (0.1 + onset) - onset < 0.1);
-    assert!(late);
+    // However late it was played, the step that holds its tick, taken from
+    // the clock as the onset's offsets, still finds it: the times are
+    // compared relative to the onset, never as onset plus delay.
+    for at in 0..3000 {
+        let onset = 100.0 + at as f32 * 0.1169;
+        let (from, to) = ((onset + 0.05) - onset, (onset + 0.11) - onset);
+        assert!(
+            delayed.begins_within(0, from, to).is_some(),
+            "played at {onset}: {from}..{to}"
+        );
+    }
 }
 
 #[test]
@@ -183,9 +191,67 @@ fn a_step_longer_than_an_event_still_sees_it_begin() {
         false,
     );
     assert_eq!(two.begins_within(1, 0.0, 0.05), Some(ONE_TICK * 1.5));
-    assert_eq!(two.begins_within(1, 0.05, 0.1), None);
     assert_eq!(two.begins_within(0, -0.01, 0.05), Some(ONE_TICK * 0.5));
-    assert_eq!(two.begins_within(0, 0.0, 0.05), None, "already begun");
+    // Run once, an event that has begun does not begin again.
+    let once = EffectTimes { once: true, ..two };
+    assert_eq!(once.begins_within(1, 0.05, 0.1), None);
+    assert_eq!(once.begins_within(0, 0.0, 0.05), None, "already begun");
+}
+
+/// A looping one-tick event begins again every cycle, and a frame longer
+/// than the tick it lasts still sees each of those onsets, not only the
+/// first.
+#[test]
+fn a_looping_one_tick_event_is_seen_on_every_cycle_by_a_long_frame() {
+    // A tick after a delay of 0.2 s, then a second event of 0.3 s, looping
+    // from the second: the first runs in the first pass only.
+    let looping = times(
+        &[([0.2, 0.2], [0.0, 0.0]), ([0.1, 0.1], [0.0, 0.0])],
+        0,
+        false,
+    );
+    let cycle = looping.once();
+    let dt = 1.0 / 30.0;
+    // Stepping at 30 fps across three cycles, the event is found each cycle.
+    let mut found = 0;
+    let mut from = 0.0f32;
+    while from < cycle * 3.0 {
+        if let Some(inside) = looping.begins_within(1, from, from + dt) {
+            assert!(looping.age(1, inside).is_some(), "{inside} is inside the event");
+            found += 1;
+        }
+        from += dt;
+    }
+    assert_eq!(found, 3);
+    let from_second = times(
+        &[([0.2, 0.2], [0.0, 0.0]), ([0.1, 0.1], [0.0, 0.0])],
+        1,
+        false,
+    );
+    let first = from_second.once();
+    assert!(from_second.begins_within(0, first, first + 10.0).is_none(), "before the loop start: once");
+    assert!(from_second.begins_within(1, first, first + 0.2).is_some());
+}
+
+/// With a loop start, `since_begun` and `elapsed` walk the cycles as `age`
+/// does: whenever `age` says the event runs, both say it has begun.
+#[test]
+fn since_begun_and_elapsed_follow_the_loop_start_as_age_does() {
+    let looping = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [2.0, 2.0])],
+        1,
+        false,
+    );
+    for step in 0..400 {
+        let time = step as f32 * 0.025;
+        if looping.age(1, time).is_some() {
+            let since = looping.since_begun(1, time);
+            assert!(since.is_some(), "{time}: running, so begun");
+            let elapsed = looping.elapsed(1, time).unwrap();
+            assert!(elapsed <= 2.0 + 1e-3, "{time}: {elapsed} within its duration");
+            assert!((since.unwrap() - elapsed).abs() < 1e-3, "{time}");
+        }
+    }
 }
 
 /// A cheap particle part is made out of the environment, violence and
@@ -249,6 +315,7 @@ fn attachment(vectors: bool) -> ObjectEffect {
         change_color: None,
         once: false,
         vectors,
+        offset: 0.0,
     }
 }
 
@@ -269,6 +336,7 @@ fn at_rest(marker: &RenderModelPreviewMarker) -> (MarkerFrame, usize) {
             axes: marker.axes,
             position: marker.position,
             node: marker.node_index,
+            bind: None,
         },
         0,
     )
@@ -330,6 +398,7 @@ fn a_vector_faces_the_worlds_way_on_a_turned_object() {
                 axes: marker.axes.map(turn),
                 position: turn(marker.position),
                 node: 0,
+                bind: None,
             },
             0,
         )
@@ -378,33 +447,54 @@ fn an_events_effect_is_named_by_its_field_and_tag() {
     );
 }
 
-/// With `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: Reach's effects are told
-/// from Halo 3's by `looping sounds`.
+/// Each game's effect postprocess, by game: Halo 3's, ODST's and Halo 2
+/// Anniversary MP's bake a duration that can be 0 to a tick; Reach's and
+/// Halo 4's leave it as authored.
 #[test]
-fn only_reach_effects_keep_their_durations() {
-    use crate::app::export::geometry::load_referenced_tag_from_source;
+fn each_game_bakes_event_durations_as_its_postprocess_does() {
+    use crate::app::model_preview::particles::ParticleRules;
     use crate::core::game::GameId;
-    for (game, path, baked) in [
-        (
-            GameId::HaloReach,
-            "objects\\equipment\\armor_lockup\\fx\\looping",
-            false,
-        ),
-        (
-            GameId::Halo3,
-            "objects\\weapons\\support_low\\brute_shot\\fx\\detonation",
-            true,
-        ),
+    let bakes = |game| ParticleRules::of(Some(game)).bakes_event_durations;
+    assert!(bakes(GameId::Halo3));
+    assert!(bakes(GameId::Halo3Odst));
+    assert!(bakes(GameId::Halo2Amp));
+    assert!(!bakes(GameId::HaloReach));
+    assert!(!bakes(GameId::Halo4));
+}
+
+/// With `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: a kit effect read through
+/// `EffectTimes::read` takes its game's bake, event by event.
+#[test]
+fn a_kit_effects_durations_follow_its_games_bake() {
+    use crate::app::export::geometry::load_referenced_tag_from_source;
+    use crate::app::model_preview::particles::ParticleRules;
+    use crate::core::game::GameId;
+    for (game, path) in [
+        (GameId::HaloReach, r"objects\equipment\armor_lockup\fx\looping"),
+        (GameId::Halo3, r"objects\weapons\support_low\brute_shot\fx\detonation"),
     ] {
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
+            eprintln!("skipped {game:?}: no kit");
             continue;
         };
-        let effect = load_referenced_tag_from_source(&source, path, "effect", b"effe").unwrap();
-        assert_eq!(
-            effect.root().field("looping sounds").is_none(),
-            baked,
-            "{game:?}"
-        );
+        let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
+        let baked = ParticleRules::of(Some(game)).bakes_event_durations;
+        let times = EffectTimes::read(effect.root(), baked);
+        let events = elements(effect.root(), "events");
+        assert_eq!(times.events.len(), events.len(), "{game:?}");
+        for (at, event) in events.iter().enumerate() {
+            let bounds = |name: &str| {
+                let bounds = event.read_real_bounds(name);
+                [bounds.lower, bounds.upper]
+            };
+            let (delay, duration) = (bounds("delay bounds"), bounds("duration bounds"));
+            let expected = if baked {
+                EventTime::of(delay, duration)
+            } else {
+                EventTime::unbaked(delay, duration)
+            };
+            assert_eq!(times.events[at].duration, expected.duration, "{game:?} event {at}");
+        }
     }
 }
 
@@ -493,4 +583,60 @@ fn yaw_turns_toward_left_and_pitch_toward_up() {
     let [forward, _, up] = part_rotation(0.0, quarter);
     assert!((forward[2] - 1.0).abs() < 1e-6 && forward[0].abs() < 1e-6);
     assert!((up[0] + 1.0).abs() < 1e-6);
+}
+
+/// WP19-a-S4-01: a nested effect begins when the outer event that names it
+/// does (after the events before it and its own delay; parallel events
+/// after their own delay alone), and nothing of it runs before.
+#[test]
+fn a_nested_effect_waits_for_the_event_that_makes_it() {
+    let outer = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [1.0, 1.0]), ([2.0, 2.0], [1.0, 1.0])],
+        0,
+        false,
+    );
+    assert_eq!(outer.begins_at(0), Some(0.0));
+    assert_eq!(outer.begins_at(1), Some(1.5));
+    assert_eq!(outer.begins_at(2), Some(4.5), "1 + 1.5 before it, then its 2 s delay");
+    let parallel = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [1.0, 1.0]), ([2.0, 2.0], [1.0, 1.0])],
+        0,
+        true,
+    );
+    assert_eq!(parallel.begins_at(2), Some(2.0));
+    let nested = EffectTimes {
+        once: true,
+        offset: outer.begins_at(2).unwrap(),
+        ..times(&[([0.0, 0.0], [1.0, 1.0])], 0, false)
+    };
+    assert_eq!(nested.age(0, 0.0), None, "not with the outer effect's first event");
+    assert_eq!(nested.age(0, 4.0), None);
+    assert_eq!(nested.age(0, 5.0), Some(0.5));
+    assert!(!nested.is_over(5.0) && nested.is_over(5.5));
+    assert_eq!(nested.since_begun(0, 4.0), None);
+    let found = nested.begins_within(0, 4.0, 4.6).unwrap();
+    assert!((found - (4.5 + ONE_TICK * 0.5)).abs() < 1e-6, "{found}");
+    assert_eq!(nested.begins_within(0, 0.0, 0.1), None);
+    // Nested twice: the offsets add.
+    let inner = nested_effect(
+        &ObjectEffect {
+            offset: 4.5,
+            ..attachment(false)
+        },
+        "inner".to_owned(),
+        String::new(),
+        1.5,
+    );
+    assert_eq!((inner.offset, inner.once), (6.0, true));
+}
+
+/// A looping effect with no offset still runs before its onset, as a
+/// pre-roll steps it from there (the nested-effect offset of WP19-a-S4-01
+/// once cut every looping run off below 0, and Halo 4's power core lost its
+/// pre-rolled crackle).
+#[test]
+fn a_looping_run_without_an_offset_runs_before_its_onset() {
+    let parallel = times(&[([0.0, 0.0], [1.0, 1.0]), ([0.0, 0.0], [1.0, 1.0])], 0, true);
+    assert!(parallel.age(1, -5.5).is_some());
+    assert!(parallel.since_begun(1, -5.5).is_some());
 }

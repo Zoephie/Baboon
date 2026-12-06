@@ -7,23 +7,21 @@
 //! `docs/h4-preview-research/shadow-camo-shields.md` §3.
 
 use crate::app::model_preview::load::TagReader;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::common::fields::elements;
-use super::super::functions::FunctionValues;
-use super::super::gen3::shaders::{Gen3Pass, Gen3Texture};
-use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_impact_path};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Texture};
+use crate::app::model_preview::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 use crate::app::model_preview::h4::materials::shaders::rewire_depth_fade;
 use crate::core::hlsl::emit::Stage;
 
 /// `rasterizer_globals`' explicit shader 61, `shield_impact`.
 const SHIELD_IMPACT: usize = 61;
 /// What the preview's depth reads back as world distance with: as Reach's.
-pub(crate) const DEPTH_DECODE: &str = super::super::gen3::shield::DEPTH_DECODE;
-pub(crate) const WORLD_SCALE: &str = super::super::gen3::shield::WORLD_SCALE;
+pub(crate) const DEPTH_DECODE: &str = crate::app::model_preview::gen3::shield::DEPTH_DECODE;
+pub(crate) const WORLD_SCALE: &str = crate::app::model_preview::gen3::shield::WORLD_SCALE;
 
 /// The shield's settings, its textures under Halo 4's names, and its pass.
 #[derive(Debug)]
@@ -43,10 +41,11 @@ impl H4Shield {
         time: f32,
         values: Option<&FunctionValues>,
         center: [f32; 3],
-    ) -> HashMap<&'static str, [f32; 4]> {
-        let mut object = values.cloned().unwrap_or_default();
-        object.insert("shield_vitality".to_owned(), 1.0);
-        let state = self.settings.state(damage, time, Some(&object));
+    ) -> ShieldValues {
+        let state = self
+            .settings
+            .state(damage, time, values)
+            .with_vitality(1.0);
         self.settings.values(&state, center)
     }
 }
@@ -56,7 +55,10 @@ impl H4Shield {
 pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<H4Shield>> {
     let path = shield_impact_path(model)?;
     let settings = ShieldSettings::read(reader, &path)?;
-    let pass = Arc::new(h4_shield_pass(reader, 0).ok()?);
+    let pass = h4_shield_pass(reader, 0)
+        .map_err(|error| reader.note(format!("Halo 4 shield pass not translated: {error}")))
+        .ok()?;
+    let pass = Arc::new(pass);
     let rename = |name: &str| {
         match name {
             name if name == PLASMA[0] => "shield_impact_noise_texture1_texture",
@@ -90,17 +92,9 @@ pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<
 /// the preview's depth: `ComputeDepthFade`'s `psDepthConstants` decode is
 /// the game's reversed depth, here the preview's window depth to world units.
 pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen3Pass, String> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
-        .map_err(|error| error.to_string())?;
-    let explicit = elements(globals.root(), "explicit shaders");
-    let entry = explicit.get(SHIELD_IMPACT).ok_or("no explicit shader 61")?;
-    let path = entry
-        .read_tag_ref_path("explicit pixel shader")
-        .filter(|path| !path.is_empty())
-        .ok_or("no pixel shader")?;
-    let program = super::materials::shaders::H4ShaderSource::read(reader, &path)?
-        .program(&super::materials::shaders::H4_DEFINES)?;
+    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
+    let path = h4_explicit_path(reader, SHIELD_IMPACT, ExplicitStage::Pixel)?;
+    let program = h4_program(reader, &path)?;
     let vertex = super::materials::shaders::translate_technique(
         &program,
         technique,
@@ -113,7 +107,7 @@ pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen
         "_default",
         Stage::Pixel,
     )?;
-    let mut pass = super::super::gen3::shaders::pass_of(vertex, pixel);
+    let mut pass = crate::app::model_preview::gen3::shaders::pass_of(vertex, pixel);
     rewire_depth_fade(&mut pass)?;
     Ok(pass)
 }
@@ -127,7 +121,7 @@ mod tests {
     use crate::core::source::TagSource;
 
     fn model(source: &TagSource, path: &str) -> TagFile {
-        load_referenced_tag_from_source(source, path, "model", b"hlmt").unwrap()
+        load_referenced_tag_from_source(source, path, "model", *b"hlmt").unwrap()
     }
 
     /// The Chief and the Elite take their live `shield` sections' impacts,
@@ -173,12 +167,13 @@ mod tests {
         );
         // `shield_vitality` reads full: the edge glow's intensity is on it.
         let values = shield.values(1.0, 0.5, None, [0.0; 3]);
+        let (_, edge_glow) = values
+            .iter()
+            .find(|(name, _)| *name == "edge_glow")
+            .expect("the edge glow");
         assert!(
-            values["edge_glow"][..3]
-                .iter()
-                .any(|channel| *channel > 0.0),
-            "{:?}",
-            values["edge_glow"]
+            edge_glow[..3].iter().any(|channel| *channel > 0.0),
+            "{edge_glow:?}"
         );
     }
 }

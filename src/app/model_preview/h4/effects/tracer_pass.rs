@@ -2,121 +2,88 @@
 //! 0x1408E9A10): a tracer's packed profiles in a buffer texture, each strip
 //! of its shape an instance of a `2N`-vertex triangle strip, through its
 //! material's `tracer` pass with `SetMaterialState`'s overall state (X360
-//! 0x829E14B0) and a strip of rows in order. See
-//! `docs/h4-preview-research/tracers.md` §4.
+//! 0x829E14B0) and a strip of rows in order.
 
-use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{H4EffectCx, material_functions};
-use super::super::tracers::H4TracerDraw;
-use crate::core::hlsl::parse::Type;
-use eframe::glow::{self, HasContext};
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
+use crate::app::model_preview::h4::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
+use crate::app::model_preview::h4::tracers::H4TracerDraw;
 
-/// `k_maxRowsPerInstance`.
-const ROWS_PER_STRIP: usize = 8;
+/// `vs_tracerOverallState.inputs[n].value`, spelled once rather than
+/// formatted per tracer per frame. `inputs[18]`, the invalid state, is past
+/// the 32 registers and not sent.
+const INPUTS: [&str; 18] = [
+    "vs_tracerOverallState.inputs[0].value",
+    "vs_tracerOverallState.inputs[1].value",
+    "vs_tracerOverallState.inputs[2].value",
+    "vs_tracerOverallState.inputs[3].value",
+    "vs_tracerOverallState.inputs[4].value",
+    "vs_tracerOverallState.inputs[5].value",
+    "vs_tracerOverallState.inputs[6].value",
+    "vs_tracerOverallState.inputs[7].value",
+    "vs_tracerOverallState.inputs[8].value",
+    "vs_tracerOverallState.inputs[9].value",
+    "vs_tracerOverallState.inputs[10].value",
+    "vs_tracerOverallState.inputs[11].value",
+    "vs_tracerOverallState.inputs[12].value",
+    "vs_tracerOverallState.inputs[13].value",
+    "vs_tracerOverallState.inputs[14].value",
+    "vs_tracerOverallState.inputs[15].value",
+    "vs_tracerOverallState.inputs[16].value",
+    "vs_tracerOverallState.inputs[17].value",
+];
 
-/// `vs_tracerStrip.row`: the profiles fill the buffer in strip order, so
-/// row `n` of the strip is buffer row `n`.
-fn strip_rows() -> [f32; ROWS_PER_STRIP] {
-    std::array::from_fn(|row| row as f32)
-}
-
-/// `vs_tracerOverallState`, member by member, in `SetMaterialState`'s order.
-fn overall_members(draw: &H4TracerDraw) -> Vec<(String, Vec<f32>)> {
-    let member =
-        |name: &str, value: &[f32]| (format!("vs_tracerOverallState.{name}"), value.to_vec());
-    let mut members = vec![
-        member("profileShape", &[draw.shape]),
-        member("ngonSides", &[draw.ngon_sides]),
-        member("appearanceFlags", &[draw.appearance]),
-        member("numProfiles", &[draw.states.len() as f32]),
-        member("percentileStep", &[draw.percentile_step]),
-        member("cappedLength", &[draw.capped_length]),
-        member("offset", &[draw.offset]),
-        member(
-            "localSpaceOffset_gameTime",
-            &[0.0, 0.0, 0.0, draw.game_time],
-        ),
-        member("uvTilingRate", &draw.uv_tiling),
-        member("uvScrollRate", &draw.uv_scroll),
-        member("uvOffset", &draw.uv_offset),
-        member("origin", &draw.origin),
-        member("direction", &draw.direction),
-        member(
-            "fade._originRange_originCutoff_edgeRange_edgeCutoff",
-            &draw.fade,
-        ),
-    ];
-    // `inputs[18]`, the invalid state, is past the 32 registers.
-    members.extend(
-        draw.inputs
-            .iter()
-            .take(18)
-            .enumerate()
-            .map(|(index, value)| member(&format!("inputs[{index}].value"), &[*value])),
+/// `vs_tracerOverallState`, member by member, in `SetMaterialState`'s order,
+/// each handed to `visit` by its full uniform name.
+fn each_overall_member(draw: &H4TracerDraw, visit: &mut dyn FnMut(&'static str, &[f32])) {
+    visit("vs_tracerOverallState.profileShape", &[draw.shape]);
+    visit("vs_tracerOverallState.ngonSides", &[draw.ngon_sides]);
+    visit("vs_tracerOverallState.appearanceFlags", &[draw.appearance]);
+    visit("vs_tracerOverallState.numProfiles", &[draw.states.len() as f32]);
+    visit("vs_tracerOverallState.percentileStep", &[draw.percentile_step]);
+    visit("vs_tracerOverallState.cappedLength", &[draw.capped_length]);
+    visit("vs_tracerOverallState.offset", &[draw.offset]);
+    visit(
+        "vs_tracerOverallState.localSpaceOffset_gameTime",
+        &[0.0, 0.0, 0.0, draw.game_time],
     );
-    members
+    visit("vs_tracerOverallState.uvTilingRate", &draw.uv_tiling);
+    visit("vs_tracerOverallState.uvScrollRate", &draw.uv_scroll);
+    visit("vs_tracerOverallState.uvOffset", &draw.uv_offset);
+    visit("vs_tracerOverallState.origin", &draw.origin);
+    visit("vs_tracerOverallState.direction", &draw.direction);
+    visit(
+        "vs_tracerOverallState.fade._originRange_originCutoff_edgeRange_edgeCutoff",
+        &draw.fade,
+    );
+    for (name, value) in INPUTS.iter().zip(&draw.inputs) {
+        visit(name, &[*value]);
+    }
 }
 
 /// Draw one tracer, through `material`, into the bound light target.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
     cx: &mut H4EffectCx<'_>,
     material: &H4EffectMaterial,
     draw: &H4TracerDraw,
 ) {
-    let H4EffectCx {
-        gl,
-        ref mut state,
-        frame,
-        depth,
-        size,
-        placeholder,
-        object,
-    } = *cx;
-    let pass = &*material.pass;
     // `Render` skips one profile or fewer.
     let count = draw.states.len();
     if count <= 1 || draw.strips == 0 {
         return;
     }
-    unsafe {
-        if state.begin(gl, material).is_none() {
-            return;
-        }
-        let buffer = "vs_tracer_profile_state_buffer";
-        if state
-            .bind_textures(gl, material, buffer, &draw.states, None, depth, placeholder)
-            .is_none()
-        {
-            return;
-        }
-        let functions = material_functions(frame, material, object);
-        for (name, ty) in &pass.uniforms {
-            match name.as_str() {
-                "vs_tracerOverallState" => {
-                    for (member, value) in overall_members(draw) {
-                        state.set_floats(gl, pass, &member, &value);
-                    }
-                }
-                "vs_tracerStrip" => {
-                    let location = state.location(gl, pass, "vs_tracerStrip.row[0]");
-                    gl.uniform_1_f32_slice(location.as_ref(), &strip_rows());
-                }
-                _ => {
-                    if state.location(gl, pass, name).is_none() && !matches!(ty, Type::Named(_)) {
-                        continue;
-                    }
-                    state.set_shared_uniform(gl, frame, material, &functions, name, ty, size);
-                }
-            }
-        }
-        gl.draw_arrays_instanced(
-            glow::TRIANGLE_STRIP,
-            0,
-            2 * count as i32,
-            draw.strips as i32,
-        );
-        state.end(gl);
-    }
+    let effect = StateEffect {
+        states: EffectStates { buffer: "vs_tracer_profile_state_buffer", states: &draw.states },
+        overall: "vs_tracerOverallState",
+        each_member: &|visit| each_overall_member(draw, visit),
+        strip: ["vs_tracerStrip", "vs_tracerStrip.row[0]"],
+        vertices: 2 * count as i32,
+        instances: draw.strips as i32,
+    };
+    unsafe { draw_state_effect(cx, material, effect, |_, _, _, _| false) };
 }
 
 #[cfg(test)]
@@ -149,11 +116,12 @@ mod tests {
     /// state is not sent.
     #[test]
     fn the_overall_state_goes_member_by_member() {
-        let members = overall_members(&draw());
+        let mut members = Vec::new();
+        each_overall_member(&draw(), &mut |member, value| members.push((member, value.to_vec())));
         let value = |name: &str| {
             members
                 .iter()
-                .find(|(member, _)| member == &format!("vs_tracerOverallState.{name}"))
+                .find(|(member, _)| *member == format!("vs_tracerOverallState.{name}"))
                 .map(|(_, value)| value.clone())
         };
         assert_eq!(value("numProfiles"), Some(vec![5.0]));
@@ -169,7 +137,7 @@ mod tests {
 
     #[test]
     fn the_strip_puts_each_profile_at_its_own_state() {
-        let rows = strip_rows();
+        let rows = crate::app::model_preview::h4::effects::gl::strip_rows();
         for profile in [0usize, 15, 16, 127] {
             assert_eq!(rows[profile / 16] as usize * 16 + profile % 16, profile);
         }

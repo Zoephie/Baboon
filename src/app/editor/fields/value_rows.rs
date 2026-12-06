@@ -1,32 +1,35 @@
-//! Scalar, enum, bounds, color, and multi-component value rows.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
+//! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
+use crate::app::ui_kit::wheel::combo_box_with_wheel_step;
 
 pub(super) const FOUNDATION_LABEL_INSET: f32 = 11.0;
 
+/// The width below which a field's label goes above its controls.
+pub(super) const FIELD_ROW_BREAKPOINT: f32 = 760.0;
+
 pub(super) fn stacked_field_row(ui: &Ui) -> bool {
-    ui.available_width() < 760.0
+    ui.available_width() < FIELD_ROW_BREAKPOINT
 }
 
 /// Keep the label beside its controls when there is room; in narrow panes
 /// give the controls their own wrapping row instead of a minimum-width canvas.
 pub(super) fn foundation_field_row<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize,
+    ui: &mut Ui, meta: &FieldDisplayMeta,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    foundation_field_row_at(ui, meta, depth, 760.0, controls)
+    foundation_field_row_at(ui, meta, FIELD_ROW_BREAKPOINT, controls)
 }
 
 pub(super) fn foundation_field_row_at<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, breakpoint: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, breakpoint: f32,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    foundation_field_row_inner(ui, meta, depth, breakpoint, 0.0, controls)
+    foundation_field_row_inner(ui, meta, breakpoint, 0.0, controls)
 }
 
 fn foundation_field_row_inner<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, _depth: usize, breakpoint: f32, leading_label_space: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, breakpoint: f32, leading_label_space: f32,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     // Container bodies already position nested fields; row padding is local.
@@ -66,8 +69,14 @@ fn foundation_field_row_inner<R>(
 /// egui finds a press on the last frame's widgets: the press landed on one
 /// id and the release on another, so nothing in a nested row clicked (a
 /// block index's dropdown never opened).
+///
+/// Inside a struct's rows the id also names the row's field path
+/// ([`with_row_path`]): a row scrolled out of view is skipped without
+/// drawing, so it never counted, and the next row of its label took its
+/// place in the count, and its id, as it crossed the edge.
 fn foundation_controls_id(ui: &Ui, label: &str) -> egui::Id {
-    let base = ui.scope_id().with(("foundation_field_controls", label));
+    let row = ui.data(|data| data.get_temp::<egui::Id>(row_path_key()));
+    let base = ui.scope_id().with(("foundation_field_controls", label, row));
     // One past the pass, so the stored default matches no pass.
     let pass = ui.ctx().cumulative_pass_nr() + 1;
     let occurrence = ui.data_mut(|data| {
@@ -78,13 +87,34 @@ fn foundation_controls_id(ui: &Ui, label: &str) -> egui::Id {
     base.with(occurrence)
 }
 
+fn row_path_key() -> egui::Id {
+    egui::Id::unique("foundation_row_path")
+}
+
+/// Draw a struct's row with its field path recorded, so the row's controls
+/// take an id from the path ([`foundation_controls_id`]). The path before is
+/// put back afterwards, as rows nest.
+pub(super) fn with_row_path<R>(ui: &mut Ui, path: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let key = row_path_key();
+    let previous = ui.data(|data| data.get_temp::<egui::Id>(key));
+    ui.data_mut(|data| data.insert_temp(key, egui::Id::unique(path)));
+    let result = draw(ui);
+    ui.data_mut(|data| match previous {
+        Some(previous) => {
+            data.insert_temp(key, previous);
+        }
+        None => data.remove::<egui::Id>(key),
+    });
+    result
+}
+
 pub(super) fn foundation_caption_space(ui: &Ui, caption: &str) -> f32 {
     if caption.is_empty() { return 0.0; }
     ui.painter().layout_no_wrap(caption.to_owned(), TextStyle::Small.resolve(ui.style()), subtle_dark())
         .size().x + ui.spacing().item_spacing.x
 }
 
-pub(super) fn foundation_field_breakpoint(ui: &Ui, _depth: usize, controls_width: f32, suffix: &str) -> f32 {
+pub(super) fn foundation_field_breakpoint(ui: &Ui, controls_width: f32, suffix: &str) -> f32 {
     FOUNDATION_LABEL_WIDTH + controls_width
         + foundation_caption_space(ui, suffix) + 28.0
 }
@@ -113,11 +143,11 @@ fn component_label_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn foundation_component_row<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, parts: &[(String, String)],
+    ui: &mut Ui, meta: &FieldDisplayMeta, parts: &[(String, String)],
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let prefix = parts.first().map_or(0.0, |(label, _)| component_label_width(ui, label) + COMPONENT_LABEL_GAP);
-    foundation_field_row_inner(ui, meta, depth, 760.0, prefix, controls)
+    foundation_field_row_inner(ui, meta, FIELD_ROW_BREAKPOINT, prefix, controls)
 }
 
 fn foundation_component_width(ui: &Ui, parts: &[(String, String)], preferred: f32, reserve: f32) -> f32 {
@@ -151,15 +181,29 @@ fn foundation_component_cell<R>(
     row.inner
 }
 
+/// Where a field's row sits: its display metadata, its nesting depth, and
+/// its field path, which keys its buffers and widget ids.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FieldRow<'a> {
+    pub(in crate::app) meta: &'a FieldDisplayMeta,
+    pub(in crate::app) depth: usize,
+    pub(in crate::app) path: &'a str,
+}
+
+/// The field a value row shows: the field, the type name its suffix is read
+/// from, and its value.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FieldValue<'a> {
+    pub(in crate::app) field: TagField<'a>,
+    pub(in crate::app) type_name: &'a str,
+    pub(in crate::app) value: &'a TagFieldData,
+}
+
 pub(in crate::app) fn draw_foundation_value_row(
     ui: &mut Ui,
-    field: TagField<'_>,
-    meta: &FieldDisplayMeta,
-    type_name: &str,
-    value: &TagFieldData,
+    shown: FieldValue<'_>,
+    row: FieldRow<'_>,
     names: &TagNameIndex,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     // The target block of a block-index or block-flags field, when it could be
     // found among the struct's siblings or ancestors; `None` for other fields
@@ -167,12 +211,14 @@ pub(in crate::app) fn draw_foundation_value_row(
     block_index: Option<&BlockIndexTarget>,
     tag_reference_value_width: f32,
 ) {
+    let FieldValue { field, type_name, value } = shown;
+    let FieldRow { meta, depth, path } = row;
     if let (Some(target), Some(index)) = (block_index, block_index_value(value)) {
-        draw_foundation_block_index_row(ui, meta, index, target, depth, path, edit);
+        draw_foundation_block_index_row(ui, meta, index, target, path, edit);
         return;
     }
     if let TagFieldData::Data(bytes) = value {
-        draw_foundation_data_row(ui, field, meta, bytes, depth, path, edit);
+        draw_foundation_data_row(ui, field, meta, bytes, path, edit);
         return;
     }
     if let TagFieldData::TagReference(reference) = value {
@@ -189,23 +235,22 @@ pub(in crate::app) fn draw_foundation_value_row(
             .and_then(|(group, _)| geometry_import_verb(names, *group));
         draw_foundation_tag_reference_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
-            target,
+            target.as_ref(),
             import_verb,
-            depth,
-            path,
             edit,
             tag_reference_value_width,
         );
         return;
     }
 
-    if let Some((raw, mut flag_names)) = flag_value_parts(value) {
-        if let Some(target) = block_index.filter(|_| is_block_flags(value)) {
-            flag_names = block_flags_names(edit, target, value);
-        }
-        draw_foundation_flags_row(ui, meta, raw, &flag_names, field, depth, path, edit);
+    if let Some((raw, flag_names)) = flag_value_parts(value) {
+        let block_names = block_index
+            .filter(|_| is_block_flags(value))
+            .map(|target| block_flags_names(edit, target, value));
+        let flag_names = block_names.as_deref().unwrap_or(flag_names);
+        draw_foundation_flags_row(ui, FieldRow { meta, depth, path }, raw, flag_names, field, edit);
         return;
     }
 
@@ -214,7 +259,7 @@ pub(in crate::app) fn draw_foundation_value_row(
         current,
     }) = field.options()
     {
-        draw_foundation_enum_row(ui, meta, &options, current, depth, path, edit);
+        draw_foundation_enum_row(ui, meta, &options, current, path, edit);
         return;
     }
 
@@ -225,19 +270,19 @@ pub(in crate::app) fn draw_foundation_value_row(
             | TagFieldData::RgbColor(_)
             | TagFieldData::ArgbColor(_)
     ) {
-        draw_foundation_color_row(ui, meta, value, depth, path, edit);
+        draw_foundation_color_row(ui, meta, value, path, edit);
         return;
     }
 
+    let keep_untouched = crate::core::document::value::keeps_untouched_components(value);
     if let Some((lower, upper)) = foundation_bounds_values(value) {
         draw_foundation_bounds_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &lower,
             &upper,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
+            keep_untouched,
             edit,
         );
         return;
@@ -246,12 +291,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     if let Some(parts) = foundation_editable_component_parts(value) {
         draw_foundation_component_edit_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &parts,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
-            matches!(value, TagFieldData::Point2d(_)),
+            ComponentCommit::of(value),
             edit,
         );
         return;
@@ -261,12 +304,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     if let Some(range) = slider_range(meta, value) {
         draw_foundation_slider_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
             range,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             edit,
         );
         return;
@@ -282,11 +323,9 @@ pub(in crate::app) fn draw_foundation_value_row(
     {
         string_editors::draw_string_editor_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             raw_string_id.unwrap_or(&formatted),
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             edit,
             &editors,
             &editor,
@@ -306,16 +345,16 @@ pub(in crate::app) fn draw_foundation_value_row(
             }
         });
         let enabled = edit.can_edit(meta);
-        let buffer_key = format!("{}|{}", edit.tag_key, path);
+        let buffer_key = edit.buffers.row_key(edit.tag_key, path);
         let id = edit.widget_id(("text", &buffer_key));
         let function_menu_id = edit.widget_id(("function choices", &buffer_key));
         let draft = edit.buffers.draft_mut(&buffer_key, value);
         let menu_width = if function_lookup { 48.0 + ui.spacing().item_spacing.x } else { 0.0 };
-        draw_foundation_cell_row_with_min_width(ui, meta, &field_suffix(meta, type_name), depth, 150.0 + menu_width, |ui, available_width| {
+        draw_foundation_cell_row_with_min_width(ui, meta, &field_suffix(meta, type_name), 150.0 + menu_width, |ui, available_width| {
             let width = foundation_value_width(ui, &draft.text, available_width - menu_width);
             let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, false);
             draft.note_response(&response);
-            if enabled && draft.should_commit(ui, &response) { edit.pending.extend(field_edit_ops(path, &draft.text).pending); }
+            if enabled && draft.should_commit(ui, &response) { edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending); }
             draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
             // Culling offscreen rows changes automatic UI IDs. Anchor the
             // popup to this field so focusing its search cannot replace it.
@@ -323,21 +362,20 @@ pub(in crate::app) fn draw_foundation_value_row(
                 function_name_suggestions(ui, &buffer_key, &mut draft.text, enabled, function_menu.as_ref())
             }).inner;
             if picked {
-                edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+                edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
                 draft.mark_committed();
             }
         });
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     if edit.can_edit(meta) && is_text_editable_value(value) {
         draw_foundation_editable_text_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
             field_suffix(meta, type_name).as_str(),
-            depth,
             if matches!(value, TagFieldData::String(_) | TagFieldData::LongString(_)) { 300.0 } else { 140.0 },
-            path,
             edit,
         );
         return;
@@ -349,7 +387,6 @@ pub(in crate::app) fn draw_foundation_value_row(
             meta,
             &parts,
             field_suffix(meta, type_name).as_str(),
-            depth,
         );
         return;
     }
@@ -359,59 +396,61 @@ pub(in crate::app) fn draw_foundation_value_row(
         meta,
         &formatted,
         field_suffix(meta, type_name).as_str(),
-        depth,
         if matches!(value, TagFieldData::String(_) | TagFieldData::LongString(_)) { 300.0 } else { 140.0 },
     );
 }
 
-/// A color value row: one editable cell per channel plus a clickable swatch
-/// that opens the color picker. ARGB rows show all four components in a/r/g/b
-/// order.
-
-pub(in crate::app) fn draw_foundation_color_row(
-    ui: &mut Ui,
-    meta: &FieldDisplayMeta,
-    value: &TagFieldData,
-    depth: usize,
-    path: &str,
-    edit: &mut FieldEditContext<'_>,
-) {
-    // (alpha, red, green, blue, is_argb). RGB rows pin alpha to 1.0.
-    let (a, r, g, b, argb) = match value {
+/// A color value's channels as `(alpha, red, green, blue, is_argb)`, packed
+/// colors unpacked to 0..1. RGB values pin alpha to 1.0.
+fn color_field_channels(value: &TagFieldData) -> Option<(f32, f32, f32, f32, bool)> {
+    Some(match value {
         TagFieldData::RealRgbColor(c) => (1.0, c.red, c.green, c.blue, false),
         TagFieldData::RealArgbColor(c) => (c.alpha, c.red, c.green, c.blue, true),
         TagFieldData::RgbColor(c) => {
-            let raw = c.0;
-            (
-                1.0,
-                ((raw >> 16) & 0xFF) as f32 / 255.0,
-                ((raw >> 8) & 0xFF) as f32 / 255.0,
-                (raw & 0xFF) as f32 / 255.0,
-                false,
-            )
+            let [r, g, b] = crate::core::color::unpack_rgb(c.0);
+            (1.0, r, g, b, false)
         }
         TagFieldData::ArgbColor(c) => {
-            let raw = c.0;
-            (
-                ((raw >> 24) & 0xFF) as f32 / 255.0,
-                ((raw >> 16) & 0xFF) as f32 / 255.0,
-                ((raw >> 8) & 0xFF) as f32 / 255.0,
-                (raw & 0xFF) as f32 / 255.0,
-                true,
-            )
+            let [r, g, b, a] = crate::core::color::unpack_argb(c.0, crate::core::color::AlphaRule::AsStored);
+            (a, r, g, b, true)
         }
-        _ => return,
-    };
-    // Same order the color parser reads: "a, r, g, b" / "r, g, b".
+        _ => return None,
+    })
+}
+
+/// A color value's channel cells as `(label, text)`, in the order the color
+/// parser reads them: "a, r, g, b" / "r, g, b".
+pub(in crate::app) fn color_channel_parts(value: &TagFieldData) -> Option<Vec<(String, String)>> {
+    let (a, r, g, b, argb) = color_field_channels(value)?;
     let channels: &[(&str, f32)] = if argb {
         &[("a", a), ("r", r), ("g", g), ("b", b)]
     } else {
         &[("r", r), ("g", g), ("b", b)]
     };
-    let parts = channels
-        .iter()
-        .map(|(label, channel)| ((*label).to_owned(), format_pc_float(*channel)))
-        .collect::<Vec<_>>();
+    Some(
+        channels
+            .iter()
+            // Unclamped: every channel's text is committed together when any one
+            // is edited, so a clamped text would rewrite an out-of-range channel.
+            .map(|(label, channel)| ((*label).to_owned(), format_float_trimmed(*channel)))
+            .collect(),
+    )
+}
+
+/// A color value row: one editable cell per channel plus a clickable swatch
+/// that opens the color picker. ARGB rows show all four components in a/r/g/b
+/// order.
+pub(in crate::app) fn draw_foundation_color_row(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    value: &TagFieldData,
+    path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some((a, r, g, b, argb)) = color_field_channels(value) else {
+        return;
+    };
+    let parts = color_channel_parts(value).unwrap_or_default();
     let swatch = Color32::from_rgb(
         float_channel_to_u8(r),
         float_channel_to_u8(g),
@@ -419,10 +458,10 @@ pub(in crate::app) fn draw_foundation_color_row(
     );
     let editable = edit.can_edit(meta);
 
-    foundation_component_row(ui, meta, depth, &parts, |ui| {
+    foundation_component_row(ui, meta, &parts, |ui| {
         const SWATCH_WIDTH: f32 = 48.0;
         let width = foundation_component_width(ui, &parts, 76.0, SWATCH_WIDTH + ui.spacing().item_spacing.x);
-        draw_foundation_component_cells(ui, &parts, width, path, editable, false, edit);
+        draw_foundation_component_cells(ui, &parts, width, path, editable, ComponentCommit::Every, edit);
 
         let response = crate::app::ui_kit::read_only_input_scope(ui, !editable, |ui|
             color_preview_button(ui, Vec2::new(SWATCH_WIDTH, BUTTON_HEIGHT), swatch));
@@ -439,7 +478,7 @@ pub(in crate::app) fn draw_foundation_color_row(
             if editable {
                 popup = popup.with_color_field(edit.tag_key, path, argb);
             }
-            *edit.color_request = Some(popup);
+            edit.out.color_request = Some(popup);
         }
     });
 }
@@ -449,9 +488,8 @@ pub(in crate::app) fn draw_foundation_multi_value_row(
     meta: &FieldDisplayMeta,
     parts: &[(String, String)],
     suffix: &str,
-    depth: usize,
 ) {
-    foundation_component_row(ui, meta, depth, parts, |ui| {
+    foundation_component_row(ui, meta, parts, |ui| {
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
         for (index, (label, value)) in parts.iter().enumerate() {
             foundation_component_cell(ui, index, label, width, |ui| foundation_input_cell(ui, value, width));
@@ -467,7 +505,9 @@ pub(in crate::app) fn field_edit_ops(path: &str, input: &str) -> DeferredOps {
     DeferredOps {
         pending: vec![PendingFieldEdit {
             path: path.to_owned(),
-            input: input.trim().to_owned(),
+            // The parser trims what a number or name needs trimmed; a
+            // string keeps its edge spaces, so the text goes as typed.
+            input: input.to_owned(),
         }],
         ..DeferredOps::default()
     }
@@ -483,27 +523,68 @@ pub(in crate::app) fn single_field_commit(tag_key: &str, buffer_key: &str, path:
 }
 
 /// A bounds value from its two boxes, as the field's parser reads it.
-fn bounds_input(lower: &str, upper: &str) -> String {
+pub(in crate::app) fn bounds_input(lower: &str, upper: &str) -> String {
     format!("{}..{}", lower.trim(), upper.trim())
+}
+
+/// What a multi-box row commits for one box: its text, or, when `keep_untouched`
+/// and the box still reads its seed (`seed`, the stored value's display text),
+/// [`KEEP_STORED_COMPONENT`](crate::core::document::value::KEEP_STORED_COMPONENT),
+/// so the parser keeps the stored component as it is. The seed is display text
+/// (an angle rounded to six significant digits of degrees, `-0` shown as `0`), and
+/// committing it back rewrote an untouched sibling's bytes whenever another box of
+/// the row was edited (the audit's WP05-b-S5-02).
+fn committed_component<'a>(text: &'a str, seed: &str, keep_untouched: bool) -> &'a str {
+    if keep_untouched && text.trim() == seed.trim() {
+        crate::core::document::value::KEEP_STORED_COMPONENT
+    } else {
+        text
+    }
+}
+
+/// How a multi-box row's boxes commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum ComponentCommit {
+    /// Every box's text, as typed (a color's channels).
+    Every,
+    /// Typed boxes as typed, untouched ones as the stored component (see
+    /// [`committed_component`]): the float bounds, points, vectors, quaternions
+    /// and euler angles.
+    KeepUntouched,
+    /// Integer HUD coordinates (a `point_2d`): each box rounds to a whole number.
+    IntegerCoordinates,
+}
+
+impl ComponentCommit {
+    /// How a row showing `value` commits.
+    pub(in crate::app) fn of(value: &TagFieldData) -> Self {
+        if matches!(value, TagFieldData::Point2d(_)) {
+            Self::IntegerCoordinates
+        } else if crate::core::document::value::keeps_untouched_components(value) {
+            Self::KeepUntouched
+        } else {
+            Self::Every
+        }
+    }
 }
 
 /// A multi-component value from its boxes, in the order the field's parser
 /// reads them.
-fn components_input(texts: &[&str]) -> String {
+pub(in crate::app) fn components_input(texts: &[&str]) -> String {
     texts.iter().map(|text| text.trim()).collect::<Vec<_>>().join(", ")
 }
 
 pub(in crate::app) fn draw_foundation_bounds_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     lower_value: &str,
     upper_value: &str,
     suffix: &str,
-    depth: usize,
-    path: &str,
+    keep_untouched: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let FieldRow { meta, depth: _, path } = row;
+    let buffer_key = edit.buffer_key(path);
     let lower_key = format!("{buffer_key}|lower");
     let upper_key = format!("{buffer_key}|upper");
     let lower_id = edit.widget_id(("bounds_lower", &buffer_key));
@@ -512,8 +593,8 @@ pub(in crate::app) fn draw_foundation_bounds_row(
     let mut upper = edit.buffers.take(&upper_key, upper_value);
 
     let controls_width = 184.0 + foundation_caption_space(ui, "to") + 2.0 * ui.spacing().item_spacing.x;
-    let breakpoint = foundation_field_breakpoint(ui, depth, controls_width, suffix);
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    let breakpoint = foundation_field_breakpoint(ui, controls_width, suffix);
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         let editable = edit.can_edit(meta);
         let width = ((ui.available_size_before_wrap().x - foundation_caption_space(ui, suffix)
             - foundation_caption_space(ui, "to") - 2.0 * ui.spacing().item_spacing.x) * 0.5).clamp(1.0, 92.0);
@@ -528,16 +609,23 @@ pub(in crate::app) fn draw_foundation_bounds_row(
             let lower_commit = lower.should_commit(ui, &lower_response);
             let upper_commit = upper.should_commit(ui, &upper_response);
             if lower_commit || upper_commit {
-                edit.push_ops(field_edit_ops(path, &bounds_input(&lower.text, &upper.text)));
+                edit.push_ops(field_edit_ops(path, &bounds_input(
+                    committed_component(&lower.text, lower_value, keep_untouched),
+                    committed_component(&upper.text, upper_value, keep_untouched),
+                )));
                 lower.mark_committed();
                 upper.mark_committed();
             }
             if lower.changed || upper.changed {
                 let path = path.to_owned();
+                let seeds = [lower_value.to_owned(), upper_value.to_owned()];
                 let commit = DraftCommit::new(
                     edit.tag_key,
                     vec![lower_key.clone(), upper_key.clone()],
-                    move |texts| Ok(field_edit_ops(&path, &bounds_input(texts[0], texts[1]))),
+                    move |texts| Ok(field_edit_ops(&path, &bounds_input(
+                        committed_component(texts[0], &seeds[0], keep_untouched),
+                        committed_component(texts[1], &seeds[1], keep_untouched),
+                    ))),
                 );
                 lower.keep_commit(|| commit.clone());
                 upper.keep_commit(|| commit);
@@ -554,18 +642,17 @@ pub(in crate::app) fn draw_foundation_bounds_row(
 
 pub(in crate::app) fn draw_foundation_component_edit_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     parts: &[(String, String)],
     suffix: &str,
-    depth: usize,
-    path: &str,
-    integer_coordinates: bool,
+    commit: ComponentCommit,
     edit: &mut FieldEditContext<'_>,
 ) {
-    foundation_component_row(ui, meta, depth, parts, |ui| {
+    let FieldRow { meta, depth: _, path } = row;
+    foundation_component_row(ui, meta, parts, |ui| {
         let editable = edit.can_edit(meta);
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
-        draw_foundation_component_cells(ui, parts, width, path, editable, integer_coordinates, edit);
+        draw_foundation_component_cells(ui, parts, width, path, editable, commit, edit);
         if !suffix.is_empty() {
             ui.label(RichText::new(suffix).color(subtle_dark()).small());
         }
@@ -580,8 +667,26 @@ fn integer_coordinate_warning(text: &str) -> Option<String> {
     })
 }
 
-fn component_input_ops(path: &str, texts: &[&str], integer_coordinates: bool) -> Result<DeferredOps, String> {
-    if !integer_coordinates { return Ok(field_edit_ops(path, &components_input(texts))); }
+/// The edit a multi-box row commits from its boxes' `texts`, each seeded with the
+/// matching `seeds` entry (the stored value's display text).
+fn component_input_ops(
+    path: &str,
+    texts: &[&str],
+    seeds: &[String],
+    commit: ComponentCommit,
+) -> Result<DeferredOps, String> {
+    match commit {
+        ComponentCommit::Every => return Ok(field_edit_ops(path, &components_input(texts))),
+        ComponentCommit::KeepUntouched => {
+            let texts = texts
+                .iter()
+                .zip(seeds)
+                .map(|(text, seed)| committed_component(text, seed, true))
+                .collect::<Vec<_>>();
+            return Ok(field_edit_ops(path, &components_input(&texts)));
+        }
+        ComponentCommit::IntegerCoordinates => {}
+    }
     let coordinates = texts.iter().map(|text|
         crate::core::document::value::parse_integer_point_coordinate(text).map(|value| value.to_string())
     ).collect::<Result<Vec<_>, _>>()?;
@@ -590,18 +695,22 @@ fn component_input_ops(path: &str, texts: &[&str], integer_coordinates: bool) ->
 
 /// One labelled cell per component, inside the caller's row layout. When
 /// `editable`, each cell is a text box, and once any of them commits a change
-/// the whole value is queued as one edit: every component's text joined with
-/// `", "`, in `parts` order — the order the field's parser reads them in.
+/// the whole value is queued as one edit: the components joined with `", "`, in
+/// `parts` order — the order the field's parser reads them in — each as `commit`
+/// writes it (under [`ComponentCommit::KeepUntouched`] an untouched box keeps
+/// its stored component exactly).
 fn draw_foundation_component_cells(
     ui: &mut Ui,
     parts: &[(String, String)],
     width: f32,
     path: &str,
     editable: bool,
-    integer_coordinates: bool,
+    commit: ComponentCommit,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let integer_coordinates = commit == ComponentCommit::IntegerCoordinates;
+    let seeds = parts.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    let buffer_key = edit.buffer_key(path);
     let ids = parts
         .iter()
         .map(|(label, _)| edit.widget_id(("component", &buffer_key, label)))
@@ -643,7 +752,7 @@ fn draw_foundation_component_cells(
         }
         if committed {
             let texts = drafts.iter().map(|(_, draft)| draft.text.as_str()).collect::<Vec<_>>();
-            match component_input_ops(path, &texts, integer_coordinates) {
+            match component_input_ops(path, &texts, &seeds, commit) {
                 Ok(ops) => {
                     edit.push_ops(ops);
                     if integer_coordinates {
@@ -654,7 +763,7 @@ fn draw_foundation_component_cells(
                         }
                     }
                 }
-                Err(reason) => { if let Some(status) = edit.status.as_deref_mut() { *status = reason; } }
+                Err(reason) => { if let Some(status) = edit.status.as_deref_mut() { *status = Status::error(reason); } }
             }
             for (_, draft) in &mut drafts {
                 draft.mark_committed();
@@ -665,7 +774,7 @@ fn draw_foundation_component_cells(
             let commit = DraftCommit::new(
                 edit.tag_key,
                 drafts.iter().map(|(key, _)| key.clone()).collect(),
-                move |texts| component_input_ops(&path, texts, integer_coordinates),
+                move |texts| component_input_ops(&path, texts, &seeds, commit),
             );
             for (_, draft) in &mut drafts {
                 draft.keep_commit(|| commit.clone());
@@ -683,10 +792,9 @@ pub(in crate::app) fn draw_foundation_text_row(
     name: &str,
     value: &str,
     suffix: &str,
-    depth: usize,
 ) {
     let meta = field_display_meta(name);
-    draw_foundation_meta_text_row(ui, &meta, value, suffix, depth, 300.0);
+    draw_foundation_meta_text_row(ui, &meta, value, suffix, 300.0);
 }
 
 pub(in crate::app) fn draw_foundation_meta_text_row(
@@ -694,53 +802,58 @@ pub(in crate::app) fn draw_foundation_meta_text_row(
     meta: &FieldDisplayMeta,
     value: &str,
     suffix: &str,
-    depth: usize,
     minimum_width: f32,
 ) {
-    draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, suffix, minimum_width, |ui, available_width| {
         foundation_input_cell(ui, value, foundation_value_width(ui, value, available_width));
     });
 }
 
 pub(in crate::app) fn draw_foundation_editable_text_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     suffix: &str,
-    depth: usize,
     minimum_width: f32,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let FieldRow { meta, depth: _, path } = row;
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
-    draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, suffix, minimum_width, |ui, available_width| {
         let width = foundation_value_width(ui, &draft.text, available_width);
         let response = foundation_value_cell(ui, &mut draft.text, width, id, true);
         draft.note_response(&response);
         if draft.should_commit(ui, &response) {
-            edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
-/// The game's data definitions, read once per definitions folder and game.
+/// The game's data definitions, read once per definitions folder and game. A
+/// source that is not a loose folder (Campaign Evolved, a monolithic cache) has
+/// no definitions folder of its own; the bundled one has the game's data
+/// definitions too.
 fn data_definitions(
     definitions_root: Option<&std::path::Path>,
     game: Option<GameId>,
 ) -> Option<std::sync::Arc<blam_tags::data_text::DataDefinitions>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    type Definitions = Option<Arc<blam_tags::data_text::DataDefinitions>>;
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf, GameId), Definitions>>> =
-        OnceLock::new();
-    let (root, game) = (definitions_root?, game?);
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.to_path_buf(), game))
-        .or_insert_with(|| blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())).map(Arc::new).ok())
-        .clone()
+    use std::sync::Arc;
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<blam_tags::data_text::DataDefinitions>>> =
+        crate::core::game_cache::DefinitionsCache::new();
+    let game = game?;
+    CACHE.get(definitions_root, game, |root| match blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())) {
+        Ok(definitions) => Some(Arc::new(definitions)),
+        // Cached as missing, so this is said once: text data fields then
+        // show only their size, and the log says why.
+        Err(error) => {
+            eprintln!("data definitions for {}: {error}", game.as_str());
+            None
+        }
+    })
 }
 
 /// The tallest a text data field's box starts, as Foundation's grows to
@@ -775,6 +888,83 @@ fn data_size_text(len: usize) -> String {
     }
 }
 
+/// Whether every line of a stored text ends with CRLF. Only then is it shown
+/// with plain line breaks and written back with CRLF: a text that mixes the
+/// two would have its bare LF lines rewritten on disk by an edit elsewhere,
+/// so it is shown and written as it is.
+fn uses_crlf_throughout(stored: &str) -> bool {
+    let crlf = stored.matches("\r\n").count();
+    crlf > 0 && stored.matches('\n').count() == crlf
+}
+
+/// A text data field's bytes as the box shows them, and whether they were
+/// stored with CRLF line ends. Decoding copies the whole text (twice with
+/// CRLF), so the result is kept per document revision rather than rebuilt
+/// every frame; a context without a revision decodes every time.
+fn decoded_data_text(
+    ui: &Ui,
+    id: egui::Id,
+    document_revision: (u64, u64),
+    bytes: &[u8],
+    definition: blam_tags::data_text::DataDefinitionInfo,
+) -> (std::sync::Arc<str>, bool) {
+    let decode = || {
+        let stored = blam_tags::data_text::text_from_data(bytes, definition);
+        let crlf = uses_crlf_throughout(&stored);
+        let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
+        (std::sync::Arc::<str>::from(shown), crlf)
+    };
+    if document_revision == (0, 0) {
+        return decode();
+    }
+    let cache = id.with("decoded_text");
+    // The length guards a context whose revision does not move with the bytes.
+    let key = (document_revision, bytes.len());
+    if let Some((cached_key, shown, crlf)) =
+        ui.data(|data| data.get_temp::<(((u64, u64), usize), std::sync::Arc<str>, bool)>(cache))
+        && cached_key == key
+    {
+        return (shown, crlf);
+    }
+    let (shown, crlf) = decode();
+    ui.data_mut(|data| data.insert_temp(cache, (key, shown.clone(), crlf)));
+    (shown, crlf)
+}
+
+/// Why the text in a text data field's box cannot be stored, by
+/// `stored_bytes`, or `None` when it can. The verdict is kept per text: an
+/// unchanged box holds the text decoded for this document revision, so that
+/// keys it; a changed one is keyed by a hash of its text, which is cheaper
+/// than encoding it again every frame. A context without a revision hashes
+/// either way.
+fn data_text_refusal(
+    ui: &Ui,
+    id: egui::Id,
+    document_revision: (u64, u64),
+    draft: &crate::app::editor::state::EditDraft,
+    stored_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Option<std::sync::Arc<str>> {
+    use std::hash::{Hash, Hasher};
+    let text_hash = if draft.changed || document_revision == (0, 0) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        draft.text.hash(&mut hasher);
+        hasher.finish()
+    } else {
+        0
+    };
+    let key = (document_revision, draft.changed, draft.text.len(), text_hash);
+    type Verdict = (((u64, u64), bool, usize, u64), Option<std::sync::Arc<str>>);
+    let cache = id.with("data_text_refusal");
+    if let Some((cached_key, refused)) = ui.data(|data| data.get_temp::<Verdict>(cache))
+        && cached_key == key
+    {
+        return refused;
+    }
+    let refused = stored_bytes(&draft.text).err().map(std::sync::Arc::<str>::from);
+    ui.data_mut(|data| data.insert_temp::<Verdict>(cache, (key, refused.clone())));
+    refused
+}
+
 /// A data field as Foundation shows one: its size, and, when its definition
 /// marks it as text (HaloScript source, a shader include, an import log),
 /// the text in a box, editable when the field is. Text stored with CRLF line
@@ -785,11 +975,10 @@ fn draw_foundation_data_row(
     field: TagField<'_>,
     meta: &FieldDisplayMeta,
     bytes: &[u8],
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    foundation_field_row(ui, meta, depth, |ui| {
+    foundation_field_row(ui, meta, |ui| {
         ui.label(RichText::new(data_size_text(bytes.len())).color(text_dark()));
     });
     let Some(definition) = data_definitions(edit.definitions_root, edit.game)
@@ -798,24 +987,29 @@ fn draw_foundation_data_row(
     else {
         return;
     };
-    let stored = blam_tags::data_text::text_from_data(bytes, definition);
-    let crlf = stored.contains("\r\n");
-    let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
     let editable = edit.can_edit(meta);
     let tag_key = edit.tag_key;
-    let buffer_key = format!("{tag_key}|{path}");
+    let buffer_key = edit.buffers.row_key(tag_key, path);
     let id = edit.widget_id(("data_text", &buffer_key));
+    let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
     let draft = edit.buffers.draft_mut(&buffer_key, &shown);
     // The bytes the box's text is stored as, with the line ends it was read
-    // with.
-    let stored_bytes = move |text: &str| {
+    // with. A character the field's code page has no byte for is refused, as
+    // too long a text is: written, it would turn into `?` without a word.
+    let stored_bytes = move |text: &str| -> Result<Vec<u8>, String> {
+        if let Some(c) = blam_tags::data_text::first_unstorable_char(text) {
+            return Err(format!("\u{201C}{c}\u{201D} cannot be stored in this field"));
+        }
         let text = if crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-        blam_tags::data_text::data_from_text(&text, definition)
+        blam_tags::data_text::data_from_text(&text, definition).map_err(|too_long| too_long.to_string())
     };
     let data_edit = |path: &str, bytes: Vec<u8>| {
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        field_edit_ops(path, &hex)
+        field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
     };
+    // Whether the text can be stored colors it, gates the commit and names
+    // the error below. Each encoding copies the whole text, so its verdict
+    // is kept for the text it judged, and the bytes are made on commit.
+    let mut refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
     ui.horizontal_top(|ui| {
         ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
         // Foundation's box is at least 600 wide and grows to 200 tall; Halo 2
@@ -847,7 +1041,7 @@ fn draw_foundation_data_row(
                     let frame_rect = ui.max_rect();
                     let background = ui.painter().add(egui::Shape::Noop);
                     // Greyed when it can't be edited, as the value boxes are.
-                    let text_color = if stored_bytes(&draft.text).is_err() {
+                    let text_color = if refused.is_some() {
                         invalid_value_text()
                     } else { text_dark() };
                     let scroll = crate::app::ScrollArea::both()
@@ -878,15 +1072,19 @@ fn draw_foundation_data_row(
                                 return;
                             }
                             draft.note_response(&response);
+                            if response.changed() {
+                                refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
+                            }
                             if draft.changed
                                 && lost_focus_once(&response)
+                                && refused.is_none()
                                 && let Ok(bytes) = stored_bytes(&draft.text)
                             {
-                                edit.pending.extend(data_edit(path, bytes).pending);
+                                edit.ops.pending.extend(data_edit(path, bytes).pending);
                                 draft.mark_committed();
                             }
                         });
-                    let invalid = stored_bytes(&draft.text).is_err();
+                    let invalid = refused.is_some();
                     let appearance = input_appearance(ui,
                         if invalid { InputState::Invalid } else { InputState::Normal },
                         !editable, ui.memory(|memory| memory.has_focus(id)));
@@ -919,19 +1117,21 @@ fn draw_foundation_data_row(
             });
     });
     if !draft.changed {
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     let owned_path = path.to_owned();
     draft.keep_commit(|| {
         DraftCommit::new(tag_key, vec![buffer_key.clone()], move |texts| {
-            let bytes = stored_bytes(texts[0]).map_err(|too_long| too_long.to_string())?;
+            let bytes = stored_bytes(texts[0])?;
             Ok(data_edit(&owned_path, bytes))
         })
     });
-    if let Err(too_long) = stored_bytes(&draft.text) {
+    edit.buffers.give_back_row_key(buffer_key);
+    if let Some(error) = &refused {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
-            ui.label(RichText::new(too_long.to_string()).color(invalid_value_text()).small());
+            ui.label(RichText::new(&**error).color(invalid_value_text()).small());
         });
     }
 }
@@ -978,7 +1178,8 @@ fn slider_value_text(value: f32, step: Option<f32>) -> String {
     let decimals = (1.0 / step).log10().ceil().max(0.0) as usize;
     let mut text = format!("{snapped:.decimals$}");
     if text.contains('.') {
-        text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+        let kept = text.trim_end_matches('0').trim_end_matches('.').len();
+        text.truncate(kept);
     }
     if text == "-0" { "0".to_owned() } else { text }
 }
@@ -993,22 +1194,20 @@ const SLIDER_VALUE_MIN_WIDTH: f32 = 50.0;
 /// A value edited with a slider over its recommended range and a box for
 /// typing any value, outside the range too. A drag changes the box as it
 /// goes and commits once, when it ends.
-#[allow(clippy::too_many_arguments)]
 fn draw_foundation_slider_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     range: SliderRange,
     suffix: &str,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, depth: _, path } = row;
     let editable = edit.can_edit(meta);
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
-    draw_foundation_labelled_cell_row(ui, meta, suffix, depth, |ui, _| {
+    draw_foundation_labelled_cell_row(ui, meta, suffix, |ui, _| {
         let limit = |value: f32| RichText::new(fmt_real(value)).color(subtle_dark()).small();
         // The slider takes what the rest of the row leaves, up to 180: in a
         // narrow pane a fixed width pushed the value box and unit past the
@@ -1061,13 +1260,14 @@ fn draw_foundation_slider_row(
             draft.mark_committed();
         }
         if slider_commit || draft.should_commit(ui, &typed) {
-            edit.pending.extend(field_edit_ops(path, &draft.text).pending);
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
         if draft.text.trim().parse::<f32>().is_ok_and(|value| value < range.min || value > range.max) {
             ui.label(RichText::new("outside recommended range").color(subtle_dark()).small());
         }
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// A labelled row holding one value box, read-only or editable: `cell`
@@ -1076,22 +1276,21 @@ pub(super) fn draw_foundation_labelled_cell_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     suffix: &str,
-    depth: usize,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
-    draw_foundation_cell_row_at(ui, meta, suffix, depth, 760.0, cell);
+    draw_foundation_cell_row_at(ui, meta, suffix, FIELD_ROW_BREAKPOINT, cell);
 }
 
 pub(super) fn draw_foundation_cell_row_with_min_width(
-    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, depth: usize, minimum_width: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, minimum_width: f32,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
-    let breakpoint = foundation_field_breakpoint(ui, depth, minimum_width, suffix);
-    draw_foundation_cell_row_at(ui, meta, suffix, depth, breakpoint, cell);
+    let breakpoint = foundation_field_breakpoint(ui, minimum_width, suffix);
+    draw_foundation_cell_row_at(ui, meta, suffix, breakpoint, cell);
 }
 
 fn draw_foundation_cell_row_at(
-    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, depth: usize, breakpoint: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, breakpoint: f32,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
     let stacked = ui.available_width() < breakpoint;
@@ -1101,7 +1300,7 @@ fn draw_foundation_cell_row_at(
     } else {
         (ui.available_width() - FOUNDATION_LABEL_WIDTH - suffix_reserve - 28.0).clamp(1.0, 920.0)
     };
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         cell(ui, available_value_width);
         if !suffix.is_empty() {
             ui.label(RichText::new(suffix).color(subtle_dark()).small());
@@ -1126,29 +1325,416 @@ pub(in crate::app) fn block_flags_names(
     target: &BlockIndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
+    let labeler = BlockLabeler::new(edit, edit.names());
+    block_flags_labels(edit.root, &labeler, target, value)
+}
+
+/// [`block_flags_names`] for a tag whose root is `root`, labelled by
+/// `labeler`: the editor's flags panel and Find both name the bits this way.
+pub(in crate::app) fn block_flags_labels(
+    root: Option<TagStruct<'_>>,
+    labeler: &BlockLabeler<'_>,
+    target: &BlockIndexTarget,
+    value: &TagFieldData,
+) -> Vec<(u32, String)> {
     let bits = match value {
         TagFieldData::ByteBlockFlags(_) => 8,
         TagFieldData::WordBlockFlags(_) => 16,
         _ => 32,
     };
-    let Some(block) = edit
-        .root
+    let Some(block) = root
         .and_then(|root| root.field_path(&target.path))
         .and_then(|field| field.as_block())
     else {
         return Vec::new();
     };
-    let default_names = TagNameIndex::default();
-    let names = edit.names.unwrap_or(&default_names);
-    let labeler = BlockLabeler::new(edit, names);
     (0..target.len.min(bits))
         .map(|index| (index as u32, labeler.bare_label(&target.path, block, index)))
         .collect()
 }
 
+/// An enum field's dropdown: the enum row's, and a function property's variables'. It
+/// finds matches (Find highlights the chosen value), turns with the wheel, lists `!`
+/// options only in expert mode as Foundation does, and gives each option its help.
+pub(in crate::app) struct EnumCombo<'a> {
+    pub(in crate::app) options: &'a [&'a str],
+    /// The stored value, `None` when it names no option.
+    pub(in crate::app) current: Option<i64>,
+    /// The field's path: what the popup and its state are keyed on.
+    pub(in crate::app) path: &'a str,
+    /// What the closed combo reads.
+    pub(in crate::app) selected_label: &'a str,
+    /// What a blank option (a `" "` name) is listed as.
+    pub(in crate::app) blank_option: &'a str,
+    pub(in crate::app) color: Color32,
+    pub(in crate::app) width: f32,
+}
+
+impl EnumCombo<'_> {
+    /// Draw the combo. Returns the option picked or wheeled to this frame when it differs
+    /// from the stored one, and the combo's response.
+    pub(in crate::app) fn show(self, ui: &mut Ui, edit: &FieldEditContext<'_>) -> (Option<i64>, egui::Response) {
+        let mut selected = self.current.unwrap_or(-1);
+        let selected_text = highlighted_widget_text(
+            ui,
+            self.selected_label,
+            &TextStyle::Button,
+            self.color,
+            FindTargetKind::Value,
+        )
+        .unwrap_or_else(|| RichText::new(self.selected_label).color(self.color).into());
+        // Focusing the trigger or its search disables offscreen-row
+        // culling. Anchor the popup to the field, not the auto IDs of the
+        // surrounding layout, which change when those rows are restored.
+        let enum_id = edit.widget_id((self.path, "enum_popup"));
+        // The wheel steps from the stored value; a pick from the list happens with the
+        // popup open, when the wheel is left to the list.
+        let stored = selected;
+        let (response, wheeled) = ui
+            .scope_builder(egui::UiBuilder::new().scope_id(enum_id), |ui| {
+                combo_box_with_wheel_step(
+                    ui,
+                    crate::app::ui_kit::ValueComboBox::from_id_salt((edit.view_scope, edit.tag_key, self.path, "enum"))
+                        .width(self.width)
+                        .selected_text(selected_text),
+                    |ui| {
+                        for (index, option) in self.options.iter().enumerate() {
+                            let option = field_display_meta(option);
+                            if option.advanced && !edit.expert_mode {
+                                continue;
+                            }
+                            let label = if option.label.trim().is_empty() { self.blank_option } else { &option.label };
+                            let response = ui.selectable_value(&mut selected, index as i64, label);
+                            if let Some(help) = option.help {
+                                response.on_hover_text(&*help);
+                            }
+                        }
+                    },
+                    |delta| wheel_to_listed_option(self.options, edit.expert_mode, stored, delta),
+                )
+            })
+            .inner;
+        if let Some(next) = wheeled {
+            selected = next;
+        }
+        let picked = (Some(selected) != self.current && selected >= 0).then_some(selected);
+        (picked, response.response)
+    }
+}
+
+/// The option a wheel turn of `delta` moves an enum combo to from `selected`:
+/// the next one the popup lists in that direction. Outside expert mode the
+/// popup hides `!` options, so the wheel steps over them rather than picking
+/// one the user can neither see nor pick from the list.
+fn wheel_to_listed_option(options: &[&str], expert_mode: bool, selected: i64, delta: i32) -> Option<i64> {
+    let mut listed = options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| expert_mode || !field_display_meta(option).advanced)
+        .map(|(index, _)| index as i64);
+    match delta.signum() {
+        1 => listed.find(|&index| index > selected),
+        -1 => listed.rev().find(|&index| index < selected),
+        _ => None,
+    }
+}
+
+/// An enum field's row: its label and an [`EnumCombo`] of its options.
+pub(in crate::app) fn draw_foundation_enum_row(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    options: &[&str],
+    current: Option<i64>,
+    path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let breakpoint = foundation_field_breakpoint(ui, 180.0, "");
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
+        let selected_label = enum_option_label(options, current.unwrap_or(-1));
+        let picked = ui
+            .add_enabled_ui(edit.can_edit(meta), |ui| {
+                EnumCombo {
+                    options,
+                    current,
+                    path,
+                    selected_label: &selected_label,
+                    blank_option: "",
+                    color: text_dark(),
+                    width: 240.0_f32.min(ui.available_size_before_wrap().x.max(1.0)),
+                }
+                .show(ui, edit)
+                .0
+            })
+            .inner;
+        if let Some(picked) = picked {
+            edit.ops.pending.push(PendingFieldEdit {
+                path: path.to_owned(),
+                input: picked.to_string(),
+            });
+        }
+    });
+}
+
+/// A flag label taken as written: no markup read out of it, never advanced.
+fn plain_option_meta(label: &str) -> FieldDisplayMeta {
+    FieldDisplayMeta {
+        label: label.into(),
+        ..FieldDisplayMeta::default()
+    }
+}
+
+/// What an expert sees for a flags row with no option to show: the mask, and
+/// "none set" only when it is zero; set bits that have no names are said to
+/// be that, rather than contradicting the mask. Find searches this text.
+pub(in crate::app) fn unnamed_flags_text(raw: u64) -> String {
+    let mask = flags_mask_text(raw);
+    if raw == 0 {
+        format!("{mask} (none set)")
+    } else {
+        format!("{mask} (bits without names)")
+    }
+}
+
+/// The mask an expert sees under a flags row's options. Find searches this
+/// text, so a hex query it counts is one the row shows.
+pub(in crate::app) fn flags_mask_text(raw: u64) -> String {
+    format!("0x{raw:04X}")
+}
+
+pub(in crate::app) fn draw_foundation_flags_row(
+    ui: &mut Ui,
+    row: FieldRow<'_>,
+    raw: u64,
+    flag_names: &[(u32, String)],
+    field: TagField<'_>,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let FieldRow { meta, path, .. } = row;
+    let options = match field.options() {
+        Some(blam_tags::TagOptions::Flags(options)) => options,
+        _ => Vec::new(),
+    };
+    // An engine option's name is marked up as a field's is; `!` options are
+    // listed only in expert mode, as Foundation does. A hidden bit keeps its
+    // value. Without options the names are a block-flags field's element
+    // labels, which are data, not markup: shown as written.
+    let display_flags = if options.is_empty() {
+        flag_names
+            .iter()
+            .map(|(bit, name)| {
+                let is_set = 1u64.checked_shl(*bit).is_some_and(|mask| raw & mask != 0);
+                (*bit, plain_option_meta(name), is_set)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        options
+            .iter()
+            .map(|option| (option.bit, field_display_meta(option.name), option.is_set))
+            .filter(|(_, option, _)| !option.advanced || edit.expert_mode)
+            .collect::<Vec<_>>()
+    };
+
+    let stacked = stacked_field_row(ui);
+    let row_width = ui.available_width();
+    let label_height = if stacked { 26.0 } else { 0.0 };
+    let panel_width = if stacked { (row_width - FOUNDATION_LABEL_INSET).max(1.0) }
+        else { (row_width - FOUNDATION_LABEL_WIDTH - 40.0).clamp(360.0, 760.0) };
+    let panel_height = flag_panel_height(display_flags.len(), edit.expert_mode);
+    let total_height = panel_height.max(32.0) + label_height;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_width, total_height), Sense::hover());
+
+    // The label cell every other row uses (help cue, gutter, hover docs), level
+    // with the first flag; the panel starts where other rows' values do.
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                rect.left_top() + Vec2::new(0.0, 4.0),
+                Vec2::new(FOUNDATION_LABEL_WIDTH, 24.0),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if stacked {
+        foundation_stacked_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
+    } else {
+        foundation_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
+    }
+
+    let flags_rect = egui::Rect::from_min_size(
+        rect.left_top() + Vec2::new(if stacked { FOUNDATION_LABEL_INSET }
+            else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x }, label_height),
+        Vec2::new(panel_width, panel_height),
+    );
+    crate::app::ui_kit::read_only_input_scope(ui, !edit.can_edit(meta), |ui| {
+        paint_flag_panel(ui, flags_rect);
+
+        if display_flags.is_empty() {
+            paint_findable_text(
+                ui,
+                flags_rect.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                &if edit.expert_mode { unnamed_flags_text(raw) } else { "No visible flags".to_owned() },
+                FontId::proportional(12.5),
+                text_dark(),
+                FindTargetKind::Value,
+            );
+        } else {
+            let mut next_mask = raw;
+            for (index, (bit, option, is_set)) in display_flags.iter().enumerate() {
+                let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "flag", *bit));
+                // Find matches each option on its own, by bit.
+                let response = draw_findable_flag_option(
+                    ui,
+                    flags_rect,
+                    index,
+                    id,
+                    FlagOption { label: &option.label, help: option.help.as_deref(), checked: *is_set, enabled: edit.can_edit(meta) },
+                    FindTargetKind::FlagOption(*bit),
+                );
+
+                if response.clicked()
+                    && let Some(bit_mask) = 1u64.checked_shl(*bit) {
+                        if *is_set {
+                            next_mask &= !bit_mask;
+                        } else {
+                            next_mask |= bit_mask;
+                        }
+                        edit.ops.pending.push(PendingFieldEdit {
+                            path: path.to_owned(),
+                            input: next_mask.to_string(),
+                        });
+                    }
+            }
+
+            if edit.expert_mode {
+                paint_findable_text(
+                    ui,
+                    flags_rect.left_bottom() + Vec2::new(8.0, -5.0),
+                    Align2::LEFT_BOTTOM,
+                    &flags_mask_text(raw),
+                    FontId::proportional(11.5),
+                    subtle_dark(),
+                    FindTargetKind::Value,
+                );
+            }
+        }
+
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Editing one box of a multi-box angle row keeps the other angles' stored bytes.
+    /// The row committed every box's text together, and an untouched box holds its seed,
+    /// which `fmt_angle` rounds to six significant digits of degrees, so changing a placed
+    /// object's yaw quietly rewrote its pitch and roll (the audit's WP05-b-S5-02). The
+    /// same edit committed the old way (every box as typed) is the disagreeing half: it
+    /// must drift the pitch, or the stored pitch is too round to show anything.
+    #[test]
+    fn a_non_round_pitch_survives_a_yaw_edit() {
+        use blam_tags::math::RealEulerAngles3d;
+        let _units = crate::core::format::AngleUnitGuard::set(true);
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("haloreach_mcc/test_tag.json")).unwrap();
+        let stored = RealEulerAngles3d { yaw: 0.25, pitch: 0.123_456_79, roll: -0.987_654_3 };
+        tag.root_mut()
+            .field_mut("real euler angles 3d")
+            .unwrap()
+            .set(TagFieldData::RealEulerAngles3d(stored))
+            .unwrap();
+        let field = tag.root().field("real euler angles 3d").unwrap();
+        let value = field.value().unwrap();
+        let seeds = foundation_editable_component_parts(&value)
+            .unwrap()
+            .into_iter()
+            .map(|(_, seed)| seed)
+            .collect::<Vec<_>>();
+        let mut texts = seeds.iter().map(String::as_str).collect::<Vec<_>>();
+        texts[0] = "45";
+
+        let commit = |how| {
+            let ops = component_input_ops("real euler angles 3d", &texts, &seeds, how).unwrap();
+            match crate::core::document::value::parse_gui_field_value_in_game(&field, &ops.pending[0].input, None) {
+                Ok(TagFieldData::RealEulerAngles3d(angles)) => angles,
+                other => panic!("expected euler angles, got {other:?}"),
+            }
+        };
+        assert_eq!(ComponentCommit::of(&value), ComponentCommit::KeepUntouched);
+        let kept = commit(ComponentCommit::KeepUntouched);
+        assert_eq!(kept.yaw, 45f32.to_radians(), "the edited box is committed");
+        assert_eq!(kept.pitch.to_bits(), stored.pitch.to_bits(), "the untouched pitch drifted");
+        assert_eq!(kept.roll.to_bits(), stored.roll.to_bits(), "the untouched roll drifted");
+
+        let rewritten = commit(ComponentCommit::Every);
+        assert_ne!(
+            rewritten.pitch.to_bits(),
+            stored.pitch.to_bits(),
+            "the seed text round-trips exactly, so this pitch cannot show the drift"
+        );
+    }
+
+    #[test]
+    fn a_committed_value_reaches_the_parser_with_its_edge_spaces() {
+        let ops = field_edit_ops("name", " padded ");
+        assert_eq!(ops.pending[0].input, " padded ");
+    }
+
+    /// A text data row decodes its bytes once per document revision: the same
+    /// revision reuses the decoded text, a new one decodes again, and a
+    /// context with no revision never caches.
+    #[test]
+    fn a_text_data_row_decodes_once_per_document_revision() {
+        let definition = blam_tags::data_text::DataDefinitionInfo { flags: 1 << 1, max_size: 1024 };
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            // egui may run more than one pass; only the last one's reads count.
+            seen.clear();
+            let id = egui::Id::unique("decoded_data_text_test");
+            let read = |bytes: &[u8], revision| {
+                let (shown, crlf) = decoded_data_text(ui, id, revision, bytes, definition);
+                (shown.to_string(), crlf)
+            };
+            seen.push(read(b"one\r\ntwo", (1, 1)));
+            // Same revision and length: the cached text, not these bytes.
+            seen.push(read(b"ONE\r\nTWO", (1, 1)));
+            seen.push(read(b"ONE\r\nTWO", (1, 2)));
+            seen.push(read(b"abc", (0, 0)));
+            seen.push(read(b"xyz", (0, 0)));
+        });
+        assert_eq!(seen, vec![
+            ("one\ntwo".to_owned(), true),
+            ("one\ntwo".to_owned(), true),
+            ("ONE\nTWO".to_owned(), true),
+            ("abc".to_owned(), false),
+            ("xyz".to_owned(), false),
+        ]);
+    }
+
+    /// Two rows of one label in a struct: when the first is culled (skipped,
+    /// not drawn), the second keeps its own controls id rather than taking
+    /// the first's, so an open dropdown on it stays open while scrolling.
+    #[test]
+    fn a_rows_controls_keep_their_id_when_a_same_labelled_row_above_is_culled() {
+        let ctx = egui::Context::default();
+        let mut ids = Vec::new();
+        for draw_first in [true, false] {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let meta = field_display_meta("error angle");
+                if draw_first {
+                    with_row_path(ui, "error angle", |ui| {
+                        foundation_field_row(ui, &meta, |_| {});
+                    });
+                }
+                with_row_path(ui, "error angle#1", |ui| {
+                    foundation_field_row(ui, &meta, |ui| {
+                        ids.push(ui.make_persistent_id("enum_dropdown"));
+                    });
+                });
+            });
+        }
+        assert_eq!(ids[0], ids[1]);
+    }
 
     #[test]
     fn field_control_identity_survives_a_breakpoint_change() {
@@ -1159,7 +1745,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 200.0))),
                 ..Default::default()
             }, |ui| {
-                foundation_field_row(ui, &field_display_meta("enum"), 0, |ui| {
+                foundation_field_row(ui, &field_display_meta("enum"), |ui| {
                     ids.push(ui.make_persistent_id("enum_dropdown"));
                 });
             });
@@ -1213,10 +1799,10 @@ mod tests {
                             egui::CentralPanel::default().show(ui, |ui| {
                                 let right = ui.max_rect().right();
                                 super::with_test_edit_context(|edit| {
-                                    draw_foundation_editable_text_row(ui, &field_display_meta("single value"), "0", "", 1, 452.0, "single", edit);
+                                    draw_foundation_editable_text_row(ui, FieldRow { meta: &field_display_meta("single value"), depth: 1, path: "single" }, "0", "", 452.0, edit);
                                     scalar = ctx.read_response(edit.widget_id(("text", format!("{}|single", edit.tag_key)))).unwrap().rect;
                                     edit.editable = editable;
-                                    draw_foundation_component_edit_row(ui, &field_display_meta("components"), &parts, "vector", 1, "components", false, edit);
+                                    draw_foundation_component_edit_row(ui, FieldRow { meta: &field_display_meta("components"), depth: 1, path: "components" }, &parts, "vector", ComponentCommit::Every, edit);
                                     boxes = labels.iter().map(|label| ctx.read_response(edit.widget_id(
                                         ("component", format!("{}|components", edit.tag_key), *label))).unwrap().rect).collect();
                                 });
@@ -1273,9 +1859,8 @@ mod tests {
                                 ("compact identifier", identifier, "string id", "identifier", "text"),
                                 ("wide reference", reference, "tag reference", "reference", "tag_ref"),
                             ] {
-                                draw_foundation_value_row(ui, field, &field_display_meta(label), type_name,
-                                    &field.value().unwrap(), &TagNameIndex::default(), 0, path, edit, None, 520.0);
-                                rects.push(ctx.read_response(edit.widget_id((widget, format!("{}|{path}", edit.tag_key)))).unwrap().rect);
+                                draw_foundation_value_row(ui, FieldValue { field, type_name, value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta(label), depth: 0, path }, &TagNameIndex::default(), edit, None, 520.0);
+                                rects.push(ctx.read_response(edit.widget_id((widget, edit.buffer_key(path)))).unwrap().rect);
                             }
                         });
                         overflow = ui.min_rect().right() - right;
@@ -1328,20 +1913,37 @@ mod tests {
                         let right = ui.max_rect().right();
                         super::with_test_edit_context(|edit| {
                             let meta = field_display_meta("responsive field");
-                            text_stacked = ui.available_width() < foundation_field_breakpoint(ui, 1, 300.0, "world units");
+                            text_stacked = ui.available_width() < foundation_field_breakpoint(ui, 300.0, "world units");
                             let id = edit.widget_id(("text", format!("{}|text", edit.tag_key)));
-                            draw_foundation_editable_text_row(ui, &meta, &"long value ".repeat(10), "world units", 1, 300.0, "text", edit);
+                            draw_foundation_editable_text_row(ui, FieldRow { meta: &meta, depth: 1, path: "text" }, &"long value ".repeat(10), "world units", 300.0, edit);
                             text_rect = ctx.read_response(id).unwrap().rect;
-                            draw_foundation_tag_reference_row(ui, &field_display_meta("reference"), "NONE", None, None, 1, "reference", edit, 520.0);
+                            draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("reference"), depth: 1, path: "reference" }, "NONE", None, None, edit, 520.0);
                             reference_rect = ctx.read_response(edit.widget_id(("tag_ref", format!("{}|reference", edit.tag_key)))).unwrap().rect;
-                            draw_foundation_enum_row(ui, &field_display_meta("option"), &["one", "two"], Some(0), 1, "option", edit);
-                            draw_foundation_flags_row(ui, &field_display_meta("flags"), 0, &[], flags, 1, "flags", edit);
+                            draw_foundation_enum_row(ui, &field_display_meta("option"), &["one", "two"], Some(0), "option", edit);
+                            draw_foundation_flags_row(ui, FieldRow { meta: &field_display_meta("flags"), depth: 1, path: "flags" }, 0, &[], flags, edit);
                         });
                         let top = ui.cursor().top();
                         header_top = top;
-                        draw_foundation_block_control(ui, "A block with a longer title", "0. example", 0, 4,
-                            None, true, true, "responsive", "test", "block", 1, true, None, false,
-                            PasteGate::Empty, Some("160 bytes"), |index| format!("{index}. example"), |_| {});
+                        draw_foundation_block_control(
+                            ui,
+                            BlockControl {
+                                name: "A block with a longer title",
+                                selected_label: "0. example",
+                                selected_index: 0,
+                                count: 4,
+                                max_count: None,
+                                editable: true,
+                                allow_structural: true,
+                                view_scope: "responsive",
+                                tag_key: "test",
+                                path_salt: "block",
+                                depth: 1,
+                                default_open: true,
+                                open_override: None,
+                                show_search_jump: false,
+                                paste_gate: PasteGate::Empty,
+                                block_size_label: Some("160 bytes"),
+                            }, |index| format!("{index}. example"), |_| {});
                         header_height = ui.cursor().top() - top;
                         overflow = ui.min_rect().right() - right;
                     });
@@ -1427,22 +2029,20 @@ mod tests {
             edit.group_tag = u32::from_be_bytes(*b"scnr");
             edit.definitions_root = Some(definitions_root.as_path());
             edit.editable = true;
+            edit.expert_mode = true;
             let zone_set = root.descend("zone sets[0]").unwrap();
             let output = crate::app::run_ui_test(&ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     draw_fields_with_docs(
                         ui,
                         &zone_set,
-                        &TagNameIndex::default(),
-                        0,
-                        true,
-                        "zone sets[0]",
+                        FieldScope { depth: 0, path_prefix: "zone sets[0]" },
                         &mut edit,
                         None,
                     );
                 });
             });
-            pending.append(edit.pending);
+            pending.append(&mut edit.ops.pending);
             output
         };
 
@@ -1457,7 +2057,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(
-            !texts.iter().any(|(text, _)| text == "0x0001 (none set)"),
+            !texts.iter().any(|(text, _)| text == "0x00000001"),
             "bsp zone flags still painted as a bare mask: {texts:?}"
         );
         let shared = texts
@@ -1493,7 +2093,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Both editable and read-only values must accept focus for selection/copy.
     /// Drive real pointer input through component rows, not just the cell helper.
@@ -1556,13 +2155,9 @@ mod tests {
                         let meta = field_display_meta(field.name());
                         draw_foundation_value_row(
                             ui,
-                            field,
-                            &meta,
-                            field.type_name(),
-                            &value,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: "control points[0]/position" },
                             &TagNameIndex::default(),
-                            0,
-                            "control points[0]/position",
                             edit,
                             None,
                             300.0,
@@ -1614,8 +2209,6 @@ mod tests {
         }
     }
 
-    /// Click along a value row until a cell takes focus, replace its text with
-    /// `text`, press Enter, and return the edits the row queued.
     /// A `sled` field's range comes from its definition, in H3 (where only the
     /// real carries it) and in Reach (where a `sled` custom field precedes it
     /// too); a `real_slider`'s comes from the range in its name.
@@ -1683,7 +2276,7 @@ mod tests {
         with_test_edit_context(|edit| {
             edit.editable = editable;
             edit.group_tag = tag.group().tag;
-            let box_id = edit.widget_id(("text", &format!("{}|{}", edit.tag_key, case.path)));
+            let box_id = edit.widget_id(("text", &edit.buffer_key(case.path)));
             for events in frames {
                 if focus_box {
                     ctx.memory_mut(|memory| memory.request_focus(box_id));
@@ -1700,12 +2293,17 @@ mod tests {
                         let mut meta = field_display_meta(field.name());
                         meta.slider = Some(case.range);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, case.path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: case.path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
-                edits.push(std::mem::take(edit.pending));
+                edits.push(std::mem::take(&mut edit.ops.pending));
                 texts = output
                     .shapes
                     .iter()
@@ -1821,11 +2419,16 @@ mod tests {
                         let field = tag.root().field_path(RADIUS.path).unwrap();
                         let value = field.value().unwrap();
                         let mut meta = field_display_meta(field.name());
-                        meta.unit = Some("world units".to_owned());
+                        meta.unit = Some(std::sync::Arc::from("world units"));
                         meta.slider = Some(RADIUS.range);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, RADIUS.path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: RADIUS.path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 }));
@@ -1947,12 +2550,17 @@ mod tests {
                         let value = field.value().unwrap();
                         let meta = field_display_meta(field.name());
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, "include file", edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: "include file" },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
-                edits.push(std::mem::take(edit.pending));
+                edits.push(std::mem::take(&mut edit.ops.pending));
                 shapes = output.shapes;
             }
         });
@@ -1966,6 +2574,14 @@ mod tests {
     /// A shader include's text is shown under its size, with plain line
     /// breaks, and an edit is written back with the CRLF line ends and the NUL
     /// it was read with, once the box loses focus.
+    #[test]
+    fn a_text_mixing_line_ends_keeps_its_bare_line_feeds() {
+        assert!(uses_crlf_throughout("a\r\nb\r\n"));
+        assert!(!uses_crlf_throughout("a\r\nb\nc"));
+        assert!(!uses_crlf_throughout("a\nb"));
+        assert!(!uses_crlf_throughout("ab"));
+    }
+
     #[test]
     fn text_data_is_shown_and_edited_as_text() {
         let frames = [
@@ -2031,6 +2647,20 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("at most 262140")), "{texts:?}");
     }
 
+    /// A character the field's code page cannot hold is refused with a word,
+    /// not written as `?`.
+    #[test]
+    fn text_data_with_a_character_it_cannot_store_is_refused() {
+        let frames = [
+            (true, vec![]),
+            (true, vec![egui::Event::Paste("a \u{2192} b".to_owned())]),
+            (false, vec![]),
+        ];
+        let (edits, texts) = data_row_frames(b"\0", true, &frames);
+        assert!(edits.iter().all(Vec::is_empty), "an unstorable character committed");
+        assert!(texts.iter().any(|t| t.contains("cannot be stored")), "{texts:?}");
+    }
+
     /// How the field typed into is marked, and whether expert mode is on.
     #[derive(Clone, Copy)]
     enum Marked {
@@ -2054,7 +2684,7 @@ mod tests {
                 let path = "bitmap widgets[0]/fullscreen offset";
                 let ctx = egui::Context::default();
                 with_test_edit_context(|edit| {
-                    let buffer_key = format!("{}|{path}", edit.tag_key);
+                    let buffer_key = edit.buffer_key(path);
                     let key = format!("{buffer_key}|component|x");
                     let draft = edit.buffers.draft_mut(&key, "0");
                     draft.text = text.to_owned();
@@ -2066,9 +2696,7 @@ mod tests {
                         }, |ui| {
                             egui::CentralPanel::default().show(ui, |ui| {
                                 let field = tag.root().field_path(path).unwrap();
-                                draw_foundation_value_row(ui, field, &field_display_meta(field.name()),
-                                    field.type_name(), &field.value().unwrap(), &TagNameIndex::default(),
-                                    0, path, edit, None, 300.0);
+                                draw_foundation_value_row(ui, FieldValue { field, type_name: field.type_name(), value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta(field.name()), depth: 0, path }, &TagNameIndex::default(), edit, None, 300.0);
                             });
                         })
                     };
@@ -2096,8 +2724,8 @@ mod tests {
                             edit.push_ops(commits.remove(0).1.unwrap());
                         }
                     }
-                    assert_eq!(edit.pending.len(), 1, "{route}: {text}");
-                    let pending = edit.pending.remove(0);
+                    assert_eq!(edit.ops.pending.len(), 1, "{route}: {text}");
+                    let pending = edit.ops.pending.remove(0);
                     crate::core::document::apply::apply_field_edit(&mut tag, path, &pending.input).unwrap();
                     assert!(matches!(tag.root().field_path(path).unwrap().value(),
                         Some(TagFieldData::Point2d(point)) if point.x == expected && point.y == 0));
@@ -2135,7 +2763,7 @@ mod tests {
                         "editing x must preserve y: {path}");
                     let field = tag.root().field_path(&path).unwrap();
                     for invalid in ["32768, 0", "0, -32769", "NaN, 0", "inf, 0", "1", "1, 2, 3", "1,,2", ",2"] {
-                        assert!(crate::core::document::value::parse_gui_field_value(&field, invalid).is_err(), "{invalid}");
+                        assert!(crate::core::document::value::parse_gui_field_value_in_game(&field, invalid, None).is_err(), "{invalid}");
                     }
                     crate::core::document::apply::apply_field_edit(
                         &mut tag, &path, "-32768, 32767",
@@ -2170,6 +2798,8 @@ mod tests {
         assert_eq!(pending[0].path, path);
     }
 
+    /// Click along a value row until a cell takes focus, replace its text with
+    /// `text`, press Enter, and return the edits the row queued.
     fn type_into_first_value_cell(
         tag: &TagFile,
         path: &str,
@@ -2193,8 +2823,13 @@ mod tests {
                         let mut meta = field_display_meta(field.name());
                         meta.read_only = matches!(marked, Marked::ReadOnly | Marked::ReadOnlyInExpertMode);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
@@ -2227,10 +2862,153 @@ mod tests {
                 ],
                 edit,
             );
-            assert!(edit.pending.is_empty(), "typing alone must not commit");
+            assert!(edit.ops.pending.is_empty(), "typing alone must not commit");
             frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], edit);
-            pending = std::mem::take(edit.pending);
+            pending = std::mem::take(&mut edit.ops.pending);
         });
         pending
+    }
+
+    /// Outside expert mode the wheel skips the `!` options the popup hides;
+    /// in expert mode it stops on them, as the popup lists them.
+    #[test]
+    fn the_wheel_steps_over_enum_options_the_popup_hides() {
+        let options = ["first", "!hidden", "last"];
+        assert_eq!(super::wheel_to_listed_option(&options, false, 0, 1), Some(2));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, -1), Some(0));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, 1), None);
+        assert_eq!(super::wheel_to_listed_option(&options, true, 0, 1), Some(1));
+    }
+
+    /// A block-flags label is an element's name, so `#` or `!` in it is
+    /// part of the name, not field markup.
+    #[test]
+    fn a_block_flags_label_is_shown_as_written() {
+        let meta = plain_option_meta("!weapon #2");
+        assert_eq!(&*meta.label, "!weapon #2");
+        assert!(!meta.advanced && meta.help.is_none());
+    }
+
+    #[test]
+    fn a_flags_mask_with_unnamed_bits_does_not_read_none_set() {
+        assert_eq!(unnamed_flags_text(0), "0x0000 (none set)");
+        assert_eq!(unnamed_flags_text(3), "0x0003 (bits without names)");
+    }
+
+    /// A read-only flags row leaves the cursor below its panel, so the next
+    /// field starts under it. Its `read-only` hint was drawn in a scope at the
+    /// panel's top, which pulled the cursor back up and laid the next field
+    /// over the flags.
+    #[test]
+    fn read_only_flags_row_keeps_the_next_field_below_it() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| field.value().as_ref().and_then(flag_value_parts).is_some_and(|(_, names)| names.len() >= 2)
+                || matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
+            .expect("a flags field with several options");
+        let value = field.value();
+        let (raw, names) = value.as_ref().and_then(flag_value_parts).unwrap_or_default();
+        let mut meta = field_display_meta(field.name());
+        meta.read_only = true;
+        let ctx = egui::Context::default();
+        let mut moved = 0.0;
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            super::with_test_edit_context(|edit| {
+                let before = ui.cursor().top();
+                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, raw, names, field, edit);
+                moved = ui.cursor().top() - before;
+            });
+        });
+        assert!(moved > 50.0, "the cursor moved {moved}px past a flags panel of several rows");
+    }
+
+    /// A flags row lines up with every other row: its label where theirs are
+    /// painted, its panel where their values start.
+    #[test]
+    fn flags_row_lines_up_with_other_rows() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
+            .expect("a flags field with several options");
+        let mut meta = field_display_meta(field.name());
+        meta.label = std::sync::Arc::from("flagsrow");
+        meta.read_only = true;
+        let ctx = egui::Context::default();
+        let mut value_left = 0.0;
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| {
+                foundation_label_cell(ui, "otherrow", None);
+                value_left = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover()).0.left();
+            });
+            super::with_test_edit_context(|edit| {
+                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 1, path: "flags" }, 0, &[], field, edit);
+            });
+        });
+        let mut text_x = std::collections::HashMap::new();
+        let mut panels = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    text_x.insert(text.galley.text().to_owned(), text.pos.x);
+                }
+                egui::Shape::Rect(rect) if rect.rect.height() > 40.0 && rect.fill == foundation_input().gamma_multiply(0.5) => panels.push(rect.rect.left()),
+                _ => {}
+            }
+        }
+        assert_eq!(text_x.get("flagsrow"), text_x.get("otherrow"), "labels: {text_x:?}");
+        assert!(text_x.contains_key("flagsrow"));
+        assert_eq!(panels.first().copied(), Some(value_left), "panel left vs value left");
+    }
+
+    /// An option's name is marked up as a field's is. CE's weapon flags showed
+    /// `prevents crouching*#NOT YET BACKPORTED from H3` and `unused0!` as written;
+    /// Foundation shows `prevents crouching`, and lists `!` options only in
+    /// expert mode.
+    #[test]
+    fn flags_row_shows_option_names_as_foundation_does() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("haloce_mcc/weapon.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| {
+                matches!(field.options(), Some(blam_tags::TagOptions::Flags(options))
+                    if options.iter().any(|option| option.name.contains('#'))
+                        && options.iter().any(|option| option.name.contains('!')))
+            })
+            .expect("the CE weapon flags, with `#` and `!` options");
+        let meta = field_display_meta(field.name());
+        let painted = |expert_mode: bool| {
+            let ctx = egui::Context::default();
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                super::with_test_edit_context(|edit| {
+                    edit.expert_mode = expert_mode;
+                    draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, 0, &[], field, edit);
+                });
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let normal = painted(false);
+        assert!(normal.iter().any(|text| text == "prevents crouching"), "{normal:?}");
+        assert!(normal.iter().all(|text| !text.contains(['#', '!', '*'])), "{normal:?}");
+        assert!(!normal.iter().any(|text| text == "unused0"), "{normal:?}");
+
+        assert!(normal.iter().all(|text| !text.starts_with("0x")), "normal mode hides raw flag values: {normal:?}");
+
+        let expert = painted(true);
+        assert!(expert.iter().any(|text| text.starts_with("0x")), "expert mode retains raw flag values: {expert:?}");
+        assert!(expert.iter().any(|text| text == "unused0"), "{expert:?}");
+        assert!(expert.len() > normal.len(), "expert mode lists the `!` options too");
     }
 }

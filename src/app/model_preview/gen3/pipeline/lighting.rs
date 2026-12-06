@@ -1,6 +1,9 @@
 //! The probe, the dominant light and the static and dynamic lighting passes.
+use super::FrameSlot;
 
-use super::super::super::{ModelGpuFrame, RenderCore, camera_light};
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, common::camera::camera_light,
+};
 use super::blend::{gen3_lit_pass, gen3_set_cull};
 use super::stages::Gen3Frame;
 use super::{Gen3Batch, Gen3Blend, Gen3Cx, Gen3Game, Gen3State, second_order_rotation};
@@ -21,8 +24,8 @@ pub(in crate::app::model_preview) const DEFAULT_PROBE: [[f32; 9]; 3] = [
     ],
 ];
 
-/// `get_render_exposure` at no stops and a white point of one.
-pub(in crate::app) const EXPOSURE: f32 = 0.669_432_94;
+/// Halo 3's `get_render_exposure` at no stops and a white point of one.
+pub(in crate::app) const H3_RENDER_EXPOSURE: f32 = 0.669_432_94;
 
 /// `setup_default_lighting`'s light straight down, in white.
 pub(super) const DOMINANT_DIRECTION: [f32; 4] = [0.0, 0.0, -1.0, 1.0];
@@ -157,6 +160,10 @@ impl Gen3State {
     /// lights (`build_simple_light_draw_list`), the opaque parts' lit pass,
     /// then what the game draws after the opaque parts. What blends, for the
     /// transparents.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn static_lighting<'b>(
         &mut self,
         core: &mut RenderCore,
@@ -202,10 +209,10 @@ impl Gen3State {
             });
             for (batch, material) in opaque {
                 let pass = gen3_lit_pass(frame, batch, material);
-                self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.shadow_mask = None;
-            self.pass_values = None;
+            self.pass_values.clear();
             game.after_opaque(
                 &mut Gen3Cx {
                     gl,
@@ -222,6 +229,10 @@ impl Gen3State {
 
     /// `submit_visibility_and_render`: the object's lights, additive, each
     /// on its own, which the game draws.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn dynamic_lights(
         &mut self,
         core: &mut RenderCore,

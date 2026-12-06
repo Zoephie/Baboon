@@ -188,7 +188,10 @@ fn malformed_theme_files_report_exactly_what_is_wrong() {
 /// parent painted with them: references are looked up after the merge.
 #[test]
 fn a_palette_only_child_recolours_its_parent() {
-    let parent = r##"{ "name": "P", "extends": "baboon-dark", "palette": { "brand": "#112233" }, "colors": { "accent": "$brand", "progress.bar": "$brand" } }"##;
+    let parent = r##"{
+        "name": "P", "extends": "baboon-dark", "palette": { "brand": "#112233" },
+        "colors": { "accent": "$brand", "progress.bar": "$brand" }
+    }"##;
     let child = r##"{ "name": "C", "extends": "parent", "palette": { "brand": "#FF8800" } }"##;
     let library = ThemeLibrary::from_texts(&[("parent", parent), ("child", child)]);
     let colors = library.resolve("child").unwrap().colors;
@@ -242,7 +245,7 @@ fn a_theme_of_its_own_fills_from_the_built_in_of_its_appearance() {
 /// A reload that fails keeps every colour drawn; one that works installs.
 #[test]
 fn a_failed_reload_leaves_the_installed_colours_alone() {
-    let _lock = super::tests::INSTALL_LOCK.lock().unwrap();
+    let _lock = super::install_lock();
     let before = installed();
     let good = r##"{ "name": "G", "extends": "baboon-dark", "colors": { "accent": "#FF8800" } }"##;
     let mut state = ThemeState::new(None);
@@ -286,7 +289,7 @@ fn a_failed_reload_leaves_the_installed_colours_alone() {
 /// A chosen theme that cannot be applied shows its slot's built-in and says so.
 #[test]
 fn a_theme_that_cannot_be_applied_shows_the_slots_built_in() {
-    let _lock = super::tests::INSTALL_LOCK.lock().unwrap();
+    let _lock = super::install_lock();
     let before = installed();
     let mut state = ThemeState::new(None);
     let now = std::time::Instant::now();
@@ -332,8 +335,7 @@ fn renamed_ids_are_read_as_their_new_ones() {
 /// The folder's own problems: a built-in's id and a duplicate id are skipped.
 #[test]
 fn reserved_and_duplicate_ids_are_skipped() {
-    let folder = std::env::temp_dir().join(format!("baboon-themes-test-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::core::test_kits::guarded_temp_dir("themes-test");
     std::fs::write(folder.join("baboon-dark.json"), r#"{ "name": "Mine" }"#).unwrap();
     std::fs::write(
         folder.join("Forerunner.json"),
@@ -345,9 +347,19 @@ fn reserved_and_duplicate_ids_are_skipped() {
         r#"{ "name": "B", "extends": "baboon-dark" }"#,
     )
     .unwrap();
+    // A case-sensitive file system holds both files; a case-insensitive one
+    // holds one, where there is no duplicate to report.
+    let both_held = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().to_lowercase() == "forerunner.json")
+                .count()
+                == 2
+        })
+        .unwrap_or(false);
     let library = ThemeLibrary::scan(&folder);
     let reports: Vec<String> = library.reports.iter().map(ToString::to_string).collect();
-    let _ = std::fs::remove_dir_all(&folder);
     assert!(
         reports
             .iter()
@@ -358,10 +370,16 @@ fn reserved_and_duplicate_ids_are_skipped() {
         .iter()
         .filter(|report| report.contains("already has the id forerunner"))
         .count();
-    // A case-sensitive file system holds both files; a case-insensitive one
-    // holds one, and reports nothing.
-    assert!(duplicates <= 1, "{reports:?}");
-    assert!(library.listed("forerunner").is_some());
+    let listed = library.listed("forerunner").expect("one forerunner is listed");
+    if both_held {
+        assert_eq!(duplicates, 1, "{reports:?}");
+        // The paths are read in sorted order, so the first keeps the id.
+        assert_eq!(listed.path.file_name().unwrap(), "Forerunner.json");
+        assert!(reports.iter().any(|report| report.contains("forerunner.JSON")), "{reports:?}");
+    } else {
+        eprintln!("the file system folds case: the duplicate-id branch is not reached here");
+        assert_eq!(duplicates, 0, "{reports:?}");
+    }
 }
 
 /// `text` with the part between the token markers replaced by `table`.
@@ -463,7 +481,7 @@ fn the_example_themes_read_cleanly() {
 /// theme's colours come back; a theme that cannot be resolved is not drawn.
 #[test]
 fn a_preview_gives_back_the_applied_colours() {
-    let _lock = super::tests::INSTALL_LOCK.lock().unwrap();
+    let _lock = super::install_lock();
     let before = installed();
     let mut state = ThemeState::new(None);
     let now = std::time::Instant::now();

@@ -5,7 +5,6 @@
 use super::*;
 use crate::core::source::{DependencyRef, ReverseDependencyIndex, dependency_key};
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 /// Marks a tag whose own references were already listed further up the file.
 ///
@@ -28,23 +27,23 @@ const INDENT: &str = "  ";
 /// turns the walk quadratic on a kit with a hundred thousand tags.
 pub(in crate::app) fn tag_reference_tree_text(
     index: &ReverseDependencyIndex,
-    by_dependency_key: &HashMap<String, TagEntry>,
+    by_dependency_key: &HashMap<String, &TagEntry>,
     root: &TagEntry,
 ) -> String {
-    let mut visited = HashSet::new();
-    let mut body = String::new();
-    let mut deepest = 0usize;
-    visited.insert(root.key.clone());
-    write_node(
-        &mut body,
+    let mut walk = ReferenceWalk {
         index,
         by_dependency_key,
-        &root.key,
-        &root.display_path,
-        0,
-        &mut visited,
-        &mut deepest,
-    );
+        visited: HashSet::from([root.key.clone()]),
+        deepest: 0,
+        out: String::new(),
+    };
+    walk.write(&root.key, &root.display_path);
+    let ReferenceWalk {
+        visited,
+        deepest,
+        out: body,
+        ..
+    } = walk;
 
     let mut report = String::new();
     let _ = writeln!(report, "Tag references for {}", root.display_path);
@@ -60,54 +59,60 @@ pub(in crate::app) fn tag_reference_tree_text(
     report
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_node(
-    out: &mut String,
-    index: &ReverseDependencyIndex,
-    by_dependency_key: &HashMap<String, TagEntry>,
-    key: &str,
-    display_path: &str,
-    depth: usize,
-    visited: &mut HashSet<String>,
-    deepest: &mut usize,
-) {
-    *deepest = (*deepest).max(depth);
-    let _ = writeln!(out, "{}{display_path}", INDENT.repeat(depth));
-    for dep in index.dependencies_of(key) {
-        // A marked or missing line is still a line the reader sees at this
-        // depth, so it counts toward the reported depth like any other.
-        *deepest = (*deepest).max(depth + 1);
-        let Some(entry) = by_dependency_key.get(&dependency_key(dep.group_tag, &dep.rel_path))
-        else {
-            let _ = writeln!(
-                out,
-                "{}{} {MISSING_MARKER}",
-                INDENT.repeat(depth + 1),
-                missing_label(dep),
-            );
-            continue;
-        };
-        // Insert returns false when this tag has been expanded already, which is
-        // exactly the cycle-and-shared-leaf case the marker exists for.
-        if visited.insert(entry.key.clone()) {
-            write_node(
-                out,
-                index,
-                by_dependency_key,
-                &entry.key,
-                &entry.display_path,
-                depth + 1,
-                visited,
-                deepest,
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "{}{} {REPEAT_MARKER}",
-                INDENT.repeat(depth + 1),
-                entry.display_path,
-            );
+/// One walk of the reference tree: what it resolves through, the tags it
+/// has expanded, how deep it has reached, and the text so far.
+struct ReferenceWalk<'a> {
+    index: &'a ReverseDependencyIndex,
+    by_dependency_key: &'a HashMap<String, &'a TagEntry>,
+    visited: HashSet<String>,
+    deepest: usize,
+    out: String,
+}
+
+impl ReferenceWalk<'_> {
+    /// `key`'s line and, depth first, each of its references': a tag already
+    /// expanded is marked rather than expanded again, and one with no loaded
+    /// tag behind it is marked missing. An explicit stack of (tag, depth, next
+    /// reference) rather than recursion, so a long chain of references cannot
+    /// run the thread out of stack.
+    fn write(&mut self, key: &str, display_path: &str) {
+        // Copied out, so what they lend is not a borrow of the walk.
+        let (index, by_dependency_key) = (self.index, self.by_dependency_key);
+        self.line(0, display_path, None);
+        let mut stack: Vec<(String, usize, usize)> = vec![(key.to_owned(), 0, 0)];
+        while let Some((key, depth, next)) = stack.last_mut() {
+            let Some(dep) = index.dependencies_of(key).get(*next) else {
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            let depth = *depth + 1;
+            // A marked or missing line is still a line the reader sees at
+            // this depth, so it counts toward the reported depth like any
+            // other.
+            let Some(entry) = by_dependency_key.get(&dependency_key(dep.group_tag, &dep.rel_path))
+            else {
+                self.line(depth, &missing_label(dep), Some(MISSING_MARKER));
+                continue;
+            };
+            // Insert returns false when this tag has been expanded already,
+            // which is exactly the cycle-and-shared-leaf case the marker
+            // exists for.
+            if self.visited.insert(entry.key.clone()) {
+                self.line(depth, &entry.display_path, None);
+                stack.push((entry.key.clone(), depth, 0));
+            } else {
+                self.line(depth, &entry.display_path, Some(REPEAT_MARKER));
+            }
         }
+    }
+
+    fn line(&mut self, depth: usize, path: &str, marker: Option<&str>) {
+        self.deepest = self.deepest.max(depth);
+        let _ = match marker {
+            Some(marker) => writeln!(self.out, "{}{path} {marker}", INDENT.repeat(depth)),
+            None => writeln!(self.out, "{}{path}", INDENT.repeat(depth)),
+        };
     }
 }
 
@@ -131,42 +136,35 @@ mod tests {
 
     use super::*;
 
-    fn entry(path: &str, group: &[u8; 4]) -> TagEntry {
-        let group_tag = u32::from_be_bytes(*group);
+    fn entry(path: &str, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
         TagEntry {
             key: format!("file:{path}"),
-            display_path: format!("{path}.{}", std::str::from_utf8(group).unwrap()),
+            display_path: format!("{path}.{}", std::str::from_utf8(&group).unwrap()),
             group_tag,
             group_name: None,
             location: TagEntryLocation::LooseFile(PathBuf::from(path)),
         }
     }
 
-    fn dep(path: &str, group: &[u8; 4]) -> DependencyRef {
+    fn dep(path: &str, group: [u8; 4]) -> DependencyRef {
         DependencyRef {
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             rel_path: path.to_owned(),
         }
     }
 
     /// The lookup the export builds once over the whole entry set. Keyed the
     /// same way, so the fixtures exercise the real resolution path.
-    fn lookup(entries: &[TagEntry]) -> HashMap<String, TagEntry> {
+    fn lookup(entries: &[TagEntry]) -> HashMap<String, &TagEntry> {
         entries
             .iter()
-            .map(|entry| {
-                (
-                    dependency_key(entry.group_tag, trim_group(&entry.display_path)),
-                    entry.clone(),
-                )
-            })
+            .map(|entry| (dependency_key(entry.group_tag, trim_group(&entry.display_path)), entry))
             .collect()
     }
 
     fn trim_group(display_path: &str) -> &str {
-        display_path
-            .rsplit_once('.')
-            .map_or(display_path, |(p, _)| p)
+        crate::core::tag_path::without_extension(display_path)
     }
 
     /// The tree alone, without the two header lines.
@@ -181,17 +179,17 @@ mod tests {
     fn a_reference_cycle_terminates_and_marks_the_repeat() {
         // shader → bitmap → shader. A walk with no visited set never returns.
         let entries = vec![
-            entry("shaders/wall", b"shad"),
-            entry("bitmaps/wall", b"bitm"),
+            entry("shaders/wall", *b"shad"),
+            entry("bitmaps/wall", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:shaders/wall".to_owned(),
-            [dep("bitmaps/wall", b"bitm")],
+            [dep("bitmaps/wall", *b"bitm")],
         );
         index.set_tag_dependencies(
             "file:bitmaps/wall".to_owned(),
-            [dep("shaders/wall", b"shad")],
+            [dep("shaders/wall", *b"shad")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -211,23 +209,23 @@ mod tests {
     fn a_shared_leaf_is_expanded_once_not_once_per_parent() {
         // Two shaders on one bitmap: the second must point back, not re-expand.
         let entries = vec![
-            entry("objects/crate", b"mode"),
-            entry("shaders/a", b"shad"),
-            entry("shaders/b", b"shad"),
-            entry("bitmaps/shared", b"bitm"),
+            entry("objects/crate", *b"mode"),
+            entry("shaders/a", *b"shad"),
+            entry("shaders/b", *b"shad"),
+            entry("bitmaps/shared", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
-            [dep("shaders/a", b"shad"), dep("shaders/b", b"shad")],
+            [dep("shaders/a", *b"shad"), dep("shaders/b", *b"shad")],
         );
         index.set_tag_dependencies(
             "file:shaders/a".to_owned(),
-            [dep("bitmaps/shared", b"bitm")],
+            [dep("bitmaps/shared", *b"bitm")],
         );
         index.set_tag_dependencies(
             "file:shaders/b".to_owned(),
-            [dep("bitmaps/shared", b"bitm")],
+            [dep("bitmaps/shared", *b"bitm")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -246,11 +244,11 @@ mod tests {
 
     #[test]
     fn a_dependency_with_no_loaded_tag_is_named_and_marked_missing() {
-        let entries = vec![entry("objects/crate", b"mode")];
+        let entries = vec![entry("objects/crate", *b"mode")];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
-            [dep("shaders/gone", b"shad")],
+            [dep("shaders/gone", *b"shad")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -263,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_tag_that_references_nothing_still_reports_itself() {
-        let entries = vec![entry("bitmaps/lone", b"bitm")];
+        let entries = vec![entry("bitmaps/lone", *b"bitm")];
         let index = ReverseDependencyIndex::default();
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -278,13 +276,13 @@ mod tests {
     #[test]
     fn depth_is_two_spaces_per_level() {
         let entries = vec![
-            entry("objects/crate", b"mode"),
-            entry("shaders/a", b"shad"),
-            entry("bitmaps/b", b"bitm"),
+            entry("objects/crate", *b"mode"),
+            entry("shaders/a", *b"shad"),
+            entry("bitmaps/b", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
-        index.set_tag_dependencies("file:objects/crate".to_owned(), [dep("shaders/a", b"shad")]);
-        index.set_tag_dependencies("file:shaders/a".to_owned(), [dep("bitmaps/b", b"bitm")]);
+        index.set_tag_dependencies("file:objects/crate".to_owned(), [dep("shaders/a", *b"shad")]);
+        index.set_tag_dependencies("file:shaders/a".to_owned(), [dep("bitmaps/b", *b"bitm")]);
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
 

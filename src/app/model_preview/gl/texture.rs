@@ -8,165 +8,62 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::TextureImage;
-use super::super::common::image::{Image, ImageTexels, Sampler};
+use crate::app::model_preview::common::image::{Image, ImageTexels, Sampler};
 
 /// The texture bound to a slot whose material has none: one opaque white
 /// texel, never sampled for its value (the slot's `have` flag is zero), only
 /// there so the unit holds a complete texture. Complete means a non-mipmap
 /// minification filter. GL's default filter expects mipmaps, and with one
 /// level it would leave this texture as incomplete as texture 0.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_placeholder_texture(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            1,
-            1,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 255])),
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        Some(texture)
-    }
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe { upload_solid(gl, glow::TEXTURE_2D, [255, 255, 255, 255]) }
 }
 
-pub(in crate::app::model_preview) unsafe fn upload_image(
+/// A 1x1 texture of one color, nearest-filtered so it is complete, for a 2D
+/// `target`, a cube map (every face that color), or a volume or an array of
+/// 2D layers (1x1x1): a stand-in for a map that is not read.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn upload_solid(
     gl: &glow::Context,
-    image: &Image,
+    target: u32,
+    color: [u8; 4],
 ) -> Option<glow::NativeTexture> {
-    if !image.whole() {
-        return None;
-    }
-    let texture_parameters = |target| unsafe {
-        gl.generate_mipmap(target);
-        gl.tex_parameter_i32(
-            target,
-            glow::TEXTURE_MIN_FILTER,
-            glow::LINEAR_MIPMAP_LINEAR as i32,
-        );
-        gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-    };
-    unsafe {
-        match image {
-            Image::Flat(image) => upload_texture(gl, image),
-            Image::Cube { size, faces } => {
-                let texture = gl.create_texture().ok()?;
-                gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
-                for (face, rgba) in faces.iter().enumerate() {
-                    gl.tex_image_2d(
-                        glow::TEXTURE_CUBE_MAP_POSITIVE_X + face as u32,
-                        0,
-                        glow::RGBA8 as i32,
-                        *size as i32,
-                        *size as i32,
-                        0,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(Some(rgba)),
-                    );
-                }
-                texture_parameters(glow::TEXTURE_CUBE_MAP);
-                for wrap in [
-                    glow::TEXTURE_WRAP_S,
-                    glow::TEXTURE_WRAP_T,
-                    glow::TEXTURE_WRAP_R,
-                ] {
-                    gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
-                }
-                gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
-                Some(texture)
-            }
-            Image::Volume {
-                width,
-                height,
-                depth,
-                rgba,
-            } => {
-                let texture = gl.create_texture().ok()?;
-                gl.bind_texture(glow::TEXTURE_3D, Some(texture));
-                gl.tex_image_3d(
-                    glow::TEXTURE_3D,
-                    0,
-                    glow::RGBA8 as i32,
-                    *width as i32,
-                    *height as i32,
-                    *depth as i32,
-                    0,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(rgba)),
-                );
-                texture_parameters(glow::TEXTURE_3D);
-                gl.bind_texture(glow::TEXTURE_3D, None);
-                Some(texture)
-            }
-        }
-    }
-}
-
-/// A 1x1 black 2D texture: the bloom a pass reads when none was drawn.
-pub(in crate::app::model_preview) unsafe fn upload_black_flat(
-    gl: &glow::Context,
-) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        let black = glow::PixelUnpackData::Slice(Some(&[0, 0, 0, 255]));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            1,
-            1,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            black,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        Some(texture)
-    }
-}
-
-/// A 1x1 black cube, for passes whose cube map is not read: a reflection
-/// that adds nothing.
-pub(in crate::app::model_preview) unsafe fn upload_black_cube(
-    gl: &glow::Context,
-) -> Option<glow::NativeTexture> {
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
-        for face in 0..6 {
+        gl.bind_texture(target, Some(texture));
+        let faces = if target == glow::TEXTURE_CUBE_MAP {
+            glow::TEXTURE_CUBE_MAP_POSITIVE_X..glow::TEXTURE_CUBE_MAP_POSITIVE_X + 6
+        } else if target == glow::TEXTURE_3D || target == glow::TEXTURE_2D_ARRAY {
+            gl.tex_image_3d(
+                target,
+                0,
+                glow::RGBA8 as i32,
+                1,
+                1,
+                1,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&color)),
+            );
+            0..0
+        } else {
+            target..target + 1
+        };
+        for face in faces {
             gl.tex_image_2d(
-                glow::TEXTURE_CUBE_MAP_POSITIVE_X + face,
+                face,
                 0,
                 glow::RGBA8 as i32,
                 1,
@@ -174,42 +71,9 @@ pub(in crate::app::model_preview) unsafe fn upload_black_cube(
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&[0, 0, 0, 255])),
+                glow::PixelUnpackData::Slice(Some(&color)),
             );
         }
-        for (name, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, name, value as i32);
-        }
-        gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
-        Some(texture)
-    }
-}
-
-/// A 1x1x1 texture of one color for `target`, a volume or an array of 2D
-/// layers: a stand-in for a map that is not read.
-pub(in crate::app::model_preview) unsafe fn upload_solid_volume(
-    gl: &glow::Context,
-    target: u32,
-    color: [u8; 4],
-) -> Option<glow::NativeTexture> {
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(target, Some(texture));
-        gl.tex_image_3d(
-            target,
-            0,
-            glow::RGBA8 as i32,
-            1,
-            1,
-            1,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&color)),
-        );
         for (name, value) in [
             (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
             (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
@@ -221,66 +85,65 @@ pub(in crate::app::model_preview) unsafe fn upload_solid_volume(
     }
 }
 
-/// Upload one decoded texture, with mipmaps and the wrap modes the shader
-/// authored.
+/// [`upload_image_linear`] of RGBA8 texels, with a generated mip chain and
+/// no bake's sampler; a cube map is clamped at its edges.
 ///
 /// Mipmaps matter here beyond quality: a detail map tiling twenty times across
 /// a model aliases into noise without them, which is exactly where a preview
 /// looks worst.
-pub(in crate::app::model_preview) unsafe fn upload_texture(
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn upload_image(
     gl: &glow::Context,
-    image: &TextureImage,
+    image: &Image,
 ) -> Option<glow::NativeTexture> {
-    if image.width == 0 || image.height == 0 || !image.whole() {
-        return None;
-    }
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            image.width as i32,
-            image.height as i32,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&image.rgba)),
-        );
-        gl.generate_mipmap(glow::TEXTURE_2D);
-        let wrap = |repeat: bool| {
-            if repeat {
-                glow::REPEAT as i32
-            } else {
-                glow::CLAMP_TO_EDGE as i32
-            }
-        };
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap(image.repeat_x));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap(image.repeat_y));
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::LINEAR_MIPMAP_LINEAR as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::LINEAR as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        Some(texture)
-    }
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe { upload_image_linear(gl, image, ImageTexels::Linear, None, None) }
+}
+
+/// A 1x1 black 2D texture: the bloom a pass reads when none was drawn.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn upload_black_flat(
+    gl: &glow::Context,
+) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe { upload_solid(gl, glow::TEXTURE_2D, [0, 0, 0, 255]) }
+}
+
+/// A 1x1 black cube, for passes whose cube map is not read: a reflection
+/// that adds nothing.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn upload_black_cube(
+    gl: &glow::Context,
+) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe { upload_solid(gl, glow::TEXTURE_CUBE_MAP, [0, 0, 0, 255]) }
 }
 
 /// `d3d11_sampler_state_cache::get`: the border is transparent black, and
-/// anisotropic filters are trilinear with a limit.
+/// anisotropic filters are trilinear with a limit. A cube map takes the
+/// shader's addressing like any other map (U from x, V from y, W from x):
+/// Halo 3's, Reach's and Halo 4's submits set it per sampler from the baked
+/// texture entry, never from the texture. Only the dynamic environment
+/// cube maps are always clamped (`render_method_submit_dynamic_cubemap`),
+/// which their own sampler says.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
     gl: &glow::Context,
     target: u32,
     sampler: Sampler,
 ) {
-    const TEXTURE_MAX_ANISOTROPY: u32 = 0x84FE;
     let address = |mode| match mode {
         BitmapAddressMode::Clamp => glow::CLAMP_TO_EDGE,
         BitmapAddressMode::Mirror => glow::MIRRORED_REPEAT,
@@ -297,16 +160,15 @@ pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
         BitmapFilterMode::Anisotropic4Expensive => (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR, 4.0),
         _ => (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR, 1.0),
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, minify as i32);
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, magnify as i32);
-        gl.tex_parameter_f32(target, TEXTURE_MAX_ANISOTROPY, anisotropy);
-        if target != glow::TEXTURE_CUBE_MAP {
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_R, address(sampler.address[0]));
-            gl.tex_parameter_f32_slice(target, glow::TEXTURE_BORDER_COLOR, &[0.0; 4]);
-        }
+        gl.tex_parameter_f32(target, glow::TEXTURE_MAX_ANISOTROPY, anisotropy);
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_R, address(sampler.address[0]));
+        gl.tex_parameter_f32_slice(target, glow::TEXTURE_BORDER_COLOR, &[0.0; 4]);
     }
 }
 
@@ -321,11 +183,67 @@ pub(in crate::app::model_preview) fn signed_bytes(
     }
 }
 
+/// The internal format and texel type `texels` upload as: sRGB decoded by
+/// the card, signed as `SNORM` bytes (after [`signed_bytes`]), the rest as
+/// plain bytes.
+pub(in crate::app::model_preview) fn gl_format(texels: ImageTexels) -> (u32, u32) {
+    match texels {
+        ImageTexels::Linear => (glow::RGBA8, glow::UNSIGNED_BYTE),
+        ImageTexels::Srgb => (glow::SRGB8_ALPHA8, glow::UNSIGNED_BYTE),
+        ImageTexels::Signed => (glow::RGBA8_SNORM, glow::BYTE),
+    }
+}
+
+/// What a sampler reads where its own map did not upload, by the sampler's
+/// kind: each must match the kind's target, or the bind fails and the unit
+/// keeps whatever an earlier pass left on it.
+#[derive(Clone, Copy, Default)]
+pub(in crate::app::model_preview) struct SamplerFallbacks {
+    pub(in crate::app::model_preview) flat: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) cube: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) volume: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) array: Option<glow::NativeTexture>,
+}
+
+/// Bind `texture`, or the fallback for `kind`, to the active unit at the
+/// target a sampler of `kind` reads. A line or byte sampler has no fallback.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn bind_sampler(
+    gl: &glow::Context,
+    kind: crate::core::hlsl::parse::TextureKind,
+    texture: Option<glow::NativeTexture>,
+    fallbacks: SamplerFallbacks,
+) {
+    use crate::core::hlsl::parse::TextureKind;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe {
+        match kind {
+            TextureKind::Line => gl.bind_texture(glow::TEXTURE_1D, texture),
+            TextureKind::Flat => gl.bind_texture(glow::TEXTURE_2D, texture.or(fallbacks.flat)),
+            TextureKind::Cube => gl.bind_texture(glow::TEXTURE_CUBE_MAP, texture.or(fallbacks.cube)),
+            TextureKind::Volume => gl.bind_texture(glow::TEXTURE_3D, texture.or(fallbacks.volume)),
+            TextureKind::FlatArray => {
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, texture.or(fallbacks.array))
+            }
+            TextureKind::Bytes => gl.bind_texture(glow::TEXTURE_BUFFER, texture),
+        }
+    }
+}
+
 /// `upload_image` with an sRGB format, for the curve the card decodes.
+/// `sampler` is the bake's, which a cube takes too; with none, a cube is
+/// clamped at its edges.
 /// `mips` are the levels past `image` as its bitmap stores them: none at
 /// all for a bitmap built without mips (its `max mipmap level` of 1), which
 /// the game samples at its one level however small it draws. `None`
 /// generates a chain, for an image no bitmap stores levels of.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     gl: &glow::Context,
     image: &Image,
@@ -341,16 +259,13 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     let mips = mips.filter(|mips| mips.iter().all(Image::whole));
     let stored = mips.is_some();
     let mips = mips.unwrap_or_default();
-    let (format, kind) = match texels {
-        ImageTexels::Linear => (glow::RGBA8, glow::UNSIGNED_BYTE),
-        ImageTexels::Srgb => (glow::SRGB8_ALPHA8, glow::UNSIGNED_BYTE),
-        ImageTexels::Signed => (glow::RGBA8_SNORM, glow::BYTE),
-    };
+    let (format, kind) = gl_format(texels);
     let format = format as i32;
     // A flat or cube image's stored mips stand in for generated ones: with
     // them, the max level set below stops sampling at the last, so generating
     // the chain first only to write over it was most of an upload's time. A
     // volume takes no stored mips, and always generates.
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let finish = |target, generate: bool| unsafe {
         if generate {
             gl.generate_mipmap(target);
@@ -362,6 +277,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
         );
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let texture = gl.create_texture().ok()?;
         match image {
@@ -459,8 +375,14 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
                         mips.len() as i32,
                     );
                 }
-                if let Some(sampler) = sampler {
-                    gen3_apply_sampler(gl, glow::TEXTURE_CUBE_MAP, sampler);
+                match sampler {
+                    Some(sampler) => gen3_apply_sampler(gl, glow::TEXTURE_CUBE_MAP, sampler),
+                    // With no bake's sampler, a cube is clamped at its edges.
+                    None => {
+                        for wrap in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T, glow::TEXTURE_WRAP_R] {
+                            gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
+                        }
+                    }
                 }
             }
             Image::Volume {
@@ -492,10 +414,33 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     }
 }
 
+#[cfg(test)]
+mod signed_tests {
+    use super::*;
+
+    #[test]
+    fn signed_texels_lose_the_engines_bias() {
+        assert_eq!(
+            &*signed_bytes(&[128, 255, 0, 1], ImageTexels::Signed),
+            &[0, 127, 128, 129]
+        );
+    }
+
+    #[test]
+    fn other_texels_pass_through_untouched() {
+        assert_eq!(
+            &*signed_bytes(&[128, 255], ImageTexels::Linear),
+            &[128, 255]
+        );
+        assert_eq!(&*signed_bytes(&[128, 255], ImageTexels::Srgb), &[128, 255]);
+    }
+}
+
 // Only where the harness makes a GL context.
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
+    use crate::app::model_preview::materials::TextureImage;
 
     fn flat(side: usize) -> Image {
         Image::Flat(TextureImage {
@@ -522,6 +467,7 @@ mod tests {
             eprintln!("skipped: GL {}.{}", version.major, version.minor);
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let max_level = |mips: Option<&[Image]>| unsafe {
             let texture = upload_image_linear(&gl, &flat(8), ImageTexels::Linear, mips, None).unwrap();
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -533,5 +479,41 @@ mod tests {
         assert_eq!(max_level(Some(&[])), 0, "stored without mips: one level");
         assert_eq!(max_level(Some(&[flat(4), flat(2), flat(1)])), 3, "its stored levels");
         assert!(max_level(None) >= 3, "none stored: generated");
+    }
+
+    /// A cube map takes its bake's addressing (U from x, V from y, W from
+    /// x), and only a cube with no sampler is clamped at its edges.
+    #[test]
+    fn a_cube_map_takes_its_samplers_addressing() {
+        let gl = crate::app::model_preview::harness::gl::headless_gl();
+        let version = gl.version();
+        if (version.major, version.minor) < (4, 1) {
+            eprintln!("skipped: GL {}.{}", version.major, version.minor);
+            return;
+        }
+        let cube = Image::Cube {
+            size: 2,
+            faces: std::array::from_fn(|_| vec![255; 2 * 2 * 4]),
+        };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        let wraps = |sampler: Option<Sampler>| unsafe {
+            let texture = upload_image_linear(&gl, &cube, ImageTexels::Linear, None, sampler).unwrap();
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
+            let wraps = [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T, glow::TEXTURE_WRAP_R]
+                .map(|wrap| gl.get_tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap) as u32);
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
+            gl.delete_texture(texture);
+            wraps
+        };
+        let sampler = Sampler {
+            address: [BitmapAddressMode::Wrap, BitmapAddressMode::Mirror],
+            filter: BitmapFilterMode::Trilinear,
+        };
+        assert_eq!(
+            wraps(Some(sampler)),
+            [glow::REPEAT, glow::MIRRORED_REPEAT, glow::REPEAT],
+            "the sampler's addressing"
+        );
+        assert_eq!(wraps(None), [glow::CLAMP_TO_EDGE; 3], "no sampler: clamped");
     }
 }

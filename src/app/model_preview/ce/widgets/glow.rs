@@ -1,17 +1,18 @@
 //! Glow widgets: their markers, particles and field.
 
-use super::super::super::{TagReader, resume_point};
-use super::super::markers::CeObjectMarkers;
-use super::lightning::{CeLightningQuad, Lcg};
+use crate::app::model_preview::{common::clock::SimClock, load::TagReader};
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
+use super::lightning::CeLightningQuad;
 use super::{
-    CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, elements,
-    function_slot, has_flag, nonzero_unit, object_block, posed_on,
+    CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, function_slot,
+    has_flag, nonzero_unit, posed_on,
 };
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use std::sync::Arc;
 
-impl super::super::functions::ReadsOutputs for CeGlow {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeGlow {
     fn object(&self) -> u8 {
         self.object
     }
@@ -38,8 +39,11 @@ struct GlowMarker {
     axes: [[f32; 3]; 3],
 }
 
+/// `object_get_marker_by_name`'s most, which a glow asks for.
+const MOST_MARKERS: usize = 5;
+
 /// A marker posed for this frame: place, forward and up.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct PosedMarker {
     position: [f32; 3],
     forward: [f32; 3],
@@ -86,6 +90,13 @@ pub(crate) struct CeGlow {
     distance_source: Option<usize>,
     distance: [f32; 2],
     distance_multiplier: [f32; 2],
+    /// When set, `glow_normal_particle_new` (HCEX 0x8380C4C8) skips the
+    /// random size, so a normal particle's size stays 0 (a texel to a pixel):
+    /// no `glow_*` function reads the tag's `size attachment multiplier`.
+    /// Nor does any read `scale color 0`/`scale color 1`;
+    /// `glow_normal_particle_update_color` (0x8380B8A8) lerps the color
+    /// bounds by the output instead. Both are the game's, so neither is read
+    /// here.
     size_source: Option<usize>,
     size: [f32; 2],
     color_source: Option<usize>,
@@ -107,7 +118,7 @@ pub(crate) struct CeGlow {
     pub(crate) image: Arc<Image>,
 }
 
-/// The `n`th field named `name`, as an integer.
+/// The real bounds field `name`, or 0 to 0 without one.
 fn read_bounds(root: TagStruct<'_>, name: &str) -> [f32; 2] {
     match root.field(name).and_then(|field| field.value()) {
         Some(blam_tags::TagFieldData::RealBounds(bounds)) => [bounds.lower, bounds.upper],
@@ -136,12 +147,12 @@ fn read_glow(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeGlow> {
-    let tag = reader.load(path, "glow", b"glw!").ok()?;
+    let tag = reader.load(path, "glow", *b"glw!").ok()?;
     let root = tag.root();
     let name = root.read_string("attachment marker").unwrap_or_default();
     // `glow_update` asks for 5; with none found it reads the first slot,
     // the origin.
-    let at = markers.get(&name, 5);
+    let at = markers.get(&name, MOST_MARKERS);
     let found: Vec<GlowMarker> = if at.found().is_empty() {
         vec![at.first()]
     } else {
@@ -158,7 +169,7 @@ fn read_glow(
     let bitmap_path = root
         .read_tag_ref_path("texture")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     if !bitmap
         .root()
         .field("type")
@@ -176,11 +187,11 @@ fn read_glow(
     )?);
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let attachment = |n: usize| {
-        function_slot(
-            root.fields()
-                .filter(|field| field.name() == "attachment")
-                .nth(n),
-        )
+        function_slot(crate::app::model_preview::common::fields::nth_field(
+            root,
+            "attachment",
+            n,
+        ))
     };
     let [color_low, color_high] = [argb(root, "color_bound_0"), argb(root, "color_bound_1")];
     Some(CeGlow {
@@ -263,15 +274,9 @@ pub(in crate::app::model_preview) fn read_ce_glows(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeGlow> {
-    let Some(block) = object_block(object, "widgets") else {
-        return Vec::new();
-    };
-    let group = u32::from_be_bytes(*b"glw!");
-    elements(block, "widgets")
-        .iter()
-        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
-        .filter(|(kind, path)| *kind == group && !path.is_empty())
-        .filter_map(|(_, path)| read_glow(reader, &path, owner, markers))
+    super::ce_widget_paths(object, *b"glw!")
+        .into_iter()
+        .filter_map(|path| read_glow(reader, &path, owner, markers))
         .collect()
 }
 
@@ -361,13 +366,13 @@ struct RunningGlow {
     total: f32,
     particles: Vec<GlowParticle>,
     accumulated_ticks: i32,
-    random: Lcg,
+    random: CeRandom,
 }
 
 /// The glows of the opened object, as they move.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeGlowField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningGlow>,
 }
 
@@ -550,16 +555,11 @@ impl RunningGlow {
             if particle.t < 0.0 && total > 0.0 {
                 match glow.boundary {
                     Some(Boundary::Bounce) => {
-                        while particle.t < 0.0 {
-                            particle.t += total;
-                        }
+                        particle.t = bounce(particle.t, total);
                         particle.reverse = false;
-                        particle.t = total - particle.t;
                     }
                     Some(Boundary::Wrap) => {
-                        while particle.t < 0.0 {
-                            particle.t += total;
-                        }
+                        particle.t = wrap(particle.t, total);
                     }
                     None => {}
                 }
@@ -569,16 +569,11 @@ impl RunningGlow {
             if particle.t > total && total > 0.0 {
                 match glow.boundary {
                     Some(Boundary::Bounce) => {
-                        while particle.t > total {
-                            particle.t -= total;
-                        }
+                        particle.t = bounce(particle.t, total);
                         particle.reverse = true;
-                        particle.t = total - particle.t;
                     }
                     Some(Boundary::Wrap) => {
-                        while particle.t > total {
-                            particle.t -= total;
-                        }
+                        particle.t = wrap(particle.t, total);
                     }
                     None => {}
                 }
@@ -646,10 +641,10 @@ impl RunningGlow {
             }
             None => [0.0; 3],
         };
-        let speed = glow.trailing_velocity * (1.0 / 30.0);
+        let speed = trailing_speed(glow.trailing_velocity);
         particle.initial_velocity = particle.initial_velocity.map(|axis| axis * speed);
         particle.initial_size = self.random.range(glow.size[0], glow.size[1]) / glow.dimension;
-        particle.lifetime = (glow.lifetime * 30.0) as i32;
+        particle.lifetime = (glow.lifetime * TICKS_PER_SECOND) as i32;
         let at = self.random.range(0.0, 1.0);
         particle.color = std::array::from_fn(|channel| {
             (glow.colors[1][channel] - glow.colors[0][channel]) * at + glow.colors[0][channel]
@@ -658,21 +653,35 @@ impl RunningGlow {
     }
 }
 
+/// A trailing particle's speed per game tick, from the tag's
+/// `velocity of trailing particles` in world units a second.
+fn trailing_speed(per_second: f32) -> f32 {
+    per_second * (1.0 / TICKS_PER_SECOND)
+}
+
+/// Move a trailing particle by its per-tick velocity over `ticks` game ticks.
+/// The velocity is per tick (see `trailing_speed`), so it is multiplied by
+/// ticks, not by the frame's seconds, which would leave it 30 times too slow.
+fn trailing_step(position: [f32; 3], velocity: [f32; 3], ticks: i32) -> [f32; 3] {
+    std::array::from_fn(|axis| position[axis] + velocity[axis] * ticks as f32)
+}
+
 impl CeGlow {
-    fn posed(&self, bones: Option<&[[f32; 4]]>) -> Vec<PosedMarker> {
-        self.markers
-            .iter()
-            .map(|marker| {
-                let (position, forward) =
-                    posed_on(marker.node, marker.position, marker.axes[0], bones);
-                let (_, up) = posed_on(marker.node, marker.position, marker.axes[2], bones);
-                PosedMarker {
-                    position,
-                    forward,
-                    up,
-                }
-            })
-            .collect()
+    /// Its markers posed for this frame, in a fixed array with how many
+    /// there are: a glow has at most [`MOST_MARKERS`], and this runs for
+    /// every glow every frame.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([PosedMarker; MOST_MARKERS], usize) {
+        let mut posed = [PosedMarker::default(); MOST_MARKERS];
+        for (slot, marker) in posed.iter_mut().zip(&self.markers) {
+            let (position, forward) = posed_on(marker.node, marker.position, marker.axes[0], bones);
+            let (_, up) = posed_on(marker.node, marker.position, marker.axes[2], bones);
+            *slot = PosedMarker {
+                position,
+                forward,
+                up,
+            };
+        }
+        (posed, self.markers.len().min(MOST_MARKERS))
     }
 }
 
@@ -687,21 +696,22 @@ impl CeGlowField {
         outputs_of: impl Fn(u8) -> [f32; 4],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != glows.len() || self.time.is_none_or(|last| time < last) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
-                    random: Lcg(CeRandom(at as u32 * 977 + 1)),
+                    random: CeRandom::for_slot(at),
                     ..RunningGlow::default()
                 })
                 .collect();
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let last = resume_point(self.time.unwrap_or(time), time, 0.0);
+        let last = self.clock.resume(time, 0.0);
         let seconds = (time - last).max(0.0);
         // `game_time_get_elapsed`, in ticks.
-        let ticks = ((time * 30.0).floor() - (last * 30.0).floor()).max(0.0) as i32;
-        self.time = Some(time);
+        let ticks = ((time * TICKS_PER_SECOND).floor() - (last * TICKS_PER_SECOND).floor()).max(0.0) as i32;
+        self.clock.record(time);
         // `glow_initialize`'s array, shared by every glow's particles.
         let mut used: usize = self
             .running
@@ -710,8 +720,8 @@ impl CeGlowField {
             .sum();
         for (glow, running) in glows.iter().zip(&mut self.running) {
             let outputs = &outputs_of(glow.object);
-            let markers = glow.posed(bones);
-            let count = markers.len();
+            let (posed, count) = glow.posed(bones);
+            let markers = &posed[..count];
             if (2..4).contains(&count) {
                 continue;
             }
@@ -720,7 +730,7 @@ impl CeGlowField {
             // update, draws them unplaced, and places them on the next; here
             // they are placed at once.
             if !running.initialized && count > 1 {
-                running.initialize(glow, &markers, MOST_GLOW_PARTICLES.saturating_sub(used));
+                running.initialize(glow, markers, MOST_GLOW_PARTICLES.saturating_sub(used));
             }
             let mut velocity = 0.0;
             let mut rotation = 0.0;
@@ -735,7 +745,7 @@ impl CeGlowField {
                     running.move_normal(
                         glow,
                         outputs,
-                        &markers,
+                        markers,
                         particle,
                         seconds * velocity,
                         rotation,
@@ -755,24 +765,27 @@ impl CeGlowField {
                 } else {
                     1.0
                 };
-                if glow.flags.trailing_shrink {
-                    particle.present_size = left * particle.initial_size;
-                }
+                // Its size bounds hold without the shrink too; left at 0 it
+                // would draw a texel to a pixel.
+                particle.present_size = if glow.flags.trailing_shrink {
+                    left * particle.initial_size
+                } else {
+                    particle.initial_size
+                };
                 let velocity = if glow.flags.trailing_slow {
                     particle.initial_velocity.map(|axis| axis * left)
                 } else {
                     particle.initial_velocity
                 };
-                particle.position =
-                    std::array::from_fn(|axis| particle.position[axis] + velocity[axis] * seconds);
+                particle.position = trailing_step(particle.position, velocity, ticks);
                 particle.ticks <= particle.lifetime
             });
             running.particles = particles;
             if glow.generation > 0.01 && ticks > 0 {
-                let period = (30.0 / glow.generation).max(1.0);
+                let period = (TICKS_PER_SECOND / glow.generation).max(1.0);
                 while running.accumulated_ticks as f32 > period {
                     if used + running.particles.len() < MOST_GLOW_PARTICLES {
-                        let particle = running.trailing_particle(glow, &markers);
+                        let particle = running.trailing_particle(glow, markers);
                         running.particles.push(particle);
                     }
                     running.accumulated_ticks -= period as i32;
@@ -834,5 +847,80 @@ impl CeGlowField {
             }
         }
         quads
+    }
+}
+
+/// `t` folded back into `0.0 .. total`, the way the loops this replaces did by
+/// adding or subtracting `total` one step at a time.
+///
+/// `rem_euclid` is that in one step, and it is the only safe spelling here. The
+/// velocity of a trailing particle is a typed number the user can make absurd, and
+/// past about 2^24 an `f32` cannot represent `t + total` distinctly from `t`: the
+/// loop's condition never became false and the UI thread hung mid-frame.
+fn wrap(t: f32, total: f32) -> f32 {
+    t.rem_euclid(total)
+}
+
+/// The same fold, measured from the far end, which is how a bounce turns back.
+fn bounce(t: f32, total: f32) -> f32 {
+    total - wrap(t, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bounce, trailing_speed, trailing_step, wrap};
+
+    /// A trailing particle covers its tag's velocity in one second of ticks.
+    #[test]
+    fn a_trailing_particle_covers_its_velocity_in_a_second() {
+        let moved = trailing_step([0.0; 3], [trailing_speed(6.0), 0.0, 0.0], 30);
+        assert!((moved[0] - 6.0).abs() < 1e-4, "{moved:?}");
+    }
+
+    /// The fold has to agree with what the loops produced, and stay on the path.
+    #[test]
+    fn a_wrapped_parameter_lands_on_the_path() {
+        for (t, total, expected) in [
+            (0.3, 1.0, 0.3),
+            (-0.5, 1.0, 0.5),
+            (-1.6, 1.0, 0.4),
+            (2.5, 1.0, 0.5),
+            (-1.6, 0.5, 0.4),
+        ] {
+            let got = wrap(t, total);
+            assert!((got - expected).abs() < 1e-5, "wrap({t}, {total}) = {got}");
+            assert!(got >= 0.0 && got < total, "wrap({t}, {total}) = {got} left the range");
+        }
+    }
+
+    /// A bounce folds and then measures from the far end, as the loop plus
+    /// `t = total - t` did.
+    #[test]
+    fn a_bounced_parameter_turns_at_the_end() {
+        for (t, total, expected) in [
+            (-1.6, 1.0, 0.6),
+            (-0.5, 1.0, 0.5),
+            (1.6, 1.0, 0.4),
+            (2.5, 1.0, 0.5),
+        ] {
+            let got = bounce(t, total);
+            assert!((got - expected).abs() < 1e-5, "bounce({t}, {total}) = {got}");
+            assert!(got >= 0.0 && got <= total, "bounce({t}, {total}) = {got} left the range");
+        }
+    }
+
+    /// The case that hung: a velocity big enough that adding the path length to
+    /// the parameter no longer changes it. Both answers must come back, in range,
+    /// and in no time at all — before, the loop ran for as long as the process did.
+    #[test]
+    fn an_absurd_velocity_still_settles_on_the_path() {
+        for t in [-1e30, 1e30, -3.4e38, 3.4e38] {
+            let total = 1.0f32;
+            let w = wrap(t, total);
+            let b = bounce(t, total);
+            assert!(w.is_finite() && b.is_finite(), "{t} did not settle");
+            assert!((0.0..total).contains(&w), "wrap({t}) = {w}");
+            assert!((0.0..=total).contains(&b), "bounce({t}) = {b}");
+        }
     }
 }

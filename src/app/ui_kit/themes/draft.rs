@@ -3,12 +3,13 @@
 //! one. Holds no UI; the window is `shell::theme_editor`.
 
 use super::export::straight_hex;
-use super::file::{Report, ThemeFile, parse_theme};
+use super::file::{Report, THEME_FILE_HEADER, ThemeFile, json_quote as quote, parse_theme};
 use super::library::{Fingerprint, Resolved, ThemeLibrary};
 use super::rules::Rule;
 use super::{BuiltIn, ThemeColors, Token};
 use eframe::egui::Color32;
 use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
 
 /// The id a built-in's draft resolves under. Not a possible file name, so no
 /// theme file can have it.
@@ -81,7 +82,7 @@ impl ThemeDraft {
         before: ThemeColors,
     ) -> Result<Self, Report> {
         let built_in = BuiltIn::from_id(id);
-        let (saved, path, text) = match built_in {
+        let (saved, path, text, fingerprint) = match built_in {
             Some(built_in) => (
                 ThemeFile {
                     name: format!("{} (custom)", built_in.name()),
@@ -90,17 +91,32 @@ impl ThemeDraft {
                 },
                 None,
                 None,
+                None,
             ),
             None => {
                 let listed = library.listed(id).ok_or_else(|| {
                     Report::new(&format!("{id}.json"), None, "is not in the themes folder")
                 })?;
-                let (file, _) = listed.parsed.clone()?;
+                // The library's parse is as old as its last scan, and saving
+                // patches the text read here toward `saved` plus the edits:
+                // both must come from the same read, or a change made on disk
+                // in between is silently reverted. The fingerprint is taken
+                // first, so a change during the read shows at save.
+                let fingerprint = Fingerprint::of(&listed.path);
                 let text = std::fs::read_to_string(&listed.path).ok();
-                (file, Some(listed.path.clone()), text)
+                let (file, _) = match &text {
+                    Some(text) => {
+                        let file_name = listed
+                            .path
+                            .file_name()
+                            .map_or_else(|| format!("{id}.json"), |name| name.to_string_lossy().into_owned());
+                        parse_theme(id, &file_name, text)?
+                    }
+                    None => listed.parsed.clone()?,
+                };
+                (file, Some(listed.path.clone()), text, fingerprint)
             }
         };
-        let fingerprint = path.as_deref().and_then(Fingerprint::of);
         let draft_id = if built_in.is_some() {
             BUILT_IN_DRAFT_ID
         } else {
@@ -240,7 +256,7 @@ impl ThemeDraft {
             .as_deref()
             .and_then(|text| patch_colors(&self.id, text, &self.file))
             .unwrap_or_else(|| file_text(&self.file));
-        std::fs::write(&path, &text).map_err(|error| {
+        crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| {
             SaveError::Failed(format!("could not write {}: {error}", path.display()))
         })?;
         self.fingerprint = Fingerprint::of(&path);
@@ -314,6 +330,14 @@ impl ThemeDraft {
         if BuiltIn::from_id(&id).is_some() {
             return Err(format!("{id} is a built-in theme's id"));
         }
+        // On Windows `con.json` is the console, not a file: the write would
+        // succeed and leave no theme behind.
+        if blam_tags::paths::is_windows_reserved_name(&id) {
+            return Err(format!("{} is a name Windows keeps for a device", id.to_uppercase()));
+        }
+        if id.chars().count() > MAX_THEME_ID_CHARS {
+            return Err(format!("the name is too long: its id may have at most {MAX_THEME_ID_CHARS} characters"));
+        }
         if self.library.listed(&id).is_some() {
             return Err(format!("a theme with the id {id} exists already"));
         }
@@ -323,7 +347,7 @@ impl ThemeDraft {
         }
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("could not make {}: {error}", folder.display()))?;
-        std::fs::write(&path, self.save_as_text(name))
+        crate::core::fs_atomic::write_atomic(&path, self.save_as_text(name).as_bytes())
             .map_err(|error| format!("could not write {}: {error}", path.display()))?;
         Ok((id, path))
     }
@@ -359,6 +383,10 @@ fn same_colors(a: &ThemeFile, b: &ThemeFile) -> bool {
     map(a) == map(b)
 }
 
+/// The longest id Save As writes a file for, well inside every file system's
+/// limit on a name.
+const MAX_THEME_ID_CHARS: usize = 64;
+
 /// A theme's id from its name: lowercase letters and digits, other runs as
 /// one dash. `None` when nothing is left.
 pub(in crate::app) fn theme_id_for(name: &str) -> Option<String> {
@@ -376,20 +404,19 @@ pub(in crate::app) fn theme_id_for(name: &str) -> Option<String> {
 
 /// `file` written out whole.
 pub(in crate::app) fn file_text(file: &ThemeFile) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let mut out = String::from("{\n  \"$schema\": \"./baboon-theme.schema.json\",\n");
-    out.push_str(&format!("  \"name\": {}", quote(&file.name)));
+    let mut out = String::from(THEME_FILE_HEADER);
+    let _ = write!(out, "  \"name\": {}", quote(&file.name));
     if let Some(appearance) = file.appearance {
-        out.push_str(&format!(",\n  \"appearance\": \"{}\"", appearance.key()));
+        let _ = write!(out, ",\n  \"appearance\": \"{}\"", appearance.key());
     }
     if let Some(extends) = &file.extends {
-        out.push_str(&format!(",\n  \"extends\": {}", quote(extends)));
+        let _ = write!(out, ",\n  \"extends\": {}", quote(extends));
     }
     let object = |out: &mut String, key: &str, entries: &[(String, String)]| {
-        out.push_str(&format!(",\n  \"{key}\": {{"));
+        let _ = write!(out, ",\n  \"{key}\": {{");
         for (at, (name, value)) in entries.iter().enumerate() {
             let comma = if at + 1 < entries.len() { "," } else { "" };
-            out.push_str(&format!("\n    {}: {}{comma}", quote(name), quote(value)));
+            let _ = write!(out, "\n    {}: {}{comma}", quote(name), quote(value));
         }
         out.push_str(if entries.is_empty() { "}" } else { "\n  }" });
     };
@@ -459,7 +486,9 @@ pub(in crate::app) fn patch_colors(id: &str, text: &str, wanted: &ThemeFile) -> 
         if !text[colors + "\"colors\"".len()..open].trim().eq(":") {
             return None;
         }
-        // Indented like the entry after it, or four spaces.
+        // Indented like the entry after it, or four spaces, and ended
+        // like the file's own lines.
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let after = &text[open + 1..];
         let indent: String = after
             .lines()
@@ -469,7 +498,7 @@ pub(in crate::app) fn patch_colors(id: &str, text: &str, wanted: &ThemeFile) -> 
             .unwrap_or_else(|| "    ".to_owned());
         let inserted: String = added
             .iter()
-            .map(|(key, value)| format!("\n{indent}{},", entry(key, value)))
+            .map(|(key, value)| format!("{newline}{indent}{},", entry(key, value)))
             .collect();
         text.insert_str(open + 1, &inserted);
     }
@@ -489,12 +518,9 @@ mod tests {
     use super::super::{install, installed};
     use super::*;
 
-    fn folder(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("baboon-theme-draft-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
+    /// An empty folder of its own, removed when the test ends, passed or not.
+    fn folder(name: &str) -> crate::core::test_kits::TempDirGuard {
+        crate::core::test_kits::guarded_temp_dir(&format!("theme-draft-{name}"))
     }
 
     const PARENT: &str = r##"{
@@ -555,7 +581,6 @@ mod tests {
             );
             std::fs::remove_file(&path).unwrap();
         }
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Save As writes the changed tokens and no others: not the ones that
@@ -574,19 +599,12 @@ mod tests {
             !draft.resolved.following.is_empty(),
             "the accent's dependents moved, and were not written"
         );
-        // The check notices an inherited token written as set.
-        let mut extra = file.clone();
-        extra
-            .colors
-            .push(("text".to_owned(), straight_hex(draft.color(Token::Text))));
-        let extra_written: Vec<&str> = extra.colors.iter().map(|(id, _)| id.as_str()).collect();
-        assert_ne!(extra_written, written);
     }
 
     /// Cancel puts back every colour installed when the editor opened.
     #[test]
     fn cancel_restores_what_was_installed() {
-        let _lock = super::super::tests::INSTALL_LOCK.lock().unwrap();
+        let _lock = super::super::install_lock();
         let outside = installed();
         install(&BuiltIn::Light.colors());
         let mut draft =
@@ -638,7 +656,26 @@ mod tests {
         assert!(text.contains("\"progress.bar\": \"#112233\""), "{text}");
         let resolved = ThemeLibrary::scan(&folder).resolve("parent").unwrap();
         assert_eq!(resolved.colors, *draft.colors());
-        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A theme file with Windows line endings keeps them when Save adds and
+    /// removes entries: no line ends in a bare `\n`.
+    #[test]
+    fn saving_a_crlf_file_keeps_its_line_endings() {
+        let folder = folder("crlf");
+        let crlf = PARENT.replace("\r\n", "\n").replace('\n', "\r\n");
+        std::fs::write(folder.join("parent.json"), &crlf).unwrap();
+        let mut draft = open(&folder, "parent");
+        draft.reset(Token::Border);
+        draft.set(Token::ProgressBar, Color32::from_rgb(0x11, 0x22, 0x33));
+        draft.save(false).unwrap();
+        let text = std::fs::read_to_string(folder.join("parent.json")).unwrap();
+        assert!(!text.contains("\"border\""), "{text}");
+        assert!(text.contains("\"progress.bar\": \"#112233\""), "{text}");
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "a bare line feed: {text:?}"
+        );
     }
 
     /// A file changed on disk since the editor read it is not overwritten
@@ -670,7 +707,24 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("#555555"));
         draft.save(true).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("#DDDDDD"));
-        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A file changed on disk after the library last scanned it opens as it
+    /// is now: saving an edit keeps the change made outside the editor.
+    #[test]
+    fn a_draft_opens_the_file_as_it_is_on_disk_not_as_last_scanned() {
+        let folder = folder("stale-scan");
+        let path = folder.join("parent.json");
+        std::fs::write(&path, PARENT).unwrap();
+        let library = ThemeLibrary::scan(&folder);
+        std::fs::write(&path, PARENT.replace("#444444", "#555555")).unwrap();
+        let mut draft = ThemeDraft::open(library, "parent", BuiltIn::Dark.colors()).unwrap();
+        assert_eq!(draft.state(Token::Border), RowState::Set("#555555".to_owned()));
+        draft.set(Token::Text, Color32::from_rgb(0xDD, 0xDD, 0xDD));
+        draft.save(false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("#555555"), "the change on disk was reverted: {text}");
+        assert!(!text.contains("#444444"), "{text}");
     }
 
     /// A built-in is kept only with Save As, under a fresh id.
@@ -693,11 +747,18 @@ mod tests {
             draft.save_as(&folder, " - ").unwrap_err(),
             "the name needs a letter or digit"
         );
+        for (name, device) in [("Con", "CON"), ("lpt9", "LPT9"), ("Nul", "NUL")] {
+            assert_eq!(
+                draft.save_as(&folder, name).unwrap_err(),
+                format!("{device} is a name Windows keeps for a device")
+            );
+        }
+        assert!(!folder.join("con.json").exists());
+        assert!(draft.save_as(&folder, &"a".repeat(MAX_THEME_ID_CHARS + 1)).is_err());
         assert_eq!(
             theme_id_for("My  Theme (v2)!"),
             Some("my-theme-v2".to_owned())
         );
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A file laid out so its colours cannot be edited in place is written

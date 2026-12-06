@@ -1,5 +1,8 @@
-//! Source-loading status helpers shared by worker-result application.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
+//! Loading tag sources into kits and keeping their tag index current: every
+//! source loader (folders, Campaign Evolved containers, monolithic blobs,
+//! recents), the full scan, the timed and folder-watch index refreshes and
+//! rebuilding the browser from them, dropping tag files on Baboon to open
+//! them, and saving the index.
 
 use super::*;
 
@@ -22,6 +25,42 @@ impl IndexJobs {
         self.last_refresh_ended
             .map_or(std::time::Duration::ZERO, |ended| WATCHED_REFRESH_GAP.saturating_sub(ended.elapsed()))
     }
+
+    /// The error a full scan failed with at `generation`, if one did.
+    pub(in crate::app) fn scan_failure_at(&self, generation: u64) -> Option<&str> {
+        self.scan_failed
+            .as_ref()
+            .filter(|(failed_at, _)| *failed_at == generation)
+            .map(|(_, error)| error.as_str())
+    }
+}
+
+/// Run `load` on a worker and land its result in `kit` as
+/// `WorkerMessage::SourceLoaded`, remembering `recent_path` on success.
+///
+/// Through `spawn_worker`: a loader that panicked used to send nothing,
+/// leaving the kit reserved for this load ("starting up") for good.
+pub(in crate::app) fn spawn_source_load(
+    tx: &Sender<WorkerMessage>,
+    ctx: &egui::Context,
+    kit: KitId,
+    recent_path: Option<PathBuf>,
+    load: impl FnOnce() -> Result<LoadedSourceData, String> + Send + 'static,
+) {
+    spawn_worker(
+        tx,
+        ctx,
+        move || WorkerMessage::SourceLoaded {
+            kit,
+            result: load().map(Box::new),
+            recent_path,
+        },
+        move |error| WorkerMessage::SourceLoaded {
+            kit,
+            result: Err(format!("Loading failed: {error}")),
+            recent_path: None,
+        },
+    );
 }
 
 impl Baboon {
@@ -32,98 +71,93 @@ impl Baboon {
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // A load targets the kit it was started for. If that kit closed while
         // the load was in flight the result is dropped rather than landing in
         // whichever kit happens to be active now.
         let Some(index) = self.model.resolve_kit(kit) else {
             self.settle_restored_kit(kit);
-            return true;
+            return;
         };
-        // The loader's active-kit helpers need its destination temporarily,
-        // but completion must not select a workspace tab or dismiss Home.
-        let focused = self.model.active_kit_id();
-        self.model.active = index;
+        // The install is addressed to `index` throughout and leaves `active`
+        // where the user put it: completion must not select a workspace tab
+        // or dismiss Home.
         let loaded = result.is_ok();
-        let repaint = self.install_source_load_result(kit, result, recent_path, ctx);
-        if let Some(index) = self.model.kit_index(focused) {
-            self.model.active = index;
-        }
+        self.install_source_load_result(index, kit, result, recent_path, ctx);
         // Copy to Another Kit opened this kit: its Import Tags follows.
         self.continue_copy_into_kit(kit, loaded, ctx);
         // Session restore is an explicit focus plan, applied only once all
         // restored workspaces have settled, rather than on each arriving load.
         self.settle_restored_kit(kit);
-        repaint
     }
 
+    /// Install a finished load into kit `index`, which need not have focus.
     fn install_source_load_result(
         &mut self,
+        index: usize,
         kit: KitId,
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let mut loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.release_source_load(kit);
-                self.model.status = error;
-                return false;
+                self.model.error(error);
+                return;
             }
         };
         // Check the outgoing project to disk before its source is replaced, and
         // refuse the switch if that fails rather than losing its edits.
-        let outgoing = self.model.active;
-        if self.model.current_source_is_campaign_project_capable(outgoing)
+        if self.model.current_source_is_campaign_project_capable(index)
             && let Err(error) =
-                self.checkpoint_campaign_project(outgoing, ctx.input(|input| input.time))
+                self.checkpoint_campaign_project(index, ctx.input(|input| input.time))
         {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Could not switch sources because the Campaign Evolved project checkpoint failed: {error}"
-            );
-            return false;
+            ));
+            return;
         }
         // Order matters: `install_loaded_source` rebuilds the kit from empty,
         // which is what replaces the old explicit clearing of document state.
         // Everything scoped to the new source must therefore be applied after
         // it, not before, or it would be wiped on the way in.
         let runtime_source_changed =
-            matches!(&loaded.source, TagSource::IoStoreContainerSet { .. })
-                || self.model.kits[self.model.active]
+            loaded.source.is_container_set()
+                || self.model.kits[index]
                     .source
                     .as_ref()
                     .is_some_and(|source| {
-                        matches!(&source.source, TagSource::IoStoreContainerSet { .. })
+                        source.source.is_container_set()
                     });
         let initial_tag = loaded.initial_tag.take();
-        let game = loaded.game.clone();
+        let game = loaded.game;
         if let Some(path) = recent_path {
-            self.remember_recent_folder(path);
+            self.remember_recent_folder(&path);
         }
         if runtime_source_changed {
             self.reset_runtime_poke_source_state();
         }
-        self.model.status = loaded_source_status(&loaded);
-        self.install_loaded_source(loaded);
+        self.model.info(loaded_source_status(&loaded));
+        self.install_loaded_source_in(index, loaded);
         // Every tag of the kit's old source is gone; another kit's popups
         // are not.
-        let kit = self.model.kits[self.model.active].id;
         self.close_tag_popups(kit, |_| true);
-        self.apply_loaded_source_identity(game);
+        self.apply_loaded_source_identity(index, game);
         if let Some((key, tag)) = initial_tag {
-            let mut kit = self.kit_and_view(self.model.active);
+            let mut kit = self.kit_and_view(index);
             kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
             kit.open_tag_pane(&key);
         }
-        let installed = self.model.active;
+        let installed = index;
         self.apply_pending_campaign_project(installed, ctx.input(|input| input.time), ctx);
         self.refresh_favorite_entries_for(installed);
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+        self.model.kits[installed].generation = self.model.kits[installed].generation.wrapping_add(1);
         let campaign_evolved = self.model.kits[installed]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(&source.source, TagSource::IoStoreContainerSet { .. }));
+            .is_some_and(|source| source.source.is_container_set());
         if campaign_evolved {
             if let Some(TagSource::IoStoreContainerSet { containers, .. }) = self.model.kits[installed]
                 .source
@@ -137,38 +171,58 @@ impl Baboon {
             // it, but loading a project must not switch surfaces implicitly.
             self.views[self.model.kits[installed].id].surface = campaign_evolved_surface_on_load();
             if self.model.prefs.enable_chimp {
-                self.begin_chimp_mount(installed, ctx.clone());
+                self.begin_chimp_mount(installed, &ctx.clone());
             }
         }
         // A fresh source for this kit: none of its old index work applies.
         // Other kits' jobs are theirs, and are left running.
         self.model.kits[installed].index_jobs = IndexJobs::default();
-        let loose_folder_source = self.model.source().is_some_and(|source| {
-            source.game.is_some() && matches!(source.source, TagSource::LooseFolder { .. })
+        let installed_source = self.model.kits[installed].source.as_ref();
+        let loose_folder_source = installed_source.is_some_and(|source| {
+            source.game.is_some() && source.source.is_loose_folder()
         });
-        let has_cached_entries = self
-            .model.source()
-            .is_some_and(|source| !source.all_entries.is_empty());
+        let has_cached_entries = installed_source.is_some_and(|source| !source.all_entries.is_empty());
         if loose_folder_source {
             if has_cached_entries {
-                self.begin_refresh_entry_index(ctx.clone());
+                self.begin_refresh_entry_index_in(installed, &ctx.clone());
             } else {
-                self.begin_scan_all_entries(ctx.clone());
+                self.begin_scan_all_entries_in(installed, &ctx.clone(), "Indexing tags...");
             }
         } else {
             self.schedule_next_entry_index_refresh(installed, ctx);
         }
-        self.finish_pending_session_restore(ctx.clone());
-        self.finish_pending_command_line_launch(ctx.clone());
-        false
+        self.finish_pending_session_restore(installed, &ctx.clone());
+        self.finish_pending_command_line_launch(installed, &ctx.clone());
+    }
+
+    /// Put what any kit's source went past ([`SourceNotices`]) on the status
+    /// line: a game's group names that would not load, an index row that
+    /// could not be written. Each frame, as an index write reports from its
+    /// own thread; the latest shows, with how many came with it.
+    ///
+    /// [`SourceNotices`]: crate::core::source::SourceNotices
+    pub(in crate::app) fn show_source_notices(&mut self) {
+        let mut notices = Vec::new();
+        for kit in &self.model.kits {
+            if let Some(source) = &kit.source {
+                notices.extend(source.notices.take());
+            }
+        }
+        let Some(last) = notices.pop() else { return };
+        self.model.warning(match notices.len() {
+            0 => last,
+            1 => format!("{last} (and 1 more)"),
+            more => format!("{last} (and {more} more)"),
+        });
     }
 
     /// Apply the per-kit identity that follows from the freshly installed
     /// source: where its terminal runs, whether the terminal starts open for
-    /// this game, and which keyword sidecar it uses.
-    fn apply_loaded_source_identity(&mut self, game: Option<GameId>) {
-        let terminal_open = game.is_some_and(|game| self.kit_tools.terminal_open_games.contains(game.as_str()));
-        let kit = &mut self.model.kits[self.model.active];
+    /// this game, and which keyword sidecar it uses. `kit_index` is the kit
+    /// the source was installed in, not necessarily the focused one.
+    fn apply_loaded_source_identity(&mut self, kit_index: usize, game: Option<GameId>) {
+        let terminal_open = game.is_some_and(|game| self.model.prefs.terminal_open_games.contains(&game));
+        let kit = &mut self.model.kits[kit_index];
         let view = &mut self.views[kit.id];
         view.terminal.work_dir = kit
             .source
@@ -181,8 +235,23 @@ impl Baboon {
         // join its end.
         let found = kit.keywords.all_keywords();
         self.model
-            .keyword_catalog
+            .keyword_catalog_mut()
             .ensure_all(found.iter().map(|(keyword, _)| keyword.as_str()));
+    }
+
+    /// Closes the Indexing window unless a kit is still scanning, or building
+    /// the reference index that follows a scan. It is one window, drawn for
+    /// whichever kit has focus, so one kit's scan ending or failing must not
+    /// take it away while another's is still running.
+    pub(in crate::app) fn close_indexing_notice_when_idle(&mut self) {
+        let busy = self
+            .model
+            .kits
+            .iter()
+            .any(|kit| kit.scanning_entries || kit.index_jobs.references_for_entry_index);
+        if !busy {
+            self.dialogs.close::<IndexingNotice>();
+        }
     }
 
     /// Applies `WorkerMessage::AllEntriesScanned`, rejecting stale source generations.
@@ -191,7 +260,7 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<Vec<TagEntry>, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // A scan refuses to start while another runs, so this is the only one:
         // it is over whatever became of its source. Cleared only for a current
         // result, a refresh during the scan left every later scan refused and
@@ -199,15 +268,23 @@ impl Baboon {
         if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
             self.model.kits[kit_index].scanning_entries = false;
             self.model.kits[kit_index].index_jobs.entry_progress = None;
+            self.model.kits[kit_index].index_jobs.scan_cancel = None;
+            if self.tag_ops.folder_refactor.is_some() {
+                // As a refresh does: a refactor owns the catalog. The scan
+                // runs again, over the folder as the refactor leaves it.
+                self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+                self.close_indexing_notice_when_idle();
+                return;
+            }
             if self.model.resolve_stamp(stamp).is_none() {
                 // Whatever asked for the whole folder still needs it, now as
                 // the folder stands.
-                self.begin_scan_all_entries_in(kit_index, ctx.clone(), "Indexing tags...");
-                return true;
+                self.begin_scan_all_entries_in(kit_index, &ctx.clone(), "Indexing tags...");
+                return;
             }
         }
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+            return;
         };
         match result {
             Ok(scanned) => {
@@ -220,16 +297,15 @@ impl Baboon {
                 let kit = &mut self.model.kits[kit_index];
                 if let Some(source) = kit.source.as_mut() {
                     source.reverse_dependencies = None;
+                    // A field, not `Model::info`: `kit` still borrows the kits.
                     self.model.status = browser_refresh_error.map_or_else(
-                        || format!("Tag index complete: {n} tags; building reference index..."),
-                        |error| format!("Tag index complete, but browser refresh failed: {error}"),
+                        || Status::info(format!("Tag index complete: {n} tags; building reference index...")),
+                        |error| Status::error(format!("Tag index complete, but browser refresh failed: {error}")),
                     );
                     build_reference_index = true;
-                    if let (Some(game), TagSource::LooseFolder { root, .. }) =
-                        (source.game.clone(), &source.source)
-                    {
-                        let root = root.clone();
-                        let entries = source.all_entries.clone();
+                    if let (Some(game), Some(root)) = (source.game, source.source.loose_root()) {
+                        let root = root.to_path_buf();
+                        let entries = source.all_entries.shared();
                         let tx = self.tx.clone();
                         let ctx = ctx.clone();
                         let stamp = KitStamp {
@@ -257,49 +333,18 @@ impl Baboon {
                 }
                 self.schedule_next_entry_index_refresh(kit_index, ctx);
                 if build_reference_index {
-                    self.begin_build_reverse_dependencies_for_entry_index(kit_index, ctx.clone());
+                    self.begin_build_reverse_dependencies_for_entry_index(kit_index, &ctx.clone());
                 } else {
-                    self.dialogs.close::<IndexingNotice>();
+                    self.close_indexing_notice_when_idle();
                 }
             }
             Err(e) => {
-                self.dialogs.close::<IndexingNotice>();
-                self.model.status = format!("Scan failed: {e}");
+                self.close_indexing_notice_when_idle();
+                let kit = &mut self.model.kits[kit_index];
+                self.model.status = Status::error(format!("Scan failed: {e}"));
+                kit.index_jobs.scan_failed = Some((kit.generation, e));
             }
         }
-        false
-    }
-
-    pub(in crate::app) fn handle_folder_extractables_loaded(
-        &mut self,
-        stamp: KitStamp,
-        rel_path: PathBuf,
-        label: String,
-        result: Result<Vec<TagEntry>, String>,
-    ) -> bool {
-        // Over whatever became of its source, as a full scan is.
-        if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
-            self.model.kits[kit_index].scanning_entries = false;
-            self.model.kits[kit_index].index_jobs.entry_progress = None;
-        }
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            self.model.status =
-                format!("The {label} folder changed while it was loading; load it again.");
-            return true;
-        };
-        match result {
-            Ok(entries) => {
-                let count = entries.len();
-                self.install_folder_extractables(kit_index, &rel_path, entries);
-                self.model.status = format!(
-                    "Loaded the entire {label} folder: {count} tag(s) available for extraction"
-                );
-            }
-            Err(error) => {
-                self.model.status = format!("Could not load the entire {label} folder: {error}")
-            }
-        }
-        false
     }
 
     /// Applies `WorkerMessage::EntryIndexScanProgress`, rejecting stale or inactive scans.
@@ -310,12 +355,12 @@ impl Baboon {
         total: usize,
         matched: usize,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+            return;
         };
         if !self.model.kits[kit_index].scanning_entries {
-            return true;
+            return;
         }
         if let Some(progress) = self.model.kits[kit_index].index_jobs.entry_progress.as_mut() {
             progress.processed = processed;
@@ -323,7 +368,6 @@ impl Baboon {
             progress.matched = matched;
         }
         ctx.request_repaint();
-        false
     }
 
     /// Applies `WorkerMessage::EntryIndexRefreshed`, rejecting stale source generations.
@@ -332,14 +376,25 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<EntryIndexRefresh, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         self.model.kits[kit_index].index_jobs.refreshing = false;
         self.model.kits[kit_index].index_jobs.last_refresh_ended = Some(std::time::Instant::now());
         if self.model.resolve_stamp(stamp).is_none() {
-            return true;
+            // Stale for its entry list, but the worker already wrote its rows
+            // and fresh fingerprints, so the next refresh would find nothing
+            // to do and these changes would never land. What is keyed by tag
+            // key still holds across the generation change; the entry set is
+            // reinstalled by a refresh forced to run now.
+            if let Ok(refresh) = &result {
+                self.apply_refresh_keyed_by_tag(kit_index, refresh);
+            }
+            let jobs = &mut self.model.kits[kit_index].index_jobs;
+            jobs.refresh_browser = true;
+            jobs.next_refresh_at = 0.0;
+            return;
         }
         if self.tag_ops.folder_refactor.is_some() {
             // A refactor owns both the catalog and the old-to-new tab map.
@@ -350,7 +405,7 @@ impl Baboon {
             jobs.next_refresh_at = 0.0;
             // The scan may already have persisted its rows. Force a browser
             // refresh on retry even if the next scan reports no disk changes.
-            return false;
+            return;
         }
         self.schedule_next_entry_index_refresh(kit_index, ctx);
         let refresh_browser = std::mem::take(&mut self.model.kits[kit_index].index_jobs.refresh_browser);
@@ -376,12 +431,31 @@ impl Baboon {
                     self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
                 }
                 refresh.changed |= refresh_browser;
-                self.apply_entry_index_refresh(kit_index, refresh, ctx.clone())
+                self.apply_entry_index_refresh(kit_index, refresh, &ctx.clone())
             }
             Ok(_) => {}
-            Err(error) => self.model.status = format!("Index refresh failed: {error}"),
+            Err(error) => self.model.error(format!("Index refresh failed: {error}")),
         }
-        false
+    }
+}
+
+impl Baboon {
+    /// The parts of a refresh that are keyed by tag key, not by the entry
+    /// list: the reference patches and the shader caches' invalidation. Valid
+    /// for a result whose entry list went stale.
+    fn apply_refresh_keyed_by_tag(&mut self, kit_index: usize, refresh: &EntryIndexRefresh) {
+        let game = self.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
+        if refresh_touches_render_methods(refresh) {
+            self.views[self.model.kits[kit_index].id].caches.forget_render_methods();
+        } else if refresh_touches_shader_templates(refresh, game) {
+            self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
+        }
+        for key in &refresh.removed_keys {
+            self.model.kits[kit_index].set_tag_references(key, None);
+        }
+        for (key, deps) in &refresh.touched_dependencies {
+            self.model.kits[kit_index].set_tag_references(key, Some(deps.clone()));
+        }
     }
 }
 
@@ -390,8 +464,7 @@ impl Baboon {
 /// its extension.
 fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
     refresh
-        .touched
-        .iter()
+        .touched_entries()
         .any(|entry| is_render_method_layout_group(entry.group_tag))
         || refresh.removed_keys.iter().any(|key| {
             let key = key.to_ascii_lowercase();
@@ -402,11 +475,13 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
 /// Whether a refresh wrote or removed a render method, which may be a
 /// template other shaders' grids read.
 fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
-    refresh.touched.iter().any(|entry| is_render_method_group(entry.group_tag, game))
+    refresh.touched_entries().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
-            key.rsplit_once('.')
-                .and_then(|(_, extension)| crate::core::document::value::extension_to_group_tag(extension))
-                .is_some_and(|group_tag| is_render_method_group(group_tag, game))
+            crate::core::tag_path::split_extension(key)
+                .and_then(|(_, extension)| {
+                    crate::core::document::value::extension_to_group_tag_in_game(extension, game)
+                })
+                .is_some_and(|group_tag| is_shader_grid_template_group(group_tag, game))
         })
 }
 
@@ -455,43 +530,41 @@ pub(in crate::app) fn loaded_source_status(source: &LoadedSourceData) -> String 
 }
 
 impl Baboon {
-    pub(in crate::app) fn begin_load_single(&mut self, ctx: egui::Context) {
+    /// Switch to the kit already showing `path`, saying so: `true` when one
+    /// was, and the load is not needed.
+    fn switch_to_kit_for(&mut self, path: &Path) -> bool {
+        if !self.open_kit_for(path) {
+            return false;
+        }
+        self.model.info(format!("Switched to {}", path.display()));
+        true
+    }
+
+    /// What a loader hands its worker: the channel, the kit the load lands in
+    /// (the active one, reserved by [`Self::open_kit_for`]), and the default
+    /// tag names.
+    pub(in crate::app) fn source_load_parts(&self) -> (Sender<WorkerMessage>, KitId, Arc<TagNameIndex>) {
+        (self.tx.clone(), self.model.active_kit_id(), self.model.default_names.clone())
+    }
+
+    pub(in crate::app) fn begin_load_single(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new().set_title("Load Tag").pick_file() else {
             return;
         };
         self.begin_load_single_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
-    pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+    /// Loads the tag file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
+    pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
-        self.model.status = format!("Loading {}", path.display());
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_single_file(path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: None,
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        let (tx, kit, names) = self.source_load_parts();
+        self.model.info(format!("Loading {}", path.display()));
+        spawn_source_load(&tx, ctx, kit, None, move || {
+            load_single_file(path, &names).map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn begin_load_folder(&mut self, ctx: egui::Context) {
@@ -504,16 +577,16 @@ impl Baboon {
         self.begin_load_folder_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the folder at `path` into a reserved kit on a worker; the result
+    /// lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_folder_path(&mut self, path: PathBuf, ctx: egui::Context) {
         // A UE5 `Paks` directory (Halo: Campaign Evolved) is mounted as a
         // container set rather than walked as loose files.
-        if let Some(paks) = crate::core::source::find_paks_dir(&path) {
+        if let Some(paks) = paks_dir_for_folder(&path, &self.model.prefs.ek_folder_aliases) {
             // Remember the folder the user picked, not the container directory
             // found inside it — the same way a loose kit remembers its root
             // rather than the `tags/` subfolder it actually scans.
-            self.begin_load_iostore_container_set_path(paks, path, ctx);
+            self.begin_load_iostore_container_set_path(paks, &path, &ctx);
             return;
         }
         // A kit's own tags folder opens that kit, with the data folder and
@@ -523,48 +596,29 @@ impl Baboon {
             self.load_custom_editing_kit_profile(profile, ctx);
             return;
         }
-        if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         let ek_folder_aliases = self.model.prefs.ek_folder_aliases.clone();
         let folder_info = match resolve_folder_root(&path, &ek_folder_aliases) {
             Ok(info) => info,
             Err(error) => {
                 self.release_source_load(kit);
-                self.model.status = error.to_string();
+                self.model.error(error.to_string());
                 return;
             }
         };
-        self.model.status = match folder_info.game {
+        self.model.info(match folder_info.game {
             Some(game) => format!("Indexing {} as {game}", folder_info.scan_root.display()),
             None => format!("Indexing {}", folder_info.scan_root.display()),
-        };
-        let recent_path = clean_recent_path(path.clone());
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_folder(path, &names, &definitions_root, &ek_folder_aliases)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        });
+        let recent_path = clean_recent_path(&path);
+        spawn_source_load(&tx, &ctx, kit, Some(recent_path), move || {
+            load_folder(&path, &names, &definitions_root, &ek_folder_aliases)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// The profile that chose `path` as its tags folder, if any. Read from the
@@ -583,7 +637,7 @@ impl Baboon {
             .cloned()
     }
 
-    pub(in crate::app) fn begin_load_monolithic(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_load_monolithic(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Load Monolithic blob_index.dat")
             .add_filter("blob index", &["dat"])
@@ -594,40 +648,21 @@ impl Baboon {
         self.begin_load_monolithic_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
-    pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+    /// Loads the cache file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
+    pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
-        self.model.status = format!("Opening {}", path.display());
-        let recent_path = clean_recent_path(path.clone());
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_monolithic_blob_index(path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        let (tx, kit, names) = self.source_load_parts();
+        self.model.info(format!("Opening {}", path.display()));
+        let recent_path = clean_recent_path(&path);
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_monolithic_blob_index(&path, &names).map_err(|e| e.to_string())
+        });
     }
 
-    pub(in crate::app) fn begin_load_iostore_container(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_load_iostore_container(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Open Halo: Campaign Evolved container (.utoc)")
             .add_filter("IoStore TOC", &["utoc"])
@@ -640,100 +675,69 @@ impl Baboon {
 
     /// Mounts a single IoStore container (`.utoc`) off the UI thread; completion
     /// is reported through `WorkerMessage::SourceLoaded` like the other loaders.
-    pub(in crate::app) fn begin_load_iostore_container_path(&mut self, path: PathBuf, ctx: egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+    pub(in crate::app) fn begin_load_iostore_container_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         // Mount the container against the install's `Paks` directory. A mod
         // installed in `Paks/~mods` carries no directory index of its own, and
         // only the base containers it overrides can name its chunks.
         let pak_root = self.model.campaign_evolved_pak_root();
-        self.model.status = format!("Mounting {}", path.display());
-        let recent_path = clean_recent_path(path.clone());
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_iostore_container(path, pak_root, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        self.model.info(format!("Mounting {}", path.display()));
+        let recent_path = clean_recent_path(&path);
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container(path, pak_root, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
-    /// Mounts every container in a `Paks` directory as one merged set.
-    /// Mount every container in `paks_dir`. `requested` is the folder the user
+    /// Mount every container in `paks_dir` as one merged set. `requested` is the folder the user
     /// actually picked — usually the game's install root, with `paks_dir`
     /// discovered inside it — and is what the kit is remembered and matched by,
     /// so reopening the install switches to it instead of adding a second kit.
     pub(in crate::app) fn begin_load_iostore_container_set_path(
         &mut self,
         paks_dir: PathBuf,
-        requested: PathBuf,
-        ctx: egui::Context,
+        requested: &Path,
+        ctx: &egui::Context,
     ) {
-        if self.open_kit_for(&requested) {
-            self.model.status = format!("Switched to {}", requested.display());
+        if self.switch_to_kit_for(requested) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
-        self.model.status = format!("Mounting containers in {}", paks_dir.display());
+        self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_iostore_container_set(paks_dir, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container_set(paks_dir, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn load_recent_folder(&mut self, path: PathBuf, ctx: egui::Context) {
         if !path.exists() {
-            self.model.status = format!("Folder not found: {}", path.display());
+            self.model.warning(format!("Folder not found: {}", path.display()));
             self.remove_recent_folder(&path);
             return;
         }
+        // A recent is reopened with the loader that recorded it: a single
+        // IoStore container is remembered by its `.utoc`, which the monolithic
+        // loader refuses ("expected blob_index.dat").
         if path.is_dir() {
             self.begin_load_folder_path(path, ctx);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("utoc"))
+        {
+            self.begin_load_iostore_container_path(path, &ctx);
         } else {
-            self.begin_load_monolithic_path(path, ctx);
+            self.begin_load_monolithic_path(path, &ctx);
         }
     }
 
-    pub(in crate::app) fn remember_recent_folder(&mut self, path: PathBuf) {
+    pub(in crate::app) fn remember_recent_folder(&mut self, path: &Path) {
         let path = clean_recent_path(path);
         self.model.prefs
             .recent_folders
@@ -748,31 +752,49 @@ impl Baboon {
             .retain(|existing| !same_recent_path(existing, path));
     }
 
-    pub(in crate::app) fn open_dropped_files(&mut self, paths: Vec<PathBuf>, ctx: egui::Context) {
+    pub(in crate::app) fn open_dropped_files(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if paths.is_empty() {
             return;
         }
 
+        // Every dropped file is tried: the first one opened, or the first
+        // refused, used to end the drop, and the rest were skipped unsaid.
         let count = paths.len();
+        let mut opened = 0;
+        let mut refused = 0;
+        let mut reasons: Vec<String> = Vec::new();
         for path in paths {
-            match self.open_dropped_file(path, ctx.clone()) {
-                Ok(true) => return,
+            match self.open_dropped_file(&path, ctx) {
+                Ok(true) => opened += 1,
                 Ok(false) => {}
                 Err(error) => {
-                    self.model.status = error;
-                    return;
+                    refused += 1;
+                    // One reason per kind: "load a kit first" for every file
+                    // says nothing new after the first.
+                    if !reasons.contains(&error) {
+                        reasons.push(error);
+                    }
                 }
             }
         }
 
-        self.model.status = if count == 1 {
-            "Dropped file is not a supported tag".to_owned()
-        } else {
-            "No supported tag files were dropped".to_owned()
-        };
+        match (opened, refused) {
+            // One tag opened: opening it said what there was to say.
+            (1, 0) if count == 1 => {}
+            (0, 0) if count == 1 => self.model.warning("Dropped file is not a supported tag"),
+            (0, 0) => self.model.warning("No supported tag files were dropped"),
+            (0, _) if reasons.len() == 1 => self.model.warning(reasons.remove(0)),
+            (opened, 0) => self.model.info(format!("Opened {opened} dropped tag(s)")),
+            (opened, refused) => {
+                self.model.warning(format!(
+                    "Opened {opened} dropped tag(s); skipped {refused}: {}",
+                    reasons.join("; ")
+                ));
+            }
+        }
     }
 
-    pub(in crate::app) fn open_dropped_file(&mut self, path: PathBuf, ctx: egui::Context) -> Result<bool, String> {
+    pub(in crate::app) fn open_dropped_file(&mut self, path: &Path, ctx: &egui::Context) -> Result<bool, String> {
         if !path.is_file() {
             return Ok(false);
         }
@@ -780,20 +802,26 @@ impl Baboon {
         let Some(source) = self.model.source() else {
             return Err("Load an editing-kit tags folder before dropping tag files".to_owned());
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return Err("Drop-to-open requires a loaded loose tags folder".to_owned());
         };
 
-        let root = fs::canonicalize(root)
+        // Compared canonically, but keyed under the root as the source spells
+        // it: a canonical root (`\\?\` on Windows, `/private/var` for `/var`,
+        // a resolved symlink) gave the new entry a key no scan of the source
+        // ever makes, so the next refresh lost or duplicated its tab.
+        let canonical_root = fs::canonicalize(root)
             .map_err(|error| format!("Could not resolve loaded tags folder: {error}"))?;
-        let path = fs::canonicalize(&path)
+        let canonical_path = fs::canonicalize(path)
             .map_err(|error| format!("Could not resolve dropped file: {error}"))?;
-        if !path.starts_with(&root) {
+        let Ok(relative) = canonical_path.strip_prefix(&canonical_root) else {
             return Err(format!(
                 "Dropped tag must be inside the loaded tags folder: {}",
                 root.display()
             ));
-        }
+        };
+        let root = root.to_path_buf();
+        let path = root.join(relative);
 
         if let Some(key) = self.model.key_for_loose_path(&path) {
             self.select_entry(key, ctx);
@@ -816,31 +844,27 @@ impl Baboon {
         Ok(true)
     }
 
-    /// Trigger a background full recursive scan of a LooseFolder source so
-    /// that Groups mode and search work without needing to expand every tree
-    /// node first. No-op if already scanning or source is not a LooseFolder.
-    pub(in crate::app) fn begin_scan_all_entries(&mut self, ctx: egui::Context) {
-        self.begin_scan_all_entries_with_label(ctx, "Indexing tags...");
-    }
-
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Scans the active kit's folder; see [`Self::begin_scan_all_entries_in`].
     pub(in crate::app) fn begin_scan_all_entries_with_label(
         &mut self,
-        ctx: egui::Context,
+        ctx: &egui::Context,
         label: impl Into<String>,
     ) {
         self.begin_scan_all_entries_in(self.model.active, ctx, label);
     }
 
-    /// Scan `kit_index`'s folder, which need not be the focused kit: the Model
+    /// Trigger a background full recursive scan of `kit_index`'s loose folder,
+    /// so that Groups mode and search work without expanding every tree node
+    /// first. No-op if already scanning or the source is not a loose folder.
+    ///
+    /// The kit need not be the focused one: the Model
     /// and Bitmap Libraries ask for their own kit's scan. They used to call the
     /// active-kit version, which scanned whichever kit had focus and left
     /// theirs waiting for a scan it had recorded as requested.
     pub(in crate::app) fn begin_scan_all_entries_in(
         &mut self,
         kit_index: usize,
-        ctx: egui::Context,
+        ctx: &egui::Context,
         label: impl Into<String>,
     ) {
         let kit = &self.model.kits[kit_index];
@@ -850,10 +874,15 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return; // monolithic/single-file already have all entries
         };
-        let root = root.clone();
+        if self.tag_ops.folder_refactor.is_some() {
+            // Starting moves the generation, which makes the refactor's
+            // completion look stale; it starts once the refactor ends.
+            self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+            return;
+        }
         let names = source.names.clone();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
@@ -866,6 +895,8 @@ impl Baboon {
         };
         let label = label.into();
         kit.scanning_entries = true;
+        let (cancel, abandoned) = ScanCancel::new();
+        kit.index_jobs.scan_cancel = Some(cancel);
         kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
             label: label.clone(),
             processed: 0,
@@ -873,17 +904,18 @@ impl Baboon {
             matched: 0,
         });
         self.dialogs.open(IndexingNotice);
-        self.model.status = label;
+        self.model.info(label);
         let progress_ctx = ctx.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 let result = scan_folder_subtree_entries_with_progress(
                     &root,
                     std::path::Path::new(""),
                     &names,
                     move |progress| {
+                        scan_still_wanted(&abandoned)?;
                         let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
                             stamp,
                             processed: progress.processed,
@@ -891,6 +923,7 @@ impl Baboon {
                             matched: progress.matched,
                         });
                         progress_ctx.request_repaint();
+                        Ok(())
                     },
                 )
                 .map_err(|e| e.to_string());
@@ -903,100 +936,30 @@ impl Baboon {
         );
     }
 
-    /// Recursively materialize one loose browser folder for the bulk extract
-    /// menu. A completed global index can satisfy this immediately; otherwise
-    /// the same progress-reporting scanner used by indexing runs on a worker.
-    pub(in crate::app) fn begin_load_folder_extractables(
-        &mut self,
-        rel_path: PathBuf,
-        label: String,
-        ctx: egui::Context,
-    ) {
+    /// Load the complete tag list for the bulk Extract menu, which offers
+    /// this only while the catalogue is incomplete. A complete catalogue is
+    /// installed at once; otherwise the progress-reporting scan that indexing
+    /// uses runs on a worker. This scans paths and types; extraction reads the
+    /// payloads.
+    pub(in crate::app) fn begin_load_extraction_catalog(&mut self, ctx: &egui::Context) {
         let kit_index = self.model.active;
         if self.model.kits[kit_index].scanning_entries {
-            self.model.status = "A folder scan is already running".to_owned();
+            self.model.warning("A folder scan is already running");
             return;
         }
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        if source.source.loose_root().is_none() {
             return;
-        };
-
-        // The shared Extract menu asks for the tags root when the complete
-        // catalogue is missing, so single and multiple selections become ready
-        // together. This scans paths/types; payloads are read by extraction.
-        if rel_path.as_os_str().is_empty() && !source.complete_scan {
+        }
+        if !source.complete_scan {
             self.begin_scan_all_entries_with_label(ctx, "Loading Folder...");
             return;
         }
-        if source.complete_scan {
-            let entries = source
-                .all_entries
-                .iter()
-                .filter(|entry| crate::core::source::entry_is_beneath_folder(entry, &rel_path))
-                .cloned()
-                .collect();
-            self.install_folder_extractables(kit_index, &rel_path, entries);
-            self.model.status = format!("Loaded the entire {label} folder for extraction");
-            return;
-        }
-
-        let root = root.clone();
-        let names = source.names.clone();
-        let tx = self.tx.clone();
-        let kit = &mut self.model.kits[kit_index];
-        kit.generation = kit.generation.wrapping_add(1);
-        let stamp = KitStamp {
-            kit: kit.id,
-            generation: kit.generation,
-        };
-        let progress_label = format!("Loading the entire {label} folder for extraction...");
-        kit.scanning_entries = true;
-        kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
-            label: progress_label.clone(),
-            processed: 0,
-            total: 0,
-            matched: 0,
-        });
-        self.model.status = progress_label;
-        let progress_ctx = ctx.clone();
-        let worker_path = rel_path.clone();
-        let worker_label = label.clone();
-        spawn_worker(
-            &self.tx,
-            &ctx,
-            move || {
-                let result = scan_folder_subtree_entries_with_progress(
-                    &root,
-                    &worker_path,
-                    &names,
-                    move |progress| {
-                        let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
-                            stamp,
-                            processed: progress.processed,
-                            total: progress.total,
-                            matched: progress.matched,
-                        });
-                        progress_ctx.request_repaint();
-                    },
-                )
-                .map_err(|error| error.to_string());
-                WorkerMessage::FolderExtractablesLoaded {
-                    stamp,
-                    rel_path: worker_path,
-                    label: worker_label,
-                    result,
-                }
-            },
-            move |error| WorkerMessage::FolderExtractablesLoaded {
-                stamp,
-                rel_path,
-                label,
-                result: Err(error),
-            },
-        );
+        let entries = source.all_entries.iter().cloned().collect();
+        self.install_folder_extractables(kit_index, Path::new(""), entries);
+        self.model.info("Loaded the entire Tags folder for extraction");
     }
 
     /// Merge a recursively-scanned scope into the lazy entry list and replace
@@ -1036,52 +999,73 @@ impl Baboon {
         kit.generation = new_generation;
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
-    pub(in crate::app) fn maybe_refresh_entry_index(&mut self, ctx: egui::Context) {
-        if self.tag_ops.folder_refactor.is_some()
-            || self.model.kits[self.model.active].scanning_entries
-            || self.model.kits[self.model.active].index_jobs.refreshing
-            || self.model.kits[self.model.active].index_jobs.building_references
-        {
+    /// The per-frame refresh check, for every kit whose refresh is due. Only
+    /// the active kit used to be checked, so a kit beside it in a split view
+    /// never refreshed, though its folder watch asked for it.
+    pub(in crate::app) fn maybe_refresh_entry_index(&mut self, ctx: &egui::Context) {
+        if self.tag_ops.folder_refactor.is_some() {
             return;
         }
-        let now = ctx.input(|input| input.time);
-        if now < self.model.kits[self.model.active].index_jobs.next_refresh_at {
-            return;
+        for kit_index in 0..self.model.kits.len() {
+            if std::mem::take(&mut self.model.kits[kit_index].index_jobs.scan_after_refactor) {
+                self.begin_scan_all_entries_in(kit_index, ctx, "Indexing tags...");
+            }
         }
-        let should_refresh = self.model.source().is_some_and(|source| {
-            source.game.is_some()
-                && !source.all_entries.is_empty()
-                && matches!(source.source, TagSource::LooseFolder { .. })
-        });
-        if should_refresh {
-            self.begin_refresh_entry_index(ctx);
-        } else {
-            self.schedule_next_entry_index_refresh(self.model.active, &ctx);
+        for kit_index in 0..self.model.kits.len() {
+            self.maybe_refresh_entry_index_in(kit_index, ctx);
         }
     }
 
-    pub(in crate::app) fn begin_refresh_entry_index(&mut self, ctx: egui::Context) {
-        if self.tag_ops.folder_refactor.is_some()
-            || self.model.kits[self.model.active].scanning_entries || self.model.kits[self.model.active].index_jobs.refreshing {
+    fn maybe_refresh_entry_index_in(&mut self, kit_index: usize, ctx: &egui::Context) {
+        let kit = &self.model.kits[kit_index];
+        if kit.scanning_entries || kit.index_jobs.refreshing || kit.index_jobs.building_references {
             return;
         }
-        let Some(source) = self.model.source() else {
+        let now = ctx.input(|input| input.time);
+        if now < kit.index_jobs.next_refresh_at {
+            return;
+        }
+        // Gated on the completed scan rather than on its finding something:
+        // a kit whose scan found no tags (a fresh tags folder Tool is filling)
+        // was never refreshed again, whatever its folder watch reported. A
+        // folder of no known game refreshes too, once something has scanned
+        // it whole: its folder watch kept reporting changes that nothing
+        // applied. Its refresh rescans the folder, having no index to check.
+        let should_refresh = kit.source.as_ref().is_some_and(|source| {
+            source.complete_scan && source.source.is_loose_folder()
+        });
+        if should_refresh {
+            self.begin_refresh_entry_index_in(kit_index, &ctx.clone());
+        } else {
+            self.schedule_next_entry_index_refresh(kit_index, ctx);
+        }
+    }
+
+    pub(in crate::app) fn begin_refresh_entry_index(&mut self, ctx: &egui::Context) {
+        self.begin_refresh_entry_index_in(self.model.active, ctx);
+    }
+
+    /// Refresh `kit_index`'s entry index off the UI thread.
+    pub(in crate::app) fn begin_refresh_entry_index_in(&mut self, kit_index: usize, ctx: &egui::Context) {
+        if self.tag_ops.folder_refactor.is_some()
+            || self.model.kits[kit_index].scanning_entries || self.model.kits[kit_index].index_jobs.refreshing {
+            return;
+        }
+        let kit = &self.model.kits[kit_index];
+        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        let Some(source) = kit.source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return;
         };
-        let game = source.game.clone();
-        let root = root.clone();
+        let game = source.game;
         let names = source.names.clone();
         let tag_source = source.source.clone();
-        let stamp = self.model.kit_stamp();
-        self.model.kits[self.model.active].index_jobs.refreshing = true;
+        self.model.kits[kit_index].index_jobs.refreshing = true;
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::EntryIndexRefreshed {
                 stamp,
                 result: if let Some(game) = game {
@@ -1124,8 +1108,12 @@ impl Baboon {
     /// after the refresh already running, leaving [`WATCHED_REFRESH_GAP`]
     /// after the last one.
     pub(in crate::app) fn refresh_entry_index_soon(&mut self, kit: usize, ctx: &egui::Context) {
+        // A full scan blocks refreshes too, and the schedule it sets when it
+        // lands would push a "soon" deadline out to the backstop interval;
+        // the request waits for it the way it waits for a refresh.
+        let scanning = self.model.kits[kit].scanning_entries;
         let jobs = &mut self.model.kits[kit].index_jobs;
-        if jobs.refreshing {
+        if jobs.refreshing || scanning {
             jobs.refresh_again = true;
             return;
         }
@@ -1139,7 +1127,7 @@ impl Baboon {
         &mut self,
         kit_index: usize,
         refresh: EntryIndexRefresh,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let EntryIndexRefresh {
             entries,
@@ -1152,15 +1140,22 @@ impl Baboon {
             errors,
             ..
         } = refresh;
-        self.follow_letter_case_renames(kit_index, &entries);
+        self.follow_letter_case_renames(kit_index, &entries, ctx);
+        // A sound player's clip that had nothing to preview may read a
+        // `.sound` that this change wrote.
+        if changed {
+            crate::app::editor::forget_unplayable_previews(ctx);
+        }
         // An open tag whose file is not in the refreshed set keeps its
         // entry, so its tab stays open, marked missing, and can still be
-        // saved.
+        // saved. A held document (a Material Editor shader with no tab) is
+        // as open as a tab: without its entry, Save could only fail.
         {
             let kit = &mut self.model.kits[kit_index];
             let lost: Vec<TagEntry> = kit
                 .open_tabs
                 .iter()
+                .chain(kit.held_documents.keys())
                 .filter(|key| kit.disk.missing_entry(key).is_none())
                 .filter(|key| kit.parsed_tags.get(*key).is_some_and(|doc| doc.disk.is_some()))
                 .filter(|key| !entries.iter().any(|entry| crate::core::tag_key::same_entry_key(&entry.key, key)))
@@ -1176,7 +1171,7 @@ impl Baboon {
             .is_some_and(|source| source.complete_scan && source.all_entries.len() == n);
         let browser_refresh_error = if changed || !initialized {
             let error = self.install_complete_entry_set(kit_index, entries);
-            crate::app::browser::invalidate_browser_navigation(&ctx);
+            crate::app::browser::invalidate_browser_navigation(ctx);
             let kit = &self.model.kits[kit_index];
             let browser = &self.views[kit.id].browser;
             let valid_selection = |key: &String| {
@@ -1189,7 +1184,8 @@ impl Baboon {
             };
             if browser.selected_tag.as_ref().is_some_and(|key| !valid_selection(key))
                 || browser.folder_browsers.values().any(|pane| pane.selected_tag.as_ref().is_some_and(|key| !valid_selection(key))) {
-                self.clear_browser_selection(&ctx);
+                let kit_id = kit.id;
+                self.clear_browser_selection_for(kit_id, ctx);
             }
             error
         } else {
@@ -1203,23 +1199,28 @@ impl Baboon {
         for key in &removed_keys {
             self.model.kits[kit_index].set_tag_references(key, None);
         }
+        // A favourite whose file went outside Baboon would otherwise stay
+        // listed until the next kit load, offering a tag that is not there.
+        if removed > 0 {
+            self.refresh_favorite_entries_for(kit_index);
+        }
         for (key, deps) in touched_dependencies {
             self.model.kits[kit_index].set_tag_references(&key, Some(deps));
         }
-        self.model.status = browser_refresh_error.map_or_else(
+        self.model.set_status(browser_refresh_error.map_or_else(
             || {
-                format!(
+                Status::info(format!(
                     "Index updated: {n} tags ({added} added, {updated} changed, {removed} removed)"
-                )
+                ))
             },
-            |error| format!("Index updated, but browser refresh failed: {error}"),
-        );
+            |error| Status::error(format!("Index updated, but browser refresh failed: {error}")),
+        ));
         if let Some(first) = errors.first() {
-            self.model.status = format!(
+            self.model.error(format!(
                 "{}; {} tag(s) could not be indexed, first {first}",
                 self.model.status,
                 errors.len()
-            );
+            ));
         }
     }
 
@@ -1236,7 +1237,7 @@ impl Baboon {
     /// file system's own: the old path must still reach a file, which on a
     /// case-sensitive one it does only when the old name is still there, and
     /// then it is still listed under its own key and nothing moves.
-    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry]) {
+    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry], ctx: &egui::Context) {
         let kit = &self.model.kits[kit_index];
         let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         let held: Vec<String> = kit
@@ -1274,8 +1275,15 @@ impl Baboon {
             return;
         }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
-        for (old, new) in &moves {
-            crate::app::tag_ops::rename_in_place::rekey_tag_in_kit(kit, view, old, new);
+        let pairs: Vec<(&str, &str)> = moves.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+        let in_flight = crate::app::tag_ops::rename_in_place::rekey_tags_in_kit(kit, view, &pairs);
+        let rereads: Vec<(String, bool)> = moves
+            .iter()
+            .zip(in_flight)
+            .filter_map(|((_, new), reload)| Some((new.clone(), reload?)))
+            .collect();
+        for (new, reload) in rereads {
+            self.reread_rekeyed_tag(kit_index, &new, reload, ctx);
         }
         self.remap_favorites_for_folders(kit_index, &moves.into_iter().collect(), &[]);
     }
@@ -1293,20 +1301,20 @@ impl Baboon {
         let kit = &mut self.model.kits[kit_index];
         let source = kit.source.as_mut()?;
         source.group_tree = crate::core::source::build_group_tree(&entries);
-        source.all_entries = entries;
+        source.all_entries = entries.into();
         source.complete_scan = true;
         let new_generation = kit.generation.wrapping_add(1);
         let browser = &mut self.views[kit.id].browser;
-        let error = if let TagSource::LooseFolder { root, .. } = &source.source {
+        let error = if let Some(root) = source.source.loose_root() {
             // Stage the complete browser before replacing it: even one frame
             // with unloaded descendants clamps the scroll area back to the top.
             let rebuilt = (|| -> Result<_, String> {
                 let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries);
-                let tree = rebuild.tree(Path::new(""), &source.tree, true)?;
+                let tree = rebuild.tree(Path::new(""), &source.tree)?;
                 let mut panes = Vec::new();
                 for (key, pane) in &browser.folder_browsers {
                     let tree = if root.join(&pane.rel_path).exists() {
-                        rebuild.tree(&pane.rel_path, &pane.tree, true)?
+                        rebuild.tree(&pane.rel_path, &pane.tree)?
                     } else {
                         TagTree::default()
                     };
@@ -1317,7 +1325,7 @@ impl Baboon {
             match rebuilt {
                 Ok((tree, entries, panes)) => {
                     source.tree = tree;
-                    source.entries = entries;
+                    *source.entries = entries;
                     for (key, tree) in panes {
                         let pane = browser.folder_browsers.get_mut(&key).unwrap();
                         pane.tree = tree;
@@ -1338,29 +1346,115 @@ impl Baboon {
     }
 }
 
+/// The container directory a picked folder opens as, if it is one. A folder
+/// in an editing kit (told by the kit folder's name, as the loader tells its
+/// game) is a loose kit and holds no containers, so it is not searched: the
+/// search lists every directory four levels down, which took 31 ms on the
+/// H3EK root and 85 ms on its tags folder, on the UI thread, to find nothing.
+pub(in crate::app) fn paks_dir_for_folder(path: &Path, aliases: &[EkFolderAlias]) -> Option<PathBuf> {
+    if crate::core::source::editing_kit_named_in(path, aliases).is_some() {
+        return None;
+    }
+    crate::core::source::find_paks_dir(path)
+}
+
 /// Rebuild loaded folders from the worker's index snapshot, without re-reading
 /// tag headers on the UI thread. Folder listings still include empty directories.
+///
+/// Folders are matched by their exact spelling first: on a case-sensitive
+/// volume `bitmaps` and `Bitmaps` are two folders, and matching them ignoring
+/// case listed each one's tags under both. The case-folded match is only the
+/// fallback, for a folder renamed in letter case between the worker's scan
+/// and this listing.
 struct MaterializedFolderRefresh<'a> {
     root: &'a Path,
-    by_folder: HashMap<String, Vec<&'a TagEntry>>,
+    /// Indexed tags by their folder's exact relative path, borrowed from the
+    /// tag's own path where it is spelled plainly (see [`folder_key_of`]).
+    by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&'a TagEntry>>,
+    /// The exact folder keys above, by their case-folded spelling.
+    folded: HashMap<String, Vec<String>>,
     entry_indices: HashMap<&'a str, usize>,
     entries: Vec<TagEntry>,
 }
 
+/// [`exact_folder_key`] of the folder the tag at `display_path` is in. A path
+/// spelled plainly (`\`-separated, no empty, `.` or drive segments) is its
+/// own key up to its last separator, borrowed; any other goes the long way,
+/// through a relative path. Built for every tag of the kit when a refresh
+/// lands, on the UI thread, where the long way was most of 50 ms on H3EK.
+fn folder_key_of(display_path: &str) -> std::borrow::Cow<'_, str> {
+    let plain = !display_path.contains(['/', ':'])
+        && !display_path.starts_with(tag_path::SEPARATOR)
+        && !display_path.ends_with(tag_path::SEPARATOR)
+        && display_path.split(tag_path::SEPARATOR).all(|segment| !segment.is_empty() && segment != ".");
+    if plain {
+        return std::borrow::Cow::Borrowed(tag_path::parent(display_path).unwrap_or(""));
+    }
+    let relative = tag_path::to_relative(display_path);
+    std::borrow::Cow::Owned(exact_folder_key(relative.parent().unwrap_or_else(|| Path::new(""))))
+}
+
+/// A folder's relative path as spelled, the way [`extraction_scope_key`]
+/// spells it before folding its case.
+fn exact_folder_key(path: &Path) -> String {
+    tag_path::relative_tag_path(path)
+        .trim_matches(tag_path::SEPARATOR)
+        .to_owned()
+}
+
+/// The loaded and expanded flags of the folders a tree had, kept across the
+/// rebuild: by exact spelling, and case-folded as the fallback.
+#[derive(Default)]
+struct LoadedFolderFlags {
+    exact: HashMap<String, (bool, bool)>,
+    folded: HashMap<String, (bool, bool)>,
+}
+
+impl LoadedFolderFlags {
+    fn remember(&mut self, nodes: &[TagTreeNode]) {
+        for node in nodes {
+            let flags = (node.children_loaded, node.entries_loaded);
+            let exact = exact_folder_key(&node.rel_path);
+            self.folded.entry(exact.to_ascii_lowercase()).or_insert(flags);
+            self.exact.insert(exact, flags);
+            self.remember(&node.children);
+        }
+    }
+
+    fn get(&self, folder: &Path) -> Option<(bool, bool)> {
+        let exact = exact_folder_key(folder);
+        self.exact
+            .get(&exact)
+            .or_else(|| self.folded.get(&exact.to_ascii_lowercase()))
+            .copied()
+    }
+}
+
 impl<'a> MaterializedFolderRefresh<'a> {
     fn new(root: &'a Path, indexed: &'a [TagEntry]) -> Self {
-        let mut by_folder: HashMap<String, Vec<&TagEntry>> = HashMap::new();
+        let mut by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&TagEntry>> = HashMap::new();
         for entry in indexed {
-            let relative = tag_path::to_relative(&entry.display_path);
-            let folder = relative.parent().unwrap_or_else(|| Path::new(""));
-            by_folder.entry(extraction_scope_key(folder)).or_default().push(entry);
+            by_folder.entry(folder_key_of(&entry.display_path)).or_default().push(entry);
         }
-        Self { root, by_folder, entry_indices: HashMap::new(), entries: Vec::new() }
+        let mut folded: HashMap<String, Vec<String>> = HashMap::new();
+        for key in by_folder.keys() {
+            folded.entry(key.to_ascii_lowercase()).or_default().push(key.to_string());
+        }
+        Self { root, by_folder, folded, entry_indices: HashMap::new(), entries: Vec::new() }
     }
 
     fn direct_entries(&mut self, folder: &Path) -> Vec<usize> {
+        let exact = exact_folder_key(folder);
+        let keys = if self.by_folder.contains_key(exact.as_str()) {
+            vec![exact]
+        } else {
+            self.folded.get(&exact.to_ascii_lowercase()).cloned().unwrap_or_default()
+        };
         let mut indices = Vec::new();
-        if let Some(entries) = self.by_folder.get(&extraction_scope_key(folder)) {
+        for key in keys {
+            let Some(entries) = self.by_folder.get(key.as_str()) else {
+                continue;
+            };
             for entry in entries {
                 let index = if let Some(&index) = self.entry_indices.get(entry.key.as_str()) {
                     index
@@ -1385,26 +1479,20 @@ impl<'a> MaterializedFolderRefresh<'a> {
         Ok(tree)
     }
 
-    fn tree(&mut self, folder: &Path, previous: &TagTree, direct_entries: bool) -> Result<TagTree, String> {
-        fn remember(nodes: &[TagTreeNode], loaded: &mut HashMap<String, (bool, bool)>) {
-            for node in nodes {
-                loaded.insert(extraction_scope_key(&node.rel_path), (node.children_loaded, node.entries_loaded));
-                remember(&node.children, loaded);
-            }
-        }
-        let mut loaded = HashMap::new();
-        remember(&previous.children, &mut loaded);
+    /// `folder`'s tree with its own tags, re-expanding the folders `previous`
+    /// had loaded.
+    fn tree(&mut self, folder: &Path, previous: &TagTree) -> Result<TagTree, String> {
+        let mut loaded = LoadedFolderFlags::default();
+        loaded.remember(&previous.children);
         let mut tree = self.directories(folder)?;
-        if direct_entries || !previous.entries.is_empty() {
-            tree.entries = self.direct_entries(folder);
-        }
+        tree.entries = self.direct_entries(folder);
         self.restore(&mut tree.children, &loaded)?;
         Ok(tree)
     }
 
-    fn restore(&mut self, nodes: &mut [TagTreeNode], loaded: &HashMap<String, (bool, bool)>) -> Result<(), String> {
+    fn restore(&mut self, nodes: &mut [TagTreeNode], loaded: &LoadedFolderFlags) -> Result<(), String> {
         for node in nodes {
-            let Some(&(children_loaded, entries_loaded)) = loaded.get(&extraction_scope_key(&node.rel_path)) else { continue; };
+            let Some((children_loaded, entries_loaded)) = loaded.get(&node.rel_path) else { continue; };
             if entries_loaded {
                 node.entries = self.direct_entries(&node.rel_path);
                 node.entries_loaded = true;
@@ -1535,27 +1623,36 @@ pub(in crate::app) fn persist_entry_index_changes(
     // transaction. Written apart with the errors dropped, a failure between
     // them left a current fingerprint over stale references, and no later
     // refresh would look at that tag again.
-    for entry in &refresh.touched {
+    // Gathered apart and appended after: the loop borrows `refresh` for its
+    // entries.
+    let mut touched_dependencies = Vec::with_capacity(refresh.touched.len());
+    let mut errors = Vec::new();
+    for entry in refresh.touched_entries() {
+        // Stat before reading: the row's fingerprint must not be newer than
+        // the references it is written with.
+        let stamp = crate::core::source::ReadStamp::take(entry);
         let references = read_entry_dependencies(tag_source, entry);
+        // References that could not be read leave the old ones in place, so
+        // the row goes in without a fingerprint: a current one would tell the
+        // next refresh the tag is up to date and keep the stale references.
+        let stamp = if references.is_ok() { stamp } else { crate::core::source::ReadStamp::unknown() };
         let written = match writer.as_mut() {
-            Some(writer) => writer.upsert_with_dependencies(root, entry, references.as_deref().ok()),
+            Some(writer) => writer.upsert_with_dependencies(root, entry, references.as_deref().ok(), stamp),
             None => Ok(()),
         };
         if let Err(error) = written {
-            refresh
-                .errors
-                .push(format!("{}: {error:#}", entry.display_path));
+            errors.push(format!("{}: {error:#}", entry.display_path));
         }
         match references {
-            Ok(references) => refresh
-                .touched_dependencies
-                .push((entry.key.clone(), references)),
-            Err(error) => refresh.errors.push(format!(
+            Ok(references) => touched_dependencies.push((entry.key.clone(), references)),
+            Err(error) => errors.push(format!(
                 "{}: could not read its references: {error}",
                 entry.display_path
             )),
         }
     }
+    refresh.errors.append(&mut errors);
+    refresh.touched_dependencies.append(&mut touched_dependencies);
     refresh
 }
 
@@ -1580,8 +1677,13 @@ impl Model {
         })
     }
 
+    /// The key of the listed tag at `path`, spelled under the source's own
+    /// root. Matched by key, with no file system call: canonicalizing every
+    /// entry that was not byte-equal cost two calls per tag, tens of
+    /// thousands on a drop of a tag not yet listed.
     pub(in crate::app) fn key_for_loose_path(&self, path: &Path) -> Option<String> {
         let source = self.source()?;
+        let wanted = crate::core::tag_key::file_entry_key(path);
         source
             .entries
             .iter()
@@ -1590,11 +1692,8 @@ impl Model {
                 let TagEntryLocation::LooseFile(existing) = &entry.location else {
                     return None;
                 };
-                if existing == path || fs::canonicalize(existing).ok().as_deref() == Some(path) {
-                    Some(entry.key.clone())
-                } else {
-                    None
-                }
+                (existing == path || crate::core::tag_key::same_entry_key(&entry.key, &wanted))
+                    .then(|| entry.key.clone())
             })
     }
 }
@@ -1603,6 +1702,238 @@ impl Model {
 mod tests {
     use super::*;
     use crate::app::kits::loading::replace_loaded_tree_scope;
+    use crate::app::references::dependencies::tests::entry;
+
+    /// A held document whose file was deleted keeps its entry through an
+    /// index refresh and is marked missing, as an open tab is.
+    #[test]
+    fn a_held_document_whose_file_went_is_marked_missing_by_a_refresh() {
+        use crate::app::loose_fixture::{LooseKit, app, ctx};
+        let fixture = LooseKit::new("held-missing", "halo3_mcc");
+        fixture.write_mcc("shaders\\crate", "shader", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let key = fixture.hold(&mut app, "shaders\\crate.shader", "material editor");
+        std::fs::remove_file(fixture.path("shaders\\crate.shader")).unwrap();
+        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, Path::new(""), &fixture.names()).unwrap();
+        app.apply_entry_index_refresh(
+            0,
+            EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(entries) },
+            &ctx(),
+        );
+        assert!(app.model.kits[0].disk.missing_entry(&key).is_some(), "the held tag is marked missing");
+    }
+
+    /// A folder in an editing kit is never searched for containers, even
+    /// one holding a `Paks` folder of them; the same folder anywhere else
+    /// still opens as the container set it holds.
+    #[test]
+    fn a_folder_in_an_editing_kit_is_not_searched_for_containers() {
+        let guard = crate::core::test_kits::guarded_temp_dir("baboon-paks-in-kit");
+        let root = guard.path().to_path_buf();
+        for parent in ["H3EK", "Elsewhere"] {
+            let paks = root.join(parent).join("mods").join("Paks");
+            std::fs::create_dir_all(&paks).unwrap();
+            std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), b"").unwrap();
+        }
+        assert_eq!(paks_dir_for_folder(&root.join("H3EK"), &[]), None);
+        assert_eq!(paks_dir_for_folder(&root.join("H3EK").join("mods"), &[]), None, "a folder inside the kit");
+        assert_eq!(
+            paks_dir_for_folder(&root.join("Elsewhere"), &[]),
+            Some(root.join("Elsewhere").join("mods").join("Paks")),
+        );
+    }
+
+    /// The borrowed folder key of a plainly spelled tag path is the one the
+    /// relative-path round trip gives, and an unusual spelling still takes
+    /// the round trip.
+    #[test]
+    fn a_tags_folder_key_is_the_round_trips() {
+        let long_way = |display: &str| {
+            let relative = tag_path::to_relative(display);
+            exact_folder_key(relative.parent().unwrap_or_else(|| Path::new("")))
+        };
+        for display in [
+            r"objects\weapons\rifle\assault_rifle.weapon",
+            "crate.scenery",
+            r"Objects\Mixed Case\ünïcode.bitmap",
+            r"objects\\doubled\x.weapon",
+            r"\leading\x.weapon",
+            r"objects/forward/x.weapon",
+            r"objects\.\x.weapon",
+            r"a\..\x.weapon",
+        ] {
+            assert_eq!(folder_key_of(display), long_way(display), "{display}");
+        }
+        assert!(matches!(folder_key_of(r"objects\x.weapon"), std::borrow::Cow::Borrowed("objects")));
+        assert!(matches!(folder_key_of(r"objects/x.weapon"), std::borrow::Cow::Owned(_)));
+    }
+
+    /// On a case-sensitive volume, two folders differing only in letter case
+    /// each list their own tags after a refresh, not both folders' tags.
+    #[test]
+    fn case_twin_folders_each_list_only_their_own_tags() {
+        let kit = crate::app::loose_fixture::LooseKit::new("case-twin-folders", "halo3_mcc");
+        kit.write_mcc(r"twin\lower", "weapon", |_| {});
+        kit.write_mcc(r"TWIN\upper", "weapon", |_| {});
+        let root = kit.path("twin").parent().expect("the tags folder").to_path_buf();
+        let folders = std::fs::read_dir(&root).map(|read| read.count()).unwrap_or(0);
+        if folders < 2 {
+            eprintln!("skipped: {} is not case-sensitive, so the twin folders are one", root.display());
+            return;
+        }
+        let entries = kit.entries();
+        let mut rebuild = MaterializedFolderRefresh::new(&root, &entries);
+        let tree = rebuild.tree(Path::new(""), &TagTree::default()).expect("list the folders");
+        assert_eq!(tree.children.len(), 2);
+        for node in &tree.children {
+            let listed = rebuild.direct_entries(&node.rel_path);
+            assert_eq!(listed.len(), 1, "{} lists {} tags", node.rel_path.display(), listed.len());
+        }
+    }
+
+    /// Dropping several tags opens every one of them, not just the first.
+    #[test]
+    fn every_dropped_tag_is_opened() {
+        let kit = crate::app::loose_fixture::LooseKit::new("drop-several", "halo3_mcc");
+        let first = kit.write_mcc(r"objects\first", "weapon", |_| {});
+        let second = kit.write_mcc(r"objects\second", "weapon", |_| {});
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        let ctx = egui::Context::default();
+        app.open_dropped_files(vec![first, second], &ctx);
+        let id = app.model.kits[app.model.active].id;
+        for rel in [r"objects\first.weapon", r"objects\second.weapon"] {
+            let key = kit.key(rel);
+            assert!(app.views[id].has_pane(&key), "{rel} was not opened");
+        }
+        assert_eq!(app.model.status, "Opened 2 dropped tag(s)");
+    }
+
+    /// A change the folder watch reports while a full scan runs is not lost:
+    /// once the scan lands, the next refresh is due within the watched gap,
+    /// not at the backstop interval.
+    #[test]
+    fn a_change_reported_during_a_full_scan_is_refreshed_soon_after_it() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.model.kits[0].scanning_entries = true;
+        app.refresh_entry_index_soon(0, &ctx);
+        app.model.kits[0].scanning_entries = false;
+        // What a landing scan does to the schedule.
+        app.schedule_next_entry_index_refresh(0, &ctx);
+        assert!(
+            app.model.kits[0].index_jobs.next_refresh_at <= WATCHED_REFRESH_GAP.as_secs_f64(),
+            "next refresh at {}",
+            app.model.kits[0].index_jobs.next_refresh_at
+        );
+    }
+
+    /// A kit whose completed scan found no tags is still refreshed, and a
+    /// tag created in it joins its complete entry list.
+    #[test]
+    fn an_empty_fully_scanned_kit_is_still_refreshed_and_gains_new_tags() {
+        let kit = crate::app::loose_fixture::LooseKit::new("empty-kit-refresh", "halo3_mcc");
+        kit.write_mcc(r"objects\later", "weapon", |_| {});
+        let later = kit.entries().into_iter().next().expect("the written tag");
+        let mut source = kit.source();
+        source.all_entries.clear();
+        source.entries.clear();
+        source.tree = TagTree::default();
+        source.group_tree = TagTree::default();
+        source.complete_scan = true;
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].index_jobs.next_refresh_at = 0.0;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(app.model.kits[0].index_jobs.refreshing, "the empty kit refreshes");
+
+        let source = app.model.kits[0].source.as_mut().unwrap();
+        source.upsert_entry(later.clone(), &[]);
+        assert!(source.all_entries.iter().any(|entry| entry.key == later.key));
+    }
+
+    /// A loose folder of no known game, once scanned whole, is refreshed
+    /// like any other, so what its folder watch reports is picked up.
+    #[test]
+    fn a_fully_scanned_folder_of_no_known_game_is_refreshed() {
+        let kit = crate::app::loose_fixture::LooseKit::new("unknown-game-refresh", "halo3_mcc");
+        let mut source = kit.source();
+        source.game = None;
+        source.complete_scan = true;
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].index_jobs.next_refresh_at = 0.0;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(app.model.kits[0].index_jobs.refreshing, "the folder refreshes");
+    }
+
+    /// A failed scan in one kit leaves the Indexing window up while another
+    /// kit is still scanning; once none is, it closes.
+    #[test]
+    fn one_kits_failed_scan_leaves_the_indexing_window_to_another_still_scanning() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let failed = KitStamp { kit: app.model.kits[0].id, generation: app.model.kits[0].generation };
+        app.model.kits[0].scanning_entries = true;
+        let other = app.add_kit();
+        let other_index = app.model.kit_index(other).unwrap();
+        app.model.kits[other_index].scanning_entries = true;
+        app.dialogs.open(IndexingNotice);
+        app.handle_all_entries_scanned(failed, Err("unreadable".to_owned()), &ctx);
+        assert!(app.dialogs.get::<IndexingNotice>().is_some(), "the other kit is still scanning");
+
+        app.model.kits[other_index].scanning_entries = false;
+        app.close_indexing_notice_when_idle();
+        assert!(app.dialogs.get::<IndexingNotice>().is_none());
+    }
+
+    /// A full scan wanted while a folder refactor runs -- one asked for, or
+    /// one that finishes -- installs nothing and moves no generation under
+    /// the refactor; it runs once the refactor ends.
+    #[test]
+    fn a_full_scan_waits_for_a_running_folder_refactor() {
+        use crate::app::loose_fixture::{LooseKit, pump_until};
+        let kit = LooseKit::new("scan-waits-for-refactor", "halo2_mcc");
+        kit.write_mcc(r"ui\a", "bitmap", |_| {});
+        let mut source = kit.source();
+        source.complete_scan = false;
+        source.all_entries.clear();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].scanning_entries = false;
+        app.tag_ops.folder_refactor = Some(crate::app::shell::FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
+            label: "Moving".to_owned(),
+            phase: "Moving files".to_owned(),
+            progress: None,
+        });
+        let generation = app.model.kits[0].generation;
+        app.begin_scan_all_entries_in(0, &ctx, "Indexing tags...");
+        assert!(!app.model.kits[0].scanning_entries, "no scan starts under a refactor");
+        assert_eq!(app.model.kits[0].generation, generation, "the refactor's stamp still holds");
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        // One already running when the refactor started finishes under it.
+        app.model.kits[0].index_jobs.scan_after_refactor = false;
+        app.model.kits[0].scanning_entries = true;
+        let stamp = KitStamp { kit: app.model.kits[0].id, generation };
+        app.handle_all_entries_scanned(stamp, Ok(Vec::new()), &ctx);
+        assert!(!app.model.kits[0].scanning_entries);
+        assert_eq!(app.model.kits[0].generation, generation, "nothing was installed");
+        assert!(!app.model.kits[0].source.as_ref().unwrap().complete_scan);
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        app.tag_ops.folder_refactor = None;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(!app.model.kits[0].index_jobs.scan_after_refactor);
+        pump_until(&mut app, "the scan after the refactor", |app| {
+            app.model.kits[0].source.as_ref().is_some_and(|source| source.complete_scan)
+        });
+    }
 
     #[test]
     fn extract_load_folder_builds_the_complete_catalogue_without_opening_tabs() {
@@ -1618,7 +1949,7 @@ mod tests {
         source.group_tree = TagTree::default();
         let mut app = Baboon::for_test();
         app.install_loaded_source(source);
-        app.begin_load_folder_extractables(PathBuf::new(), "Tags".into(), egui::Context::default());
+        app.begin_load_extraction_catalog(&egui::Context::default());
         pump_until(&mut app, "complete extraction catalogue", |app| {
             app.model.kits[0]
                 .source
@@ -1642,15 +1973,8 @@ mod tests {
             location: TagEntryLocation::LooseFile(PathBuf::from(key)),
         };
         let refresh = |touched: Vec<TagEntry>, removed: Vec<&str>| EntryIndexRefresh {
-            entries: Vec::new(),
-            changed: true,
-            added: 0,
-            updated: 0,
-            removed: 0,
-            touched,
             removed_keys: removed.into_iter().map(str::to_owned).collect(),
-            touched_dependencies: Vec::new(),
-            errors: Vec::new(),
+            ..EntryIndexRefresh::all_touched(touched)
         };
         assert!(!refresh_touches_render_methods(&refresh(
             vec![entry(b"hlmt", "file:a.model")],
@@ -1671,6 +1995,27 @@ mod tests {
         assert_eq!(campaign_evolved_surface_on_load(), KitSurface::Tags);
     }
 
+    /// A notice a source reports reaches the status line once, and a frame
+    /// with none leaves the status line alone.
+    #[test]
+    fn a_source_notice_reaches_the_status_line_once() {
+        let mut app = loose_kit_at(Path::new("/notices/tags"));
+        app.model.info("loaded");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "loaded", "no notice, no change");
+
+        let notices = app.model.kits[0].source.as_ref().unwrap().notices.clone();
+        notices.push("first");
+        notices.push("second");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "second (and 1 more)");
+        assert!(app.model.status.kind() == crate::app::status::StatusKind::Warning);
+
+        app.model.info("later");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "later", "a notice shows once");
+    }
+
     fn loose_kit_at(tags: &Path) -> Baboon {
         loose_kit_with(tags, "halo3_mcc", None)
     }
@@ -1679,24 +2024,16 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            game: GameId::from_id(game),
+            complete_scan: false,
+            chosen_kit_layout: chosen,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: tags.to_path_buf(),
                 game: GameId::from_id(game),
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: GameId::from_id(game),
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: chosen,
+            }, Vec::new())
         });
-        app.apply_loaded_source_identity(GameId::from_id(game));
+        app.apply_loaded_source_identity(app.model.active, GameId::from_id(game));
         app
     }
 
@@ -1744,7 +2081,7 @@ mod tests {
             git_tracked: false,
             id: id.to_owned(),
             name: id.to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
             root: root.clone(),
             icon: None,
             tags_folder: tags.map(PathBuf::from),
@@ -1796,7 +2133,7 @@ mod tests {
             git_tracked: false,
             id: "00000000-0000-4000-8000-000000000001".to_owned(),
             name: "H3EK".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
             root: PathBuf::from("/ek/H3EK"),
             icon: None,
             tags_folder: None,
@@ -1807,38 +2144,69 @@ mod tests {
         assert!(!app.model.editing_kit_is_read_only(0));
     }
 
+    /// A container opened with Open container is remembered by its `.utoc`,
+    /// and reopening it from the recents used to hand it to the monolithic
+    /// loader, which refused it every time.
+    #[test]
+    fn a_recent_utoc_reopens_as_an_iostore_container() {
+        let dir = crate::core::test_kits::unique_temp_dir("baboon-recent-utoc");
+        let utoc = dir.join("pakchunk0-Windows.utoc");
+        std::fs::write(&utoc, b"").unwrap();
+        let mut app = Baboon::for_test();
+        app.load_recent_folder(utoc, egui::Context::default());
+        let status = app.model.status.clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.text().starts_with("Mounting "), "{status}");
+    }
+
+    /// The per-frame import check used to refuse on every frame a read-only
+    /// kit had focus, import or not, so its message replaced every other
+    /// status. It refuses only an import that was asked for.
+    #[test]
+    fn a_read_only_kit_leaves_the_status_alone_until_an_import_is_asked_for() {
+        let mut app = loose_kit_at(Path::new("/ek/H3EK/tags"));
+        app.model.prefs.custom_editing_kit_profiles = vec![CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: true,
+            git_tracked: false,
+            id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            name: "H3EK".to_owned(),
+            game: GameId::Halo3,
+            root: PathBuf::from("/ek/H3EK"),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        }];
+        let ctx = egui::Context::default();
+        app.model.info("Saved");
+        app.process_pending_tool_import(&ctx);
+        app.process_pending_tool_import(&ctx);
+        assert_eq!(app.model.status, "Saved");
+
+        app.kit_tools.pending_tool_import = Some(crate::app::editor::state::ToolImportRequest {
+            verb: "render",
+            source_dir: "objects\\a".to_owned(),
+        });
+        app.process_pending_tool_import(&ctx);
+        assert!(app.model.status.text().contains("read-only"));
+        assert!(app.kit_tools.pending_tool_import.is_none());
+    }
+
     /// A finished scan replaces the lists folder panes index into, so it has
     /// to move the generation the panes rebuild on.
     #[test]
     fn a_finished_scan_moves_the_kit_generation() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-generation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-generation");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let before = app.model.kits[0].generation;
         let stamp = app.model.kit_stamp();
@@ -1860,19 +2228,14 @@ mod tests {
         assert_ne!(app.model.kits[0].generation, before);
     }
 
-    /// Loading a source into one kit leaves another kit's index work alone.
-    /// The flags were app-wide, so any kit finishing a load cleared another
-    /// kit's running reference build (and its progress bar), which let a
-    /// second build start over it.
+    /// A load finishing in a background kit does not steal focus, select its
+    /// tab or dismiss Home.
     #[test]
     fn background_source_completion_preserves_the_focused_workspace_and_home() {
         let source = || LoadedSourceData {
             label: "Loading kit".to_owned(),
-            source: TagSource::SingleFile { path: PathBuf::from("second.model") },
-            names: TagNameIndex::default(), game: None,
-            entries: Vec::new(), tree: TagTree::default(), group_tree: TagTree::default(),
-            all_entries: Vec::new(), reverse_dependencies: None, initial_tag: None,
-            key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::SingleFile { path: PathBuf::from("second.model") }, Vec::new())
         };
         for success in [false, true] {
             for home in [false, true] {
@@ -1902,6 +2265,10 @@ mod tests {
         }
     }
 
+    /// Loading a source into one kit leaves another kit's index work alone.
+    /// The flags were app-wide, so any kit finishing a load cleared another
+    /// kit's running reference build (and its progress bar), which let a
+    /// second build start over it.
     #[test]
     fn loading_one_kit_leaves_another_kits_index_build_running() {
         let mut app = Baboon::for_test();
@@ -1913,20 +2280,10 @@ mod tests {
             second,
             Ok(LoadedSourceData {
                 label: "second".to_owned(),
-                source: TagSource::SingleFile {
-                    path: PathBuf::from("second.model"),
-                },
-                names: TagNameIndex::default(),
-                game: None,
-                entries: Vec::new(),
-                tree: TagTree::default(),
-                group_tree: TagTree::default(),
-                all_entries: Vec::new(),
-                reverse_dependencies: None,
-                initial_tag: None,
-                key_hints: Default::default(),
                 complete_scan: false,
-                chosen_kit_layout: None,
+                ..LoadedSourceData::for_test(TagSource::SingleFile {
+                    path: PathBuf::from("second.model"),
+                }, Vec::new())
             }),
             None,
             &egui::Context::default(),
@@ -1940,34 +2297,17 @@ mod tests {
     /// and start another scan, which landed empty and started another.
     #[test]
     fn an_empty_folder_is_scanned_once() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-empty-scan-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("empty-scan");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
 
@@ -1993,33 +2333,16 @@ mod tests {
     /// started a scan nobody asked for.
     #[test]
     fn a_scan_builds_its_own_kits_reference_index_not_the_focused_ones() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-kit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-kit");
         std::fs::create_dir_all(&root).unwrap();
         let loose = |root: &Path| LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.to_path_buf(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         };
         let mut app = Baboon::for_test();
         app.install_loaded_source(loose(&root));
@@ -2044,7 +2367,7 @@ mod tests {
             key: path.to_owned(),
             display_path: format!("{path}.sound"),
             group_tag: u32::from_be_bytes(*b"snd!"),
-            group_name: Some("sound".to_owned()),
+            group_name: Some("sound".into()),
             location: TagEntryLocation::LooseFile(
                 PathBuf::from("C:/kit/tags").join(tag_path::to_relative(&format!("{path}.sound"))),
             ),
@@ -2081,22 +2404,14 @@ mod tests {
     // A folder path restored from a session holds '/', so on Windows, where
     // both separators work, a path joined as it was came out mixed.
 
-    /// Removes the fixture's folder however the test ends.
-    struct TempRoot(PathBuf);
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A loose kit holding one shader directly in `objects/characters/brute`
     /// and one beneath it in `shaders`, installed with nothing scanned yet.
-    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, TempRoot, TagFile) {
+    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, crate::core::test_kits::TempDirGuard, TagFile) {
         let mut root = crate::core::test_kits::unique_temp_path("tag-key-refresh");
         if forward_slash_root {
             root = PathBuf::from(root.to_string_lossy().replace('\\', "/"));
         }
-        let cleanup = TempRoot(root.clone());
+        let cleanup = crate::core::test_kits::TempDirGuard::adopt(root.clone());
         let brute = root.join("objects").join("characters").join("brute");
         let tag = TagFile::new(crate::app::test_definition_path("halo2_mcc/shader.json")).unwrap();
         for folder in [brute.clone(), brute.join("shaders")] {
@@ -2106,22 +2421,13 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            all_entries: Vec::new(),
-            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
-            group_tree: TagTree::default(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         (app, cleanup, tag)
     }
@@ -2129,7 +2435,7 @@ mod tests {
     #[test]
     fn f5_refresh_keeps_the_loaded_view_and_selection_and_relists_empty_folders() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         let kit_id = app.model.kits[0].id;
         {
@@ -2156,10 +2462,7 @@ mod tests {
         assert!(app.model.kits[0].index_jobs.refresh_browser);
         std::fs::create_dir_all(root.join("empty_new_folder")).unwrap();
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
+        let refresh = EntryIndexRefresh::of;
         app.handle_entry_index_refreshed(stamp, Ok(refresh(scan(), false)), &ctx);
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
@@ -2168,21 +2471,41 @@ mod tests {
         assert_eq!(app.views[kit_id].browser.selected_tag.as_deref(), Some(selected.as_str()));
         std::fs::write(root.join("objects/characters/brute/external.shader"), tag.write_to_bytes().unwrap()).unwrap();
         std::fs::write(root.join("external_root.shader"), tag.write_to_bytes().unwrap()).unwrap();
-        app.apply_entry_index_refresh(0, refresh(scan(), true), ctx.clone());
+        app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         assert!(app.model.kits[0].source.as_ref().unwrap().entries.iter().any(|entry| entry.display_path.ends_with("external.shader")));
         let source = app.model.kits[0].source.as_ref().unwrap();
         assert!(source.tree.entries.iter().any(|&index| source.entries[index].display_path == "external_root.shader"));
         let removed_path = app.model.kits[0].source.as_ref().unwrap().all_entries.iter().find(|entry| entry.key == selected).unwrap().location.clone();
         let TagEntryLocation::LooseFile(path) = removed_path else { panic!("expected loose file") };
         std::fs::remove_file(path).unwrap();
-        app.apply_entry_index_refresh(0, refresh(scan(), true), ctx.clone());
+        app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         assert!(app.views[kit_id].browser.selected_tag.is_none());
+    }
+
+    /// A refresh that finds files gone rebuilds the favourites it lists, so
+    /// one deleted outside Baboon does not stay in Favorites.
+    #[test]
+    fn an_index_refresh_that_removes_tags_refreshes_the_favourites() {
+        let (mut app, cleanup, _tag) = lazy_shader_kit(false);
+        let root = cleanup.to_path_buf();
+        let ctx = egui::Context::default();
+        let gone = TagEntry {
+            key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
+            display_path: "gone.shader".to_owned(),
+            group_tag: u32::from_be_bytes(*b"rmsh"),
+            group_name: Some("shader".into()),
+            location: TagEntryLocation::LooseFile(root.join("gone.shader")),
+        };
+        app.model.kits[0].active_favorite_entries = vec![gone];
+        let scan = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
+        app.apply_entry_index_refresh(0, EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(scan) }, &ctx);
+        assert!(app.model.kits[0].active_favorite_entries.is_empty());
     }
 
     #[test]
     fn repeated_index_refreshes_preserve_loaded_sidebar_and_folder_pane_trees() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         {
             let source = app.model.kits[0].source.as_mut().unwrap();
@@ -2203,20 +2526,17 @@ mod tests {
             crate::core::source::load_folder_node_entries(&root, &mut pane.tree.children[0], &mut source.entries, &source.names).unwrap();
         }
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
-        app.apply_entry_index_refresh(0, refresh(scan(), true), ctx.clone());
+        let refresh = EntryIndexRefresh::of;
+        app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         let generation = app.model.kits[0].generation;
         let snapshot = app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr();
         for _ in 0..3 {
-            app.apply_entry_index_refresh(0, refresh(scan(), false), ctx.clone());
+            app.apply_entry_index_refresh(0, refresh(scan(), false), &ctx.clone());
             assert_eq!(app.model.kits[0].generation, generation);
             assert_eq!(app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr(), snapshot);
         }
         std::fs::write(root.join("objects/characters/brute/another.shader"), tag.write_to_bytes().unwrap()).unwrap();
-        app.apply_entry_index_refresh(0, refresh(scan(), true), ctx.clone());
+        app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert_eq!(source.entries.len(), 3, "loaded entries stay materialized without pane duplicates");
         let node = find_tree_node_mut(&mut source.tree.children, &extraction_scope_key(Path::new("objects/characters/brute/shaders"))).unwrap();
@@ -2233,7 +2553,7 @@ mod tests {
     #[test]
     fn refreshing_a_scrolled_browser_does_not_clamp_it_back_to_the_top() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let bytes = tag.write_to_bytes().unwrap();
         for index in 0..80 {
             std::fs::write(root.join(format!("objects/characters/brute/tag_{index:03}.shader")), &bytes).unwrap();
@@ -2259,9 +2579,7 @@ mod tests {
                     let mut area = ScrollArea::vertical().id_salt("refresh_scroll_test").auto_shrink([false, false]);
                     if let Some(offset) = offset { area = area.vertical_scroll_offset(offset); }
                     let shown = area.show(ui, |ui| {
-                        crate::app::browser::draw_tree(ui, &source.tree, &source.entries, None,
-                            "", crate::app::browser::FolderOpening::AllOpen, false, false, false, None, crate::app::browser::BrowserSort::Natural,
-                            false, None, false, None);
+                        crate::app::browser::draw_tree(ui, &source.tree, crate::app::browser::TreeDrawCx { entries: &source.entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: crate::app::browser::BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, crate::app::browser::FolderOpening::AllOpen, None);
                     });
                     scroll = shown.state.clamped_offset().y;
                 });
@@ -2272,10 +2590,7 @@ mod tests {
         let before = draw(&app, Some(500.0));
         assert!(before > 400.0, "the test browser must actually be scrolled");
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh {
-            entries, changed: true, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        }, ctx.clone());
+        app.apply_entry_index_refresh(0, EntryIndexRefresh::changed(entries), &ctx.clone());
         let after = draw(&app, None);
         assert!((before - after).abs() <= 1.0, "refresh moved the browser from {before} to {after}");
     }
@@ -2298,7 +2613,7 @@ mod tests {
         let stamp = document.content_stamp();
         app.model.kits[0].parsed_tags.insert(key.to_owned(), document);
         let ctx = egui::Context::default();
-        app.select_entry(key.to_owned(), ctx.clone());
+        app.select_entry(key.to_owned(), &ctx);
         for _ in 0..2 {
             let entries = crate::core::source::scan_folder_subtree_entries(
                 root,
@@ -2308,18 +2623,8 @@ mod tests {
             .unwrap();
             app.apply_entry_index_refresh(
                 0,
-                EntryIndexRefresh {
-                    entries,
-                    changed: true,
-                    added: 0,
-                    updated: 0,
-                    removed: 0,
-                    touched: Vec::new(),
-                    removed_keys: Vec::new(),
-                    touched_dependencies: Vec::new(),
-                    errors: Default::default(),
-                },
-                ctx.clone(),
+                EntryIndexRefresh::changed(entries),
+                &ctx.clone(),
             );
             let source = app.model.kits[0].source.as_ref().unwrap();
             assert!(source.entries.iter().all(|entry|
@@ -2333,7 +2638,7 @@ mod tests {
             let document = &app.model.kits[0].parsed_tags[key];
             assert_eq!(document.content_stamp(), stamp, "refresh must not reload unsaved edits");
             assert!(document.dirty.is_set());
-            assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
+            assert_eq!(document.tag().write_to_bytes().unwrap(), bytes);
         }
     }
 
@@ -2347,12 +2652,12 @@ mod tests {
     #[test]
     fn a_letter_case_rename_outside_baboon_carries_the_open_tag_to_its_new_key() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let old_key = full_scan_key(&root, r"objects\characters\brute\brute.shader");
         let bytes = tag.write_to_bytes().unwrap();
         let ctx = egui::Context::default();
         app.model.kits[0].parsed_tags.insert(old_key.clone(), TagDocument::modified(tag));
-        app.select_entry(old_key.clone(), ctx.clone());
+        app.select_entry(old_key.clone(), &ctx.clone());
 
         std::fs::rename(root.join("objects").join("characters"), root.join("objects").join("Characters")).unwrap();
         if !crate::core::tag_key::file_key_path(&old_key).unwrap().is_file() {
@@ -2363,18 +2668,8 @@ mod tests {
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
         app.apply_entry_index_refresh(
             0,
-            EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 0,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Vec::new(),
-            },
-            ctx,
+            EntryIndexRefresh::changed(entries),
+            &ctx,
         );
 
         let kit = &app.model.kits[0];
@@ -2385,7 +2680,7 @@ mod tests {
         assert!(!kit.parsed_tags.contains_key(&old_key));
         let document = &kit.parsed_tags[&new_key];
         assert!(document.dirty.is_set(), "the unsaved edit came along");
-        assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
+        assert_eq!(document.tag().write_to_bytes().unwrap(), bytes);
     }
 
     /// Expanding a folder: its node path is held with '/', and its children
@@ -2393,7 +2688,7 @@ mod tests {
     #[cfg(windows)]
     fn assert_expanded_tag_survives_refresh(forward_slash_root: bool) {
         let (mut app, cleanup, tag) = lazy_shader_kit(forward_slash_root);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let mut node = crate::core::source::TagTreeNode {
             rel_path: PathBuf::from("objects/characters/brute").join("shaders"),
             ..Default::default()
@@ -2432,7 +2727,7 @@ mod tests {
     #[test]
     fn a_restored_folder_tabs_own_tag_keeps_its_tab_through_a_refresh() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let source = app.model.kits[0].source.as_mut().unwrap();
         let names = source.names.clone();
         let tree = crate::core::source::build_lazy_folder_tree_beneath(
@@ -2452,5 +2747,93 @@ mod tests {
             "child folders are respelled too"
         );
         assert_open_tag_survives_refresh(&mut app, &root, &key, tag);
+    }
+
+    fn loose_source_with_counts(label: &str, entries: Vec<TagEntry>) -> LoadedSourceData {
+        LoadedSourceData {
+            label: label.to_owned(),
+            game: Some(GameId::Halo3),
+            all_entries: entries.into(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
+                root: PathBuf::from("C:/kit/tags"),
+                game: Some(GameId::Halo3),
+                definitions_root: PathBuf::from("C:/kit/definitions"),
+            }, Vec::new())
+        }
+    }
+
+    #[test]
+    fn loose_folder_status_does_not_report_zero_loaded_tags_before_scan() {
+        let source = loose_source_with_counts("H3EK/tags (halo3_mcc)", Vec::new());
+
+        assert_eq!(
+            loaded_source_status(&source),
+            "Browsing tags from H3EK/tags (halo3_mcc)"
+        );
+    }
+
+    #[test]
+    fn loose_folder_status_uses_recursive_index_when_available() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let source = loose_source_with_counts(
+            "H3EK/tags (halo3_mcc)",
+            vec![
+                entry("objects\\a.shader", shader),
+                entry("objects\\b.shader", shader),
+            ],
+        );
+
+        assert_eq!(
+            loaded_source_status(&source),
+            "Found 2 tag(s) in H3EK/tags (halo3_mcc)"
+        );
+    }
+
+    /// A refresh patches the reference index with what changed. It used to
+    /// drop it, so "References to" said the index was unavailable until a
+    /// manual rebuild after any change the refresh noticed.
+    #[test]
+    fn a_refresh_patches_the_reference_index_instead_of_dropping_it() {
+        let target = DependencyRef {
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            rel_path: "shared\\texture".to_owned(),
+        };
+        let mut index = ReverseDependencyIndex::default();
+        index.set_tag_dependencies("file:kept".to_owned(), vec![target.clone()]);
+        index.set_tag_dependencies("file:gone".to_owned(), vec![target.clone()]);
+        let root = std::env::temp_dir();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            reverse_dependencies: Some(std::sync::Arc::new(index)),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: root.join("x"),
+            }, Vec::new())
+        });
+
+        app.apply_entry_index_refresh(
+            0,
+            EntryIndexRefresh {
+                added: 1,
+                removed: 1,
+                removed_keys: vec!["file:gone".to_owned()],
+                touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
+                ..EntryIndexRefresh::changed(Vec::new())
+            },
+            &egui::Context::default(),
+        );
+
+        let index = app.model.kits[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .expect("the reference index survives a refresh");
+        let mut referrers = index
+            .dependents_for(target.group_tag, &target.rel_path)
+            .to_vec();
+        referrers.sort();
+        assert_eq!(referrers, ["file:kept", "file:new"]);
     }
 }

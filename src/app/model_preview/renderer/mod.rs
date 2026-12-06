@@ -1,7 +1,7 @@
-//! Depth-tested Glow rendering, markers, and preview geometry conversion.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Depth-tested Glow rendering of loaded preview data: the GL slots, the
+//! shared program, snapshots and the hand-off to each game's drawing.
 
-use super::ModelGpuFrame;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use super::gl::scope::PostScope;
 use eframe::egui;
 use eframe::glow::{self, HasContext as _};
@@ -21,7 +21,8 @@ mod grid;
 pub(in crate::app::model_preview) use grid::*;
 mod snapshot;
 pub(in crate::app::model_preview) use snapshot::{paint_snapshot, snapshot_size_limit};
-#[cfg(test)]
+// Only the snapshot tests use these, and they run on macOS (`tests/mod.rs`).
+#[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) use snapshot::{draw_floats, draw_snapshot, draw_snapshot_in_tiles, snapshot_tiles};
 
 thread_local! {
@@ -36,6 +37,25 @@ struct CachedModelGlRenderer {
     failed: HashMap<u64, String>,
     /// What each geometry's last frame left out, and why: [`RenderCore::note`].
     notes: HashMap<u64, Vec<String>>,
+}
+
+/// Whether a played Halo CE event effect still ran in the slot drawing
+/// `geometry_id` when that slot's last frame stepped its effects. False with
+/// no renderer or no slot holding it: a frame that found none draws nothing.
+pub(super) fn model_gl_ce_events_running(geometry_id: u64) -> bool {
+    MODEL_GL_RENDERER.with(|cell| {
+        let cell = cell.borrow();
+        let Some(Ok(renderer)) = cell.as_ref().map(|cached| &cached.renderer) else {
+            return false;
+        };
+        renderer.core.slot_of(geometry_id).is_some_and(|slot| {
+            renderer
+                .games
+                .ce
+                .game()
+                .events_running(slot, renderer.core.slot_uploads(slot))
+        })
+    })
 }
 
 /// Why drawing `geometry_id` stopped, if it panicked.
@@ -63,10 +83,15 @@ pub(super) fn model_gl_notes(geometry_id: u64) -> Option<(Vec<String>, String)> 
 }
 
 /// The errors GL has raised since it was last asked, as hex codes.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn drain_gl_errors(gl: &glow::Context) -> Vec<String> {
     let mut errors = Vec::new();
     // A lost context can return an error forever.
     for _ in 0..8 {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let error = unsafe { gl.get_error() };
         if error == glow::NO_ERROR {
             break;
@@ -77,11 +102,14 @@ unsafe fn drain_gl_errors(gl: &glow::Context) -> Vec<String> {
 }
 
 pub(in crate::app::model_preview) fn paint_model_gl(
-    info: egui::PaintCallbackInfo,
+    info: &egui::PaintCallbackInfo,
     painter: &eframe::egui_glow::Painter,
     frame: &ModelGpuFrame,
 ) {
     let gl = painter.gl();
+    // SAFETY: egui runs paint callbacks with its context current on this
+    // thread for the whole callback: the `gl` module's `# Safety` contract.
+    let current = unsafe { crate::app::model_preview::gl::current::CurrentGl::assume_current(gl) };
     let viewport = info.viewport_in_pixels();
     let clip = info.clip_rect_in_pixels();
     let left = viewport.left_px.max(clip.left_px);
@@ -93,6 +121,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         return;
     }
 
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(left, bottom, right - left, top - bottom);
@@ -120,14 +149,17 @@ pub(in crate::app::model_preview) fn paint_model_gl(
             return;
         }
         // What was raised before the preview drew is not the preview's.
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { drain_gl_errors(gl) };
         renderer.core.notes.clear();
         // A panic part way through leaves the scene target bound; what the
         // frame drew into goes back, so the rest of the window still draws.
-        let state = unsafe { PostScope::capture(gl) };
+        let state = PostScope::capture(current);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             renderer.paint(gl, frame)
         }));
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let errors = unsafe { drain_gl_errors(gl) };
         if !errors.is_empty() {
             renderer
@@ -140,10 +172,19 @@ pub(in crate::app::model_preview) fn paint_model_gl(
                 eprintln!("model preview: {note}");
             }
         }
-        notes.insert(frame.geometry_id, frame_notes);
+        if frame_notes.is_empty() {
+            notes.remove(&frame.geometry_id);
+        } else {
+            notes.insert(frame.geometry_id, frame_notes);
+        }
+        // Every load takes a new geometry id: keep notes only for geometry
+        // still resident, and this frame's, so reloads do not pile them up.
+        let resident = &renderer.core.slot_table;
+        notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            state.restore(current);
             unsafe {
-                state.restore(gl);
                 gl.use_program(None);
                 gl.bind_vertex_array(None);
             }
@@ -184,7 +225,7 @@ pub(super) struct ModelGlRenderer {
 impl ModelGlRenderer {
     /// The core, for a test that sets what the context can do and reads
     /// what a frame noted.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn core_mut(&mut self) -> &mut RenderCore {
         &mut self.core
     }
@@ -197,23 +238,39 @@ impl ModelGlRenderer {
     }
 
     /// The shared gen3 targets' normal texture, between frames.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn gen3_targets_normal(&self) -> Option<glow::NativeTexture> {
         self.core
             .gen3_targets
-            .as_ref()
+            .last()
             .map(|targets| targets.normal)
     }
 
     /// Draw `frame`: its slot, the game's preparation, the scene target, the
     /// shared program and grid, the game's shading, the wireframe, what the
     /// game draws over it, and the scene put back.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn paint(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.games.of(frame).begin(frame);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let Some(slot) = self.core.acquire_frame_slot(gl, frame) else {
+            // A closed preview's slot lets go of its model, the core's part
+            // and every game's.
+            for slot in self.core.release_closed_slots(gl, frame.ui_frame) {
+                self.games.slot_released(gl, slot);
+            }
+            let Some((slot, uploaded)) = self.core.acquire_frame_slot(gl, frame) else {
                 return;
             };
+            // A new model in the slot: what any game kept for the last one
+            // (Halo CE's sprite sheets) goes now, not at that game's next
+            // frame in this slot.
+            if uploaded {
+                self.games.slot_released(gl, slot);
+            }
             let game = self.games.of(frame);
             game.prepare(&mut FrameCx {
                 gl,
@@ -259,7 +316,7 @@ impl ModelGlRenderer {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn for_each_simulation(
         &self,
         geometry_id: u64,

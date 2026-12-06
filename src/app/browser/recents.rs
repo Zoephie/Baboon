@@ -1,10 +1,10 @@
 //! Recently closed loose tags, persisted per tags folder and rendered as ordinary browser rows.
 use super::*;
-use crate::app::prefs::EditingKitRecents;
+use crate::app::prefs::{EditingKitRecents, MAX_RECENT_CLOSED_TAGS};
 
 pub(in crate::app) fn recent_relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
-    let root = clean_recent_path(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
-    let path = clean_recent_path(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+    let root = clean_recent_path(&fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    let path = clean_recent_path(&fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     path.strip_prefix(root).ok().map(Path::to_path_buf).and_then(clean_favorite_relative_path)
 }
 
@@ -24,7 +24,7 @@ impl GuiPrefs {
             tags.retain(|existing| !same_recent_path(existing, &path));
             tags.insert(0, path);
         }
-        tags.truncate(5);
+        tags.truncate(MAX_RECENT_CLOSED_TAGS);
     }
 }
 
@@ -32,12 +32,11 @@ impl Baboon {
     pub(in crate::app) fn remember_closed_tag_keys(&mut self, kit_index: usize, mut keys: Vec<String>) {
         let kit = &self.model.kits[kit_index];
         let Some(root) = self.model.loaded_tags_root_for(kit_index) else { return; };
-        if let Some(active) = &kit.current_pane {
-            if let Some(index) = keys.iter().position(|key| key == active) {
+        if let Some(active) = &kit.current_pane
+            && let Some(index) = keys.iter().position(|key| key == active) {
                 let active = keys.remove(index);
                 keys.insert(0, active);
             }
-        }
         let Some(source) = &kit.source else { return; };
         let paths = keys.iter().filter(|key| kit.open_tabs.contains(key)).filter_map(|key| {
             let entry = source.entry_for_key(key)?;
@@ -64,20 +63,19 @@ impl Baboon {
     }
 }
 
+/// The Recents section: `cx.entries` are the recent tags, each drawn as a
+/// starred row of the tree's draw.
 pub(super) fn draw_recents(
-    ui: &mut Ui, entries: &[TagEntry], selected: Option<&str>, filter: &str,
-    show_prefixes: bool, double_click_to_open: bool, favorite_keys: &HashSet<String>,
+    ui: &mut Ui, cx: TreeDrawCx, filter: &str,
     search_scope: BrowserSearchScope, keywords: &std::collections::BTreeMap<String, Vec<String>>,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
-    let entries: Vec<_> = entries.iter().filter(|entry| scoped_entry_matches(entry, filter, search_scope,
+    let entries: Vec<_> = cx.entries.iter().filter(|entry| scoped_entry_matches(entry, filter, search_scope,
         crate::core::keywords::keywords_in(keywords, &entry.key))).collect();
     if entries.is_empty() { return None; }
     let mut action = None;
     show_browser_navigation_section(ui, "browser_recents", "Recents", ButtonIcon::Recent, text_dark(), |ui| {
         for entry in entries {
-            let row_action = draw_entry(ui, entry, selected, show_prefixes, double_click_to_open,
-                None, Some(favorite_keys), true, game);
+            let row_action = draw_entry_row(ui, entry, cx.entry_row(None, true));
             if action.is_none() { action = row_action; }
         }
     });
@@ -106,7 +104,7 @@ mod tests {
         let id = app.model.kits[0].id;
         assert_eq!(app.views[id].browser.recent_entries.len(), 1);
         app.open_delete_tag(&key);
-        app.begin_delete_tag(ctx());
+        app.begin_delete_tag(&ctx());
         assert!(!kit.path("objects/tag0.model").exists());
         assert!(app.views[id].browser.recent_entries.is_empty());
         assert!(app.model.prefs.editing_kit_recents[0].tags.is_empty());
@@ -150,14 +148,14 @@ mod tests {
         let mut keys = Vec::new();
         for index in 0..7 { keys.push(kit.open(&mut app, &format!("objects/tag{index}.model"))); }
         app.kit_and_view(0).focus_pane(keys[3].clone());
-        app.execute_close_action(PendingCloseAction::CloseTabGroup {kit:app.model.active_kit_id(),keys:keys[1..].to_vec(),keep:Some(keys[0].clone())},&ctx());
+        app.execute_close_action(PendingCloseAction::TabGroup {kit:app.model.active_kit_id(),keys:keys[1..].to_vec(),keep:Some(keys[0].clone())},&ctx());
         assert_eq!(app.model.prefs.editing_kit_recents[0].tags,
             [3, 1, 2, 4, 5].map(|i| PathBuf::from(format!("objects/tag{i}.model"))));
         app.handle_browser_action(BrowserAction::OpenFolderBrowser {
             rel_path: PathBuf::from("objects"), label: "objects".into(), open_in_new_tab: true,
         }, ctx());
         let id = app.model.kits[0].id;
-        app.execute_close_action(PendingCloseAction::CloseKit(id), &ctx());
+        app.execute_close_action(PendingCloseAction::Kit(id), &ctx());
         assert_eq!(app.model.prefs.editing_kit_recents[0].tags[0], Path::new("objects/tag0.model"));
         assert!(app.model.prefs.editing_kit_recents[0].tags.iter().all(|path| path.extension().is_some()));
     }

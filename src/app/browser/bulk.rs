@@ -18,6 +18,9 @@ pub(in crate::app) struct BulkRequest {
 pub(in crate::app) struct BulkPrompt {
     pub request: BulkRequest,
     pub message: String,
+    /// What Continue also does, which its label names: saving every unsaved
+    /// tag first, or nothing more.
+    pub saves_first: bool,
 }
 impl Dialog for BulkPrompt {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
@@ -25,13 +28,8 @@ impl Dialog for BulkPrompt {
         let modal = egui::Modal::new(egui::Id::unique("bulk_browser_prompt"))
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
-                ui.set_width(window_width(cx.egui, 480.0));
-                crate::app::search::draw_icon_window_header_without_close(
-                    ui,
-                    "Confirm Selection Action",
-                    ButtonIcon::FolderClosed,
-                );
-                ui.add_space(12.0);
+                WindowHeader::new("Confirm Selection Action").icon(ButtonIcon::FolderClosed)
+                    .width(window_width(cx.egui, 480.0)).gap(12.0).draw(ui);
                 ui.label(&self.message);
                 ui.add_space(12.0);
                 popup_footer(ui, |ui| {
@@ -42,7 +40,7 @@ impl Dialog for BulkPrompt {
                         if icon_text_button(
                             ui,
                             ButtonIcon::Confirm,
-                            if self.message.starts_with("Save all") {
+                            if self.saves_first {
                                 "Save All and Continue"
                             } else {
                                 "Continue"
@@ -123,16 +121,26 @@ impl Baboon {
     }
     pub(in crate::app) fn run_browser_bulk(
         &mut self,
-        request: BulkRequest,
+        mut request: BulkRequest,
         confirmed: bool,
         ctx: &egui::Context,
     ) {
-        let Some(kit_index) = self.model.resolve_stamp(request.stamp) else {
-            self.model.status = "The workspace changed; select the items again".into();
+        // A confirmed request has sat in a prompt, where an index refresh
+        // can move the generation of the same workspace; it is matched by
+        // kit and re-stamped, and every path is checked again below before
+        // anything is touched. A fresh one must match exactly.
+        let resolved = if confirmed {
+            self.model.resolve_kit(request.stamp.kit)
+        } else {
+            self.model.resolve_stamp(request.stamp)
+        };
+        let Some(kit_index) = resolved else {
+            self.model.warning("The workspace changed; select the items again");
             return;
         };
+        request.stamp.generation = self.model.kits[kit_index].generation;
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A file operation is already running".into();
+            self.model.warning("A file operation is already running");
             return;
         }
         self.focus_kit(kit_index);
@@ -153,7 +161,7 @@ impl Baboon {
         ) {
             let keys = export_keys(request.action, &entries);
             if keys.is_empty() {
-                self.model.status = "No compatible tags in this selection".into();
+                self.model.warning("No compatible tags in this selection");
                 return;
             }
             let action = match request.action {
@@ -199,17 +207,14 @@ impl Baboon {
                 self.dialogs.open(BulkPrompt {
                     message: format!("Open {new_tags} tag tabs and {new_folders} folder tabs?"),
                     request,
+                    saves_first: false,
                 });
                 return;
             }
             for key in &request.keys {
                 if let Some(path) = key.strip_prefix(FOLDER_PANE_PREFIX) {
                     let path = tag_path::to_relative(path);
-                    let label = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
+                    let label = super::actions::folder_pane_label(&path);
                     if request.keys.len() == 1 {
                         let kit = self.model.active_kit_id();
                         if let Some(pane) = self.views[kit]
@@ -217,7 +222,7 @@ impl Baboon {
                             .folder_browsers
                             .get_mut(&request.pane)
                         {
-                            crate::app::shell::frame::navigate_folder_browser(pane, path, label);
+                            crate::app::shell::frame::pane_header::navigate_folder_browser(pane, path, label);
                         }
                     } else {
                         self.handle_browser_action(
@@ -230,20 +235,20 @@ impl Baboon {
                         );
                     }
                 } else {
-                    self.select_entry(key.clone(), ctx.clone());
+                    self.select_entry(key.clone(), &ctx.clone());
                 }
             }
             return;
         }
         if self.model.editing_kit_is_read_only(kit_index) {
-            self.model.status = "This editing kit is read-only".into();
+            self.model.warning("This editing kit is read-only");
             return;
         }
-        let TagSource::LooseFolder { root, .. } = &source.source else {
-            self.model.status = "This selection cannot be changed as loose files".into();
+        let Some(root) = source.source.loose_root() else {
+            self.model.error("This selection cannot be changed as loose files");
             return;
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         let (kept, covered) = without_covered(&request.keys, source.full_entry_set(), request.action);
         // The save prompt keeps the whole selection, so the items inside a
         // selected folder are found, and said, again when it comes back.
@@ -256,17 +261,17 @@ impl Baboon {
                 root.join(tag_path::to_relative(path))
             } else {
                 let Some(entry) = source.entry_for_key(key) else {
-                    self.model.status = "A selected tag no longer exists".into();
+                    self.model.warning("A selected tag no longer exists");
                     return;
                 };
                 let TagEntryLocation::LooseFile(path) = &entry.location else {
-                    self.model.status = "Every selected item must support this action".into();
+                    self.model.warning("Every selected item must support this action");
                     return;
                 };
                 path.clone()
             };
             if !path.starts_with(&root) || path == root || !path.exists() {
-                self.model.status = "A selected path is invalid or missing".into();
+                self.model.error("A selected path is invalid or missing");
                 return;
             }
             paths.push((key.clone(), path));
@@ -280,6 +285,7 @@ impl Baboon {
             self.dialogs.open(BulkPrompt {
                 message: "Save all unsaved tags in this workspace and continue?".into(),
                 request,
+                saves_first: true,
             });
             return;
         }
@@ -292,7 +298,7 @@ impl Baboon {
                 .collect();
             for key in keys {
                 if let Err(error) = self.save_tag_by_key(&key) {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -317,7 +323,7 @@ impl Baboon {
             let resolved = match recovery::resolved_path(&parent) {
                 Ok(path) => path,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -331,7 +337,10 @@ impl Baboon {
             Some(parent)
         };
         let source = self.model.source().unwrap();
-        let previous = source.full_entry_set().to_vec();
+        let previous = KnownEntries {
+            entries: source.shared_full_entry_set(),
+            complete: source.complete_scan,
+        };
         let index = source.reverse_dependencies.clone();
         let names = self.model.names().clone();
         let game = source.game;
@@ -339,7 +348,7 @@ impl Baboon {
         let reviewed = match (&request.action, &destination) {
             (BulkAction::Delete, _) => Some(review::ItemsAction::Delete),
             (BulkAction::Move, Some(folder)) => Some(review::ItemsAction::Move {
-                destination: crate::app::browser::bulk_rename::folder_display(folder, &root),
+                destination: crate::app::ui_kit::review_rows::folder_display(folder, &root),
             }),
             _ => None,
         };
@@ -350,7 +359,7 @@ impl Baboon {
             if let Some(merge) = &mut self.tag_ops.folder_merge {
                 merge.items_preview = Some(review::ItemsPreview {
                     action,
-                    selected: selection_rows(&root, &roots, &previous),
+                    selected: selection_rows(&root, &roots, &previous.entries),
                     game,
                     covered: covered.clone(),
                 });
@@ -364,6 +373,10 @@ impl Baboon {
         // A new file operation: the last import can no longer be undone.
         self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: match request.action {
+                BulkAction::Delete => crate::app::shell::LockKind::DeleteReview,
+                _ => crate::app::shell::LockKind::Folder,
+            },
             label: match request.action {
                 BulkAction::Delete => review::DELETE_REVIEW_TITLE.into(),
                 BulkAction::Move => "Moving Items".into(),
@@ -381,18 +394,16 @@ impl Baboon {
             move || WorkerMessage::BrowserBulkFinished {
                 stamp,
                 result: run_files(
-                    root,
-                    paths,
-                    destination,
+                    BulkJob { root: &root, names: &names, game, context: &context, tx: &tx },
+                    &paths,
+                    destination.as_deref(),
                     request,
-                    names,
-                    game,
                     previous,
-                    index,
-                    context,
+                    // Copied here, on the worker, the first time it changes.
+                    index.map(std::sync::Arc::unwrap_or_clone),
                     covered.filter(|_| copying),
-                    &tx,
-                ),
+                )
+                .map(Box::new),
             },
             move |_| WorkerMessage::BrowserBulkFinished {
                 stamp,
@@ -405,11 +416,13 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<BulkOutcome, String>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(index) = self.model.resolve_stamp(stamp) else {
-            self.tag_ops.folder_refactor = None;
-            self.tag_ops.folder_merge = None;
-            return true;
+            // The kit was closed or reloaded while the job ran. The work on disk
+            // is done (or failed), and the user still needs to hear which: the
+            // folder refactor handler reports both for a stale stamp.
+            self.handle_folder_refactor_finished(stamp, result.map(|outcome| outcome.done), ctx);
+            return;
         };
         let outcome = match result {
             Ok(outcome) => outcome,
@@ -454,11 +467,12 @@ impl Baboon {
             }
             map
         });
-        let completed = outcome.completed;
+        // A set: the selection is filtered against it key by key.
+        let completed: HashSet<String> = outcome.completed.into_iter().collect();
         let pane = outcome.pane;
         self.handle_folder_refactor_finished(stamp, Ok(outcome.done), ctx);
         if let Some(note) = outcome.note {
-            self.model.status = format!("{} {note}", self.model.status);
+            self.model.info(format!("{} {note}", self.model.status));
         }
         self.refresh_favorite_entries_for(index);
         self.model.kits[index].field_index.invalidate();
@@ -487,7 +501,6 @@ impl Baboon {
                 pane.selected_tag = None;
             }
         }
-        false
     }
 }
 
@@ -499,27 +512,47 @@ fn resolved_item(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_files(
-    root: PathBuf,
-    paths: Vec<(String, PathBuf)>,
-    destination: Option<PathBuf>,
-    request: BulkRequest,
-    names: TagNameIndex,
+/// The kit's tags as the browser knows them when a job starts.
+struct KnownEntries {
+    /// Shared with the source, not copied.
+    entries: Arc<Vec<TagEntry>>,
+    /// A full scan installed them. Before one, `full_entry_set` falls back to
+    /// the tags of the folders that are open, which is not the kit.
+    complete: bool,
+}
+
+/// What every step of one bulk delete, move or copy works in: the kit's
+/// tags folder, its names and game, the job's merge context (control,
+/// data folder) and where it reports.
+#[derive(Clone, Copy)]
+struct BulkJob<'a> {
+    root: &'a Path,
+    names: &'a TagNameIndex,
     game: Option<GameId>,
-    mut previous: Vec<TagEntry>,
+    context: &'a folder_merge_ops::MergeContext,
+    tx: &'a Sender<WorkerMessage>,
+}
+
+fn run_files(
+    job: BulkJob,
+    paths: &[(String, PathBuf)],
+    destination: Option<&Path>,
+    request: BulkRequest,
+    known: KnownEntries,
     mut index: Option<ReverseDependencyIndex>,
-    context: folder_merge_ops::MergeContext,
     note: Option<String>,
-    tx: &Sender<WorkerMessage>,
 ) -> Result<BulkOutcome, String> {
+    let BulkJob { root, names, game, context, tx } = job;
+    let KnownEntries { entries: mut previous, complete } = known;
     let moving = request.action == BulkAction::Move;
     let mut roots = Vec::new();
     let mut names_seen = HashSet::new();
     let mut reserved = HashSet::new();
-    for (_, path) in &paths {
+    // Resolved once: it is a file-system call, and the same for every item.
+    let resolved_root = recovery::resolved_path(root)?;
+    for (_, path) in paths {
         let resolved = resolved_item(path)?;
-        if !resolved.starts_with(recovery::resolved_path(&root)?) {
+        if !resolved.starts_with(&resolved_root) {
             return Err("Selected links cannot escape the tags folder".into());
         }
         if request.action != BulkAction::Delete
@@ -552,53 +585,64 @@ fn run_files(
         .filter(|(_, path)| path.is_dir())
         .map(|(_, path)| path.clone())
         .collect();
-    let deleted = if request.action == BulkAction::Delete {
-        selection_entries(&request.keys, &previous)
-            .iter()
-            .map(|entry| entry.key.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // The tags the delete actually removed, not the selection resolved
+    // against the UI's snapshot: a review rebuilt because files changed
+    // re-reads the kit, and a tag that appeared in a selected folder
+    // meanwhile is removed too, so it must be cleaned up after too.
+    let mut deleted = Vec::new();
     let done = if request.action == BulkAction::Delete {
-        delete_files(&root, &paths, &names, game, previous, index, &context, tx)?
+        let (done, removed) = delete_files(job, paths, previous, index)?;
+        deleted = removed;
+        done
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
-    } else if let Some(done) = (request.action == BulkAction::Copy)
+    // The quick copy installs what it was given, plus the copies, as the kit's
+    // whole catalogue (and may save it as the index snapshot the next launch
+    // trusts), so it needs the whole catalogue: before the first full scan the
+    // reviewed copy, which reads the kit itself, does the job.
+    } else if let Some(done) = (request.action == BulkAction::Copy && complete)
         .then(|| {
-            crate::app::tag_ops::refactor::copy_items_to_free_targets(
-                &root,
-                &roots,
-                &names,
+            // What the quick copy leaves in the snapshot goes back, for the
+            // reviewed copy below.
+            let mut snapshot = crate::app::tag_ops::refactor::RefactorSnapshot {
+                root,
+                names,
                 game,
-                &mut previous,
-                &mut index,
-                &context,
+                all_entries: std::mem::take(&mut previous),
+                reverse_dependencies: index.take(),
+            };
+            let result = crate::app::tag_ops::refactor::copy_items_to_free_targets_in(
+                &mut snapshot,
+                &roots,
+                context,
                 "Copying Items",
                 tx,
-            )
+            );
+            previous = snapshot.all_entries;
+            index = snapshot.reverse_dependencies;
+            result
         })
         .transpose()?
         .flatten()
     {
         done
     } else {
-        folder_merge_ops::run_many(
-            root.clone(),
-            roots.clone(),
+        folder_merge_ops::run_many_in(
+            crate::app::tag_ops::refactor::RefactorSnapshot {
+                root,
+                names,
+                game,
+                all_entries: previous,
+                reverse_dependencies: index,
+            },
+            &roots.clone(),
             moving,
-            if moving {
-                "Moving Items"
-            } else {
-                "Copying Items"
-            }
-            .into(),
-            names,
-            game,
-            previous,
-            index,
+            crate::app::tag_ops::refactor::FolderJobProgress {
+                tx,
+                kind: crate::app::shell::LockKind::Folder,
+                label: if moving { "Moving Items" } else { "Copying Items" },
+            },
             context,
-            tx,
             true,
         )?
     };
@@ -622,7 +666,7 @@ fn run_files(
         deleted_folders: if request.action == BulkAction::Delete {
             folder_roots
                 .iter()
-                .map(|path| path.strip_prefix(&root).unwrap().to_owned())
+                .map(|path| path.strip_prefix(root).unwrap().to_owned())
                 .collect()
         } else {
             Vec::new()
@@ -712,20 +756,20 @@ pub(in crate::app) fn selection_rows(
     root: &Path,
     roots: &[PathBuf],
     entries: &[TagEntry],
-) -> Vec<(String, crate::app::browser::bulk_rename::RenameIcon)> {
-    use crate::app::browser::bulk_rename::RenameIcon;
+) -> Vec<(String, crate::app::ui_kit::review_rows::RowIcon)> {
+    use crate::app::ui_kit::review_rows::RowIcon;
     let relative =
         |path: &Path| tag_path::relative_tag_path(path.strip_prefix(root).unwrap_or(path));
     let by_path = entries_by_path(entries);
     let mut selected: Vec<_> = roots
         .iter()
         .map(|path| match by_path.get(path.as_path()) {
-            _ if path.is_dir() => (relative(path), RenameIcon::Folder),
+            _ if path.is_dir() => (relative(path), RowIcon::Folder),
             Some(entry) => (
                 entry.display_path.clone(),
-                RenameIcon::Tag(Some(entry.group_tag)),
+                RowIcon::Tag(Some(entry.group_tag)),
             ),
-            None => (relative(path), RenameIcon::Tag(None)),
+            None => (relative(path), RowIcon::Tag(None)),
         })
         .collect();
     selected.sort_by_cached_key(|(path, _)| crate::core::source::natural_key(path));
@@ -734,18 +778,17 @@ pub(in crate::app) fn selection_rows(
 
 /// The bulk delete review: each selected item with its icon, what the
 /// selection holds, and every tag outside it that references a deleted tag.
-#[allow(clippy::too_many_arguments)]
 fn delete_review(
-    root: &Path,
+    job: BulkJob,
     roots: &[PathBuf],
     snapshot: &std::collections::BTreeMap<PathBuf, disk::Fingerprint>,
     entries: &[TagEntry],
     deleting: &HashSet<String>,
     index: &ReverseDependencyIndex,
-    names: &TagNameIndex,
-    game: Option<GameId>,
     cancelled: &dyn Fn() -> bool,
 ) -> review::ReviewKind {
+    let BulkJob { root, names, game, context, .. } = job;
+    let data = context.data.as_deref();
     let by_path = entries_by_path(entries);
     let entry_at = |path: &Path| by_path.get(path).copied();
     let selected = selection_rows(root, roots, entries);
@@ -760,14 +803,13 @@ fn delete_review(
             continue;
         };
         tags += 1;
-        if let Some(target) = dependency_entry_reference_path(entry, names) {
-            referrer_keys.extend(
-                index
-                    .dependents_for(entry.group_tag, &target)
-                    .iter()
-                    .filter(|key| !deleting.contains(*key)),
-            );
-        }
+        let target = dependency_entry_reference_path(entry, names);
+        referrer_keys.extend(
+            index
+                .dependents_for(entry.group_tag, &target)
+                .iter()
+                .filter(|key| !deleting.contains(*key)),
+        );
     }
     let mut referrers: Vec<_> = entries
         .iter()
@@ -781,11 +823,11 @@ fn delete_review(
             .filter(|entry| deleting.contains(&entry.key))
             .map(|entry| entry.display_path.as_str()),
     );
-    let report = crate::app::tag_ops::script_fixes::check(root, game, entries, &changes, cancelled);
+    let scripts = crate::app::tag_ops::script_fixes::check_rows(root, data, game, entries, &changes, cancelled);
     review::ReviewKind::Delete {
         selected,
         referrers,
-        scripts: super::bulk_rename::ScriptRows::new(game, changes.kind(), Some(&report)),
+        scripts,
         game,
         tags,
         files,
@@ -794,15 +836,12 @@ fn delete_review(
 }
 
 fn delete_files(
-    root: &Path,
+    job: BulkJob,
     paths: &[(String, PathBuf)],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    mut previous: Vec<TagEntry>,
+    mut previous: Arc<Vec<TagEntry>>,
     index: Option<ReverseDependencyIndex>,
-    context: &folder_merge_ops::MergeContext,
-    tx: &Sender<WorkerMessage>,
-) -> Result<FolderRefactorFinished, String> {
+) -> Result<(FolderRefactorFinished, Vec<String>), String> {
+    let BulkJob { root, names, game, context, tx } = job;
     use crate::app::tag_ops::refactor;
     let source = TagSource::LooseFolder {
         root: root.to_owned(),
@@ -817,15 +856,16 @@ fn delete_files(
     let mut rebuilds = 0;
     let mut rebuilt: Option<String> = None;
     loop {
-        let (entries, mut index, mut changes) = refactor::prepare_tag_refactor_index_cancellable(
-            root,
+        let (entries, mut index, mut changes) = refactor::prepare_refactor_index(
             &source,
-            game,
             names,
             &previous,
             previous_index.take(),
-            review::DELETE_REVIEW_TITLE,
-            tx,
+            refactor::FolderJobProgress {
+                tx,
+                kind: crate::app::shell::LockKind::DeleteReview,
+                label: review::DELETE_REVIEW_TITLE,
+            },
             &cancelled,
         )?;
         if entries.iter().any(|entry| !index.contains_tag(&entry.key)) {
@@ -845,10 +885,14 @@ fn delete_files(
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let deleting:HashSet<_>=entries.iter().filter(|entry|matches!(&entry.location,TagEntryLocation::LooseFile(path) if snapshot.contains_key(path))).map(|entry|entry.key.clone()).collect();
-        let review = delete_review(
-            root, &roots, &snapshot, &entries, &deleting, &index, names, game, &cancelled,
-        );
+        let deleting: HashSet<_> = entries
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.location, TagEntryLocation::LooseFile(path) if snapshot.contains_key(path))
+            })
+            .map(|entry| entry.key.clone())
+            .collect();
+        let review = delete_review(job, &roots, &snapshot, &entries, &deleting, &index, &cancelled);
         let (tags, other_files) = match &review {
             review::ReviewKind::Delete { tags, files, .. } => (*tags, *files),
             _ => (0, 0),
@@ -923,7 +967,7 @@ fn delete_files(
             previous_index = Some(index);
             // From what is on disk now, so a stale remembered tag can't make
             // every rebuild disagree again.
-            previous = current_entries;
+            previous = current_entries.into();
             continue;
         }
         context.control.begin_apply()?;
@@ -951,6 +995,7 @@ fn delete_files(
         }
         let _ = tx.send(WorkerMessage::FolderRefactorProgress(
             crate::app::shell::FolderRefactorProgress {
+                kind: crate::app::shell::LockKind::Folder,
                 label: "Deleting Items".into(),
                 phase: "Preserving and deleting files (Cancel unavailable)".into(),
                 progress: None,
@@ -967,7 +1012,7 @@ fn delete_files(
         })();
         let tree = match result {
             Ok(tree) => tree,
-            Err(error) => return Err(transaction.rollback(error)),
+            Err(error) => return Err(transaction.rollback(&error)),
         };
         transaction.commit();
         for key in &deleting {
@@ -979,17 +1024,22 @@ fn delete_files(
             .filter(|entry| !deleting.contains(&entry.key))
             .collect::<Vec<_>>();
         refactor::persist_refactor_indexes(root, game, &all_entries, Some(&index), &changes, tx);
-        return Ok(FolderRefactorFinished {
-            status: format!("Deleted {tags} tags and {other_files} other files"),
-            lines: vec![format!("Deleted items preserved at {}", files.display())],
-            tree,
-            all_entries,
-            reverse_dependencies: Some(index),
-            old_to_new_keys: HashMap::new(),
-            moved: false,
-            moved_folder: None,
-            moved_folders: Vec::new(),
-        });
+        let mut removed: Vec<String> = deleting.into_iter().collect();
+        removed.sort();
+        return Ok((
+            FolderRefactorFinished {
+                status: format!("Deleted {tags} tags and {other_files} other files"),
+                lines: vec![format!("Deleted items preserved at {}", files.display())],
+                tree,
+                all_entries,
+                reverse_dependencies: Some(index),
+                old_to_new_keys: HashMap::new(),
+                moved: false,
+                moved_folder: None,
+                moved_folders: Vec::new(),
+            },
+            removed,
+        ));
     }
 }
 
@@ -1004,68 +1054,103 @@ mod tests {
                 recovery::RecoveryOrigin {
                     source: recovery::RecoverySource::TagsFolder,
                     tags_root: kit.root.clone(),
-                    game: Some(kit.game.into()),
+                    game: Some(kit.game_id()),
                     kit_id: None,
                     kit_name: None,
                 },
             )),
             control: Arc::new(review::MergeControl::default()),
+            data: None,
         }
     }
     fn run(
         kit: &LooseKit,
-        paths: Vec<(String, PathBuf)>,
+        paths: &[(String, PathBuf)],
         action: BulkAction,
         answer: bool,
     ) -> Result<BulkOutcome, String> {
-        run_to(kit, paths, action, answer, kit.path("dest"))
+        run_to(kit, paths, action, answer, &kit.path("dest"))
     }
+    impl KnownEntries {
+        fn scanned(entries: Vec<TagEntry>) -> Self {
+            Self { entries: entries.into(), complete: true }
+        }
+    }
+
     fn run_to(
         kit: &LooseKit,
-        paths: Vec<(String, PathBuf)>,
+        paths: &[(String, PathBuf)],
         action: BulkAction,
         answer: bool,
-        destination: PathBuf,
+        destination: &Path,
     ) -> Result<BulkOutcome, String> {
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    let choice = matches!(&request.kind, review::ReviewKind::Conflict { .. })
-                        .then_some(disk::Choice::KeepBoth);
-                    let _ = request.answer.send(answer.then_some(review::MergeAnswer {
-                        choice,
-                        apply_remaining: true,
-                    }));
-                }
-            }
+        run_to_knowing(kit, paths, action, answer, destination, KnownEntries::scanned(kit.entries()))
+    }
+
+    fn run_to_knowing(
+        kit: &LooseKit,
+        paths: &[(String, PathBuf)],
+        action: BulkAction,
+        answer: bool,
+        destination: &Path,
+        known: KnownEntries,
+    ) -> Result<BulkOutcome, String> {
+        let destination = (action != BulkAction::Delete).then_some(destination);
+        let (result, ()) = run_with(kit, paths, action, destination, known, move |rx| {
+            reviews(&rx, |kind| {
+                let choice = matches!(kind, review::ReviewKind::Conflict { .. })
+                    .then_some(disk::Choice::KeepBoth);
+                answer.then_some(review::MergeAnswer { choice, apply_remaining: true })
+            });
         });
-        let req = BulkRequest {
+        result
+    }
+
+    /// Run a bulk `action` of `paths` in `kit` to `destination` (none for a
+    /// Delete), knowing `known`, as the worker would: every message it sends
+    /// goes to `respond` on a thread of its own, which answers any review.
+    /// Returns the run's result and what `respond` returned.
+    fn run_with<T: Send + 'static>(
+        kit: &LooseKit,
+        paths: &[(String, PathBuf)],
+        action: BulkAction,
+        destination: Option<&Path>,
+        known: KnownEntries,
+        respond: impl FnOnce(mpsc::Receiver<WorkerMessage>) -> T + Send + 'static,
+    ) -> (Result<BulkOutcome, String>, T) {
+        let (tx, rx) = mpsc::channel();
+        let responder = std::thread::spawn(move || respond(rx));
+        let request = BulkRequest {
             destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
+            stamp: KitStamp { kit: KitId(0), generation: 0 },
             pane: "test".into(),
             keys: paths.iter().map(|(key, _)| key.clone()).collect(),
             action,
         };
         let result = run_files(
-            kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
             paths,
-            (action != BulkAction::Delete).then_some(destination),
-            req,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
+            destination,
+            request,
+            known,
             Some(kit.index()),
-            context(kit),
             None,
-            &tx,
         );
         drop(tx);
-        responder.join().unwrap();
-        result
+        (result, responder.join().unwrap())
+    }
+
+    /// Answer each review `rx` brings with what `answer` makes of its kind,
+    /// until the run hangs up; other messages are dropped.
+    fn reviews(
+        rx: &mpsc::Receiver<WorkerMessage>,
+        mut answer: impl FnMut(&review::ReviewKind) -> Option<review::MergeAnswer>,
+    ) {
+        while let Ok(message) = rx.recv() {
+            if let WorkerMessage::FolderMergeReview(request) = message {
+                let _ = request.answer.send(answer(&request.kind));
+            }
+        }
     }
     fn mixed_kit() -> LooseKit {
         let kit = LooseKit::new("bulk-mixed-files", "halo3_mcc");
@@ -1096,7 +1181,7 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let outcome = run(&kit, paths, BulkAction::Move, true).unwrap();
+        let outcome = run(&kit, &paths, BulkAction::Move, true).unwrap();
         assert_eq!(outcome.completed.len(), 2);
         assert_eq!(
             outcome.done.moved_folders,
@@ -1131,16 +1216,14 @@ mod tests {
         let kit = mixed_kit();
         let outcome = run(
             &kit,
-            vec![
-                (
+            &[(
                     kit.key("from/a.render_model"),
                     kit.path("from/a.render_model"),
                 ),
                 (
                     folder_pane_key(Path::new("from/group")),
                     kit.path("from/group"),
-                ),
-            ],
+                )],
             BulkAction::Copy,
             true,
         )
@@ -1163,8 +1246,13 @@ mod tests {
     #[test]
     fn a_free_copy_repoints_only_its_own_tags_and_never_checks_the_kit() {
         let kit = mixed_kit();
-        let (tx, rx) = mpsc::channel();
-        let phases = std::thread::spawn(move || {
+        let paths = vec![
+            (kit.key("outside/uses_a.model"), kit.path("outside/uses_a.model")),
+            (kit.key("outside/uses_b.model"), kit.path("outside/uses_b.model")),
+            (kit.key("from/a.render_model"), kit.path("from/a.render_model")),
+        ];
+        let known = KnownEntries::scanned(kit.entries());
+        let (outcome, phases) = run_with(&kit, &paths, BulkAction::Copy, Some(&kit.path("dest")), known, |rx| {
             let mut phases = Vec::new();
             while let Ok(message) = rx.recv() {
                 match message {
@@ -1179,34 +1267,7 @@ mod tests {
             }
             phases
         });
-        let paths = vec![
-            (kit.key("outside/uses_a.model"), kit.path("outside/uses_a.model")),
-            (kit.key("outside/uses_b.model"), kit.path("outside/uses_b.model")),
-            (kit.key("from/a.render_model"), kit.path("from/a.render_model")),
-        ];
-        let request = BulkRequest {
-            destination: None,
-            stamp: KitStamp { kit: KitId(0), generation: 0 },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Copy,
-        };
-        let outcome = run_files(
-            kit.root.clone(),
-            paths,
-            Some(kit.path("dest")),
-            request,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
-            context(&kit),
-            None,
-            &tx,
-        )
-        .unwrap();
-        drop(tx);
-        let phases = phases.join().unwrap();
+        let outcome = outcome.unwrap();
         assert!(
             !phases.iter().any(|phase| phase == "review" || phase.contains("index") || phase.contains("Verifying")),
             "{phases:?}"
@@ -1229,16 +1290,14 @@ mod tests {
         kit.write_mcc("other/a", "render_model", |_| {});
         let error = run(
             &kit,
-            vec![
-                (
+            &[(
                     kit.key("from/a.render_model"),
                     kit.path("from/a.render_model"),
                 ),
                 (
                     kit.key("other/a.render_model"),
                     kit.path("other/a.render_model"),
-                ),
-            ],
+                )],
             BulkAction::Move,
             true,
         )
@@ -1249,6 +1308,37 @@ mod tests {
         assert!(kit.path("other/a.render_model").exists());
         assert!(!kit.path("dest/a.render_model").exists());
     }
+    /// The tags a delete reports are the ones it removed: a tag in a selected
+    /// folder that the UI's snapshot had not listed yet is removed with the
+    /// folder, so it must be reported (and cleaned up after) as well.
+    #[test]
+    fn a_delete_reports_every_tag_it_removed_not_the_snapshot_selection() {
+        let kit = LooseKit::new("bulk-delete-unlisted", "halo3_mcc");
+        kit.write_mcc("a/listed", "model", |_| {});
+        let known = kit.entries();
+        kit.write_mcc("a/unlisted", "model", |_| {});
+        // Probe the keys while the files exist: the delete removes them.
+        let listed = kit.key("a/listed.model");
+        let unlisted = kit.key("a/unlisted.model");
+        let paths = vec![(folder_pane_key(Path::new("a")), kit.path("a"))];
+        let outcome = run_to_knowing(
+            &kit,
+            &paths,
+            BulkAction::Delete,
+            true,
+            &kit.path("dest"),
+            KnownEntries::scanned(known),
+        )
+        .unwrap();
+        assert!(!kit.path("a/unlisted.model").exists(), "the folder delete removes the unlisted tag");
+        assert!(outcome.deleted.contains(&listed), "{:?}", outcome.deleted);
+        assert!(
+            outcome.deleted.contains(&unlisted),
+            "a removed tag the snapshot missed is reported: {:?}",
+            outcome.deleted
+        );
+    }
+
     #[test]
     fn deleting_duplicate_leaf_names_and_empty_folders_uses_one_recoverable_tree() {
         let kit = LooseKit::new("bulk-delete-shared-names", "halo3_mcc");
@@ -1260,7 +1350,7 @@ mod tests {
             (kit.key("b/shared.model"), kit.path("b/shared.model")),
             (folder_pane_key(Path::new("empty")), kit.path("empty")),
         ];
-        let outcome = run(&kit, paths, BulkAction::Delete, true).unwrap();
+        let outcome = run(&kit, &paths, BulkAction::Delete, true).unwrap();
         assert_eq!(outcome.deleted.len(), 2);
         assert_eq!(outcome.completed.len(), 3);
         let batches: Vec<_> = std::fs::read_dir(kit.base.join("recovery"))
@@ -1297,70 +1387,43 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(&kit, &paths, BulkAction::Delete, None, known, |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    if let review::ReviewKind::Delete {
-                        selected,
-                        referrers,
-                        tags,
-                        files,
-                        folders,
-                        ..
-                    } = &request.kind
-                    {
-                        let selected: Vec<_> = selected
-                            .iter()
-                            .map(|(path, icon)| {
-                                (
-                                    path.replace('\\', "/"),
-                                    matches!(
-                                        icon,
-                                        crate::app::browser::bulk_rename::RenameIcon::Folder
-                                    ),
-                                )
-                            })
-                            .collect();
-                        let referrers: Vec<_> = referrers
-                            .iter()
-                            .map(|(path, _)| path.replace('\\', "/"))
-                            .collect();
-                        seen = Some((selected, referrers, *tags, *files, *folders));
-                    }
-                    let _ = request.answer.send(None);
+            reviews(&rx, |kind| {
+                if let review::ReviewKind::Delete {
+                    selected,
+                    referrers,
+                    tags,
+                    files,
+                    folders,
+                    ..
+                } = kind
+                {
+                    let selected: Vec<_> = selected
+                        .iter()
+                        .map(|(path, icon)| {
+                            (
+                                path.replace('\\', "/"),
+                                matches!(
+                                    icon,
+                                    crate::app::ui_kit::review_rows::RowIcon::Folder
+                                ),
+                            )
+                        })
+                        .collect();
+                    let referrers: Vec<_> = referrers
+                        .iter()
+                        .map(|(path, _)| path.replace('\\', "/"))
+                        .collect();
+                    seen = Some((selected, referrers, *tags, *files, *folders));
                 }
-            }
+                None
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Delete,
-        };
-        let result = run_files(
-            kit.root.clone(),
-            paths,
-            None,
-            req,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
-            context(&kit),
-            None,
-            &tx,
-        );
-        drop(tx);
         assert!(result.is_err(), "cancelling the review deletes nothing");
-        let (selected, referrers, tags, files, folders) =
-            responder.join().unwrap().expect("a delete review");
+        let (selected, referrers, tags, files, folders) = seen.expect("a delete review");
         assert_eq!(
             selected,
             vec![
@@ -1391,69 +1454,42 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(&kit, &paths, BulkAction::Move, Some(&kit.path("dest")), known, |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    if let review::ReviewKind::Move {
-                        selected,
-                        referrers,
-                        destination,
-                        conflicts,
-                        ..
-                    } = &request.kind
-                    {
-                        let selected: Vec<_> = selected
-                            .iter()
-                            .map(|(path, icon)| {
-                                (
-                                    path.replace('\\', "/"),
-                                    matches!(
-                                        icon,
-                                        crate::app::browser::bulk_rename::RenameIcon::Folder
-                                    ),
-                                )
-                            })
-                            .collect();
-                        let referrers: Vec<_> = referrers
-                            .iter()
-                            .map(|(path, _)| path.replace('\\', "/"))
-                            .collect();
-                        seen = Some((selected, referrers, destination.clone(), *conflicts));
-                    }
-                    let _ = request.answer.send(None);
+            reviews(&rx, |kind| {
+                if let review::ReviewKind::Move {
+                    selected,
+                    referrers,
+                    destination,
+                    conflicts,
+                    ..
+                } = kind
+                {
+                    let selected: Vec<_> = selected
+                        .iter()
+                        .map(|(path, icon)| {
+                            (
+                                path.replace('\\', "/"),
+                                matches!(
+                                    icon,
+                                    crate::app::ui_kit::review_rows::RowIcon::Folder
+                                ),
+                            )
+                        })
+                        .collect();
+                    let referrers: Vec<_> = referrers
+                        .iter()
+                        .map(|(path, _)| path.replace('\\', "/"))
+                        .collect();
+                    seen = Some((selected, referrers, destination.clone(), *conflicts));
                 }
-            }
+                None
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Move,
-        };
-        let result = run_files(
-            kit.root.clone(),
-            paths,
-            Some(kit.path("dest")),
-            req,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
-            context(&kit),
-            None,
-            &tx,
-        );
-        drop(tx);
         assert!(result.is_err(), "cancelling the review moves nothing");
-        let (selected, referrers, destination, conflicts) =
-            responder.join().unwrap().expect("a move review");
+        let (selected, referrers, destination, conflicts) = seen.expect("a move review");
         assert_eq!(
             selected,
             vec![
@@ -1479,7 +1515,7 @@ mod tests {
         assert!(
             run(
                 &kit,
-                vec![(kit.key("from/a.render_model"), path.clone())],
+                &[(kit.key("from/a.render_model"), path.clone())],
                 BulkAction::Delete,
                 false
             )
@@ -1494,13 +1530,13 @@ mod tests {
         let path = kit.path("from/a.render_model");
         let paths = || vec![(kit.key("from/a.render_model"), path.clone())];
         let before = std::fs::read(&path).unwrap();
-        let outcome = run_to(&kit, paths(), BulkAction::Copy, true, kit.path("from")).unwrap();
+        let outcome = run_to(&kit, &paths(), BulkAction::Copy, true, &kit.path("from")).unwrap();
         assert!(outcome.completed.is_empty());
         assert_eq!(
             std::fs::read(kit.path("from/a (1).render_model")).unwrap(),
             before
         );
-        let error = run_to(&kit, paths(), BulkAction::Move, true, kit.path("from"))
+        let error = run_to(&kit, &paths(), BulkAction::Move, true, &kit.path("from"))
             .err()
             .unwrap();
         assert!(error.contains("already at the destination"));
@@ -1518,10 +1554,10 @@ mod tests {
         std::fs::create_dir_all(&destination).unwrap();
         let outcome = run_to(
             &kit,
-            vec![(kit.key("from/a.render_model"), path.clone())],
+            &[(kit.key("from/a.render_model"), path.clone())],
             BulkAction::Copy,
             false,
-            destination.clone(),
+            &destination,
         )
         .unwrap();
         assert!(outcome.completed.is_empty());
@@ -1530,6 +1566,63 @@ mod tests {
             std::fs::read(path).unwrap()
         );
     }
+    /// A folder copied into a folder that already holds one of its name
+    /// merges into it, which takes the reviewed copy rather than the quick
+    /// one. With no file clashing it still asks nothing: every review is
+    /// refused here, so any question would stop the copy.
+    #[test]
+    fn a_copy_merging_into_an_existing_folder_without_clashes_runs_without_a_review() {
+        let kit = mixed_kit();
+        let destination = kit.path("elsewhere");
+        let existing = destination.join("group");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("other.txt"), b"other").unwrap();
+        run_to(
+            &kit,
+            &[(folder_pane_key(Path::new("from/group")), kit.path("from/group"))],
+            BulkAction::Copy,
+            false,
+            &destination,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(existing.join("b.render_model")).unwrap(),
+            std::fs::read(kit.path("from/group/b.render_model")).unwrap()
+        );
+        assert_eq!(std::fs::read(existing.join("other.txt")).unwrap(), b"other", "the folder's own file stays");
+    }
+    /// Before the kit's first full scan, the browser knows only the tags of the
+    /// folders that are open. The quick copy installs what it is given, plus the
+    /// copies, as the kit's whole catalogue, so it must not run on that: the
+    /// reviewed copy, which reads the kit itself, does, and every tag is still in
+    /// the catalogue afterwards.
+    #[test]
+    fn a_copy_before_the_first_full_scan_keeps_the_whole_catalogue() {
+        let kit = mixed_kit();
+        let path = kit.path("from/a.render_model");
+        let destination = kit.path("elsewhere");
+        std::fs::create_dir_all(&destination).unwrap();
+        let open_folder: Vec<TagEntry> = kit
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.key == kit.key("from/a.render_model"))
+            .collect();
+        assert_eq!(open_folder.len(), 1, "the fixture's partial catalogue");
+        let outcome = run_to_knowing(
+            &kit,
+            &[(kit.key("from/a.render_model"), path)],
+            BulkAction::Copy,
+            false,
+            &destination,
+            KnownEntries { entries: open_folder.into(), complete: false },
+        )
+        .unwrap();
+        let keys: Vec<&str> = outcome.done.all_entries.iter().map(|entry| entry.key.as_str()).collect();
+        for tag in ["outside/uses_a.model", "outside/uses_b.model", "from/group/b.render_model"] {
+            assert!(keys.contains(&kit.key(tag).as_str()), "{tag} fell out of the catalogue: {keys:?}");
+        }
+    }
+
     #[test]
     fn ten_new_tabs_require_confirmation_and_already_open_tabs_do_not_count() {
         let kit = LooseKit::new("bulk-open-warning", "halo3_mcc");
@@ -1551,6 +1644,9 @@ mod tests {
         assert!(app.model.kits[0].open_tabs.is_empty());
         let request = prompt.request.clone();
         app.dialogs.close::<BulkPrompt>();
+        // An index refresh while the prompt was up moves the generation of
+        // the same workspace; Continue still opens them.
+        app.model.kits[0].generation += 1;
         app.run_browser_bulk(request, true, &ctx);
         assert_eq!(app.model.kits[0].open_tabs.len(), 10);
         app.begin_browser_bulk("test".into(), keys, BulkAction::Open, &ctx);
@@ -1596,65 +1692,31 @@ mod tests {
         go: bool,
     ) -> (
         Result<FolderRefactorFinished, String>,
-        Option<super::bulk_rename::ScriptRows>,
+        Option<crate::app::ui_kit::review_rows::ScriptRows>,
     ) {
         let mut paths: Vec<(String, PathBuf)> = folders
             .iter()
             .map(|folder| (folder_pane_key(Path::new(folder)), kit.path(folder)))
             .collect();
         paths.extend(tags.iter().map(|tag| (kit.key(tag), kit.path(tag))));
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let action = if destination.is_some() { BulkAction::Move } else { BulkAction::Delete };
+        let destination = destination.map(|folder| kit.path(folder));
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(kit, &paths, action, destination.as_deref(), known, move |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    match &request.kind {
-                        review::ReviewKind::Move { scripts, .. }
-                        | review::ReviewKind::Delete { scripts, .. } => {
-                            seen = Some(scripts.clone());
-                        }
-                        _ => {}
+            reviews(&rx, |kind| {
+                match kind {
+                    review::ReviewKind::Move { scripts, .. }
+                    | review::ReviewKind::Delete { scripts, .. } => {
+                        seen = Some(scripts.clone());
                     }
-                    let _ = request.answer.send(go.then_some(review::MergeAnswer {
-                        choice: None,
-                        apply_remaining: false,
-                    }));
+                    _ => {}
                 }
-            }
+                go.then_some(review::MergeAnswer { choice: None, apply_remaining: false })
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: if destination.is_some() {
-                BulkAction::Move
-            } else {
-                BulkAction::Delete
-            },
-        };
-        let result = run_files(
-            kit.root.clone(),
-            paths,
-            destination.map(|folder| kit.path(folder)),
-            req,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
-            context(kit),
-            None,
-            &tx,
-        );
-        drop(tx);
-        (
-            result.map(|outcome| outcome.done),
-            responder.join().unwrap(),
-        )
+        (result.map(|outcome| outcome.done), seen)
     }
 
     #[test]
@@ -1769,5 +1831,17 @@ mod tests {
         assert_eq!(scripts.rows[0].problem.as_deref(), Some("· 1 may break"));
         assert!(scripts.notes[0].starts_with("These scripts won't compile"));
         assert_eq!(data_text(&kit), SCRIPT, "deleting never rewrites scripts");
+    }
+
+    #[test]
+    fn a_failure_that_lands_after_a_reload_still_reaches_the_status_line() {
+        let kit = LooseKit::new("bulk-stale-failure", "halo3_mcc");
+        let mut app = app();
+        kit.install(&mut app);
+        let stamp = app.model.kit_stamp();
+        app.model.kits[0].generation += 1;
+        let error = "Files kept changing while they were read. Nothing was deleted.";
+        app.handle_browser_bulk_finished(stamp, Err(error.to_owned()), &ctx());
+        assert_eq!(app.model.status, error);
     }
 }

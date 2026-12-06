@@ -1,7 +1,7 @@
 //! Change colours: an object's four channels of permutations, chosen by
 //! variant.
 
-use super::super::common::fields::{path_elements, rgb};
+use crate::app::model_preview::common::fields::{object_block, path_elements, rgb};
 use blam_tags::TagFile;
 
 /// One initial permutation of a change color channel.
@@ -19,18 +19,8 @@ pub(crate) type ChangeColors = [Vec<ChangePermutation>; 4];
 /// The object's change colors. Halo 2 nests each group's parent as a struct,
 /// so `object` sits at the end of the chain of leading structs.
 pub(in crate::app) fn read_change_colors(object: &TagFile) -> ChangeColors {
-    let mut holder = object.root();
-    let block = loop {
-        if holder.field("change colors").is_some() {
-            break Some(holder);
-        }
-        let Some(parent) = holder.fields_all().find_map(|field| field.as_struct()) else {
-            break None;
-        };
-        holder = parent;
-    };
     let mut colors = ChangeColors::default();
-    let Some(block) = block else {
+    let Some(block) = object_block(object, "change colors") else {
         return colors;
     };
     for (channel, entry) in path_elements(block, "change colors").take(4).enumerate() {

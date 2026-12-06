@@ -1,9 +1,10 @@
 //! Object tags: the model an object names, its features, its colours and functions, and the weapons a unit holds.
 
-use super::super::{
-    ModelPreviewData, RenderModelPreview, TagEntry, TagFile, TagNameIndex, object_default_variant,
-    read_change_colors,
+use crate::app::{
+    model_preview::{data::{ModelPreviewData, RenderModelPreview}, functions::read_change_colors},
+    TagEntry, TagNameIndex, editor::object_default_variant,
 };
+use blam_tags::TagFile;
 use super::jobs::PreviewLoadSettings;
 use super::render_model::preview_model_tag;
 use super::{TagReader, feature, feature_into, load_tag_preview};
@@ -40,12 +41,10 @@ pub(super) fn load_object(
     let weapons_family = reader.rules().unit_weapons;
     if weapons_family {
         object.attach_unit_weapons(&mut data, &mut notes, settings);
-    }
-    if weapons_family {
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
-            super::super::weapons::variants::attach_variant_objects(
+            crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model, variants, preview,
             )
         };
@@ -91,7 +90,7 @@ impl ObjectLoad<'_> {
             return;
         }
         data.change_colors = feature(notes, "its change colors", || read_change_colors(model_tag));
-        let functions = || super::super::functions::read_object_functions(model_tag, Some(model));
+        let functions = || crate::app::model_preview::functions::read_object_functions(model_tag, Some(model));
         data.object_functions = feature(notes, "its functions", functions);
     }
 
@@ -112,7 +111,7 @@ impl ObjectLoad<'_> {
         let known = settings.equippable.as_deref();
         let is_biped = model_tag.header.group_tag == u32::from_be_bytes(*b"bipd");
         let weapons = feature(notes, "the unit's weapons", || {
-            is_biped.then(|| super::super::weapons::unit_weapons(reader, model_tag, known))
+            is_biped.then(|| crate::app::model_preview::weapons::unit_weapons(reader, model_tag, known))
         });
         if let Some(weapons) = weapons {
             let preview = std::sync::Arc::make_mut(&mut data.preview);
@@ -125,42 +124,44 @@ impl ObjectLoad<'_> {
                 // `unit_apply_ik` leaves two weapons in their own hands.
                 let ik = (secondary.is_none() && legacy_weapon_ik).then_some(&weapons);
                 let attach = |preview: &mut RenderModelPreview| {
-                    super::super::weapons::attach_weapon(
+                    crate::app::model_preview::weapons::attach_weapon(
                         reader, model_tag, path, left, owner, ik, preview,
                     )
                 };
-                let attached = feature_into(notes, "a held weapon", preview, attach);
-                if attached.is_none() {
-                    notes.push(format!("the weapon {path} could not be attached"));
+                // Outer `None` is a crash, which `feature_into` has already
+                // noted under the weapon's name: one note per failure.
+                let what = format!("the weapon {path}");
+                let attached = feature_into(notes, &what, preview, |preview| Some(attach(preview)));
+                if let Some(attached) = attached {
+                    if attached.is_none() {
+                        notes.push(format!("the weapon {path} could not be attached"));
+                    }
+                    data.attached.extend(attached);
                 }
-                data.attached.extend(attached);
             }
             data.weapons = Some(weapons);
         }
     }
 }
 
-/// `.weapon` tags of a loose folder, by path without the extension.
+/// `.weapon` tags of a loose folder, by path without the extension. The
+/// extension matches in any letter case, as Windows names files, and linked
+/// folders are not followed, so a link back up the tree cannot loop.
 pub(in crate::app::model_preview) fn loose_weapon_paths(root: &std::path::Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for path in std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-        {
-            if path.is_dir() {
-                folders.push(path);
-            } else if path
+    walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            entry
+                .path()
                 .extension()
-                .is_some_and(|extension| extension == "weapon")
-            {
-                let inner = path.strip_prefix(root).unwrap_or(&path).with_extension("");
-                found.push(inner.to_string_lossy().replace('/', "\\"));
-            }
-        }
-    }
-    found
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("weapon"))
+        })
+        .filter_map(|entry| {
+            let inner = entry.path().strip_prefix(root).ok()?.with_extension("");
+            Some(crate::core::tag_path::relative_tag_path(&inner))
+        })
+        .collect()
 }

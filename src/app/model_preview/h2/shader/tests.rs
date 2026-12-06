@@ -1,11 +1,14 @@
-use super::super::super::common::fields::path_elements;
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::path_elements;
+use crate::app::model_preview::dx9::passes::{
     Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9Layer, animated_vector,
 };
-use super::super::super::functions::read_change_colors;
-use super::template::{Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant};
+use crate::app::model_preview::functions::read_change_colors;
+use super::template::{
+    ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant,
+    ParameterKind, RegisterBank,
+};
 use super::*;
-use crate::app::model_preview::harness::kit::kit_root;
+use crate::app::model_preview::harness::kit::{kit_read, kit_root};
 use crate::core::game::GameId;
 use std::collections::HashMap;
 
@@ -23,7 +26,7 @@ fn level(entries: &[(&str, &str, &str, f32)]) -> Parameters {
                 (*name).to_owned(),
                 ParameterLevel {
                     animations: Vec::new(),
-                    kind: (*kind).to_owned(),
+                    kind: ParameterKind::named(kind),
                     bitmap: (*bitmap).to_owned(),
                     value: *value,
                     color: [*value; 3],
@@ -45,12 +48,12 @@ fn the_shader_wins_then_the_template_then_the_pass() {
     let levels = [&shader, &template, &pass];
     for (name, expected) in [("a", 1.0), ("b", 2.0), ("c", 3.0)] {
         assert_eq!(
-            resolve_parameter(levels, name, "value"),
+            resolve_parameter(levels, name, Some(ParameterKind::Value)),
             Dx9ParameterValue::Value(expected)
         );
     }
     assert_eq!(
-        resolve_parameter(levels, "d", "value"),
+        resolve_parameter(levels, "d", Some(ParameterKind::Value)),
         Dx9ParameterValue::Missing
     );
 }
@@ -62,7 +65,7 @@ fn a_bitmap_with_no_tag_falls_through_and_kinds_do_not_cross() {
     let pass = level(&[("map", "bitmap", "default", 0.0)]);
     let levels = [&shader, &template, &pass];
     assert_eq!(
-        resolve_parameter(levels, "map", "bitmap"),
+        resolve_parameter(levels, "map", Some(ParameterKind::Bitmap)),
         Dx9ParameterValue::Bitmap("default".to_owned())
     );
 }
@@ -89,18 +92,8 @@ fn named_blends_match_the_games_tables() {
 #[test]
 fn rows_and_constants_come_from_the_pass() {
     let pass = Dx9Pass {
-        path: String::new(),
-        implementation: 0,
         vertex_shader: "rasterizer\\vertex_shaders_dx9\\transparent_generic_default".to_owned(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
-        channels: "color only".to_owned(),
-        custom_channels: None,
-        alpha_test: None,
-        textures: Vec::new(),
+        channels: ChannelMask::named("color only"),
         parameters: vec![
             (
                 "tint".to_owned(),
@@ -115,24 +108,24 @@ fn rows_and_constants_come_from_the_pass() {
         vertex_constants: vec![
             Dx9VertexConstant {
                 parameter: "map".to_owned(),
-                bank: "Cn [0,12]".to_owned(),
+                bank: RegisterBank::Cn,
                 register: 2,
-                components: "xyw row1 (2D affine xform)".to_owned(),
+                components: ComponentMask::named("xyw row1 (2D affine xform)"),
             },
             Dx9VertexConstant {
                 parameter: "map".to_owned(),
-                bank: "Cn [0,12]".to_owned(),
+                bank: RegisterBank::Cn,
                 register: 3,
-                components: "xyw row2 (2D affine xform)".to_owned(),
+                components: ComponentMask::named("xyw row2 (2D affine xform)"),
             },
             Dx9VertexConstant {
                 parameter: "tint".to_owned(),
-                bank: "Vn [0,15]".to_owned(),
+                bank: RegisterBank::Vn,
                 register: 10,
-                components: "xyzw".to_owned(),
+                components: ComponentMask::named("xyzw"),
             },
         ],
-        animations: Default::default(),
+        ..Default::default()
     };
     let psh = "#const C1.rgb= $tint\n#const C1.a= $glow\n#const C2.rgb= $primary\n\
                    float4 c1 : register(C1);\nfloat4 c2 : register(C2);\n\
@@ -156,18 +149,8 @@ fn rows_and_constants_come_from_the_pass() {
 #[test]
 fn tint_color_and_brightness_share_a_register() {
     let pass = Dx9Pass {
-        path: String::new(),
-        implementation: 0,
         vertex_shader: "rasterizer\\vertex_shaders_dx9\\transparent_generic_default".to_owned(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
-        channels: "color only".to_owned(),
-        custom_channels: None,
-        alpha_test: None,
-        textures: Vec::new(),
+        channels: ChannelMask::named("color only"),
         parameters: vec![
             (
                 "color".to_owned(),
@@ -178,18 +161,18 @@ fn tint_color_and_brightness_share_a_register() {
         vertex_constants: vec![
             Dx9VertexConstant {
                 parameter: "color".to_owned(),
-                bank: "Vn [0,15]".to_owned(),
+                bank: RegisterBank::Vn,
                 register: 10,
-                components: "xyz/rgb (color)".to_owned(),
+                components: ComponentMask::named("xyz/rgb (color)"),
             },
             Dx9VertexConstant {
                 parameter: "bright".to_owned(),
-                bank: "Vn [0,15]".to_owned(),
+                bank: RegisterBank::Vn,
                 register: 10,
-                components: "w (value)".to_owned(),
+                components: ComponentMask::named("w (value)"),
             },
         ],
-        animations: Default::default(),
+        ..Default::default()
     };
     let drawn = prepare_draw_pass(
         &pass,
@@ -207,25 +190,13 @@ fn tint_color_and_brightness_share_a_register() {
 #[test]
 fn frame_textures_other_than_normalization_are_refused() {
     let pass = |name: &str| Dx9Pass {
-        path: String::new(),
         implementation: 3,
-        vertex_shader: String::new(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
-        channels: String::new(),
-        custom_channels: None,
-        alpha_test: None,
         textures: vec![Dx9PassTexture {
             parameter: String::new(),
             mode: String::new(),
             value: Dx9ParameterValue::Extern(name.to_owned()),
         }],
-        parameters: Vec::new(),
-        vertex_constants: Vec::new(),
-        animations: Default::default(),
+        ..Default::default()
     };
     assert!(h2_pass_needs_frame_texture(&pass(TEXACCUM_TARGET), false));
     assert!(!h2_pass_needs_frame_texture(&pass(TEXACCUM_TARGET), true));
@@ -246,25 +217,20 @@ fn frame_textures_other_than_normalization_are_refused() {
         &pass(VECTOR_NORMALIZATION),
         false
     ));
+    // What the draw binds the frame copy for, a pass may read.
+    assert!(!h2_pass_needs_frame_texture(
+        &pass("GLOBAL water refraction"),
+        false
+    ));
+    assert!(!h2_pass_needs_frame_texture(&pass("GLOBAL active camo"), false));
 }
 
 /// With `BLAM_TEST_H2EK`: a change-color shader fills texaccum on its
 /// light albedo layer, the only thing its diffuse pass has to read.
 #[test]
 fn jackal_legs_diffuse_reads_its_light_albedo() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let Some(read) = kit_read(GameId::Halo2) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     let shader = read(
         "objects\\characters\\jackal\\shaders\\jackal_legs",
@@ -273,7 +239,7 @@ fn jackal_legs_diffuse_reads_its_light_albedo() {
     )
     .unwrap();
     let layer = |layer: Dx9Layer| {
-        resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()).unwrap()
+        resolve_h2_layer_passes(&shader, &read, layer.tag_name(), layer.implementation()).unwrap()
     };
     assert!(layer(Dx9Layer::Texaccum).is_empty());
     let albedo = layer(Dx9Layer::LightAlbedo);
@@ -292,19 +258,8 @@ fn jackal_legs_diffuse_reads_its_light_albedo() {
 /// ignores the shader's input would leave the emblem on.
 #[test]
 fn a_player_emblem_is_off_without_a_player() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let Some(read) = kit_read(GameId::Halo2) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     for path in [
         "objects\\characters\\masterchief\\shaders\\mc_emblem",
@@ -312,7 +267,7 @@ fn a_player_emblem_is_off_without_a_player() {
     ] {
         let shader = read(path, "shader", b"shad").unwrap();
         let passes =
-            resolve_h2_layer_passes(&shader, read, Dx9Layer::Overlay.tag_name(), 0).unwrap();
+            resolve_h2_layer_passes(&shader, &read, Dx9Layer::Overlay.tag_name(), 0).unwrap();
         let value = passes[0]
             .parameters
             .iter()
@@ -374,19 +329,8 @@ fn an_idle_ghost_is_not_boosting() {
 /// With `BLAM_TEST_H2EK`: the brute hair that drew untextured.
 #[test]
 fn brute_hair_resolves_from_the_kit() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let (Some(root), Some(read)) = (kit_root(GameId::Halo2), kit_read(GameId::Halo2)) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     let shader = read(
         "objects\\characters\\brute\\shaders\\brute_hair",
@@ -395,7 +339,7 @@ fn brute_hair_resolves_from_the_kit() {
     )
     .unwrap();
     let passes =
-        resolve_h2_layer_passes(&shader, read, Dx9Layer::Transparent.tag_name(), 0).unwrap();
+        resolve_h2_layer_passes(&shader, &read, Dx9Layer::Transparent.tag_name(), 0).unwrap();
     assert_eq!(passes.len(), 1);
     let pass = &passes[0];
     let blend = pass.blend.unwrap();
@@ -411,7 +355,7 @@ fn brute_hair_resolves_from_the_kit() {
     assert_eq!(pass.vertex_constants.len(), 4);
     assert_eq!(pass.vertex_constants[2].parameter, "change_color_map");
     assert_eq!(pass.vertex_constants[2].register, 2);
-    assert_eq!(pass.channels, "color only");
+    assert_eq!(pass.channels, ChannelMask::ColorOnly);
     assert_eq!(pass.alpha_test, None);
     assert_eq!(pass.textures.len(), 2);
     assert_eq!(pass.textures[0].parameter, "alpha_blend_map");
@@ -463,10 +407,10 @@ fn brute_hair_resolves_from_the_kit() {
         .join("rasterizer/pixel_shaders_dx9")
         .join(pass.pixel_shader_file());
     let source = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
-    let translated = crate::core::h2_pixel_shader::translate(
+    let translated = crate::core::shader_translate::h2::translate(
         &source,
         "#version 330\n",
-        &crate::core::h2_pixel_shader::PixelShaderOptions::default(),
+        &crate::core::shader_translate::h2::PixelShaderOptions::default(),
     )
     .unwrap();
     assert_eq!(translated.samplers.len(), 2);
@@ -504,7 +448,7 @@ fn brute_hair_resolves_from_the_kit() {
     );
     assert_eq!(drawn.textures.len(), 2);
     assert!(
-        drawn.textures.iter().all(|texture| texture.image.is_some()),
+        drawn.textures.iter().all(|texture| texture.bound_image().is_some()),
         "both maps decode"
     );
     assert!(!drawn.constants.is_empty());
@@ -562,7 +506,7 @@ fn the_source_file_follows_the_pass_path() {
             compare: None,
             write: false,
         },
-        channels: String::new(),
+        channels: ChannelMask::All,
         custom_channels: None,
         alpha_test: None,
         textures: Vec::new(),
@@ -574,4 +518,44 @@ fn the_source_file_follows_the_pass_path() {
         pass.pixel_shader_file(),
         "shaders_shader_passes_transparent_lit_0.psh"
     );
+}
+
+/// WP15-07: a pass's option names are decoded once, by name: every
+/// `component mask` option lands on the mask its tiling and registers read,
+/// and the banks, channels and parameter types likewise.
+#[test]
+fn pass_options_decode_by_name() {
+    let masks = [
+        ("x (value)", ComponentMask::X),
+        ("w (value)", ComponentMask::W),
+        ("xyz/rgb (color)", ComponentMask::Rgb),
+        ("x (uniform scale)", ComponentMask::Other),
+        ("xy (2D scale)", ComponentMask::ScaleXy),
+        ("zw (2D scale)", ComponentMask::ScaleZw),
+        ("xy (2D translation)", ComponentMask::Other),
+        ("xyzw (2D simple xform)", ComponentMask::SimpleXform),
+        ("xyw row1 (2D affine xform)", ComponentMask::Row1),
+        ("xyw row2 (2D affine xform)", ComponentMask::Row2),
+        ("xyz (3D scale)", ComponentMask::Other),
+        ("xyzw row1 (3D affine xform)", ComponentMask::Row1),
+        ("xyzw row2 (3D affine xform)", ComponentMask::Row2),
+        ("xyzw row3 (3D affine xform)", ComponentMask::Row3),
+    ];
+    // Each is read as the editors show it (`read_enum_option`), so each
+    // stored name goes through that first.
+    let shown = |stored: &str| blam_tags::field_name::option_display_name(stored).into_owned();
+    for (name, mask) in masks {
+        assert_eq!(ComponentMask::named(&shown(name)), mask, "{name}");
+    }
+    assert_eq!(ComponentMask::Z.value_channel(), Some(2));
+    assert_eq!(ComponentMask::Rgb.value_channel(), None);
+    // The banks' stored names end in a range, which the shown name drops.
+    assert_eq!(RegisterBank::named(&shown("Vn [0,15]")), RegisterBank::Vn);
+    assert_eq!(RegisterBank::named(&shown("Cn [0,12]")), RegisterBank::Cn);
+    assert_eq!(ChannelMask::named(&shown("alpha only")), ChannelMask::AlphaOnly);
+    assert_eq!(ChannelMask::named(&shown("custom")), ChannelMask::Custom);
+    assert_eq!(ChannelMask::named(&shown("all")), ChannelMask::All);
+    assert_eq!(ParameterKind::named(&shown("color")), Some(ParameterKind::Color));
+    assert_eq!(ParameterKind::named(&shown("switch")), Some(ParameterKind::Switch));
+    assert_eq!(ParameterKind::named(""), None);
 }

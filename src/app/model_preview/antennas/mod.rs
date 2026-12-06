@@ -3,6 +3,7 @@
 //! here; Reach's (and so Halo 4's), whose far end its [`spring`] moves, in
 //! `reach::antennas`; Halo CE's own in `ce::antennas`.
 
+use crate::app::model_preview::common::marker::markers_named;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
@@ -10,16 +11,17 @@ use blam_tags::bitmap::BitmapDefinition;
 
 use super::common::fields::{elements, object_block};
 use super::common::image::{Image, Sampler};
-use super::common::math::{cross, dot};
+use super::common::marker::MarkerFrame;
+use super::common::math::{cross, length as vector_length, rotate_about_axis_first};
 use super::common::view::{ViewFrame, posed_on};
 use super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use super::materials::decode_image;
-use super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::UNSET;
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 pub(in crate::app::model_preview) use spring::AntennaSpring;
 use spring::posed_marker;
@@ -157,29 +159,39 @@ pub(crate) struct Antenna {
     pub(crate) image: Arc<Image>,
 }
 
-/// `sub_421A90`: `vector` turned about the unit `axis`.
-fn rotated(vector: [f32; 3], axis: [f32; 3], sine: f32, cosine: f32) -> [f32; 3] {
-    let along = dot(vector, axis) * (1.0 - cosine);
-    let across = cross(axis, vector);
-    std::array::from_fn(|i| axis[i] * along + vector[i] * cosine + across[i] * sine)
+/// A vertex's rest offset from its `angles` and `length`, as a vector of the
+/// link's own frame (+Z toward the next vertex at a pitch of 0). Halo CE's
+/// tool fills the vertex's runtime offset this way in the vertex block's
+/// postprocess (MCC `haloce_mcc_tool` 0x525120: `cos(yaw) · length ·
+/// sin(pitch)`, `sin(yaw) · length · sin(pitch)`, `cos(pitch) · length`, in
+/// that order), and Halo 2's and Halo 3's links take the same.
+pub(in crate::app::model_preview) fn vertex_rest_offset(
+    angles: blam_tags::math::RealEulerAngles2d,
+    length: f32,
+) -> [f32; 3] {
+    [
+        angles.yaw.cos() * length * angles.pitch.sin(),
+        angles.yaw.sin() * length * angles.pitch.sin(),
+        angles.pitch.cos() * length,
+    ]
 }
 
 /// `offset`, with its +Z swung onto `direction`, as `antenna_update_points`
 /// lays out a link.
-fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
-    let length = dot(direction, direction).sqrt();
+pub(in crate::app::model_preview) fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
+    let length = vector_length(direction);
     if length < UNSET {
         return offset;
     }
     let [x, y, z] = direction.map(|axis| axis / length);
     let axis = [-y, x, 0.0];
-    let width = dot(axis, axis).sqrt();
+    let width = vector_length(axis);
     let axis = if width < UNSET {
         [0.0, 1.0, 0.0]
     } else {
         axis.map(|a| a / width)
     };
-    rotated(offset, axis, width, z)
+    rotate_about_axis_first(offset, axis, width, z)
 }
 
 impl Antenna {
@@ -228,6 +240,10 @@ impl Antenna {
         let (mut origin, mut direction) = posed_on(self.node, self.position, self.forward, bones);
         let mut points = vec![origin];
         if let Some(curve) = &self.curve {
+            // The curve's length is the tag's, so it runs along the marker's
+            // unit direction: a node posed with scale moves the antenna but
+            // does not grow it, as Halo 2's links and Reach's spring do not.
+            let (origin, direction) = self.marker(bones);
             let end = curve.rest(origin, direction);
             points = curve.points(
                 origin,
@@ -246,7 +262,7 @@ impl Antenna {
         let quad = |(index, vertex): (usize, &AntennaVertex)| {
             let (start, end) = (points[index], points[index + 1]);
             let link: [f32; 3] = std::array::from_fn(|axis| end[axis] - start[axis]);
-            let length = dot(link, link).sqrt().max(UNSET);
+            let length = vector_length(link).max(UNSET);
             let link = link.map(|axis| axis / length);
             // `get_vertex_scale_by_distance`: a short link is a thin one too.
             let scale = if self.curve.is_some() {
@@ -255,25 +271,12 @@ impl Antenna {
                 vertex.scale
             };
             let across = cross(view.forward, link);
-            let width = dot(across, across).sqrt().max(UNSET);
-            let across = across.map(|axis| axis / width);
-            let [left, right, top, bottom] = vertex.rect;
-            let [x, y] = vertex.registration;
-            let corner = |u: f32, v: f32| {
-                let along = (u - (x + left)) * scale;
-                let side = (top + y - v) * scale;
-                let place: [f32; 3] = std::array::from_fn(|axis| {
-                    start[axis] + link[axis] * along - across[axis] * side
-                });
-                [place[0], place[1], place[2], u, v]
-            };
+            let width = vector_length(across).max(UNSET);
+            // Its side runs the other way from the spring's, so negated:
+            // adding a negated product is subtracting it, bit for bit.
+            let across = across.map(|axis| -(axis / width));
             AntennaQuad {
-                corners: [
-                    corner(left, bottom),
-                    corner(right, bottom),
-                    corner(left, top),
-                    corner(right, top),
-                ],
+                corners: sprite_corners(start, link, across, vertex, [scale; 2], STRIP_ORDER),
                 color: vertex.color,
             }
         };
@@ -304,7 +307,7 @@ impl Antenna {
         for (index, vertex) in self.vertices.iter().enumerate() {
             let (start, next) = (points[index], points[index + 1]);
             let link: [f32; 3] = std::array::from_fn(|axis| next[axis] - start[axis]);
-            let length = dot(link, link).sqrt();
+            let length = vector_length(link);
             let (along_scale, width) = (length / vertex.covered, vertex.width.unwrap_or(0.0));
             if !(along_scale > 0.0 && width > 0.0) {
                 continue;
@@ -316,29 +319,20 @@ impl Antenna {
             // [inferred]
             let from_eye: [f32; 3] = std::array::from_fn(|axis| start[axis] - view.eye[axis]);
             let across = cross(from_eye, link);
-            let breadth = dot(across, across).sqrt().max(UNSET);
+            let breadth = vector_length(across).max(UNSET);
             let across = across.map(|axis| axis / breadth);
-            let [left, right, top, bottom] = vertex.rect;
-            let [x, y] = vertex.registration;
-            let corner = |u: f32, v: f32| {
-                let along = (u - (left + x)) * along_scale;
-                let side = (top + y - v) * width;
-                let place: [f32; 3] = std::array::from_fn(|axis| {
-                    start[axis] + link[axis] * along + across[axis] * side
-                });
-                [place[0], place[1], place[2], u, v]
-            };
             // `real_argb_color_to_pixel32`: the tag's color, held to what a
             // byte can carry.
             let color = vertex.color.map(|channel| channel.clamp(0.0, 1.0));
             quads.push(AntennaQuad {
-                // `build_sprite`'s strip: right top, right bottom, left top, left bottom.
-                corners: [
-                    corner(right, top),
-                    corner(right, bottom),
-                    corner(left, top),
-                    corner(left, bottom),
-                ],
+                corners: sprite_corners(
+                    start,
+                    link,
+                    across,
+                    vertex,
+                    [along_scale, width],
+                    BUILD_SPRITE_ORDER,
+                ),
                 color,
             });
         }
@@ -346,25 +340,57 @@ impl Antenna {
     }
 }
 
-fn read_antenna(
+/// Which of a sprite's `rect` edges (left, right, top, bottom) each corner
+/// takes, u then v: left bottom, right bottom, left top, right top.
+const STRIP_ORDER: [[usize; 2]; 4] = [[0, 3], [1, 3], [0, 2], [1, 2]];
+
+/// `build_sprite`'s strip: right top, right bottom, left top, left bottom.
+const BUILD_SPRITE_ORDER: [[usize; 2]; 4] = [[1, 2], [1, 3], [0, 2], [0, 3]];
+
+/// A link's sprite: its corners from `start`, along `link` and to `across`,
+/// each texel of `vertex`'s rect off its registration point scaled by
+/// `scales` (along, across), in `order`, as place then texel.
+fn sprite_corners(
+    start: [f32; 3],
+    link: [f32; 3],
+    across: [f32; 3],
+    vertex: &AntennaVertex,
+    [along_scale, side_scale]: [f32; 2],
+    order: [[usize; 2]; 4],
+) -> [[f32; 5]; 4] {
+    let [left, _, top, _] = vertex.rect;
+    let [x, y] = vertex.registration;
+    order.map(|[u, v]| {
+        let (u, v) = (vertex.rect[u], vertex.rect[v]);
+        let along = (u - (left + x)) * along_scale;
+        let side = (top + y - v) * side_scale;
+        let place: [f32; 3] =
+            std::array::from_fn(|axis| start[axis] + link[axis] * along + across[axis] * side);
+        [place[0], place[1], place[2], u, v]
+    })
+}
+
+/// The antenna at `path`, on the first marker of its name, placed by
+/// `frame` (an attached object's lands on its parent).
+fn read_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     reader: &TagReader,
     path: &str,
     markers: &[RenderModelPreviewMarker],
+    frame: &F,
 ) -> Option<Antenna> {
     /// The pixels `antenna_render` takes an antenna to cover, whatever it does.
     const PIXELS: f32 = 100.0;
-    let tag = reader.load(path, "antenna", b"ant!").ok()?;
+    let tag = reader.load(path, "antenna", *b"ant!").ok()?;
     let root = tag.root();
     let name = root
         .read_string_id("attachment marker name")
         .or_else(|| root.read_string("attachment marker name"))?;
-    let marker = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&name))?;
+    let marker = markers_named(markers, &name)
+        .next()?;
     let bitmap_path = root
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     let falloff = root.read_real("falloff pixels").unwrap_or(0.0);
     let cutoff = root.read_real("cutoff pixels").unwrap_or(0.0);
     // Halo 3 bakes these out of the tags it ships.
@@ -380,73 +406,90 @@ fn read_antenna(
         ending_bend: root.read_real("ending bend").unwrap_or(0.0),
     });
     let mut vertices = Vec::new();
+    let mut image_index = None;
     for vertex in elements(root, "vertices") {
         let sequence = vertex.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
-        let AntennaSprite {
-            rect,
-            registration,
-            covered,
-            ..
-        } = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM)?;
+        // A sprite with no pixels draws nothing, but its link still runs on
+        // so the vertices after it hang where they should: its rect is empty,
+        // which folds its quad onto the link's start.
+        let sprite = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM);
+        if let Some(sprite) = &sprite {
+            image_index.get_or_insert(sprite.index);
+        }
+        let (rect, registration, covered) = sprite.map_or(([0.0; 4], [0.0; 2], 1.0), |sprite| {
+            (sprite.rect, sprite.registration, sprite.covered)
+        });
         let length = vertex.read_real("length").unwrap_or(0.0);
         let angles = vertex.read_euler2d("angles");
         let [red, green, blue, own_alpha] = argb(vertex, "color");
         // `antenna_render_proper` hands `build_sprite` the color as it stands.
         let alpha = if curve.is_some() { own_alpha } else { alpha };
         vertices.push(AntennaVertex {
-            offset: [
-                angles.yaw.cos() * length * angles.pitch.sin(),
-                angles.yaw.sin() * length * angles.pitch.sin(),
-                angles.pitch.cos() * length,
-            ],
+            offset: vertex_rest_offset(angles, length),
             color: [red, green, blue, alpha],
             rect,
             registration,
-            scale: length / covered,
+            scale: if sprite.is_some() { length / covered } else { 0.0 },
             covered,
             hermite_t: vertex.read_real("hermite t").unwrap_or(0.0),
             width: None,
         });
     }
-    let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, 0)?;
-    let gen3_bitmap =
-        curve.and_then(|_| read_gen3_bitmap(reader, &bitmap_path, 0, SamplerKind::Texture2D));
+    // Each sprite's rect is across its own image, so the image decoded is
+    // the one the sprites are cut from, as Reach's reader takes it.
+    let image_index = image_index.unwrap_or(0);
+    let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, image_index)?;
+    let gen3_bitmap = curve.and_then(|_| {
+        read_gen3_bitmap(
+            reader,
+            &bitmap_path,
+            i16::try_from(image_index).ok()?,
+            SamplerKind::Texture2D,
+        )
+    });
+    let (place, node) = frame(marker);
     Some(Antenna {
-        node: marker.node_index.max(0) as usize,
-        position: marker.position,
-        forward: marker.axes[0],
+        node,
+        position: place.position,
+        forward: place.axes[0],
         vertices,
         curve,
         spring: None,
-        only_under: None,
+        only_under: marker.only_under.clone(),
         gen3_bitmap,
         image: Arc::new(image),
     })
 }
 
-/// The antennas among `object`'s widgets.
-pub(in crate::app::model_preview) fn read_antennas(
+/// The antennas among `object`'s widgets, at its `markers` as `frame` places
+/// them, named after the attached object they hang on (`name`), if any.
+pub(in crate::app::model_preview) fn read_antennas<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
     reader: &TagReader,
     object: &TagFile,
     markers: &[RenderModelPreviewMarker],
+    frame: &F,
+    name: Option<&str>,
 ) -> Vec<Antenna> {
     let Some(block) = object_block(object, "widgets") else {
         return Vec::new();
     };
     let antenna_group = u32::from_be_bytes(*b"ant!");
-    elements(block, "widgets")
+    let found = elements(block, "widgets")
         .iter()
         .filter_map(|widget| widget.read_tag_ref_with_group("type"))
         .filter(|(group, _)| *group == antenna_group)
-        .filter_map(|(_, path)| read_antenna(reader, &path, markers))
-        .collect()
+        .filter_map(|(_, path)| read_antenna(reader, &path, markers, frame))
+        .collect::<Vec<_>>();
+    super::common::attached::named(found, name).collect()
 }
 
 attached!(keeps function: Antenna);
 
 #[cfg(test)]
 mod tests {
-    use super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::common::math::length;
     use crate::app::model_preview::harness::kit::kit_source;
@@ -507,6 +550,15 @@ mod tests {
         assert!((points[1][2] - 0.015243).abs() < 0.00001, "{points:?}");
     }
 
+    #[test]
+    fn a_spring_antenna_keeps_the_view_drawing_and_a_stiff_one_does_not() {
+        use crate::app::model_preview::common::features::Feature;
+        let springy = reach_antenna([None, None]);
+        assert!(springy.moves());
+        let stiff = Antenna { spring: None, ..springy };
+        assert!(!stiff.moves());
+    }
+
     /// The warthog's antenna, sequence 0's sprite on each of two vertices.
     fn reach_antenna(widths: [Option<f32>; 2]) -> Antenna {
         let vertex = |hermite_t: f32, width: Option<f32>| AntennaVertex {
@@ -537,7 +589,7 @@ mod tests {
             }),
             only_under: None,
             gen3_bitmap: None,
-            image: Arc::new(Image::Flat(super::super::super::materials::TextureImage {
+            image: Arc::new(Image::Flat(crate::app::materials::TextureImage {
                 rgba: Vec::new().into(),
                 width: 0,
                 height: 0,
@@ -611,6 +663,31 @@ mod tests {
         );
     }
 
+    /// A Halo 3 antenna on a node posed at twice its size is moved by the
+    /// node but keeps the tag's length, as Halo 2's and Reach's do.
+    #[test]
+    fn a_halo_3_antenna_keeps_its_length_on_a_scaled_node() {
+        let halo3 = Antenna {
+            spring: None,
+            ..reach_antenna([None; 2])
+        };
+        let doubled = [
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0, 0.0],
+        ];
+        let plain = halo3.quads(None, &side_view(), None);
+        let scaled = halo3.quads(Some(&doubled), &side_view(), None);
+        for (plain, scaled) in plain.iter().zip(&scaled) {
+            for (a, b) in plain.corners.iter().zip(&scaled.corners) {
+                assert!(
+                    (0..5).all(|axis| (a[axis] - b[axis]).abs() < 1e-5),
+                    "{a:?} against {b:?}"
+                );
+            }
+        }
+    }
+
     fn curve_point(antenna: &Antenna, t: f32) -> [f32; 3] {
         let curve = antenna.curve.unwrap();
         let end = curve.rest([0.0; 3], [0.0, 0.0, 1.0]);
@@ -650,7 +727,7 @@ mod tests {
             return;
         };
         let path = "objects\\vehicles\\human\\warthog\\bitmaps\\antenna";
-        let bitmap = load_referenced_tag_from_source(&source, path, "bitmap", b"bitm").unwrap();
+        let bitmap = load_referenced_tag_from_source(&source, path, "bitmap", *b"bitm").unwrap();
         let reach = antenna_sprite(
             &bitmap,
             0,

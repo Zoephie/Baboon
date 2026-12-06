@@ -2,6 +2,7 @@
 //! It owns the export prompts, menus, workers and writers; decoding belongs in `package` and saving edits in `save`.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// A mesh export waiting on the answer to "textures as well?".
 ///
@@ -401,11 +402,13 @@ fn chimp_level_cells(world: &World, package: &str) -> Vec<String> {
     let Some((directory, _)) = package.rsplit_once('/') else {
         return Vec::new();
     };
-    let prefix = format!("{directory}/_Generated_/").to_lowercase();
+    // Compared in place: lowercasing every package name was a `String` for
+    // each of ~104k packages, on the UI thread.
+    let prefix = format!("{directory}/_Generated_/");
     let mut cells: Vec<String> = world
         .packages()
         .iter()
-        .filter(|record| record.name.to_lowercase().starts_with(&prefix))
+        .filter(|record| crate::core::tag_path::strip_prefix_ignore_ascii_case(&record.name, &prefix).is_some())
         .map(|record| record.name.clone())
         .collect();
     cells.sort();
@@ -437,10 +440,19 @@ impl ChimpMeshFormat {
     }
 }
 
+/// Whether `original` and `payloads` may be older than the decoded exports.
+///
+/// Not `dirty` alone: a mod export settles the document clean while leaving
+/// both buffers as read from the game, so a clean document that was ever
+/// edited is rebuilt from its exports rather than trusted.
+fn chimp_read_bytes_stale(document: &ChimpDocument) -> bool {
+    document.dirty || document.edits > 0
+}
+
 /// The bytes of export `index` as the document holds it now.
 ///
 /// `payloads` are the bytes the package was read with. An edit changes the
-/// decoded export, not its payload, so for a dirty document those bytes are
+/// decoded export, not its payload, so for an edited document those bytes are
 /// stale; `serialize` writes the decoded export instead, as rebuilding the
 /// package does. An export that never decoded has only its payload. `None`
 /// when there is no such export.
@@ -452,7 +464,7 @@ fn chimp_export_bytes(
     let Some(payload) = document.payloads.get(index) else {
         return Ok(None);
     };
-    if document.dirty
+    if chimp_read_bytes_stale(document)
         && let Some(export) = document.exports.get(index)
         && let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded)
     {
@@ -462,18 +474,19 @@ fn chimp_export_bytes(
 }
 
 impl Baboon {
-    pub(super) fn extract_chimp_package(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_package(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
-        let bytes = if document.dirty {
+        let bytes = if chimp_read_bytes_stale(document) {
             let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
+                self.model.warning("Chimp must be mounted to extract an edited package");
                 return;
             };
             match rebuild_chimp_document(world, document) {
                 Ok((bytes, _)) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -488,13 +501,11 @@ impl Baboon {
         else {
             return;
         };
-        match fs::write(&path, bytes) {
-            Ok(()) => self.model.status = format!("Extracted {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        self.model.info(format!("Extracting {}…", path.display()));
+        spawn_chimp_file_write(&self.tx, ctx, path, bytes, "Extracted");
     }
 
-    pub(super) fn extract_chimp_export(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_export(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
@@ -511,15 +522,18 @@ impl Baboon {
         let payload = match chimp_export_bytes(document, index, |class, decoded| {
             let world = world.ok_or("Chimp must be mounted to extract an edited export")?;
             validate_chimp_header(document)?;
-            let names = document.header.name_map.copy_raw_names();
-            let resolver = world.resolver(&document.header, &document.original, &names);
+            let names = document.header.name_map.names();
+            let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
             write_export_in(class, decoded, world.usmap(), Some(&resolver))
                 .map_err(|error| format!("Could not serialize export {index}: {error:#}"))
         }) {
             Ok(Some(payload)) => payload,
-            Ok(None) => return,
+            Ok(None) => {
+                self.model.warning(format!("{package} has no exports to extract"));
+                return;
+            }
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -535,13 +549,11 @@ impl Baboon {
         else {
             return;
         };
-        match fs::write(&path, payload) {
-            Ok(()) => self.model.status = format!("Extracted {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        self.model.info(format!("Extracting {}…", path.display()));
+        spawn_chimp_file_write(&self.tx, ctx, path, payload, "Extracted");
     }
 
-    pub(super) fn extract_chimp_json(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_json(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
@@ -556,12 +568,14 @@ impl Baboon {
         else {
             return;
         };
-        match serde_json::to_vec_pretty(&value)
-            .and_then(|bytes| fs::write(&path, bytes).map_err(serde_json::Error::io))
-        {
-            Ok(()) => self.model.status = format!("Exported {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        // Formatted and written on a worker: a level package's dump is large.
+        self.model.info(format!("Exporting {}…", path.display()));
+        spawn_export(&self.tx, ctx, move || {
+            serde_json::to_vec_pretty(&value)
+                .and_then(|bytes| fs::write(&path, bytes).map_err(serde_json::Error::io))
+                .map(|()| format!("Exported {}", path.display()))
+                .map_err(|error| format!("Could not write {}: {error}", path.display()))
+        });
     }
 
     /// Ask which image format to extract a Texture2D as.
@@ -577,7 +591,7 @@ impl Baboon {
             .chimp
             .documents
             .get(package)
-            .map(|pane| pane.selected_export);
+            .and_then(|pane| pane.shown_texture_export());
         self.dialogs.open(ChimpTextureExportPrompt {
             kit: self.model.kits[kit_index].id,
             package: package.to_owned(),
@@ -588,10 +602,90 @@ impl Baboon {
     }
 
     /// Pick a destination and run the extraction the prompt described.
+    /// The mounted world an export of `kit` runs against, or why there is
+    /// none to say on the status line. Every export asks before its save
+    /// dialog and again after it, since the kit can close or remount while
+    /// the dialog is open.
+    /// Run an export that holds `kit`'s mounted world on a worker, counted in
+    /// [`ChimpFeature::exports_in_flight`] until it reports, panic or not.
+    pub(super) fn spawn_chimp_world_export<J>(&mut self, kit: KitId, ctx: &egui::Context, job: J)
+    where
+        J: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        *self.chimp.exports_in_flight.entry(kit).or_default() += 1;
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || WorkerMessage::ChimpExportFinished { kit, result: job() },
+            move |error| WorkerMessage::ChimpExportFinished {
+                kit,
+                result: Err(format!("The export failed: {error}")),
+            },
+        );
+    }
+
+    /// A world-holding Chimp export reported: count it out, then show its
+    /// result as any export's.
+    pub(in crate::app) fn handle_chimp_export_finished(
+        &mut self,
+        kit: KitId,
+        result: Result<String, String>,
+    ) {
+        if let Some(count) = self.chimp.exports_in_flight.get_mut(&kit) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.chimp.exports_in_flight.remove(&kit);
+            }
+        }
+        self.handle_export_finished(result);
+    }
+
+    fn chimp_export_world(&self, kit: KitId) -> Result<Arc<World>, String> {
+        let index = self
+            .model
+            .kit_index(kit)
+            .ok_or("The workspace this export came from is closed")?;
+        match &self.model.kits[index].chimp.mount {
+            ChimpMount::Ready(world) => Ok(Arc::clone(world)),
+            _ => Err("Chimp is not mounted right now; try the export again once it is".to_owned()),
+        }
+    }
+
+    /// A note for an export that reads `package` from the mount: when it is
+    /// open with unsaved edits, those are not in what gets written, and the
+    /// user is told so rather than left to find out. Empty otherwise.
+    fn chimp_unsaved_note(&self, kit: KitId, package: &str) -> String {
+        let dirty = self
+            .model
+            .kit_index(kit)
+            .and_then(|index| self.model.kits[index].chimp.documents.get(package))
+            .is_some_and(|document| document.dirty);
+        if dirty {
+            format!("; unsaved changes to {package} are not included")
+        } else {
+            String::new()
+        }
+    }
+
+    /// The same for a level export, which reads its cells and every mesh
+    /// they place from the mount: any open package of the kit with unsaved
+    /// edits may be one of them, and none of those edits is in the export.
+    fn chimp_unsaved_level_note(&self, kit: KitId) -> String {
+        let dirty = self
+            .model
+            .kit_index(kit)
+            .map_or(0, |index| self.model.kits[index].chimp.documents.values().filter(|document| document.dirty).count());
+        match dirty {
+            0 => String::new(),
+            1 => "; unsaved changes to 1 open package are not included".to_owned(),
+            count => format!("; unsaved changes to {count} open packages are not included"),
+        }
+    }
+
     pub(in crate::app) fn start_chimp_texture_export(
         &mut self,
         prompt: ChimpTextureExportPrompt,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let ChimpTextureExportPrompt {
             kit,
@@ -600,6 +694,10 @@ impl Baboon {
             export_index,
         } = prompt;
         let format = export.format;
+        if let Err(error) = self.chimp_export_world(kit) {
+            self.model.error(error);
+            return;
+        }
         let leaf = package.rsplit('/').next().unwrap_or("texture").to_owned();
         let (filter, extensions) = format.filter();
         let Some(path) = rfd::FileDialog::new()
@@ -610,17 +708,18 @@ impl Baboon {
         else {
             return;
         };
-        let Some(kit_index) = self.model.kits.iter().position(|entry| entry.id == kit) else {
-            return;
+        // Asked again: the kit can close, or remount, while the dialog is up.
+        let world = match self.chimp_export_world(kit) {
+            Ok(world) => world,
+            Err(error) => {
+                self.model.error(error);
+                return;
+            }
         };
-        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-            return;
-        };
-        let world = world.clone();
-        let tx = self.tx.clone();
-        self.model.status = format!("Extracting {package}…");
-        spawn_export(&tx, &ctx, move || {
-            write_chimp_texture(&world, &package, &path, export, export_index)
+        let note = self.chimp_unsaved_note(kit, &package);
+        self.model.info(format!("Extracting {package}…{note}"));
+        self.spawn_chimp_world_export(kit, ctx, move || {
+            write_chimp_texture(&world, &package, &path, export, export_index).map(|message| message + &note)
         });
     }
 
@@ -640,7 +739,7 @@ impl Baboon {
         };
         let cells = chimp_level_cells(world, package);
         if cells.is_empty() {
-            self.model.status = format!("{package} is not a World Partition level");
+            self.model.warning(format!("{package} is not a World Partition level"));
             return;
         }
         let default = SegmentBudget::default();
@@ -665,6 +764,16 @@ impl Baboon {
         prompt: ChimpLevelExportPrompt,
         ctx: egui::Context,
     ) {
+        // One level export at a time: the progress bar and the container
+        // write guard follow a single job.
+        if let Some(running) = &self.chimp.chimp_level_job {
+            self.model.warning(format!("{} is still exporting; wait for it to finish first", running.name));
+            return;
+        }
+        if let Err(error) = self.chimp_export_world(prompt.kit) {
+            self.model.error(error);
+            return;
+        }
         let Some(directory) = rfd::FileDialog::new()
             .set_title(format!(
                 "Export {} as {}",
@@ -675,13 +784,14 @@ impl Baboon {
         else {
             return;
         };
-        let Some(kit_index) = self.model.kits.iter().position(|kit| kit.id == prompt.kit) else {
-            return;
+        // Asked again: the kit can close, or remount, while the dialog is up.
+        let world = match self.chimp_export_world(prompt.kit) {
+            Ok(world) => world,
+            Err(error) => {
+                self.model.error(error);
+                return;
+            }
         };
-        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-            return;
-        };
-        let world = world.clone();
         let tx = self.tx.clone();
         let kit = prompt.kit;
         let name = prompt.name();
@@ -702,7 +812,8 @@ impl Baboon {
             total: cells.len(),
             phase_started: Instant::now(),
         });
-        self.model.status = format!("Exporting {name}…");
+        let note = self.chimp_unsaved_level_note(kit);
+        self.model.info(format!("Exporting {name}…{note}"));
         let panic_name = name.clone();
         spawn_worker(
             &self.tx.clone(),
@@ -712,6 +823,7 @@ impl Baboon {
                 let report = |phase, done, total| {
                     let _ = tx.send(WorkerMessage::ChimpLevelProgress {
                         kit,
+                        job,
                         phase,
                         done,
                         total,
@@ -747,8 +859,11 @@ impl Baboon {
                     .map_err(|error| error.to_string())
                     .map(|report| {
                         format!(
-                            "Exported {name}: {} meshes, {} placements, {} segment(s)",
-                            report.prototypes, report.instances, report.segments
+                            "Exported {name}: {} meshes, {} placements, {} segment(s){}",
+                            report.prototypes,
+                            report.instances,
+                            report.segments,
+                            level_export_losses(report.unreadable_meshes, &report.unreadable_named, report.dropped_placements)
                         )
                     }),
                     ChimpLevelFormat::Blender => write_blend_export(
@@ -757,17 +872,21 @@ impl Baboon {
                     .map_err(|error| error.to_string())
                     .map(|report| {
                         format!(
-                            "Exported {name}: {} meshes, {} placements, {} master(s). \
-                                 Run build_blend.py in Blender to build them.",
-                            report.meshes, report.placements, report.segments
+                            "Exported {name}: {} meshes, {} placements, {} master(s){}. \
+                                 Run {} in Blender to build them.",
+                            report.meshes,
+                            report.placements,
+                            report.segments,
+                            level_export_losses(report.unreadable_meshes, &report.unreadable_named, report.dropped_placements),
+                            super::level_blend::build_script_name(&name)
                         )
                     }),
                 };
                 WorkerMessage::ChimpLevelExportFinished {
                     job,
                     result: result.map(|message| match left_out {
-                        Some(left_out) => format!("{message}. {left_out}"),
-                        None => message,
+                        Some(left_out) => format!("{message}. {left_out}{note}"),
+                        None => message + &note,
                     }),
                 }
             },
@@ -785,6 +904,12 @@ impl Baboon {
         format: ChimpMeshFormat,
         _ctx: egui::Context,
     ) {
+        // Checked before the save dialog, as the texture and level exports
+        // do: a path picked for a kit that cannot export would be lost.
+        if !matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Ready(_)) {
+            self.model.warning("Chimp must be mounted to extract a mesh");
+            return;
+        }
         let suggested = format!(
             "{}.{}",
             package.rsplit('/').next().unwrap_or("mesh"),
@@ -798,9 +923,6 @@ impl Baboon {
         else {
             return;
         };
-        if !matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Ready(_)) {
-            return;
-        }
         // Asked once the destination is known, so the prompt can say exactly
         // where the textures would land.
         self.dialogs.open(ChimpMeshTexturePrompt {
@@ -817,16 +939,16 @@ impl Baboon {
         &mut self,
         prompt: ChimpMeshTexturePrompt,
         textures: ChimpTextureScope,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
-        let Some(kit_index) = self.model.kit_index(prompt.kit) else {
-            self.model.status = "The workspace this export came from is closed".to_owned();
-            return;
+        let world = match self.chimp_export_world(prompt.kit) {
+            Ok(world) => world,
+            Err(error) => {
+                self.model.error(error);
+                return;
+            }
         };
-        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-            return;
-        };
-        let world = world.clone();
+        let note = self.chimp_unsaved_note(prompt.kit, &prompt.package);
         let ChimpMeshTexturePrompt {
             package,
             format,
@@ -834,10 +956,9 @@ impl Baboon {
             path,
             ..
         } = prompt;
-        let tx = self.tx.clone();
-        self.model.status = format!("Extracting {package} as {}…", format.label());
-        spawn_export(&tx, &ctx, move || {
-            write_chimp_mesh(&world, &package, &path, format, textures, texture_export)
+        self.model.info(format!("Extracting {package} as {}…{note}", format.label()));
+        self.spawn_chimp_world_export(prompt.kit, ctx, move || {
+            write_chimp_mesh(&world, &package, &path, format, textures, texture_export).map(|message| message + &note)
         });
     }
 }
@@ -890,19 +1011,42 @@ pub(super) fn chimp_mesh_texture_subject(package: &str) -> Option<String> {
 /// The result is deduplicated and keeps its discovery order, so a texture shared
 /// by several materials is written once.
 fn chimp_mesh_texture_packages(world: &World, header: &FZenPackageHeader) -> Vec<String> {
-    let mut seen = HashSet::new();
+    material_texture_candidates(&header.imported_package_names, |material| {
+        load_chimp_package(world, material)
+            .ok()
+            .map(|document| document.header.imported_package_names)
+    })
+}
+
+/// The texture candidates reachable from the materials among `imports`, read
+/// with `imports_of`.
+///
+/// Walked to any depth, not one level: a material instance imports its
+/// parent material, and the parent's own imports are the shared master
+/// inputs. A material met on the way is walked, never offered as a texture.
+fn material_texture_candidates(
+    imports: &[String],
+    mut imports_of: impl FnMut(&str) -> Option<Vec<String>>,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
     let mut textures = Vec::new();
-    for material in header
-        .imported_package_names
+    let mut materials: std::collections::VecDeque<String> = imports
         .iter()
-        .filter(|path| is_chimp_material_package(path))
-    {
-        let Ok(document) = load_chimp_package(world, material) else {
+        .filter(|path| is_chimp_material_package(path) && seen.insert((*path).clone()))
+        .cloned()
+        .collect();
+    while let Some(material) = materials.pop_front() {
+        let Some(candidates) = imports_of(&material) else {
             continue;
         };
-        for candidate in &document.header.imported_package_names {
-            if seen.insert(candidate.clone()) {
-                textures.push(candidate.clone());
+        for candidate in candidates {
+            if !seen.insert(candidate.clone()) {
+                continue;
+            }
+            if is_chimp_material_package(&candidate) {
+                materials.push_back(candidate);
+            } else {
+                textures.push(candidate);
             }
         }
     }
@@ -916,6 +1060,12 @@ fn chimp_mesh_texture_packages(world: &World, header: &FZenPackageHeader) -> Vec
 /// Texture2D is simply not one, and is skipped rather than reported as a
 /// failure. Anything that *is* a texture and still could not be written is
 /// collected, because that is a real loss the caller should hear about.
+/// Whether a texture package's leaf name belongs to a mesh's `subject`, as
+/// [`chimp_mesh_texture_subject`] gives it: the leaf holds it, without case.
+fn texture_matches_subject(leaf: &str, subject: &str) -> bool {
+    crate::app::browser::contains_ignore_ascii_case(leaf, subject)
+}
+
 fn write_chimp_mesh_textures(
     world: &World,
     header: &FZenPackageHeader,
@@ -927,12 +1077,16 @@ fn write_chimp_mesh_textures(
     let mut written = 0usize;
     let mut failures = Vec::new();
     let mut created = false;
+    // Output stems already taken, without case: two texture packages with
+    // the same leaf in different folders would otherwise overwrite each
+    // other while both were counted as written.
+    let mut stems = HashSet::new();
     for package in packages {
         let leaf = package.rsplit('/').next().unwrap_or("texture");
         // Filtered before loading: decoding a texture only to discard it is the
         // expensive half of the export.
         if let Some(subject) = subject
-            && !leaf.to_lowercase().contains(subject)
+            && !texture_matches_subject(leaf, subject)
         {
             continue;
         }
@@ -952,9 +1106,15 @@ fn write_chimp_mesh_textures(
             }
             created = true;
         }
-        let output = directory.join(format!("{leaf}.{}", options.format.extension()));
-        match write_chimp_texture_previews(&previews, &package, &output, options, None) {
-            Ok(_) => written += 1,
+        let stem = unique_texture_stem(leaf, &mut stems);
+        let output = directory.join(format!("{stem}.{}", options.format.extension()));
+        match write_chimp_texture_preview_files(&previews, &package, &output, options, None) {
+            Ok(files) => {
+                written += 1;
+                // Blocks or layers that failed are a loss the caller hears
+                // about, even when the rest of the texture was written.
+                failures.extend(files.skipped.into_iter().map(|skipped| format!("{package}: {skipped}")));
+            }
             Err(error) => failures.push(error),
         }
     }
@@ -1038,6 +1198,36 @@ fn write_chimp_texture_previews(
     options: ChimpTextureExport,
     export_index: Option<usize>,
 ) -> Result<String, String> {
+    write_chimp_texture_preview_files(previews, package, output, options, export_index).map(|files| files.message)
+}
+
+/// `leaf`, or `leaf_2`, `leaf_3`... when an earlier texture of the same
+/// export already took it (compared without case, as Windows does).
+fn unique_texture_stem(leaf: &str, taken: &mut HashSet<String>) -> String {
+    let mut stem = leaf.to_owned();
+    let mut number = 2;
+    while !taken.insert(stem.to_lowercase()) {
+        stem = format!("{leaf}_{number}");
+        number += 1;
+    }
+    stem
+}
+
+/// What writing one texture's files produced.
+struct TextureFiles {
+    /// The status line, naming what was skipped.
+    message: String,
+    /// Each block or layer that could not be written, with why.
+    skipped: Vec<String>,
+}
+
+fn write_chimp_texture_preview_files(
+    previews: &[ChimpTexturePreview],
+    package: &str,
+    output: &Path,
+    options: ChimpTextureExport,
+    export_index: Option<usize>,
+) -> Result<TextureFiles, String> {
     let ChimpTextureExport { format, split_udim } = options;
     let surfaces = chimp_selected_surfaces(previews, package, export_index)?;
     let stem = output
@@ -1059,6 +1249,8 @@ fn write_chimp_texture_previews(
     };
     let mut written = Vec::new();
     let mut failures = Vec::new();
+    // Files written from a lower mip because the top level could not be read.
+    let mut degraded = Vec::new();
 
     for (layer_index, layer) in surfaces.layers.iter().enumerate() {
         let layer_suffix = if surfaces.layers.len() > 1 {
@@ -1070,7 +1262,11 @@ fn write_chimp_texture_previews(
             let name = format!("{stem}{layer_suffix}.{}", format.extension());
             let path = directory.join(&name);
             match write_stitched_layer(surfaces, layer_index, layer, format, &path) {
-                Ok(()) => written.push(name),
+                Ok(0) => written.push(name),
+                Ok(level) => {
+                    degraded.push(format!("{name} from mip {level} (the top level is unreadable)"));
+                    written.push(name);
+                }
                 Err(error) => failures.push(format!("{name}: {error}")),
             }
             continue;
@@ -1103,10 +1299,7 @@ fn write_chimp_texture_previews(
                     }
                     ChimpTextureFormat::Tiff | ChimpTextureFormat::Png => write_flat_block(
                         layer,
-                        blocks_x,
-                        blocks_y,
-                        block_x,
-                        block_y,
+                        TextureBlock { blocks_x, blocks_y, block_x, block_y },
                         format,
                         &mut decoded_levels,
                         &path,
@@ -1132,10 +1325,16 @@ fn write_chimp_texture_previews(
         written.len(),
         if written.len() == 1 { "" } else { "s" }
     );
-    if !failures.is_empty() {
-        message.push_str(&format!("; skipped {}", failures.join("; ")));
+    if !degraded.is_empty() {
+        let _ = write!(message, "; {}", degraded.join("; "));
     }
-    Ok(message)
+    if !failures.is_empty() {
+        let _ = write!(message, "; skipped {}", failures.join("; "));
+    }
+    Ok(TextureFiles {
+        message,
+        skipped: failures,
+    })
 }
 
 /// The finest level that holds every tile of this UDIM block and still divides
@@ -1159,17 +1358,24 @@ fn block_base_level(
 }
 
 /// Write one UDIM block of one layer as a single flat RGBA8 image.
-#[allow(clippy::too_many_arguments)]
-fn write_flat_block(
-    layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces,
+/// One block of a texture split into a `blocks_x` by `blocks_y` grid
+/// (a virtual texture's UDIM tiles), at column `block_x`, row `block_y`.
+#[derive(Clone, Copy)]
+struct TextureBlock {
     blocks_x: u32,
     blocks_y: u32,
     block_x: u32,
     block_y: u32,
+}
+
+fn write_flat_block(
+    layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces,
+    block: TextureBlock,
     format: ChimpTextureFormat,
     decoded_levels: &mut HashMap<usize, Vec<u8>>,
     path: &Path,
 ) -> Result<(), String> {
+    let TextureBlock { blocks_x, blocks_y, block_x, block_y } = block;
     let level = block_base_level(layer, blocks_x, blocks_y, block_x, block_y)
         .ok_or_else(|| "no mip covers this block".to_owned())?;
     let surface = &layer.mips[level];
@@ -1209,45 +1415,62 @@ fn write_flat_block(
 /// gaps at its finest levels, and filling them means magnifying from the level
 /// below, which cannot be expressed in compressed blocks; that case writes one
 /// RGBA8 level instead so the image is complete rather than holed.
+/// Returns the mip level written: 0, or the first readable one below an
+/// unreadable top level.
 fn write_stitched_layer(
     surfaces: &Texture2dSurfaces,
     layer_index: usize,
     layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces,
     format: ChimpTextureFormat,
     path: &Path,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let has_gaps = layer
         .mips
         .iter()
         .any(|surface| !surface.missing_tiles.is_empty());
     if matches!(format, ChimpTextureFormat::Dds) && !has_gaps {
-        return write_dds_block(layer, 1, 1, 0, 0, path);
+        return write_dds_block(layer, 1, 1, 0, 0, path).map(|()| 0);
     }
 
+    // A leading mip that cannot be read is skipped, as the DDS path does,
+    // so the texture still exports from the first level that can.
+    let level = first_readable_mip(layer);
     let rgba = surfaces
-        .display_rgba8(layer_index, 0)
+        .display_rgba8(layer_index, level)
         .map_err(|error| format!("{error:#}"))?;
-    let (width, height) = (surfaces.width, surfaces.height);
+    let (width, height) = layer
+        .mips
+        .get(level)
+        .map_or((surfaces.width, surfaces.height), |surface| (surface.width, surface.height));
     if !matches!(format, ChimpTextureFormat::Dds) {
-        return write_flat_image(&rgba, width, height, format, path);
+        return write_flat_image(&rgba, width, height, format, path).map(|()| level);
     }
 
-    let dxgi = blam_tags::bitmap::dds::ue_dxgi_format("PF_R8G8B8A8")
+    let dxgi = blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8
+        .dxgi_format()
         .ok_or_else(|| "RGBA8 has no DDS equivalent".to_owned())?;
     let mut file = fs::File::create(path)
         .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
     blam_tags::bitmap::dds::write_dds_dxgi(
         &mut file,
         dxgi,
-        width,
-        height,
-        1,
-        1,
-        None,
-        Some(32),
+        &blam_tags::bitmap::dds::DdsSurface {
+            width,
+            height,
+            mipmap_levels: 1,
+            layers: 1,
+            size: blam_tags::bitmap::dds::DdsSize::bits(width, 32),
+        },
         &rgba,
     )
+    .map(|()| level)
     .map_err(|error| format!("Could not encode {}: {error}", path.display()))
+}
+
+/// The first mip of `layer` whose data could be read, or 0 when none can
+/// (the decode then reports why).
+fn first_readable_mip(layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces) -> usize {
+    layer.mips.iter().position(|surface| surface.data.is_ok()).unwrap_or(0)
 }
 
 fn write_flat_image(
@@ -1285,7 +1508,7 @@ fn write_dds_block(
     block_y: u32,
     path: &Path,
 ) -> Result<(), String> {
-    let mut format_name: Option<String> = None;
+    let mut format_name: Option<blam_tags::bitmap::unreal::UePixelFormat> = None;
     let mut dimensions: Option<(u32, u32)> = None;
     let mut payload = Vec::new();
     let mut levels = 0u32;
@@ -1317,7 +1540,8 @@ fn write_dds_block(
             break;
         }
         let (unit_x, unit_y, unit_bytes) =
-            blam_tags::iostore::asset::texture2d::ue_format_info(&surface.pixel_format)
+            surface.pixel_format
+                .block_info()
                 .ok_or_else(|| format!("{} has no DDS block size", surface.pixel_format))?;
         let surface_bw = surface.width.div_ceil(unit_x);
         let surface_bh = surface.height.div_ceil(unit_y);
@@ -1348,11 +1572,12 @@ fn write_dds_block(
 
     let format_name = format_name.ok_or_else(|| "no mip decoded".to_owned())?;
     let (width, height) = dimensions.ok_or_else(|| "no mip decoded".to_owned())?;
-    let dxgi = blam_tags::bitmap::dds::ue_dxgi_format(&format_name)
+    let dxgi = format_name
+        .dxgi_format()
         .ok_or_else(|| format!("{format_name} has no DDS equivalent"))?;
-    let (unit_x, unit_y, unit_bytes) =
-        blam_tags::iostore::asset::texture2d::ue_format_info(&format_name)
-            .ok_or_else(|| format!("{format_name} has no DDS block size"))?;
+    let (unit_x, unit_y, unit_bytes) = format_name
+        .block_info()
+        .ok_or_else(|| format!("{format_name} has no DDS block size"))?;
     let compressed = unit_x > 1 || unit_y > 1;
 
     let mut file = fs::File::create(path)
@@ -1360,12 +1585,17 @@ fn write_dds_block(
     blam_tags::bitmap::dds::write_dds_dxgi(
         &mut file,
         dxgi,
-        width,
-        height,
-        levels,
-        1,
-        compressed.then_some((unit_x, unit_y, unit_bytes)),
-        (!compressed).then_some(unit_bytes * 8),
+        &blam_tags::bitmap::dds::DdsSurface {
+            width,
+            height,
+            mipmap_levels: levels,
+            layers: 1,
+            size: if compressed {
+                blam_tags::bitmap::dds::DdsSize::blocks(width, height, (unit_x, unit_y, unit_bytes))
+            } else {
+                blam_tags::bitmap::dds::DdsSize::bits(width, unit_bytes * 8)
+            },
+        },
         &payload,
     )
     .map_err(|error| format!("Could not encode {}: {error}", path.display()))
@@ -1384,71 +1614,77 @@ fn write_chimp_mesh(
     let document = load_chimp_package(world, package)?;
     let kind = chimp_mesh_kind(&document.exports)
         .ok_or_else(|| format!("{package} is not a StaticMesh or SkeletalMesh"))?;
-    let materials = chimp_material_names(&document.header);
+    let materials = chimp_mesh_material_names(&document, kind);
+    // Decoded before the output is created: a mesh that fails to decode must
+    // not leave an empty file behind, or truncate one the user picked.
+    enum DecodedMesh {
+        Skeletal(SkeletalMesh),
+        Static(StaticMesh),
+    }
+    let decoded = match kind {
+        ChimpMeshKind::Skeletal => DecodedMesh::Skeletal(
+            SkeletalMesh::from_package(
+                &document.bytes,
+                document.header.name_map.names(),
+                document.header.summary.header_size as usize,
+            )
+            .map_err(|error| format!("Could not decode {package}: {error:#}"))?,
+        ),
+        ChimpMeshKind::Static => {
+            DecodedMesh::Static(
+                read_chimp_static_mesh(
+                    world,
+                    &document.provider,
+                    &document.bytes,
+                    document.header.summary.header_size as usize,
+                )
+                .map_err(|error| format!("Could not decode {package}: {error:#}"))?,
+            )
+        }
+    };
     let mut writer = std::io::BufWriter::new(
         fs::File::create(output)
             .map_err(|error| format!("Could not create {}: {error}", output.display()))?,
     );
-    match kind {
-        ChimpMeshKind::Skeletal => {
-            let mesh = SkeletalMesh::from_package(
-                &document.bytes,
-                &document.header.name_map.copy_raw_names(),
-                document.header.summary.header_size as usize,
+    match decoded {
+        DecodedMesh::Skeletal(mesh) => match format {
+            ChimpMeshFormat::Jms => chimp_skeletal_mesh_to_jms(&mesh, &materials)
+                .write(&mut writer, 8213)
+                .map_err(|error| error.to_string())?,
+            ChimpMeshFormat::Psk => blam_tags::iostore::asset::actorx::write_skeletal_mesh(
+                &mesh,
+                &materials,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Psk,
+                &mut writer,
             )
-            .map_err(|error| format!("Could not decode {package}: {error:#}"))?;
-            match format {
-                ChimpMeshFormat::Jms => chimp_skeletal_mesh_to_jms(&mesh, &materials)
-                    .write(&mut writer, 8213)
-                    .map_err(|error| error.to_string())?,
-                ChimpMeshFormat::Psk => blam_tags::iostore::actorx::write_skeletal_mesh(
-                    &mesh,
-                    &materials,
-                    blam_tags::iostore::actorx::ActorXFormat::Psk,
-                    &mut writer,
-                )
-                .map_err(|error| error.to_string())?,
-                ChimpMeshFormat::Pskx => blam_tags::iostore::actorx::write_skeletal_mesh(
-                    &mesh,
-                    &materials,
-                    blam_tags::iostore::actorx::ActorXFormat::Pskx,
-                    &mut writer,
-                )
-                .map_err(|error| error.to_string())?,
-            }
-        }
-        ChimpMeshKind::Static => {
-            let archive = &world.archives()[document.provider.container];
-            let bulk = archive
-                .chunk_index_for(&document.provider.entry_path)
-                .ok()
-                .and_then(|chunk| archive.read_bulk_for(chunk, 0).ok());
-            let mesh = StaticMesh::from_package_preferring_nanite(
-                &document.bytes,
-                document.header.summary.header_size as usize,
-                bulk.as_deref(),
+            .map_err(|error| error.to_string())?,
+            ChimpMeshFormat::Pskx => blam_tags::iostore::asset::actorx::write_skeletal_mesh(
+                &mesh,
+                &materials,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Pskx,
+                &mut writer,
             )
-            .map_err(|error| format!("Could not decode {package}: {error:#}"))?;
-            match format {
-                ChimpMeshFormat::Jms => chimp_static_mesh_to_jms(&mesh, &materials)
-                    .write(&mut writer, 8213)
-                    .map_err(|error| error.to_string())?,
-                ChimpMeshFormat::Psk => blam_tags::iostore::actorx::write_static_mesh(
-                    &mesh,
-                    &materials,
-                    blam_tags::iostore::actorx::ActorXFormat::Psk,
-                    &mut writer,
-                )
+            .map_err(|error| error.to_string())?,
+        },
+        DecodedMesh::Static(mesh) => match format {
+            ChimpMeshFormat::Jms => chimp_static_mesh_to_jms(&mesh, &materials)
+                .write(&mut writer, 8213)
                 .map_err(|error| error.to_string())?,
-                ChimpMeshFormat::Pskx => blam_tags::iostore::actorx::write_static_mesh(
-                    &mesh,
-                    &materials,
-                    blam_tags::iostore::actorx::ActorXFormat::Pskx,
-                    &mut writer,
-                )
-                .map_err(|error| error.to_string())?,
-            }
-        }
+            ChimpMeshFormat::Psk => blam_tags::iostore::asset::actorx::write_static_mesh(
+                &mesh,
+                &materials,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Psk,
+                &mut writer,
+            )
+            .map_err(|error| error.to_string())?,
+            ChimpMeshFormat::Pskx => blam_tags::iostore::asset::actorx::write_static_mesh(
+                &mesh,
+                &materials,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Pskx,
+                &mut writer,
+            )
+            .map_err(|error| error.to_string())?,
+        },
     }
     writer
         .flush()
@@ -1482,22 +1718,21 @@ fn write_chimp_mesh(
             Some(subject) => format!(" matching \"{subject}\""),
             None => String::new(),
         };
-        message.push_str(&match (written, failures.len()) {
-            (0, 0) => format!(
+        let _ = match (written, failures.len()) {
+            (0, 0) => write!(
+                message,
                 ", but no texture{scope} could be read from its materials — nothing was written \
                  to {}",
                 directory.display()
             ),
-            (_, 0) => format!(
-                ", with {written} texture(s){scope} in {}",
-                directory.display()
-            ),
-            (_, count) => format!(
+            (_, 0) => write!(message, ", with {written} texture(s){scope} in {}", directory.display()),
+            (_, count) => write!(
+                message,
                 ", with {written} texture(s){scope} in {} — {count} failed: {}",
                 directory.display(),
                 failures.join("; ")
             ),
-        });
+        };
     }
     Ok(message)
 }
@@ -1508,7 +1743,7 @@ pub(in crate::app) fn chimp_skeletal_mesh_to_jms(
     mesh: &SkeletalMesh,
     material_names: &[String],
 ) -> blam_tags::jms::JmsFile {
-    blam_tags::iostore::actorx::skeletal_mesh_to_jms(mesh, material_names)
+    blam_tags::iostore::asset::actorx::skeletal_mesh_to_jms(mesh, material_names)
 }
 
 /// Canonical Unreal static-mesh to JMS conversion shared by Chimp's direct
@@ -1517,7 +1752,7 @@ pub(in crate::app) fn chimp_static_mesh_to_jms(
     mesh: &StaticMesh,
     material_names: &[String],
 ) -> blam_tags::jms::JmsFile {
-    blam_tags::iostore::actorx::static_mesh_to_jms(mesh, material_names)
+    blam_tags::iostore::asset::actorx::static_mesh_to_jms(mesh, material_names)
 }
 
 pub(super) fn chimp_mesh_export_menu(
@@ -1527,16 +1762,11 @@ pub(super) fn chimp_mesh_export_menu(
 ) {
     let format = right_opening_menu_button(ui, "Extract mesh", 220.0, |ui| {
         style_list_menu(ui);
-        for format in [
+        [
             ChimpMeshFormat::Jms,
             ChimpMeshFormat::Psk,
             ChimpMeshFormat::Pskx,
-        ] {
-            if ui.button(format.label()).clicked() {
-                return Some(format);
-            }
-        }
-        None
+        ].into_iter().find(|&format| ui.button(format.label()).clicked())
     })
     .inner
     .flatten();
@@ -1555,16 +1785,10 @@ pub(super) fn chimp_level_export_menu(
 ) {
     let selected = right_opening_menu_button(ui, "Export level", 220.0, |ui| {
         style_list_menu(ui);
-        for format in [ChimpLevelFormat::SegmentedUsd, ChimpLevelFormat::Blender] {
-            if ui
+        [ChimpLevelFormat::SegmentedUsd, ChimpLevelFormat::Blender].into_iter().find(|&format| ui
                 .button(format.label())
                 .on_hover_text(format.summary())
-                .clicked()
-            {
-                return Some(format);
-            }
-        }
-        None
+                .clicked())
     })
     .inner
     .flatten();
@@ -1574,9 +1798,109 @@ pub(super) fn chimp_level_export_menu(
     }
 }
 
+/// Write `bytes` to `path` on a worker, as the texture, mesh and level exports
+/// do, reporting "`done` <path>" or why it failed. A package or a legacy-pak
+/// file can be large, and writing it in the click held the frame.
+fn spawn_chimp_file_write(
+    tx: &std::sync::mpsc::Sender<WorkerMessage>,
+    ctx: &egui::Context,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    done: &'static str,
+) {
+    spawn_export(tx, ctx, move || {
+        fs::write(&path, bytes)
+            .map(|()| format!("{done} {}", path.display()))
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))
+    });
+}
+
+/// What a level export left out while writing, for the end of its message:
+/// meshes that could not be read, and the placements of them that were
+/// dropped as a result. Empty when nothing was lost.
+/// The first unreadable mesh is named with its error, so the message says
+/// why; the README beside the export lists the rest.
+fn level_export_losses(
+    unreadable_meshes: usize,
+    unreadable_named: &[(String, String)],
+    dropped_placements: usize,
+) -> String {
+    if unreadable_meshes == 0 && dropped_placements == 0 {
+        return String::new();
+    }
+    let first = unreadable_named
+        .first()
+        .map(|(package, error)| format!(" (first: {package}: {error})"))
+        .unwrap_or_default();
+    format!("; {unreadable_meshes} mesh(es) could not be read{first}, {dropped_placements} placement(s) dropped")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mesh that only references a material instance still reaches the
+    /// parent material's textures, and the parent is not offered as one.
+    #[test]
+    fn texture_discovery_walks_through_a_material_instance_to_its_parent() {
+        let imports_of = |material: &str| -> Option<Vec<String>> {
+            Some(match material {
+                "/Game/MI_Rock" => vec!["/Game/M_Master".to_owned(), "/Game/T_Rock_D".to_owned()],
+                "/Game/M_Master" => vec!["/Game/T_Detail_N".to_owned(), "/Game/MI_Rock".to_owned()],
+                _ => return None,
+            })
+        };
+        let found = material_texture_candidates(&["/Game/MI_Rock".to_owned(), "/Game/SM_Rock".to_owned()], imports_of);
+        assert_eq!(found, ["/Game/T_Rock_D", "/Game/T_Detail_N"]);
+    }
+
+/// A flat export starts at the first mip that can be read, as the DDS path
+    /// does, rather than failing on an unreadable top level.
+    #[test]
+    fn a_flat_export_starts_at_the_first_readable_mip() {
+        use blam_tags::iostore::asset::texture2d::{TextureLayerSurfaces, TextureSurface};
+        let surface = |edge: u32, data: Result<Vec<u8>, String>| TextureSurface {
+            width: edge,
+            height: edge,
+            pixel_format: blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8,
+            data,
+            missing_tiles: Vec::new(),
+            tile_size: 0,
+        };
+        let layer = TextureLayerSurfaces {
+            pixel_format: blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8,
+            mips: vec![surface(4, Err("bulk missing".to_owned())), surface(2, Ok(vec![0; 16])), surface(1, Ok(vec![0; 4]))],
+        };
+        assert_eq!(first_readable_mip(&layer), 1);
+    }
+
+        /// Two texture packages with the same leaf get different output names,
+    /// compared without case, so neither overwrites the other.
+    #[test]
+    fn same_leaf_textures_get_distinct_output_names() {
+        let mut taken = HashSet::new();
+        assert_eq!(unique_texture_stem("T_Rock_D", &mut taken), "T_Rock_D");
+        assert_eq!(unique_texture_stem("t_rock_d", &mut taken), "t_rock_d_2");
+        assert_eq!(unique_texture_stem("T_Rock_D", &mut taken), "T_Rock_D_3");
+        assert_eq!(unique_texture_stem("T_Sand_D", &mut taken), "T_Sand_D");
+    }
+
+    #[test]
+    fn a_level_export_that_lost_meshes_says_so() {
+        assert_eq!(level_export_losses(0, &[], 0), "");
+        let losses = level_export_losses(2, &[], 5);
+        assert!(losses.contains("2 mesh(es) could not be read"), "{losses}");
+        assert!(losses.contains("5 placement(s) dropped"), "{losses}");
+    }
+
+    /// The message says why the first unreadable mesh failed, not only how
+    /// many did.
+    #[test]
+    fn a_level_export_names_the_first_unreadable_mesh_and_its_error() {
+        let named = [("/Game/SM_Rock".to_owned(), "truncated export".to_owned())];
+        let losses = level_export_losses(2, &named, 5);
+        assert!(losses.contains("/Game/SM_Rock: truncated export"), "{losses}");
+    }
 
     /// An edit changes the decoded export, not the payload it was read from,
     /// so extracting a dirty document's export used to write the bytes from
@@ -1599,6 +1923,16 @@ mod tests {
             Some(&b"as edited"[..])
         );
         assert_eq!(chimp_export_bytes(&document, 1, serialize).unwrap(), None);
+
+        // Settled clean by a mod export, which leaves the payloads as read
+        // from the game: still the edit.
+        document.dirty = false;
+        document.edits = 1;
+        assert_eq!(
+            chimp_export_bytes(&document, 0, serialize).unwrap().as_deref(),
+            Some(&b"as edited"[..]),
+            "a saved edit is still the edit, not the shipped payload"
+        );
     }
 
     #[test]
@@ -1634,7 +1968,7 @@ mod tests {
     fn the_subject_matches_a_models_textures_and_not_the_shared_ones() {
         let subject = chimp_mesh_texture_subject("/Game/Art/SM_AssaultRifle_GunBody_M_Default")
             .expect("subject");
-        let matches = |leaf: &str| leaf.to_lowercase().contains(&subject);
+        let matches = |leaf: &str| texture_matches_subject(leaf, &subject);
         assert!(matches("T_AssaultRifle_GunBody_D"));
         assert!(matches("T_assaultrifle_ORM"));
         assert!(matches("T_AssaultRifle_Decal_01"));
@@ -1643,6 +1977,35 @@ mod tests {
         assert!(!matches("T_MasterNoise_01"));
         assert!(!matches("T_Default_Normal"));
         assert!(!matches("T_Brute_D"));
+    }
+
+    /// A texture export from a kit whose Chimp is not mounted, or that has
+    /// closed, says why instead of returning without a word.
+    #[test]
+    fn a_texture_export_without_a_mounted_kit_says_why() {
+        let mut app = Baboon::for_test();
+        let prompt = |kit| ChimpTextureExportPrompt {
+            kit,
+            package: "/Game/Art/T_Crate".to_owned(),
+            export: ChimpTextureExport::default(),
+            export_index: None,
+        };
+        let kit = app.model.kits[0].id;
+        app.start_chimp_texture_export(prompt(kit), &egui::Context::default());
+        assert_eq!(app.model.status, "Chimp is not mounted right now; try the export again once it is");
+        app.start_chimp_texture_export(prompt(KitId(u64::MAX)), &egui::Context::default());
+        assert_eq!(app.model.status, "The workspace this export came from is closed");
+    }
+
+    /// A mesh export on a kit whose Chimp is not mounted says so before any
+    /// save dialog opens, rather than losing the path the user picks.
+    #[test]
+    fn a_mesh_extract_on_an_unmounted_kit_refuses_before_asking_for_a_path() {
+        let mut app = Baboon::for_test();
+        assert!(!matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_)));
+        app.begin_extract_chimp_mesh(0, "/Game/Art/SM_Crate", ChimpMeshFormat::Pskx, egui::Context::default());
+        assert_eq!(app.model.status, "Chimp must be mounted to extract a mesh");
+        assert!(app.dialogs.get::<ChimpMeshTexturePrompt>().is_none());
     }
 
     #[test]
@@ -1668,7 +2031,7 @@ mod tests {
         let mut signed = 0.0;
         let mut absolute = 0.0;
         let mut count = 0usize;
-        for triangle in preview.preview.indices.chunks_exact(3) {
+        for triangle in preview.preview.indices.as_chunks::<3>().0.iter() {
             let Some(a) = preview.preview.vertices.get(triangle[0] as usize) else {
                 continue;
             };
@@ -1827,9 +2190,9 @@ mod tests {
     /// from the number. Flipping is the mistake, so pin the direction against a
     /// set whose rows are told apart by their authored resolution.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn udim_rows_are_numbered_downward_from_the_top() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()
@@ -1891,9 +2254,9 @@ mod tests {
     /// reassembled while still compressed, split back into UDIM blocks, and
     /// written with their full mip chain.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_udim_virtual_texture_extracts_to_numbered_dds_files() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let target = std::env::var("CE_TEXTURE_PACKAGE")
             .unwrap_or_else(|_| "T_MI_FloodTank_Default_D".to_owned())
@@ -1910,7 +2273,7 @@ mod tests {
         assert!(surfaces.is_virtual, "{package} should be a virtual texture");
         assert!(surfaces.is_udim(), "{package} should be a UDIM set");
         // Tiles were cropped in block space, so the surface is still compressed.
-        assert_eq!(surfaces.layers[0].mips[0].pixel_format, "PF_DXT1");
+        assert_eq!(surfaces.layers[0].mips[0].pixel_format, blam_tags::bitmap::unreal::UePixelFormat::Dxt1);
 
         let directory = std::env::temp_dir().join(format!("baboon-dds-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -1995,9 +2358,9 @@ mod tests {
     /// Turning the split off writes one stitched image covering every UDIM
     /// block, for an engine that cannot import a numbered set.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn unsplit_udim_exports_one_stitched_image() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()
@@ -2039,9 +2402,9 @@ mod tests {
     /// A mesh's textures follow the format chosen in the prompt, not a fixed
     /// TIFF, and land beside the mesh in `textures2d`.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn mesh_textures_use_the_chosen_image_format() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let index = index_chimp_package_types(&world);
         let mesh = world
@@ -2094,9 +2457,9 @@ mod tests {
     /// Scratch helper: export a texture to DDS and report each file's header.
     /// `CE_TEXTURE_PACKAGE` picks it, `CE_TEXTURE_DDS_DIR` says where.
     #[test]
-    #[ignore = "manual check; set CE_PAKS and CE_TEXTURE_DDS_DIR"]
+    #[ignore = "manual check; set BLAM_TEST_CE_PAKS and CE_TEXTURE_DDS_DIR"]
     fn real_texture_to_dds_report() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let directory =
             std::path::PathBuf::from(std::env::var("CE_TEXTURE_DDS_DIR").expect("set dir"));
         std::fs::create_dir_all(&directory).unwrap();
@@ -2158,9 +2521,9 @@ mod tests {
     /// `CE_TEXTURE_PACKAGE` picks the texture, `CE_TEXTURE_MIP` the level and
     /// `CE_TEXTURE_PNG` the output path.
     #[test]
-    #[ignore = "manual visual check; set CE_PAKS and CE_TEXTURE_PNG"]
+    #[ignore = "manual visual check; set BLAM_TEST_CE_PAKS and CE_TEXTURE_PNG"]
     fn real_texture_mip_to_png() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let out = std::env::var("CE_TEXTURE_PNG").expect("set CE_TEXTURE_PNG");
         let level: usize = std::env::var("CE_TEXTURE_MIP")
             .ok()
@@ -2190,9 +2553,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_meshes_preview_and_extract_to_jms_and_actorx() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let type_index = index_chimp_package_types(&world);
 
@@ -2288,10 +2651,14 @@ mod tests {
         }
     }
 
+    /// Baboon's half of the spirit dropship check: the Chimp preview shows the
+    /// mesh `StaticMesh::from_nanite` builds, and the PSKX export keeps every
+    /// non-degenerate face. The decode and repair checks live in blam-tags
+    /// (`tests/ce_nanite_spiritdropship.rs`).
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_spiritdropship_nanite_export_is_complete() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()
@@ -2313,45 +2680,13 @@ mod tests {
         let bulk = archive
             .read_bulk_for(chunk, 0)
             .expect("Nanite static mesh has readable bulk data");
-        let resources = blam_tags::iostore::nanite::NaniteResources::parse(
+        let resources = blam_tags::iostore::asset::nanite::NaniteResources::parse(
             &document.original,
             document.header.summary.header_size as usize,
         )
         .expect("static mesh has Nanite resources");
         let nanite =
-            blam_tags::iostore::nanite::decode_nanite(&document.original, &bulk, &resources);
-        let mut miswound_triangles = 0usize;
-        let mut duplicate_index_triangles = 0usize;
-        let mut zero_area_triangles = 0usize;
-        for triangle in &nanite.triangles {
-            if triangle[0] == triangle[1]
-                || triangle[1] == triangle[2]
-                || triangle[0] == triangle[2]
-            {
-                duplicate_index_triangles += 1;
-            }
-            let [a, b, c] = triangle.map(|index| nanite.positions[index as usize]);
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let face = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            if face[0] * face[0] + face[1] * face[1] + face[2] * face[2] <= 1.0e-12 {
-                zero_area_triangles += 1;
-            }
-            let normal = triangle.iter().fold([0.0; 3], |mut total, index| {
-                let normal = nanite.normals[*index as usize];
-                total[0] += normal[0];
-                total[1] += normal[1];
-                total[2] += normal[2];
-                total
-            });
-            if face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2] > 0.0 {
-                miswound_triangles += 1;
-            }
-        }
+            blam_tags::iostore::asset::nanite::decode_nanite(&document.original, &bulk, &resources);
         let converted = StaticMesh::from_nanite(&nanite);
         let preview = pane
             .mesh_preview
@@ -2360,268 +2695,16 @@ mod tests {
             .expect("Nanite static mesh has a Chimp preview");
         assert_eq!(preview.preview.vertices.len(), converted.vertices.len());
         assert_eq!(preview.preview.indices.len(), converted.indices.len());
-        let mut converted_miswound_triangles = 0usize;
-        let mut severe_uv_stretch_triangles = 0usize;
-        let mut maximum_uv_per_cm = 0.0f32;
-        let mut long_uv_edge_triangles = 0usize;
-        let mut negative_wrap_span_triangles = 0usize;
-        let mut maximum_uv_edge = 0.0f32;
-        for triangle in converted.indices.chunks_exact(3) {
-            let a = converted.vertices[triangle[0] as usize].position;
-            let b = converted.vertices[triangle[1] as usize].position;
-            let c = converted.vertices[triangle[2] as usize].position;
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let face = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            let normal = triangle.iter().fold([0.0; 3], |mut total, index| {
-                let normal = converted.vertices[*index as usize].normal;
-                total[0] += normal[0];
-                total[1] += normal[1];
-                total[2] += normal[2];
-                total
-            });
-            if face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2] > 0.0 {
-                converted_miswound_triangles += 1;
-            }
-            let mut severe_uv_stretch = false;
-            let mut long_uv_edge = false;
-            for [left, right] in [[0usize, 1usize], [1, 2], [2, 0]] {
-                let left = &converted.vertices[triangle[left] as usize];
-                let right = &converted.vertices[triangle[right] as usize];
-                let dx = left.position[0] - right.position[0];
-                let dy = left.position[1] - right.position[1];
-                let dz = left.position[2] - right.position[2];
-                let position_distance_squared = dx * dx + dy * dy + dz * dz;
-                if position_distance_squared <= 1.0e-12 {
-                    continue;
-                }
-                let du = left.uv[0] - right.uv[0];
-                let dv = left.uv[1] - right.uv[1];
-                let uv_edge = (du * du + dv * dv).sqrt();
-                maximum_uv_edge = maximum_uv_edge.max(uv_edge);
-                long_uv_edge |= uv_edge > 2.0;
-                let uv_per_cm = ((du * du + dv * dv) / position_distance_squared).sqrt();
-                maximum_uv_per_cm = maximum_uv_per_cm.max(uv_per_cm);
-                severe_uv_stretch |= uv_per_cm > 10.0;
-            }
-            severe_uv_stretch_triangles += usize::from(severe_uv_stretch);
-            long_uv_edge_triangles += usize::from(long_uv_edge);
-            for axis in 0..2 {
-                let coordinates = [triangle[0], triangle[1], triangle[2]]
-                    .map(|index| converted.vertices[index as usize].uv[axis]);
-                let minimum = coordinates.iter().copied().fold(f32::INFINITY, f32::min);
-                let maximum = coordinates
-                    .iter()
-                    .copied()
-                    .fold(f32::NEG_INFINITY, f32::max);
-                if minimum < -1.0 && maximum < 0.0 && maximum - minimum > 1.0 {
-                    negative_wrap_span_triangles += 1;
-                    break;
-                }
-            }
-        }
-        eprintln!(
-            "UV wrap diagnostics: long_edges={long_uv_edge_triangles}, negative_wrap_spans={negative_wrap_span_triangles}, maximum_edge={maximum_uv_edge}"
-        );
-        let mut position_ids = std::collections::HashMap::<[u32; 3], u32>::new();
-        let mut canonical_vertices = Vec::with_capacity(converted.vertices.len());
-        for vertex in &converted.vertices {
-            let key = vertex
-                .position
-                .map(|value| if value == 0.0 { 0 } else { value.to_bits() });
-            let next = position_ids.len() as u32;
-            canonical_vertices.push(*position_ids.entry(key).or_insert(next));
-        }
-        let mut edges = Vec::with_capacity(converted.indices.len());
-        for triangle in converted.indices.chunks_exact(3) {
-            let ids = [
-                canonical_vertices[triangle[0] as usize],
-                canonical_vertices[triangle[1] as usize],
-                canonical_vertices[triangle[2] as usize],
-            ];
-            if ids[0] == ids[1] || ids[1] == ids[2] || ids[0] == ids[2] {
-                continue;
-            }
-            for [a, b] in [[ids[0], ids[1]], [ids[1], ids[2]], [ids[2], ids[0]]] {
-                let [lo, hi] = if a < b { [a, b] } else { [b, a] };
-                edges.push((u64::from(lo) << 32) | u64::from(hi));
-            }
-        }
-        edges.sort_unstable();
-        let mut boundary_edges = Vec::new();
-        let mut cursor = 0usize;
-        while cursor < edges.len() {
-            let edge = edges[cursor];
-            let mut end = cursor + 1;
-            while end < edges.len() && edges[end] == edge {
-                end += 1;
-            }
-            if end - cursor == 1 {
-                boundary_edges.push(edge);
-            }
-            cursor = end;
-        }
-        let mut boundary_adjacency = std::collections::HashMap::<u32, Vec<u32>>::new();
-        for edge in &boundary_edges {
-            let a = (edge >> 32) as u32;
-            let b = *edge as u32;
-            boundary_adjacency.entry(a).or_default().push(b);
-            boundary_adjacency.entry(b).or_default().push(a);
-        }
-        let mut visited = std::collections::HashSet::new();
-        let mut triangular_boundary_loops = 0usize;
-        let mut triangular_hole_edges = std::collections::HashMap::<u64, u32>::new();
-        for &start in boundary_adjacency.keys() {
-            if !visited.insert(start) {
-                continue;
-            }
-            let mut stack = vec![start];
-            let mut vertices = 0usize;
-            let mut degree_sum = 0usize;
-            let mut component = Vec::new();
-            while let Some(vertex) = stack.pop() {
-                vertices += 1;
-                component.push(vertex);
-                let neighbours = &boundary_adjacency[&vertex];
-                degree_sum += neighbours.len();
-                for &neighbour in neighbours {
-                    if visited.insert(neighbour) {
-                        stack.push(neighbour);
-                    }
-                }
-            }
-            if vertices == 3 && degree_sum == 6 {
-                triangular_boundary_loops += 1;
-                for index in 0..3 {
-                    let a = component[index];
-                    let b = component[(index + 1) % 3];
-                    let third = component[(index + 2) % 3];
-                    let [lo, hi] = if a < b { [a, b] } else { [b, a] };
-                    triangular_hole_edges.insert((u64::from(lo) << 32) | u64::from(hi), third);
-                }
-            }
-        }
-        let mut paired_degenerate_triangles = 0usize;
-        let mut paired_zero_area_holes = std::collections::HashSet::<[u32; 3]>::new();
-        for triangle in converted.indices.chunks_exact(3) {
-            let ids = [
-                canonical_vertices[triangle[0] as usize],
-                canonical_vertices[triangle[1] as usize],
-                canonical_vertices[triangle[2] as usize],
-            ];
-            let mut distinct = ids;
-            distinct.sort_unstable();
-            let distinct_len = if distinct[0] == distinct[2] {
-                1
-            } else if distinct[0] == distinct[1] || distinct[1] == distinct[2] {
-                2
-            } else {
-                3
-            };
-            if distinct_len == 2 {
-                let a = distinct[0];
-                let b = distinct[2];
-                let edge = (u64::from(a) << 32) | u64::from(b);
-                paired_degenerate_triangles +=
-                    usize::from(triangular_hole_edges.contains_key(&edge));
-            }
-
-            let positions = [
-                converted.vertices[triangle[0] as usize].position,
-                converted.vertices[triangle[1] as usize].position,
-                converted.vertices[triangle[2] as usize].position,
-            ];
-            let ab = [
-                positions[1][0] - positions[0][0],
-                positions[1][1] - positions[0][1],
-                positions[1][2] - positions[0][2],
-            ];
-            let ac = [
-                positions[2][0] - positions[0][0],
-                positions[2][1] - positions[0][1],
-                positions[2][2] - positions[0][2],
-            ];
-            let cross = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            if cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2] > 1.0e-12 {
-                continue;
-            }
-            for [x, y] in [[ids[0], ids[1]], [ids[1], ids[2]], [ids[2], ids[0]]] {
-                if x == y {
-                    continue;
-                }
-                let [lo, hi] = if x < y { [x, y] } else { [y, x] };
-                let edge = (u64::from(lo) << 32) | u64::from(hi);
-                if let Some(&third) = triangular_hole_edges.get(&edge) {
-                    let mut hole = [lo, hi, third];
-                    hole.sort_unstable();
-                    paired_zero_area_holes.insert(hole);
-                }
-            }
-        }
-        eprintln!(
-            "{}: input_triangles={}, decoded_triangles={}, duplicate_index_triangles={}, zero_area_triangles={}, miswound_before={}, miswound_after={}, severe_uv_stretch_triangles={}, maximum_uv_per_cm={}, boundary_edges={}, triangular_boundary_loops={}, paired_degenerate_triangles={}, paired_zero_area_holes={}, unresolved_vertices={}",
-            package.name,
-            resources.num_input_triangles,
-            nanite.triangles.len(),
-            duplicate_index_triangles,
-            zero_area_triangles,
-            miswound_triangles,
-            converted_miswound_triangles,
-            severe_uv_stretch_triangles,
-            maximum_uv_per_cm,
-            boundary_edges.len(),
-            triangular_boundary_loops,
-            paired_degenerate_triangles,
-            paired_zero_area_holes.len(),
-            nanite.unresolved_vertices,
-        );
-        assert_eq!(nanite.unresolved_vertices, 0);
-        assert_eq!(
-            nanite.triangles.len(),
-            resources.num_input_triangles as usize
-        );
-        assert!(
-            miswound_triangles > 0,
-            "fixture should exercise the regression"
-        );
-        assert_eq!(converted_miswound_triangles, 0);
-        assert_eq!(
-            severe_uv_stretch_triangles, 0,
-            "repaired Nanite faces must remain on their local UV seams"
-        );
-        assert!(maximum_uv_per_cm < 5.0);
-        assert_eq!(
-            negative_wrap_span_triangles, 0,
-            "negative repeating UV faces should be split at wrap boundaries"
-        );
-        assert_eq!(long_uv_edge_triangles, 0);
-        assert!(
-            triangular_boundary_loops <= 1,
-            "the Nanite repair should remove the mass triangular-hole pattern"
-        );
 
         let expected_faces = converted
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .filter(|triangle| {
                 triangle[0] != triangle[1]
                     && triangle[1] != triangle[2]
                     && triangle[0] != triangle[2]
             })
             .count();
-        let jms = blam_tags::iostore::actorx::static_mesh_to_jms(&converted, &[]);
-        assert_eq!(jms.triangles.len(), expected_faces);
-        let mut jms_bytes = Vec::new();
-        jms.write(&mut jms_bytes, 8213).unwrap();
-        assert!(jms_bytes.starts_with(b";### VERSION ###"));
         let output = std::env::temp_dir().join(format!(
             "baboon-spiritdropship-{}.pskx",
             uuid::Uuid::new_v4()
@@ -2675,5 +2758,45 @@ mod tests {
             selected_texture_preview(&[], Some(5)).map(|p| p.export_index),
             None
         );
+    }
+    /// An export read from the mount says when the package it reads has
+    /// unsaved edits, since those are not in what it writes.
+    #[test]
+    fn an_export_from_the_mount_names_unsaved_changes_it_leaves_out() {
+        use crate::app::chimp::test_support::{SyntheticInstall, THING};
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let kit = app.model.kits[0].id;
+        assert_eq!(app.chimp_unsaved_note(kit, THING), "");
+        app.model.kits[0].chimp.documents.get_mut(THING).unwrap().dirty = true;
+        assert!(app.chimp_unsaved_note(kit, THING).contains("unsaved changes"));
+        // A level export reads whatever packages its cells place, so any
+        // open package with unsaved edits is named, by count.
+        assert_eq!(
+            app.chimp_unsaved_level_note(kit),
+            "; unsaved changes to 1 open package are not included"
+        );
+        app.model.kits[0].chimp.documents.get_mut(THING).unwrap().dirty = false;
+        assert_eq!(app.chimp_unsaved_level_note(kit), "");
+    }
+
+    /// The Texture view's pick is its own: it starts from the Properties
+    /// selection when that is a texture, and picking another texture there
+    /// leaves the Properties selection where it was.
+    #[test]
+    fn the_texture_view_pick_does_not_move_the_properties_selection() {
+        use crate::app::chimp::test_support::{SyntheticInstall, THING};
+        let install = SyntheticInstall::new();
+        let mut pane = install.pane(&install.document(THING));
+        pane.texture_previews = vec![preview(2), preview(5)];
+        pane.selected_export = 0;
+        assert_eq!(pane.shown_texture_export(), Some(2), "not a texture: the first one");
+        pane.selected_export = 5;
+        assert_eq!(pane.shown_texture_export(), Some(5), "a texture: that one");
+        pane.selected_texture_export = Some(2);
+        assert_eq!(pane.shown_texture_export(), Some(2));
+        assert_eq!(pane.selected_export, 5, "the Properties selection is untouched");
+        pane.texture_previews.clear();
+        assert_eq!(pane.shown_texture_export(), None);
     }
 }

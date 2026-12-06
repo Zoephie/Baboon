@@ -1,13 +1,13 @@
 //! A unit's weapons, as the panel offers them.
 
-use super::super::super::tag_path;
-use super::super::TagReader;
+use crate::app::tag_path;
+use crate::app::model_preview::load::TagReader;
 use super::graph::{
     AIM_OVERLAY, ANY, ARM_OFFSETS, Arm, CAN_BE_DUAL, DUAL, Equippable, GRIP, GraphEntry, GraphIk,
     IK_OVERLAYS, NO_IK_ACTIONS, ONLY_DUAL, PoseLayer, UNARMED, accepts, clips_without_ik,
     graph_entries, graph_ik, graph_overlays, string_id_in, unit_graph,
 };
-use super::{TagSource, has_flag, holder_of, loose_weapon_paths};
+use super::{has_flag, holder_of, loose_weapon_paths};
 use blam_tags::TagFile;
 use std::collections::BTreeSet;
 
@@ -40,21 +40,21 @@ impl UnitWeapons {
     }
 
     /// What the right hand can hold, or `None` until the weapons are listed.
-    pub(crate) fn primaries(&self) -> Option<Vec<WeaponOption>> {
+    pub(crate) fn primaries(&self) -> Option<Vec<&WeaponOption>> {
         let listed = self.equippable.as_deref()?;
         let usable = listed.iter().filter(|weapon| !weapon.only_dual);
-        Some(usable.map(|weapon| weapon.option.clone()).collect())
+        Some(usable.map(|weapon| &weapon.option).collect())
     }
 
     /// What can go in the left hand, as `unit_get_weapon_pickup_options` has
     /// it: only with a primary that can pair, and only what can pair with it.
-    pub(crate) fn secondaries(&self, primary: Option<&str>) -> Vec<WeaponOption> {
+    pub(crate) fn secondaries(&self, primary: Option<&str>) -> Vec<&WeaponOption> {
         let held = self.find(primary);
         if !held.is_some_and(|held| held.dual) || !self.has_dual() {
             return Vec::new();
         }
         let usable = self.listed().iter().filter(|weapon| weapon.dual);
-        usable.map(|weapon| weapon.option.clone()).collect()
+        usable.map(|weapon| &weapon.option).collect()
     }
 
     /// Whether the graph has anything for two weapons.
@@ -282,7 +282,7 @@ pub(in crate::app::model_preview) fn list_unit_weapons(
     reader: &TagReader,
     unit: &TagFile,
 ) -> Vec<Equippable> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
+    let Some(root) = reader.source.loose_root() else {
         return Vec::new();
     };
     let Some(tag) = unit_graph(reader, unit) else {
@@ -292,7 +292,7 @@ pub(in crate::app::model_preview) fn list_unit_weapons(
     let mut found: Vec<_> = loose_weapon_paths(root)
         .into_iter()
         .filter_map(|path| {
-            let weapon = reader.load(&path, "weapon", b"weap").ok()?;
+            let weapon = reader.load(&path, "weapon", *b"weap").ok()?;
             let class = string_id_in(&weapon, "weapon class");
             let kind = string_id_in(&weapon, "weapon name");
             accepts(&graph, &class, &kind).then(|| {

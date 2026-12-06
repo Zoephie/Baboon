@@ -2,8 +2,8 @@
 
 use super::{
     DX9_TEXTURE_ROWS, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth,
-    Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage, Image, SamplerKind, TagReader,
-    has_flag_in_any,
+    Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource, Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
+    TagReader, TranslatedFxShader, has_flag_in_any, translate_fx,
 };
 use blam_tags::TagStruct;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub(super) const ALPHA_REFERENCE: f32 = 0.5;
 /// What a map defaults to, as `rasterizer_set_texture_for_effect`'s usage has
 /// it: the shape of `global_rasterizer_data`'s default bitmaps.
 pub(super) fn flat(value: u8) -> Arc<Image> {
-    Arc::new(Image::Flat(super::super::super::materials::TextureImage {
+    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
         rgba: vec![value, value, value, value].into(),
         width: 1,
         height: 1,
@@ -66,29 +66,7 @@ pub(super) const WHITE: u8 = 255;
 pub(super) const GREY: u8 = 128;
 
 pub(super) fn texture(slot: u32, kind: SamplerKind, image: Option<Arc<Image>>) -> Dx9DrawTexture {
-    Dx9DrawTexture {
-        slot,
-        kind,
-        image,
-        normalization: false,
-        texaccum: false,
-        frame_copy: false,
-        falloff: false,
-        gel: false,
-    }
-}
-
-/// A shader's option by name, with a list's position standing for its value.
-pub(in crate::app::model_preview) fn option_index(
-    root: TagStruct<'_>,
-    field: &str,
-    options: &[&str],
-) -> i32 {
-    let name = root.read_enum_option(field);
-    options
-        .iter()
-        .position(|option| name.as_deref() == Some(*option))
-        .unwrap_or(0) as i32
+    Dx9DrawTexture::image(slot, kind, image)
 }
 
 pub(super) fn read_shader_source(
@@ -111,6 +89,44 @@ pub(super) fn source_error(directory: &std::path::Path, error: &str) -> String {
              editing kit's root folder",
             directory.display()
         )
+    }
+}
+
+/// The kit's pass shaders translated so far, by file and defines: many
+/// materials and extra layers translate the same few (chicago's two
+/// variants, glass, meter, water and plasma take no defines at all).
+pub(in crate::app::model_preview) type CeTranslated =
+    std::collections::HashMap<(&'static str, Vec<(String, String)>), Result<Arc<TranslatedFxShader>, String>>;
+
+/// The kit's shader source in `directory`, each file and defines translated
+/// once into `translated` for the whole resolve.
+pub(super) struct CeShaderSource<'a> {
+    pub(super) directory: &'a std::path::Path,
+    pub(super) translated: &'a mut CeTranslated,
+}
+
+impl CeShaderSource<'_> {
+    /// `file` with `defines`, as a pass shader: translated on first ask.
+    pub(super) fn translate(
+        &mut self,
+        file: &'static str,
+        defines: &[(&str, &str)],
+    ) -> Result<Arc<TranslatedFxShader>, String> {
+        let key = (
+            file,
+            defines
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        );
+        let directory = self.directory;
+        self.translated
+            .entry(key)
+            .or_insert_with(|| {
+                let read = |name: &str| read_shader_source(directory, name);
+                translate_fx(file, PASS_GLSL_VERSION, defines, read).map(Arc::new)
+            })
+            .clone()
     }
 }
 
@@ -183,14 +199,16 @@ pub(super) fn plain_blend(source: Dx9BlendFactor, destination: Dx9BlendFactor) -
 }
 
 pub(super) fn normalization(slot: u32) -> Dx9DrawTexture {
-    let mut cube = texture(slot, SamplerKind::Cube, None);
-    cube.normalization = true;
-    cube
+    Dx9DrawTexture {
+        slot,
+        kind: SamplerKind::Cube,
+        source: Dx9TextureSource::Normalization,
+    }
 }
 
 /// A flat normal, as the default vector bitmap has it.
 pub(super) fn flat_normal() -> Arc<Image> {
-    Arc::new(Image::Flat(super::super::super::materials::TextureImage {
+    Arc::new(Image::Flat(crate::app::model_preview::materials::TextureImage {
         rgba: vec![128, 128, 255, 255].into(),
         width: 1,
         height: 1,

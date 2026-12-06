@@ -35,6 +35,22 @@ pub(crate) fn away_from_pole(pole: [f32; 3], angle: f32, vector: [f32; 3]) -> [f
     unit_or_unchanged(turned_about(toward, axis, angle - between)).map(|axis| axis * length)
 }
 
+/// The grid [`flag_grid`] builds from a tag's: the longer side gives way to
+/// the game's vertex limit. Everything addressing the sheet's vertices by row
+/// and column (the pins) has to use this, not the tag's own size.
+pub(super) fn grid_size(size: [usize; 2], game: ClothGame) -> [usize; 2] {
+    let most = game.rules().most_vertices;
+    let [mut wide, mut high] = size;
+    if wide * high > most {
+        if high > wide {
+            high = most / wide;
+        } else {
+            wide = most / high;
+        }
+    }
+    [wide, high]
+}
+
 /// `cloth_generate_flag_grid`: rows hang down from the top, and a square of
 /// texture spans the longer side. Reach's `create_cloth_grid_data` (the 360's
 /// 0x82C916E8, MCC's 0x140D994E0) spans the texture across each side by its
@@ -45,15 +61,7 @@ pub(super) fn flag_grid(
     game: ClothGame,
 ) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<usize>) {
     let rules = game.rules();
-    let most = rules.most_vertices;
-    let [mut wide, mut high] = size;
-    if wide * high > most {
-        if high > wide {
-            high = most / wide;
-        } else {
-            wide = most / high;
-        }
-    }
+    let [wide, high] = grid_size(size, game);
     let (mut places, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     if wide < 2 || high < 2 {
         return (places, uvs, indices);
@@ -91,35 +99,45 @@ pub(super) struct ClothLink {
     pub(super) length: f32,
 }
 
+/// Where the link between `a` and `b` is, either way round.
+#[cfg(test)]
 pub(super) fn find_link(links: &[ClothLink], a: usize, b: usize) -> Option<usize> {
     links
         .iter()
         .position(|link| link.ends == [a, b] || link.ends == [b, a])
 }
 
-/// `cloth_add_link`.
-fn add_link(links: &mut Vec<ClothLink>, places: &[[f32; 3]], a: usize, b: usize) {
-    links.push(ClothLink {
-        ends: [a, b],
-        length: distance(places[a], places[b]),
-    });
+/// The links as they are made, in order (relaxation runs them in it), with
+/// each pair of ends kept beside them so asking for one is not a scan.
+#[derive(Default)]
+struct LinkSet {
+    links: Vec<ClothLink>,
+    by_ends: std::collections::HashMap<[usize; 2], usize>,
 }
 
-/// `cloth_add_link_if_short`: what stiffens the sheet, up to `longest_rod`
-/// of the link it grew from.
-fn add_short_link(
-    links: &mut Vec<ClothLink>,
-    places: &[[f32; 3]],
-    longest: f32,
-    a: usize,
-    b: usize,
-    scale: f32,
-) {
-    if a != b
-        && find_link(links, a, b).is_none()
-        && longest >= distance(places[a], places[b]) * scale
-    {
-        add_link(links, places, a, b);
+impl LinkSet {
+    fn find(&self, a: usize, b: usize) -> Option<usize> {
+        self.by_ends.get(&[a.min(b), a.max(b)]).copied()
+    }
+
+    /// `cloth_add_link`.
+    fn add(&mut self, places: &[[f32; 3]], a: usize, b: usize) {
+        self.by_ends.entry([a.min(b), a.max(b)]).or_insert(self.links.len());
+        self.links.push(ClothLink {
+            ends: [a, b],
+            length: distance(places[a], places[b]),
+        });
+    }
+
+    /// `cloth_add_link_if_short`: what stiffens the sheet, up to
+    /// `longest_rod` of the link it grew from.
+    fn add_short(&mut self, places: &[[f32; 3]], longest: f32, a: usize, b: usize, scale: f32) {
+        if a != b
+            && self.find(a, b).is_none()
+            && longest >= distance(places[a], places[b]) * scale
+        {
+            self.add(places, a, b);
+        }
     }
 }
 
@@ -130,20 +148,20 @@ pub(super) fn generate_links(
     indices: &[usize],
     longest: f32,
 ) -> Vec<ClothLink> {
-    let mut links = Vec::new();
-    for triangle in indices.chunks_exact(3) {
+    let mut links = LinkSet::default();
+    for triangle in indices.as_chunks::<3>().0.iter() {
         for edge in 0..3 {
             let (a, b) = (triangle[edge], triangle[(edge + 1) % 3]);
-            let Some(found) = find_link(&links, a, b) else {
-                add_link(&mut links, places, a, b);
+            let Some(found) = links.find(a, b) else {
+                links.add(places, a, b);
                 continue;
             };
             let across = triangle[(edge + 2) % 3];
             let ClothLink {
                 ends: [first, second],
                 length,
-            } = links[found];
-            let other = indices.chunks_exact(3).find_map(|triangle| {
+            } = links.links[found];
+            let other = indices.as_chunks::<3>().0.iter().find_map(|triangle| {
                 (0..3).find_map(|at| {
                     let (near, far) = (triangle[at], triangle[(at + 1) % 3]);
                     let opposite = triangle[(at + 2) % 3];
@@ -152,26 +170,26 @@ pub(super) fn generate_links(
                 })
             });
             if let Some(other) = other {
-                add_short_link(&mut links, places, longest, across, other, length.recip());
+                links.add_short(places, longest, across, other, length.recip());
             }
         }
     }
-    for at in 0..links.len() {
+    for at in 0..links.links.len() {
         let ClothLink {
             ends: [a, b],
             length,
-        } = links[at];
+        } = links.links[at];
         for (from, not) in [(a, b), (b, a)] {
-            for triangle in indices.chunks_exact(3) {
+            for triangle in indices.as_chunks::<3>().0.iter() {
                 if triangle.contains(&from) && !triangle.contains(&not) {
                     for corner in triangle {
-                        add_short_link(&mut links, places, longest, from, *corner, length.recip());
+                        links.add_short(places, longest, from, *corner, length.recip());
                     }
                 }
             }
         }
     }
-    links
+    links.links
 }
 
 /// What pins the sheet: a vertex to a marker.
@@ -221,7 +239,10 @@ pub(super) fn cloth_pins(
             } else if at == count - 1 {
                 (high - 1) * wide
             } else {
-                (increment * at as f32).ceil() as usize * wide
+                // With fewer rows than half the markers, the step rounds up to
+                // the row past the last, which the game would read beyond its
+                // vertices. Held to the last row instead. [inferred]
+                ((increment * at as f32).ceil() as usize).min(high.saturating_sub(1)) * wide
             };
             ClothPin {
                 vertex,

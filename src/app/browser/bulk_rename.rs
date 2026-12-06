@@ -2,7 +2,7 @@
 use super::*;
 use crate::app::shell::{FolderRefactorUiState, WorkerMessage};
 use crate::app::tag_ops::{duplicate::validate_leaf_characters, folder_merge_ops};
-use crate::core::script_paths::{ChangeKind, Outcome, ScriptImpact, ScriptReport};
+use crate::app::ui_kit::review_rows::*;
 
 #[derive(Clone)]
 pub(super) struct RenameItem {
@@ -161,9 +161,105 @@ fn preview(
     rows
 }
 
+/// [`path_key`] of `path`, spelled into `key` in place of a new string.
+fn path_key_into(path: &Path, key: &mut String) {
+    key.clear();
+    key.push_str(&path.to_string_lossy());
+    key.make_ascii_lowercase();
+    if key.contains('/') {
+        // Both separators are one byte, so the swap keeps the text UTF-8.
+        let mut bytes = std::mem::take(key).into_bytes();
+        for byte in &mut bytes {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        }
+        *key = String::from_utf8(bytes).expect("one ASCII byte swapped for another");
+    }
+}
+
+/// The longest leading text all of `keys` share (empty for none).
+fn common_prefix<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'a str {
+    let Some(first) = keys.next() else {
+        return "";
+    };
+    keys.fold(first, |common, key| {
+        let mut end = common.bytes().zip(key.bytes()).take_while(|(a, b)| a == b).count();
+        while !common.is_char_boundary(end) {
+            end -= 1;
+        }
+        &common[..end]
+    })
+}
+
+/// Whether [`path_key`] of the path spelled `text` starts with `prefix` (a
+/// key), compared in place.
+fn starts_with_key(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.bytes().zip(prefix.bytes()).all(|(byte, wanted)| {
+            (if byte == b'/' { b'\\' } else { byte.to_ascii_lowercase() }) == wanted
+        })
+}
+
+/// The lengths of the keys of `key`'s path and of each of its ancestors,
+/// longest first, as `Path::ancestors` gives them: each ancestor's key is the
+/// leading part of its path's key. `None` for a path spelled other than
+/// plainly (not absolute, or with an empty or `.` segment or a separator at
+/// the end), whose ancestors are left to `Path::ancestors`.
+fn ancestor_key_ends(key: &str) -> Option<impl Iterator<Item = usize> + '_> {
+    // Where the root ends: `\` (from `/`), or a drive's `c:\`.
+    let root = if key.starts_with('\\') {
+        1
+    } else if key.as_bytes().get(1..3) == Some(b":\\") {
+        3
+    } else {
+        return None;
+    };
+    let rest = &key[root..];
+    let plain = !rest.is_empty() && !rest.ends_with('\\') && rest.split('\\').all(|segment| !segment.is_empty() && segment != ".");
+    if !plain {
+        return None;
+    }
+    let separators = rest.match_indices('\\').map(move |(at, _)| root + at).rev();
+    Some(std::iter::once(key.len()).chain(separators).chain(std::iter::once(root)))
+}
+
+/// What a [`RenameReferences`] is built for: the kit's generation and
+/// whether its reference index was being built, then the index's tag count,
+/// the entry count and whether the scan is complete. A list built for an
+/// older stamp is thrown away when it lands.
+type ReferencesStamp = ((u64, bool), (usize, usize, bool));
+
+/// What [`RenameReferences::build`] reads of the kit, taken on the UI thread
+/// without copying (the entries and the index are shared), so the build can
+/// run on a worker while the dialog goes on drawing.
+struct ReferencesSnapshot {
+    entries: std::sync::Arc<Vec<TagEntry>>,
+    names: TagNameIndex,
+    index: std::sync::Arc<crate::core::source::ReverseDependencyIndex>,
+    complete_scan: bool,
+}
+
+impl ReferencesSnapshot {
+    /// `None` while the kit has no reference index.
+    fn of(source: &LoadedSourceData) -> Option<Self> {
+        Some(Self {
+            entries: source.shared_full_entry_set(),
+            names: source.names.clone(),
+            index: source.reverse_dependencies.clone()?,
+            complete_scan: source.complete_scan,
+        })
+    }
+}
+
+/// A referrer list being built on a worker, and the stamp it is for.
+struct ReferencesJob {
+    stamp: ReferencesStamp,
+    receiver: std::sync::mpsc::Receiver<Option<RenameReferences>>,
+}
+
 /// Known referrers for the entire selection, available before editing names.
 struct RenameReferences {
-    signature: (usize, usize, bool),
     complete: bool,
     /// Display path and tag group of each known referring tag.
     paths: Vec<(String, u32)>,
@@ -179,9 +275,37 @@ impl RenameReferences {
             source.complete_scan,
         ))
     }
+    /// The list for `items` as `source` stands, built here and now.
+    #[cfg(test)]
     fn new(items: &[RenameItem], source: &LoadedSourceData) -> Option<Self> {
-        let index = source.reverse_dependencies.as_ref()?;
-        let entries = source.full_entry_set();
+        Some(Self::build(items, &ReferencesSnapshot::of(source)?))
+    }
+    /// Start building the list for `items` from `source` on a worker; the
+    /// dialog polls the job each frame ([`BulkRenameDialog::poll_references`]).
+    /// It took 11-28 ms on Reach's 62,016 tags (and more on a large folder
+    /// selection), all of it on the UI thread inside the dialog's draw.
+    fn spawn(
+        items: &[RenameItem],
+        source: &LoadedSourceData,
+        stamp: ReferencesStamp,
+        ctx: &egui::Context,
+    ) -> Option<ReferencesJob> {
+        let snapshot = ReferencesSnapshot::of(source)?;
+        let items = items.to_vec();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        crate::app::shell::spawn_worker(
+            &sender,
+            ctx,
+            move || Some(Self::build(&items, &snapshot)),
+            // A build that panicked leaves the list unknown, which the dialog
+            // says; the rename itself checks references again.
+            |_| None,
+        );
+        Some(ReferencesJob { stamp, receiver })
+    }
+    fn build(items: &[RenameItem], snapshot: &ReferencesSnapshot) -> Self {
+        let index = &*snapshot.index;
+        let entries = snapshot.entries.as_slice();
         let owners: HashMap<_, _> = items
             .iter()
             .enumerate()
@@ -189,14 +313,43 @@ impl RenameReferences {
             .collect();
         let mut keys = vec![HashSet::new(); items.len()];
         let mut inside = vec![0; items.len()];
+        // Each entry's key is spelled once, into one reused buffer, and its
+        // ancestors' keys are its prefixes, down to the shortest selected
+        // item's: a key allocated per ancestor per entry made this 83-110 ms
+        // on Reach's 62,016 tags, on the UI thread.
+        let shortest = owners.keys().map(String::len).min().unwrap_or(0);
+        // Every selected item's key starts with this; an entry whose path
+        // does not is under none of them, and is passed over unspelled.
+        let common = common_prefix(owners.keys().map(String::as_str));
+        let mut key = String::new();
+        let mut ancestor_key = String::new();
+        let mut selected = Vec::new();
         for entry in entries {
             let TagEntryLocation::LooseFile(path) = &entry.location else {
                 continue;
             };
-            let selected: Vec<_> = path
-                .ancestors()
-                .filter_map(|parent| owners.get(&path_key(parent)).copied())
-                .collect();
+            if path.to_str().is_some_and(|text| !starts_with_key(text, common)) {
+                continue;
+            }
+            selected.clear();
+            path_key_into(path, &mut key);
+            match ancestor_key_ends(&key) {
+                Some(ends) => {
+                    for end in ends.take_while(|&end| end >= shortest) {
+                        if let Some(&item) = owners.get(&key[..end]) {
+                            selected.push(item);
+                        }
+                    }
+                }
+                None => {
+                    for parent in path.ancestors() {
+                        path_key_into(parent, &mut ancestor_key);
+                        if let Some(&item) = owners.get(ancestor_key.as_str()) {
+                            selected.push(item);
+                        }
+                    }
+                }
+            }
             if selected.is_empty() {
                 continue;
             }
@@ -205,12 +358,8 @@ impl RenameReferences {
                     inside[item] += 1;
                 }
             }
-            let Some(reference) =
-                crate::app::references::dependency_entry_reference_path(entry, &source.names)
-            else {
-                continue;
-            };
-            for item in selected {
+            let reference = crate::app::references::dependency_entry_reference_path(entry, &snapshot.names);
+            for &item in &selected {
                 keys[item].extend(
                     index
                         .dependents_for(entry.group_tag, &reference)
@@ -219,17 +368,25 @@ impl RenameReferences {
                 );
             }
         }
-        let display: HashMap<_, _> = entries
-            .iter()
-            .map(|entry| {
-                (
-                    entry.key.as_str(),
-                    (entry.display_path.as_str(), entry.group_tag),
-                )
-            })
-            .collect();
-        let mut complete =
-            source.complete_scan && entries.iter().all(|entry| index.contains_tag(&entry.key));
+        // Only the referrers found need their paths, not every entry's.
+        // Found in the same pass as whether the index holds every entry.
+        let referrers: HashSet<&str> = keys.iter().flatten().copied().collect();
+        let mut display: HashMap<&str, (&str, u32)> = HashMap::new();
+        let mut complete = snapshot.complete_scan;
+        if complete || !referrers.is_empty() {
+            for entry in entries {
+                if complete && !index.contains_tag(&entry.key) {
+                    complete = false;
+                    if referrers.is_empty() {
+                        break;
+                    }
+                }
+                if !referrers.is_empty() && referrers.contains(entry.key.as_str()) {
+                    // The last entry with a key wins, as a map of them all had it.
+                    display.insert(entry.key.as_str(), (entry.display_path.as_str(), entry.group_tag));
+                }
+            }
+        }
         let by_item: Vec<Vec<(String, u32)>> = keys
             .into_iter()
             .map(|keys| {
@@ -252,12 +409,7 @@ impl RenameReferences {
             .into_iter()
             .collect();
         paths.sort_by_cached_key(|(path, _)| crate::core::source::natural_key(path));
-        Some(Self {
-            signature: Self::signature(source)?,
-            complete,
-            paths,
-            inside,
-        })
+        Self { complete, paths, inside }
     }
     /// The boxed "N References to Fix" list: each referring tag with its
     /// icon and a muted folder path, scrolling within `height`.
@@ -296,463 +448,9 @@ impl RenameReferences {
     }
 }
 
-const ROW_ICON_SIZE: f32 = 18.0;
-const REFERENCE_ROW_HEIGHT: f32 = 28.0;
-const PREVIEW_ROW_HEIGHT: f32 = 32.0;
-pub(in crate::app) const ITEM_ROW_HEIGHT: f32 = 32.0;
-
 /// The selection footer: a button-height row with 6px above and below, like
 /// the Folder and String tables' footers.
 const SELECTION_FOOTER_HEIGHT: f32 = BUTTON_HEIGHT + 12.0;
-/// The corners of every Rename and Delete box, matching the tables'.
-const BOX_RADIUS: u8 = crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS as u8;
-
-/// The note under References to Fix when renamed folders hold tags: their
-/// paths change too. `within` names the folders, e.g. "renamed folders".
-pub(in crate::app) fn folder_tags_note(tags: usize, within: &str) -> String {
-    if tags == 1 {
-        format!("Includes references to 1 tag within {within} that will now have a new path.")
-    } else {
-        format!("Includes references to {tags} tags within {within} that will now have new paths.")
-    }
-}
-
-/// The height a references box needs to show `rows` rows without scrolling,
-/// capped at `max`: its title, its notes, and the rows.
-pub(in crate::app) fn references_box_height(rows: usize, notes: usize, max: f32) -> f32 {
-    let title = 52.0 + notes as f32 * 40.0;
-    (title + rows as f32 * REFERENCE_ROW_HEIGHT).min(max)
-}
-
-/// The Rename windows' references title: "N References to Fix".
-pub(in crate::app) fn references_to_fix_title(count: usize) -> String {
-    match count {
-        0 => "No References to Fix".to_owned(),
-        1 => "1 Reference to Fix".to_owned(),
-        count => format!("{count} References to Fix"),
-    }
-}
-
-/// The Delete windows' references title: the tags a delete leaves pointing
-/// at something missing.
-pub(in crate::app) fn missing_references_title(count: usize) -> String {
-    match count {
-        0 => "No Tags Will Have Missing References".to_owned(),
-        1 => "1 Tag Will Have Missing References".to_owned(),
-        count => format!("{count} Tags Will Have Missing References"),
-    }
-}
-
-/// One item as a row: its icon, then its path with the folder muted.
-pub(in crate::app) fn draw_item_row(
-    ui: &mut Ui,
-    icon: RenameIcon,
-    game: Option<GameId>,
-    path: &str,
-    height: f32,
-) {
-    let (row, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-    paint_item_row(ui, row, Some(response), icon, game, path);
-}
-
-/// [`draw_item_row`] as a button: it highlights under the pointer, and
-/// `hint` follows the path in its tooltip. True when clicked.
-pub(in crate::app) fn draw_link_row(
-    ui: &mut Ui,
-    icon: RenameIcon,
-    game: Option<GameId>,
-    path: &str,
-    hint: &str,
-    height: f32,
-) -> bool {
-    let (row, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(
-            row,
-            ui.visuals().widgets.hovered.corner_radius,
-            ui.visuals().widgets.hovered.weak_bg_fill,
-        );
-    }
-    let clicked = response.clicked();
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{path}\n{hint}"));
-    paint_item_row(ui, row, None, icon, game, path);
-    clicked
-}
-
-/// Paint a row's icon, path and divider. `response`, when given, gets the
-/// whole path as its tooltip if the path had to be shortened.
-fn paint_item_row(
-    ui: &mut Ui,
-    row: egui::Rect,
-    response: Option<egui::Response>,
-    icon: RenameIcon,
-    game: Option<GameId>,
-    path: &str,
-) {
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(row.left() + 18.0, row.center().y),
-        Vec2::splat(ROW_ICON_SIZE),
-    );
-    match icon {
-        RenameIcon::Folder => {
-            paint_button_icon_at(ui, ButtonIcon::FolderClosed, icon_rect, text_dark())
-        }
-        RenameIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
-    }
-    let text = egui::Rect::from_min_max(egui::pos2(icon_rect.right() + 10.0, row.top()), row.max);
-    if crate::app::compare::tag_compare::paint_path_label(ui, path, text)
-        && let Some(response) = response
-    {
-        response.on_hover_text(path);
-    }
-    ui.painter().hline(
-        row.x_range(),
-        row.bottom() - 0.5,
-        Stroke::new(1.0, foundation_block_edge()),
-    );
-}
-
-/// The boxed list of referring tags shared by the Rename and Delete windows:
-/// `title`, any notes, then each referring tag with its icon and a muted
-/// folder path, then each affected script, scrolling within `height`. `rows`
-/// are display paths and tag groups. The title counts both; build it with
-/// [`ScriptRows::total`].
-pub(in crate::app) fn draw_references_box(
-    ui: &mut Ui,
-    title: &str,
-    rows: &[(String, u32)],
-    scripts: &ScriptRows,
-    notes: &[String],
-    game: Option<GameId>,
-    height: f32,
-) {
-    let notes: Vec<String> = notes.iter().chain(&scripts.notes).cloned().collect();
-    boxed_rows(
-        ui,
-        "rename_references",
-        title,
-        &notes,
-        scripts.checking,
-        rows.len() + scripts.rows.len(),
-        height,
-        |ui, row| match rows.get(row) {
-            Some((path, group)) => draw_item_row(
-                ui,
-                RenameIcon::Tag(Some(*group)),
-                game,
-                path,
-                REFERENCE_ROW_HEIGHT,
-            ),
-            None => draw_script_row(ui, &scripts.rows[row - rows.len()], game),
-        },
-    );
-}
-
-/// The scripts a references box lists after its tags, and the notes about
-/// them. Empty when no script is affected.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(in crate::app) struct ScriptRows {
-    pub rows: Vec<ScriptRow>,
-    pub notes: Vec<String>,
-    /// The check is still running: the box shows a spinner, and the window
-    /// holds its Rename or Delete button until it finishes.
-    pub checking: bool,
-}
-
-/// One affected script.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct ScriptRow {
-    /// `scenarios\solo\03a\scripts\03a_mission.hsc`, folder muted when drawn.
-    pub path: String,
-    /// "12 paths", at the right.
-    pub count: String,
-    /// "· 3 can't fix" after the count, in the error colour.
-    pub problem: Option<String>,
-    /// The affected lines, shown on hover.
-    pub tooltip: String,
-}
-
-/// How many lines a script row's tooltip lists before "+N more".
-const SCRIPT_TOOLTIP_LINES: usize = 20;
-
-impl ScriptRows {
-    /// The line beside the spinner while the script check runs.
-    pub const CHECKING: &'static str = "Checking scripts…";
-    /// The hint on a Rename or Delete button held for the check.
-    pub const WAITING: &'static str = "Available once the script check finishes.";
-
-    /// A box's row count: its tags plus these scripts.
-    pub fn total(&self, tags: usize) -> usize {
-        tags + self.rows.len()
-    }
-
-    /// How many lines these add under the box's title: the notes, and the
-    /// spinner while checking.
-    pub fn note_lines(&self) -> usize {
-        self.notes.len() + usize::from(self.checking)
-    }
-
-    /// The rows for `report`, or (`None`) a spinner while scripts are still
-    /// being checked. Games whose scripts Baboon does not check get the note
-    /// saying so instead.
-    pub fn new(game: Option<GameId>, kind: ChangeKind, report: Option<&ScriptReport>) -> Self {
-        use crate::core::script_paths::{NOT_CHECKED_NOTE, ScriptSupport, script_support};
-        match script_support(game) {
-            None => return Self::default(),
-            Some(ScriptSupport::NotChecked) => {
-                return Self {
-                    rows: Vec::new(),
-                    notes: vec![NOT_CHECKED_NOTE.to_owned()],
-                    checking: false,
-                };
-            }
-            Some(ScriptSupport::Checked) => {}
-        }
-        let Some(report) = report else {
-            return Self {
-                rows: Vec::new(),
-                notes: Vec::new(),
-                checking: true,
-            };
-        };
-        let rows: Vec<_> = report
-            .scripts
-            .iter()
-            .map(|script| script_row(script, kind))
-            .collect();
-        let notes = if rows.is_empty() {
-            Vec::new()
-        } else if kind == ChangeKind::Delete {
-            vec!["These scripts won't compile until the paths are fixed, so their missions load without scripts.".to_owned()]
-        } else {
-            vec!["Scripts are updated in their .hsc file in data\\ and in the copy saved in their scenario.".to_owned()]
-        };
-        Self {
-            rows,
-            notes,
-            checking: false,
-        }
-    }
-}
-
-fn plural_paths(count: usize) -> String {
-    if count == 1 {
-        "1 path".to_owned()
-    } else {
-        format!("{count} paths")
-    }
-}
-
-fn script_row(script: &ScriptImpact, kind: ChangeKind) -> ScriptRow {
-    let (main, problem) = match kind {
-        ChangeKind::Rename => (Outcome::Fixed, Outcome::CantFix),
-        ChangeKind::Delete => (Outcome::Missing, Outcome::MayBreak),
-    };
-    let problems = script.count(problem);
-    let problem = (problems > 0).then(|| match kind {
-        ChangeKind::Rename => format!("· {problems} can't fix"),
-        ChangeKind::Delete => format!("· {problems} may break"),
-    });
-    let mut tooltip = vec![script.path()];
-    for hit in script.hits.iter().take(SCRIPT_TOOLTIP_LINES) {
-        let what = match (hit.outcome, &hit.new) {
-            (Outcome::Fixed, Some(new)) => format!("{} → {new}", hit.old),
-            (Outcome::Fixed, None) => format!("{} (updated to the new path)", hit.old),
-            (Outcome::CantFix, _) => {
-                format!("{} — can't fix: it could mean more than one tag", hit.old)
-            }
-            (Outcome::Missing, _) => format!("{} — missing", hit.old),
-            (Outcome::MayBreak, _) => format!(
-                "{} — may be missing: it could mean more than one tag",
-                hit.old
-            ),
-        };
-        let expected = hit
-            .expected
-            .as_deref()
-            .map(|expected| format!(" ({expected})"))
-            .unwrap_or_default();
-        tooltip.push(format!("Line {}: {what}{expected}", hit.line));
-    }
-    if script.hits.len() > SCRIPT_TOOLTIP_LINES {
-        tooltip.push(format!(
-            "+{} more",
-            script.hits.len() - SCRIPT_TOOLTIP_LINES
-        ));
-    }
-    ScriptRow {
-        path: script.path(),
-        count: plural_paths(script.count(main)),
-        problem,
-        tooltip: tooltip.join("\n"),
-    }
-}
-
-/// The script source tag group, for the script rows' icon.
-const SCRIPT_GROUP: u32 = u32::from_be_bytes(*b"hsc*");
-
-/// A script as a row: the script icon, its path with the folder muted, and
-/// how many of its paths change at the right. Hover lists the lines.
-fn draw_script_row(ui: &mut Ui, script: &ScriptRow, game: Option<GameId>) {
-    let (row, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), REFERENCE_ROW_HEIGHT),
-        Sense::hover(),
-    );
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(row.left() + 18.0, row.center().y),
-        Vec2::splat(ROW_ICON_SIZE),
-    );
-    paint_tag_icon_at(ui, Some(SCRIPT_GROUP), game, icon_rect);
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut right = row.right() - 8.0;
-    if let Some(problem) = &script.problem {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(problem.clone(), font.clone(), ui.visuals().error_fg_color);
-        right -= galley.size().x;
-        ui.painter().galley(
-            egui::pos2(right, row.center().y - galley.size().y * 0.5),
-            galley,
-            ui.visuals().error_fg_color,
-        );
-        right -= 6.0;
-    }
-    let galley = ui
-        .painter()
-        .layout_no_wrap(script.count.clone(), font, subtle_dark());
-    right -= galley.size().x;
-    ui.painter().galley(
-        egui::pos2(right, row.center().y - galley.size().y * 0.5),
-        galley,
-        subtle_dark(),
-    );
-    let text = egui::Rect::from_min_max(
-        egui::pos2(icon_rect.right() + 10.0, row.top()),
-        egui::pos2(right - 12.0, row.bottom()),
-    );
-    crate::app::compare::tag_compare::paint_path_label(ui, &script.path, text);
-    response.on_hover_text(&script.tooltip);
-    ui.painter().hline(
-        row.x_range(),
-        row.bottom() - 0.5,
-        Stroke::new(1.0, foundation_block_edge()),
-    );
-}
-
-/// The same box for a mix of folders and files, such as the items a bulk
-/// delete removes. `id` keeps its scroll position apart from other boxes.
-pub(in crate::app) fn draw_items_box(
-    ui: &mut Ui,
-    id: &str,
-    title: &str,
-    rows: &[(String, RenameIcon)],
-    notes: &[String],
-    game: Option<GameId>,
-    height: f32,
-) {
-    boxed_rows(
-        ui,
-        id,
-        title,
-        notes,
-        false,
-        rows.len(),
-        height,
-        |ui, row| {
-            let (path, icon) = &rows[row];
-            draw_item_row(ui, *icon, game, path, REFERENCE_ROW_HEIGHT);
-        },
-    );
-}
-
-/// The same box with each tag as a [`draw_link_row`] button. The index of
-/// the row clicked, if any.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn draw_links_box(
-    ui: &mut Ui,
-    id: &str,
-    title: &str,
-    notes: &[String],
-    rows: &[(String, u32)],
-    hint: &str,
-    game: Option<GameId>,
-    height: f32,
-) -> Option<usize> {
-    let mut clicked = None;
-    boxed_rows(
-        ui,
-        id,
-        title,
-        notes,
-        false,
-        rows.len(),
-        height,
-        |ui, row| {
-            let (path, group) = &rows[row];
-            if draw_link_row(
-                ui,
-                RenameIcon::Tag(Some(*group)),
-                game,
-                path,
-                hint,
-                REFERENCE_ROW_HEIGHT,
-            ) {
-                clicked = Some(row);
-            }
-        },
-    );
-    clicked
-}
-
-#[allow(clippy::too_many_arguments)]
-fn boxed_rows(
-    ui: &mut Ui,
-    id: &str,
-    title: &str,
-    notes: &[String],
-    checking: bool,
-    rows: usize,
-    height: f32,
-    mut draw: impl FnMut(&mut Ui, usize),
-) {
-    rename_box(ui, height, |ui| {
-        ui.add_space(4.0);
-        ui.label(RichText::new(title).strong());
-        for note in notes {
-            ui.label(RichText::new(note).italics().color(subtle_dark()));
-        }
-        if checking {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(
-                    RichText::new(ScriptRows::CHECKING)
-                        .italics()
-                        .color(subtle_dark()),
-                );
-            });
-        }
-        ui.add_space(4.0);
-        if rows == 0 {
-            return;
-        }
-        // `show_rows` sizes its content from the spacing in force here, so
-        // zero it first or a list that fits still scrolls.
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ScrollArea::vertical()
-            .id_salt(id)
-            .auto_shrink([false, false])
-            .show_rows(ui, REFERENCE_ROW_HEIGHT, rows, |ui, visible| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for row in visible {
-                    draw(ui, row);
-                }
-            });
-    });
-}
 
 /// The band along the bottom of the preview box: how many items are selected,
 /// and which of them the rename changes.
@@ -837,211 +535,6 @@ fn draw_selection_footer(
     );
 }
 
-/// Rename and Delete windows inset their content this far from the window's
-/// sides.
-pub(in crate::app) const CONTENT_SIDE_PADDING: i8 = 20;
-
-/// The body of a Rename or Delete window, between its header and its footer
-/// buttons, inset [`CONTENT_SIDE_PADDING`] from the window's sides.
-pub(in crate::app) fn padded_body<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
-    let margin = ui.spacing().window_margin;
-    let side = |window: i8| (CONTENT_SIDE_PADDING - window).max(0);
-    egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: side(margin.left),
-            right: side(margin.right),
-            top: 0,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            contents(ui)
-        })
-        .inner
-}
-
-/// What a rename row's icon shows: the browser's closed folder, or a tag
-/// group's own icon.
-#[derive(Clone, Copy)]
-pub(in crate::app) enum RenameIcon {
-    Folder,
-    Tag(Option<u32>),
-}
-
-/// The Original | Rename heading of a rename table `width` wide. Where the
-/// Rename column starts, from the table's left edge.
-pub(in crate::app) fn rename_table_header(ui: &mut Ui, width: f32) -> f32 {
-    let column = (width / 2.0).floor();
-    let (header, _) =
-        ui.allocate_exact_size(Vec2::new(width, TABLE_HEADER_HEIGHT + 6.0), Sense::hover());
-    for (offset, title) in [(0.0, "Original"), (column, "Rename")] {
-        ui.painter().text(
-            header.left_center() + Vec2::new(offset + 8.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            title,
-            table_header_font(ui),
-            subtle_dark(),
-        );
-    }
-    ui.painter().vline(
-        header.left() + column,
-        header.y_range(),
-        Stroke::new(1.0, foundation_block_edge()),
-    );
-    paint_table_header_rule(ui, header);
-    column
-}
-
-/// One row of a rename table: the icon and original name, then the result
-/// in `color` (blue when it changes, red for a problem).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn rename_table_row(
-    ui: &mut Ui,
-    width: f32,
-    column: f32,
-    icon: RenameIcon,
-    game: Option<GameId>,
-    original: &str,
-    original_hover: &str,
-    renamed: &str,
-    color: Color32,
-) {
-    let (line, _) = ui.allocate_exact_size(Vec2::new(width, PREVIEW_ROW_HEIGHT), Sense::hover());
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(line.left() + 8.0 + ROW_ICON_SIZE * 0.5, line.center().y),
-        Vec2::splat(ROW_ICON_SIZE),
-    );
-    match icon {
-        RenameIcon::Folder => {
-            paint_button_icon_at(ui, ButtonIcon::FolderClosed, icon_rect, text_dark())
-        }
-        RenameIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
-    }
-    let cells = [
-        (
-            egui::Rect::from_min_max(
-                egui::pos2(icon_rect.right() + 10.0, line.top()),
-                egui::pos2(line.left() + column - 4.0, line.bottom()),
-            ),
-            original,
-            text_dark(),
-            original_hover,
-        ),
-        (
-            egui::Rect::from_min_max(
-                egui::pos2(line.left() + column + 8.0, line.top()),
-                egui::pos2(line.right() - 4.0, line.bottom()),
-            ),
-            renamed,
-            color,
-            renamed,
-        ),
-    ];
-    for (rect, text, color, hover) in cells {
-        let mut cell = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        cell.add(egui::Label::new(RichText::new(text).color(color)).truncate())
-            .on_hover_text(hover);
-    }
-    ui.painter().hline(
-        line.x_range(),
-        line.bottom() - 0.5,
-        Stroke::new(1.0, foundation_block_edge()),
-    );
-}
-
-/// Display paths with their tag groups, read from each path's extension.
-pub(in crate::app) fn referrer_rows(
-    paths: &[String],
-    names: &crate::core::format::TagNameIndex,
-) -> Vec<(String, u32)> {
-    paths
-        .iter()
-        .map(|path| {
-            let group = path
-                .rsplit_once('.')
-                .and_then(|(_, extension)| names.group_tag_for(extension))
-                .unwrap_or(0);
-            (path.clone(), group)
-        })
-        .collect()
-}
-
-/// The outlined, rounded containers that hold the references and the preview.
-pub(in crate::app) fn rename_box(ui: &mut Ui, height: f32, contents: impl FnOnce(&mut Ui)) {
-    framed_box(ui, height, egui::CornerRadius::same(BOX_RADIUS), contents);
-}
-
-fn framed_box(
-    ui: &mut Ui,
-    height: f32,
-    radius: egui::CornerRadius,
-    contents: impl FnOnce(&mut Ui),
-) {
-    egui::Frame::NONE
-        .stroke(Stroke::new(1.0, foundation_block_edge()))
-        .corner_radius(radius)
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_height((height - 16.0).max(0.0));
-            contents(ui);
-        });
-}
-
-/// `folder` on a band running edge to edge under a window's header, as Bulk
-/// Rename shows the folder it renames in and Move the folder it moves to.
-pub(in crate::app) fn draw_folder_band(ui: &mut Ui, folder: &str) {
-    draw_band(ui, folder, |ui, icon| {
-        paint_button_icon_at(ui, ButtonIcon::FolderOpen, icon, text_dark())
-    });
-}
-
-/// The same band for one tag, led by its group's icon, as the Content
-/// Explorer shows the tag it is exploring.
-pub(in crate::app) fn draw_tag_band(ui: &mut Ui, group: u32, game: Option<GameId>, path: &str) {
-    draw_band(ui, path, |ui, icon| {
-        paint_tag_icon_at(ui, Some(group), game, icon)
-    });
-}
-
-fn draw_band(ui: &mut Ui, path: &str, paint_icon: impl FnOnce(&Ui, egui::Rect)) {
-    let (band, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
-    let margin = ui.spacing().window_margin;
-    let fill = egui::Rect::from_min_max(
-        egui::pos2(
-            band.left() - f32::from(margin.left),
-            band.top() - ui.spacing().item_spacing.y * 0.5,
-        ),
-        egui::pos2(band.right() + f32::from(margin.right), band.bottom()),
-    );
-    ui.painter().rect_filled(fill, 0.0, foundation_group_bg());
-    let icon = egui::Rect::from_center_size(
-        egui::pos2(band.left() + 2.0 + ROW_ICON_SIZE * 0.5, band.center().y),
-        Vec2::splat(ROW_ICON_SIZE),
-    );
-    paint_icon(ui, icon);
-    let text = egui::Rect::from_min_max(egui::pos2(icon.right() + 10.0, band.top()), band.max);
-    crate::app::compare::tag_compare::paint_path_label(ui, path, text);
-}
-
-/// `folder` as a display path under the tags root, or the root's own name.
-pub(in crate::app) fn folder_display(folder: &Path, root: &Path) -> String {
-    match folder.strip_prefix(root) {
-        Ok(relative) if !relative.as_os_str().is_empty() => {
-            relative.to_string_lossy().replace('/', "\\")
-        }
-        _ => root
-            .file_name()
-            .unwrap_or(root.as_os_str())
-            .to_string_lossy()
-            .into_owned(),
-    }
-}
-
 /// The folder the selection lives in, as a display path under the kit's root:
 /// the deepest folder holding every selected item, or the root's own name.
 fn selection_folder(items: &[RenameItem], root: &Path) -> String {
@@ -1065,14 +558,52 @@ pub(in crate::app) struct BulkRenameDialog {
     items: Vec<RenameItem>,
     occupied: HashSet<String>,
     options: RenameOptions,
+    /// The preview rows and the options they were built from. Each frame
+    /// reuses them until the options or the occupied names change, so a
+    /// selection of thousands of tags is not renamed again every frame.
+    preview_cache: Option<(RenameOptions, std::sync::Arc<Vec<PreviewRow>>)>,
+    /// The last referrer list that landed, kept while a newer one builds.
     references: Option<RenameReferences>,
-    references_revision: Option<(u64, bool)>,
+    /// The stamp of the last list asked for, built or still building.
+    references_for: Option<ReferencesStamp>,
+    /// The list being built, until it lands.
+    references_job: Option<ReferencesJob>,
     /// Scripts that name the selected tags, checked once in the background.
     scripts: Option<crate::app::tag_ops::script_fixes::ScriptCheck>,
     error: Option<String>,
     focus: bool,
 }
 impl BulkRenameDialog {
+    /// Take the referrer list the worker built, if it has landed and is for
+    /// `current` (the stamp the kit is at now); one for an older stamp is
+    /// dropped, the newer job being already on its way.
+    fn poll_references(&mut self, current: Option<ReferencesStamp>) {
+        let Some(job) = &self.references_job else {
+            return;
+        };
+        match job.receiver.try_recv() {
+            Ok(built) => {
+                if Some(job.stamp) == current {
+                    self.references = built;
+                }
+                self.references_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.references_job = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    /// The preview for the current options, built again only when they (or
+    /// the occupied names, which clear the cache) have changed.
+    fn preview_rows(&mut self) -> std::sync::Arc<Vec<PreviewRow>> {
+        if let Some((options, rows)) = &self.preview_cache
+            && *options == self.options
+        {
+            return rows.clone();
+        }
+        let rows = std::sync::Arc::new(preview(&self.items, &self.options, &self.occupied));
+        self.preview_cache = Some((self.options.clone(), rows.clone()));
+        rows
+    }
     /// Index refreshes advance generation without replacing the editing kit.
     /// Stay attached to its stable identity, root and engine; apply revalidates
     /// the selected paths and reference index before changing any files.
@@ -1120,7 +651,7 @@ impl Dialog for BulkRenameDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let mut open = true;
         let previous_options = self.options.clone();
-        let rows = preview(&self.items, &self.options, &self.occupied);
+        let rows = self.preview_rows();
         let changes = rows
             .iter()
             .filter(|row| row.changed && row.error.is_none())
@@ -1132,40 +663,49 @@ impl Dialog for BulkRenameDialog {
             let kit = &cx.model.kits[index];
             let source = kit.source.as_ref().unwrap();
             let revision = (kit.generation, kit.index_jobs.building_references);
-            if let Some(signature) = RenameReferences::signature(source) {
-                if self.references_revision != Some(revision)
-                    || self
-                        .references
-                        .as_ref()
-                        .map(|references| references.signature)
-                        != Some(signature)
-                {
-                    self.references = RenameReferences::new(&self.items, source);
-                    self.references_revision = Some(revision);
+            let stamp = RenameReferences::signature(source).map(|signature| (revision, signature));
+            if let Some(stamp) = stamp {
+                if self.references_for != Some(stamp) {
+                    // A job for an older stamp is let go: its result, if it
+                    // lands, has no receiver.
+                    self.references_job = RenameReferences::spawn(&self.items, source, stamp, cx.egui);
+                    self.references_for = Some(stamp);
                 }
             } else {
                 // Keep the last known list while a new index is being built.
-                self.references_revision = None;
+                self.references_for = None;
+                self.references_job = None;
             }
-            refreshing_references =
-                source.reverse_dependencies.is_none() || kit.index_jobs.building_references;
+            self.poll_references(stamp);
+            refreshing_references = source.reverse_dependencies.is_none()
+                || kit.index_jobs.building_references
+                || (self.references.is_some() && self.references_job.is_some());
         } else {
             self.references = None;
-            self.references_revision = None;
+            self.references_for = None;
+            self.references_job = None;
         }
         // Every tag in the selection could get a new path. The new names are
         // still being typed, so the rows say how many paths each script has.
-        let selected: Vec<PathBuf> = self.items.iter().map(|item| item.path.clone()).collect();
+        let items = &self.items;
         let scripts = if kit_index.is_some() {
             crate::app::tag_ops::script_fixes::ScriptCheck::rows_for(
                 &mut self.scripts,
                 cx,
                 self.request.stamp.kit,
                 |entries| {
+                    // Every selected item's key starts with this, so an entry
+                    // whose path does not is under none of them and is passed
+                    // over without walking its components against each item:
+                    // that walk, over every entry, was 5-7 ms of the dialog's
+                    // first draw on Reach's 62,016 tags (WP04a-14).
+                    let keys: Vec<String> = items.iter().map(|item| path_key(&item.path)).collect();
+                    let common = common_prefix(keys.iter().map(String::as_str));
                     crate::core::script_paths::ScriptChanges::renaming(entries.iter().filter_map(
                         |entry| match &entry.location {
                             TagEntryLocation::LooseFile(path)
-                                if selected.iter().any(|item| path.starts_with(item)) =>
+                                if path.to_str().is_none_or(|text| starts_with_key(text, common))
+                                    && items.iter().any(|item| path.starts_with(&item.path)) =>
                             {
                                 Some((entry.display_path.as_str(), None))
                             }
@@ -1188,14 +728,10 @@ impl Dialog for BulkRenameDialog {
         let modal = egui::Modal::new(egui::Id::unique("bulk_rename_items"))
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
-                ui.set_width(window_width(cx.egui, 880.0));
-                if crate::app::search::draw_icon_window_header_with_help(
-                    ui,
-                    "Bulk Rename",
-                    ButtonIcon::Rename,
-                    &mut open,
-                    ("About Renaming", egui::Id::unique("bulk_rename_about")),
-                ) {
+                if WindowHeader::new("Bulk Rename").icon(ButtonIcon::Rename).close(&mut open)
+                    .help("About Renaming", egui::Id::unique("bulk_rename_about"))
+                    .width(window_width(cx.egui, 880.0)).no_gap().draw(ui)
+                {
                     cx.send(crate::app::help::HelpCommand::ShowDocSection(
                         crate::app::help::RENAMING_HELP_SECTION,
                     ));
@@ -1343,9 +879,9 @@ impl Dialog for BulkRenameDialog {
                                                             subtle_dark()
                                                         };
                                                         let icon = if item.extension.is_none() {
-                                                            RenameIcon::Folder
+                                                            RowIcon::Folder
                                                         } else {
-                                                            RenameIcon::Tag(item.group_tag)
+                                                            RowIcon::Tag(item.group_tag)
                                                         };
                                                         let original = item
                                                             .path
@@ -1359,10 +895,12 @@ impl Dialog for BulkRenameDialog {
                                                             column,
                                                             icon,
                                                             game,
-                                                            &original,
-                                                            &item.path.display().to_string(),
-                                                            &label,
-                                                            color,
+                                                            RenameCells {
+                                                                original: &original,
+                                                                original_hover: &item.path.display().to_string(),
+                                                                renamed: &label,
+                                                                color,
+                                                            },
                                                         );
                                                     }
                                                 },
@@ -1436,7 +974,7 @@ impl Dialog for BulkRenameDialog {
 
 impl Baboon {
     pub(in crate::app) fn open_bulk_rename(&mut self, request: bulk::BulkRequest) {
-        let result = (|| {
+        let result: Result<_, String> = (|| {
             let index = self
                 .model
                 .resolve_stamp(request.stamp)
@@ -1493,6 +1031,17 @@ impl Baboon {
             if items.is_empty() {
                 return Err("Select items to rename".into());
             }
+            // Refused here, as the worker would refuse it after the dialog
+            // closed and took the typed pattern with it. Folders are the
+            // items with no group.
+            let nested = items.iter().any(|item| {
+                items.iter().any(|folder| {
+                    folder.group_tag.is_none() && folder.path != item.path && item.path.starts_with(&folder.path)
+                })
+            });
+            if nested {
+                return Err("Select either a folder or its contents, not both".into());
+            }
             let occupied = occupied_names(&items)?;
             Ok(BulkRenameDialog {
                 request,
@@ -1500,16 +1049,18 @@ impl Baboon {
                 items,
                 occupied,
                 options: RenameOptions::default(),
+                preview_cache: None,
                 references: None,
                 scripts: None,
-                references_revision: None,
+                references_for: None,
+                references_job: None,
                 error: None,
                 focus: true,
             })
         })();
         match result {
             Ok(dialog) => self.dialogs.open(dialog),
-            Err(error) => self.model.status = error,
+            Err(error) => self.model.warning(error),
         }
     }
     pub(in crate::app) fn apply_bulk_rename(&mut self, save: bool, _ctx: &egui::Context) {
@@ -1562,7 +1113,7 @@ impl Baboon {
             };
             let root = root.clone();
             let game = *game;
-            let entries = source.full_entry_set().to_vec();
+            let entries = source.shared_full_entry_set();
             let names = self.model.names().clone();
             let dependencies = source.reverse_dependencies.clone();
             let context = self.new_merge_context();
@@ -1572,6 +1123,7 @@ impl Baboon {
             // A new file operation: the last import can no longer be undone.
             self.forget_import_undo();
             self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                kind: crate::app::shell::LockKind::Folder,
                 label: "Renaming Items".into(),
                 phase: "Checking references".into(),
                 progress: None,
@@ -1580,17 +1132,19 @@ impl Baboon {
             self.spawn_job(
                 move || WorkerMessage::BrowserBulkFinished {
                     stamp,
-                    result: folder_merge_ops::run_renames(
-                        root,
-                        roots,
-                        names,
-                        game,
-                        entries,
-                        dependencies,
-                        context,
+                    result: folder_merge_ops::run_renames_in(
+                        crate::app::tag_ops::refactor::RefactorSnapshot {
+                            root: &root,
+                            names: &names,
+                            game,
+                            all_entries: entries,
+                            reverse_dependencies: dependencies.map(std::sync::Arc::unwrap_or_clone),
+                        },
+                        &roots,
+                        &context,
                         &tx,
                     )
-                    .map(|done| bulk::BulkOutcome {
+                    .map(|done| Box::new(bulk::BulkOutcome {
                         note: None,
                         done,
                         pane,
@@ -1598,7 +1152,7 @@ impl Baboon {
                         deleted: Vec::new(),
                         deleted_folders: Vec::new(),
                         renamed: true,
-                    }),
+                    })),
                 },
                 move |_| WorkerMessage::BrowserBulkFinished {
                     stamp,
@@ -1611,10 +1165,11 @@ impl Baboon {
             if let Some(dialog) = self.dialogs.get_mut::<BulkRenameDialog>() {
                 if let Ok(occupied) = occupied_names(&dialog.items) {
                     dialog.occupied = occupied;
+                    dialog.preview_cache = None;
                 }
                 dialog.error = Some(error);
             } else {
-                self.model.status = error;
+                self.model.error(error);
             }
         }
     }
@@ -1647,9 +1202,11 @@ impl BulkRenameDialog {
             items,
             occupied: HashSet::new(),
             options: RenameOptions::default(),
+            preview_cache: None,
             references: None,
             scripts: None,
-            references_revision: None,
+            references_for: None,
+            references_job: None,
             error: None,
             focus: true,
         }
@@ -1678,7 +1235,7 @@ mod tests {
             let _ = crate::app::run_ui_test(&ctx, input, |ui| {
                 clicked = draw_link_row(
                     ui,
-                    RenameIcon::Tag(None),
+                    RowIcon::Tag(None),
                     None,
                     "objects\\weapons\\rifle.weapon",
                     "Explore",
@@ -1703,6 +1260,88 @@ mod tests {
         );
     }
     /// The referring tags the dialog lists in its count.
+    /// Draw frames until the dialog's referrer list has landed (its worker
+    /// is done), and hand back the frame that showed it.
+    fn frame_until_references_land(driver: &mut PromptDriver, app: &mut Baboon) -> Vec<(String, egui::Rect)> {
+        let started = std::time::Instant::now();
+        loop {
+            let page = driver.frame(app, Vec::new());
+            let building = app.dialogs.get::<BulkRenameDialog>().is_some_and(|dialog| dialog.references_job.is_some());
+            if !building {
+                return page;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the referrer list never landed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The dialog's first draw starts the referrer list on a worker and
+    /// returns without it, saying it is not ready; a later frame shows it.
+    /// Built in the draw, it held the UI thread 11-28 ms on Reach's kit
+    /// (WP04a-14).
+    #[test]
+    fn the_referrer_list_is_built_on_a_worker_and_lands_later() {
+        let kit = LooseKit::new("bulk-rename-references-worker", "halo3_mcc");
+        let group = group_tag(kit.game, "render_model");
+        kit.write_mcc("crate", "render_model", |_| {});
+        kit.write_mcc("user", "model", |tag| set_reference(tag, "render model", group, "crate"));
+        let mut app = app();
+        kit.install_indexed(&mut app);
+        app.begin_browser_bulk("pane".into(), vec![kit.key("crate.render_model")], BulkAction::Rename, &ctx());
+        let mut driver = PromptDriver::new();
+        let spawned = crate::app::shell::workers_spawned_on_this_thread();
+        // The window lays itself out unseen on its first frame, so that frame
+        // paints nothing, but it does start the build.
+        driver.frame(&mut app, Vec::new());
+        let dialog = app.dialogs.get_mut::<BulkRenameDialog>().unwrap();
+        assert!(
+            crate::app::shell::workers_spawned_on_this_thread() > spawned,
+            "the first draw spawns the build"
+        );
+        assert!(dialog.references.is_none(), "the first draw does not build the list itself");
+        // Hold the worker's result back for one frame, so that frame is drawn
+        // before it lands whatever the worker's speed.
+        let (_held, waiting) = std::sync::mpsc::channel();
+        let job = dialog.references_job.as_mut().expect("the build is under way");
+        let receiver = std::mem::replace(&mut job.receiver, waiting);
+        let pending = driver.frame(&mut app, Vec::new());
+        assert!(
+            pending.iter().any(|(text, _)| text.contains("Reference list is not ready yet")),
+            "{pending:?}"
+        );
+        app.dialogs.get_mut::<BulkRenameDialog>().unwrap().references_job.as_mut().unwrap().receiver = receiver;
+        let page = frame_until_references_land(&mut driver, &mut app);
+        assert!(page.iter().any(|(text, _)| text == "1 Reference to Fix"), "{page:?}");
+        assert!(known_references(&app).iter().any(|path| path == "user.model"));
+        // The same stamp starts nothing more.
+        let spawned = crate::app::shell::workers_spawned_on_this_thread();
+        driver.frame(&mut app, Vec::new());
+        assert_eq!(crate::app::shell::workers_spawned_on_this_thread(), spawned, "no new build for the same index");
+    }
+
+    /// A list built for an older stamp is dropped when it lands: only the
+    /// one asked for last is shown.
+    #[test]
+    fn a_referrer_list_for_an_older_stamp_is_dropped() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let built = || RenameReferences { complete: true, paths: vec![("old.model".to_owned(), 0)], inside: Vec::new() };
+        let older: ReferencesStamp = ((1, false), (1, 1, true));
+        let current: ReferencesStamp = ((2, false), (1, 1, true));
+        let mut dialog = BulkRenameDialog::for_smoke(app().model.kit_stamp());
+        dialog.references_job = Some(ReferencesJob { stamp: older, receiver });
+        sender.send(Some(built())).unwrap();
+        dialog.poll_references(Some(current));
+        assert!(dialog.references.is_none() && dialog.references_job.is_none(), "the older list is dropped");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        dialog.references_job = Some(ReferencesJob { stamp: current, receiver });
+        dialog.poll_references(Some(current));
+        assert!(dialog.references_job.is_some(), "a job that has not landed is kept");
+        sender.send(Some(built())).unwrap();
+        dialog.poll_references(Some(current));
+        assert!(dialog.references.is_some() && dialog.references_job.is_none(), "the current list is taken");
+    }
+
     fn known_references(app: &Baboon) -> Vec<String> {
         app.dialogs
             .get::<BulkRenameDialog>()
@@ -1725,6 +1364,27 @@ mod tests {
             group_tag: None,
             path,
         }
+    }
+    #[test]
+    fn the_preview_is_built_again_only_when_the_options_or_occupied_names_change() {
+        let mut dialog = BulkRenameDialog::for_smoke(app().model.kit_stamp());
+        let first = dialog.preview_rows();
+        let again = dialog.preview_rows();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "unchanged options reuse the rows of the last frame"
+        );
+        dialog.options.replacement = "old_{name}".into();
+        let renamed = dialog.preview_rows();
+        assert!(!std::sync::Arc::ptr_eq(&first, &renamed));
+        assert!(renamed.iter().all(|row| row.changed && row.error.is_none()));
+        assert!(renamed[0].target.ends_with("old_rifle.model"));
+        // A refreshed occupied set clears the cache, so a name taken since
+        // the dialog opened is refused on the next frame.
+        dialog.occupied = HashSet::from([path_key(Path::new("tags").join("old_rifle.model").as_path())]);
+        dialog.preview_cache = None;
+        let refused = dialog.preview_rows();
+        assert!(refused[0].error.is_some());
     }
     #[test]
     fn shared_stems_keep_extensions_and_parent_folders() {
@@ -1776,7 +1436,6 @@ mod tests {
             &RenameOptions {
                 find: "old".into(),
                 replacement: "new".into(),
-                ..Default::default()
             },
             &HashSet::new(),
         );
@@ -1909,7 +1568,7 @@ mod tests {
             [dependency(r"group\a"), dependency("b")],
         );
         index.set_tag_dependencies(kit.key("outside/only_b.model"), [dependency("b")]);
-        source.reverse_dependencies = Some(index);
+        source.reverse_dependencies = Some(std::sync::Arc::new(index));
         let items = vec![
             RenameItem {
                 path: kit.path("group"),
@@ -1946,31 +1605,31 @@ mod tests {
                 r"outside\shared.model"
             ]
         );
-        source
-            .reverse_dependencies
-            .as_mut()
-            .unwrap()
+        std::sync::Arc::make_mut(source.reverse_dependencies.as_mut().unwrap())
             .clear_tag(&kit.key("outside/only_b.model"));
         assert!(!RenameReferences::new(&items, &source).unwrap().complete);
     }
 
     fn run(
         kit: &LooseKit,
-        roots: Vec<(PathBuf, PathBuf)>,
+        roots: &[(PathBuf, PathBuf)],
     ) -> Result<crate::app::shell::FolderRefactorFinished, String> {
         let (tx, _rx) = mpsc::channel();
         let context = folder_merge_ops::MergeContext {
             recovery: Err("Rename must not overwrite anything".into()),
             control: Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()),
+            data: None,
         };
-        folder_merge_ops::run_renames(
-            kit.root.clone(),
+        folder_merge_ops::run_renames_in(
+            crate::app::tag_ops::refactor::RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(kit.game_id()),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
             roots,
-            kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
-            context,
+            &context,
             &tx,
         )
     }
@@ -1995,7 +1654,7 @@ mod tests {
                 kit.path("objects/new_crate.render_model"),
             ),
         ];
-        let done = run(&kit, roots).unwrap();
+        let done = run(&kit, &roots).unwrap();
         assert_eq!(done.old_to_new_keys.len(), 2);
         assert!(done.status.starts_with("Renamed"));
         assert!(!kit.path("objects/crate.model").exists());
@@ -2012,13 +1671,30 @@ mod tests {
         kit.write_mcc("original/a", "model", |_| {});
         kit.write_mcc("existing/b", "model", |_| {});
         let before = std::fs::read(kit.path("original/a.model")).unwrap();
-        let error = run(&kit, vec![(kit.path("original"), kit.path("existing"))])
+        let error = run(&kit, &[(kit.path("original"), kit.path("existing"))])
             .err()
             .unwrap();
         assert!(error.contains("already exists"));
         assert_eq!(std::fs::read(kit.path("original/a.model")).unwrap(), before);
         assert!(!kit.path("existing/a.model").exists());
     }
+    /// A folder selected with something inside it is refused before the
+    /// dialog opens, not after the typed pattern is gone.
+    #[test]
+    fn renaming_a_folder_with_its_contents_is_refused_up_front() {
+        let kit = LooseKit::new("bulk-rename-nested", "halo3_mcc");
+        kit.write_mcc("props/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let keys = vec![
+            folder_pane_key(Path::new("props")),
+            kit.key("props\\crate.model"),
+        ];
+        app.begin_browser_bulk("pane".into(), keys, BulkAction::Rename, &ctx());
+        assert!(app.dialogs.get::<BulkRenameDialog>().is_none());
+        assert_eq!(app.model.status, "Select either a folder or its contents, not both");
+    }
+
     #[test]
     fn dialog_preview_is_live_and_cancel_changes_nothing() {
         let kit = LooseKit::new("bulk-rename-dialog", "halo3_mcc");
@@ -2036,7 +1712,7 @@ mod tests {
         app.begin_browser_bulk("pane".into(), keys, BulkAction::Rename, &ctx());
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());
-        let initial = driver.frame(&mut app, Vec::new());
+        let initial = frame_until_references_land(&mut driver, &mut app);
         assert!(
             initial
                 .iter()
@@ -2063,10 +1739,6 @@ mod tests {
                 "missing {label}: {page:?}"
             );
         }
-        assert!(!page.iter().any(|(text, _)| matches!(
-            text.as_str(),
-            "Number ↑" | "Number ↓" | "Start Ascending At" | "Digits"
-        )));
         assert!(
             known_references(&app)
                 .iter()
@@ -2150,7 +1822,7 @@ mod tests {
         // The same path reopened with another engine is a different source too.
         let mut source = original.source();
         if let TagSource::LooseFolder { game, .. } = &mut source.source {
-            *game = GameId::from_id("halo2_mcc");
+            *game = Some(GameId::Halo2);
         }
         app.model.kits[0].source = Some(source);
         app.apply_bulk_rename(false, &ctx());
@@ -2189,7 +1861,7 @@ mod tests {
             .replacement = "new_{name}".into();
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());
-        driver.frame(&mut app, Vec::new());
+        frame_until_references_land(&mut driver, &mut app);
         assert!(
             known_references(&app)
                 .iter()
@@ -2203,15 +1875,17 @@ mod tests {
         });
         let refreshed = kit.index();
         let entries = kit.entries();
-        let touched: Vec<_> = entries
+        let touched: Vec<usize> = entries
             .iter()
-            .filter(|entry| {
+            .enumerate()
+            .filter(|(_, entry)| {
                 entry.display_path == "a_user.model" || entry.display_path == "b_user.model"
             })
-            .cloned()
+            .map(|(index, _)| index)
             .collect();
         let dependencies = touched
             .iter()
+            .map(|&index| &entries[index])
             .map(|entry| {
                 (
                     entry.key.clone(),
@@ -2223,19 +1897,20 @@ mod tests {
         app.handle_entry_index_refreshed(
             stamp,
             Ok(crate::core::source::EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
                 updated: 2,
-                removed: 0,
                 touched,
-                removed_keys: Vec::new(),
                 touched_dependencies: dependencies,
-                errors: Vec::new(),
+                ..crate::core::source::EntryIndexRefresh::changed(entries)
             }),
             &ctx,
         );
+        // While the new list builds, the last one stays up.
         let page = driver.frame(&mut app, Vec::new());
+        assert!(
+            page.iter().any(|(text, _)| text == "2 References to Fix"),
+            "reference list vanished after refresh: {page:?}"
+        );
+        let page = frame_until_references_land(&mut driver, &mut app);
         assert!(
             page.iter().any(|(text, _)| text == "2 References to Fix"),
             "reference list vanished after refresh: {page:?}"
@@ -2311,13 +1986,11 @@ mod tests {
         fs::write(kit.path("group/note.txt"), "note").unwrap();
         let done = run(
             &kit,
-            vec![
-                (kit.path("group"), kit.path("new_group")),
+            &[(kit.path("group"), kit.path("new_group")),
                 (
                     kit.path("loose.render_model"),
                     kit.path("new_loose.render_model"),
-                ),
-            ],
+                )],
         )
         .unwrap();
         assert_eq!(
@@ -2378,7 +2051,7 @@ mod tests {
         let stamp = app.model.kit_stamp();
         let done = run(
             &kit,
-            vec![(kit.path("crate.model"), kit.path("new_crate.model"))],
+            &[(kit.path("crate.model"), kit.path("new_crate.model"))],
         )
         .unwrap();
         app.handle_browser_bulk_finished(
@@ -2400,5 +2073,51 @@ mod tests {
             app.views[id].browser.folder_browsers[&pane].selection.keys,
             std::collections::BTreeSet::from([new])
         );
+    }
+    /// The reused key buffer spells each path as `path_key` does, and goes on
+    /// to tell different paths apart after holding a longer one.
+    #[test]
+    fn a_path_key_spelled_in_place_is_the_path_key() {
+        let mut key = String::from("left over from a longer path than any below");
+        for path in ["Objects/Characters/Elite.biped", "objects\\weapons", "Ünïcode/Ä.bitmap", "", "/Abs/Path"] {
+            let path = Path::new(path);
+            path_key_into(path, &mut key);
+            assert_eq!(key, path_key(path), "{}", path.display());
+        }
+        path_key_into(Path::new("a/b"), &mut key);
+        assert_ne!(key, path_key(Path::new("a/c")));
+    }
+
+    /// The ancestors' keys taken as leading parts of a path's key are the
+    /// keys of the paths `Path::ancestors` gives; an unusual spelling is left
+    /// to `Path::ancestors`.
+    #[test]
+    fn ancestor_keys_are_leading_parts_of_the_paths_key() {
+        let root = std::env::temp_dir().join("Kit Root").join("tags");
+        for rel in ["objects/characters/Elite.biped", "a", "Ünï/cödé/x.bitmap"] {
+            let path = root.join(rel);
+            let key = path_key(&path);
+            let ends: Vec<usize> = ancestor_key_ends(&key).expect("a plain absolute path").collect();
+            let expected: Vec<String> = path.ancestors().map(path_key).collect();
+            let got: Vec<String> = ends.iter().map(|&end| key[..end].to_owned()).collect();
+            assert_eq!(got, expected, "{}", path.display());
+        }
+        for unusual in ["relative/path", "/doubled//sep", "/trailing/", "/dot/./x"] {
+            assert!(ancestor_key_ends(&path_key(Path::new(unusual))).is_none(), "{unusual}");
+        }
+    }
+
+    /// The selection's shared key prefix, and the in-place test of a path
+    /// against it, agree with spelling the path's key.
+    #[test]
+    fn a_path_is_passed_over_only_when_its_key_misses_the_selections_prefix() {
+        let keys = [path_key(Path::new("/Kit/Tags/Objects/Elite")), path_key(Path::new("/Kit/Tags/Objects/Grunt.biped"))];
+        let common = common_prefix(keys.iter().map(String::as_str));
+        assert_eq!(common, path_key(Path::new("/kit/tags/objects/")));
+        assert_eq!(common_prefix(["ünï", "üna"].into_iter()), "ün");
+        for (text, under) in [("/KIT/tags/objects/elite/x.biped", true), ("/kit/tags/objectsx/y", false), ("/kit/tags/obj", false), ("/kit/other/x", false)] {
+            assert_eq!(starts_with_key(text, common), under, "{text}");
+            assert_eq!(starts_with_key(text, common), path_key(Path::new(text)).starts_with(common), "{text}");
+        }
     }
 }

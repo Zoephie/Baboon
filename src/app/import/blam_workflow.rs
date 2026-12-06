@@ -1,10 +1,11 @@
 //! The Blam! pane's import workflow: routing an asset's tool source folders
 //! through the blam-tags importers off the UI thread, and filing the built
 //! tags into the kit.
-//! It owns application actions and async coordination; presentation lives in `ui/blam.rs`, folder detection in `app/blam/mod.rs`, and the importers in `blam-tags`.
+//! It owns application actions and async coordination; presentation lives in
+//! `import::blam_pane`, folder detection in `import::blam`, and the importers
+//! in `blam-tags`.
 
 use super::*;
-use crate::app::tag_ops::new_tag::register_created_tag_in_source;
 
 /// Everything the worker needs, snapshotted on the UI thread so the job never
 /// reads `Baboon` state.
@@ -13,7 +14,7 @@ struct BlamImportJob {
     data_dir: PathBuf,
     /// The kit's `tags` folder, absolute.
     tags_root: PathBuf,
-    /// The asset folder relative to `data`, forward slashes.
+    /// The asset folder relative to `data`, as a tag path (`\` separators).
     asset_rel: String,
     /// Last component of `asset_rel`: what the built tags are named.
     asset_name: String,
@@ -21,6 +22,9 @@ struct BlamImportJob {
     schema_dir: PathBuf,
     /// The source's names, so a filed tag's entry matches the folder scan's.
     names: TagNameIndex,
+    /// Every `render_method` child group's extension and tag (`shader`,
+    /// `rmsh`, …): the tags a BSP material's shader is searched among.
+    render_method_groups: Vec<(String, u32)>,
     render: bool,
     prt: bool,
     collision: bool,
@@ -31,37 +35,42 @@ struct BlamImportJob {
 impl Baboon {
     /// Start the Blam! import for one kit's ticked pipelines. Runs on a worker
     /// thread; progress and the result come back through [`WorkerMessage`].
-    pub(in crate::app) fn begin_blam_import(&mut self, kit_index: usize, ctx: egui::Context) {
+    pub(in crate::app) fn begin_blam_import(&mut self, kit_index: usize, ctx: &egui::Context) {
         if self.refuse_read_only_edit(kit_index) {
             return;
         }
-        if self.views[self.model.kits[kit_index].id].blam.running {
+        let view = self.model.kits[kit_index].id;
+        if self.views[view].blam.running {
             return;
         }
-        let asset_rel = tag_path::from_input(self.views[self.model.kits[kit_index].id].blam.asset_path.trim())
+        let asset_rel = tag_path::from_input(self.views[view].blam.asset_path.trim())
             .trim_matches(tag_path::SEPARATOR)
             .to_owned();
         if asset_rel.is_empty() {
-            self.views[self.model.kits[kit_index].id].blam.status = "Pick an asset data folder first".to_owned();
+            "Pick an asset data folder first".clone_into(&mut self.views[view].blam.status);
+            return;
+        }
+        // The asset path becomes both the data folder read and the tag paths
+        // written, so a `..` or a drive in it would write outside the kit.
+        if !tag_path::stays_inside(&asset_rel) {
+            self.views[view].blam.status =
+                format!("{asset_rel} leaves the kit's data folder; pick a folder inside it");
             return;
         }
         let Some(layout) = self.model.kit_layout_for(kit_index) else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace has no loose editing kit to import into".to_owned();
+            "This workspace has no loose editing kit to import into".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let Some(tags_root) = self.model.loaded_tags_root_for(kit_index) else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace has no loose tags folder to import into".to_owned();
+            "This workspace has no loose tags folder to import into".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let Some(game) = self.model.kits[kit_index]
             .source
             .as_ref()
-            .and_then(|source| source.game.clone())
+            .and_then(|source| source.game)
         else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace's game is unknown, so no schemas can be chosen".to_owned();
+            "This workspace's game is unknown, so no schemas can be chosen".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let names = self.model.kits[kit_index]
@@ -69,15 +78,26 @@ impl Baboon {
             .as_ref()
             .map(|source| source.names.clone())
             .unwrap_or_default();
+        // The schemas the kit itself reads with, so a built tag matches what
+        // the editor will parse it as; the shipped definitions only when the
+        // source names none.
+        let definitions_root = self.model.kits[kit_index]
+            .source
+            .as_ref()
+            .and_then(|source| source.source.definitions_root())
+            .filter(|root| !root.as_os_str().is_empty())
+            .map_or_else(locate_definitions_root, Path::to_path_buf);
         let asset_name = tag_path::name(&asset_rel).to_owned();
-        let blam = &self.views[self.model.kits[kit_index].id].blam;
+        let render_method_groups = render_method_groups(&definitions_root, game);
+        let blam = &self.views[view].blam;
         let job = BlamImportJob {
             data_dir: layout.data.join(tag_path::to_relative(&asset_rel)),
             tags_root,
             asset_rel,
             asset_name,
-            schema_dir: locate_definitions_root().join(game.as_str()),
+            schema_dir: definitions_root.join(game.as_str()),
             names,
+            render_method_groups,
             render: blam.import_render,
             prt: blam.import_prt,
             collision: blam.import_collision,
@@ -102,9 +122,11 @@ impl Baboon {
         if job.structure {
             ticked.push("structure");
         }
-        let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+        let run_session = self.model.kits[kit_index].source_session;
+        let blam = &mut self.views[view].blam;
         blam.running = true;
-        blam.status = "Importing…".to_owned();
+        blam.run_session = run_session;
+        "Importing…".clone_into(&mut blam.status);
         blam.log.clear();
         blam.push_log(
             BlamLogKind::Info,
@@ -114,7 +136,7 @@ impl Baboon {
         let progress_tx = tx.clone();
         spawn_worker(
             &tx,
-            &ctx,
+            ctx,
             move || {
                 let (outcomes, created) = run_blam_import(&job, &progress_tx, stamp, &progress_ctx);
                 WorkerMessage::BlamImportFinished {
@@ -131,54 +153,66 @@ impl Baboon {
         );
     }
 
-    /// Returns true when the message was stale (its kit closed or reloaded).
+    /// The kit a Blam! run's message is for, or `None` when that kit closed
+    /// or its source was replaced since the run started.
+    fn blam_run_kit(&self, stamp: KitStamp) -> Option<usize> {
+        let kit_index = self.model.resolve_kit(stamp.kit)?;
+        let kit = &self.model.kits[kit_index];
+        (self.views[kit.id].blam.run_session == kit.source_session).then_some(kit_index)
+    }
+
+    /// Applies `WorkerMessage::BlamImportProgress`; one whose kit closed or
+    /// reloaded is dropped.
     pub(in crate::app) fn handle_blam_import_progress(
         &mut self,
         stamp: KitStamp,
         kind: BlamLogKind,
         message: String,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+    ) {
+        let Some(kit_index) = self.blam_run_kit(stamp) else {
+            return;
         };
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
         if kind == BlamLogKind::Info {
-            blam.status = message.clone();
+            blam.status.clone_from(&message);
         }
         blam.push_log(kind, message);
-        false
     }
 
-    /// Returns true when the message was stale (its kit closed or reloaded).
+    /// Applies `WorkerMessage::BlamImportFinished`; one whose kit closed or
+    /// reloaded is dropped.
     pub(in crate::app) fn handle_blam_import_finished(
         &mut self,
         stamp: KitStamp,
-        outcomes: Vec<(String, Result<String, String>)>,
+        outcomes: &[(String, Result<String, String>)],
         created: Vec<(TagEntry, TagFile)>,
-    ) -> bool {
+    ) {
         // The run is over whatever became of the kit's source; cleared only
         // for a current result, the Import button stayed disabled for good.
+        let current = self.blam_run_kit(stamp);
         if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
             self.views[self.model.kits[kit_index].id].blam.running = false;
         }
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+        // The tags are already on disk. Only a replaced source makes the
+        // result stale: dropping it on a moved generation left the new tags
+        // unregistered and open documents holding the pre-import bytes.
+        let Some(kit_index) = current else {
+            return;
         };
+        let view = self.model.kits[kit_index].id;
         let created_count = created.len();
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
+        let mut kept = Vec::new();
         for (entry, tag) in created {
             let key = entry.key.clone();
             if let Some(source) = self.model.kits[kit_index].source.as_mut() {
-                register_created_tag_in_source(source, entry, &folder_seeds);
+                source.upsert_entry(entry, &folder_seeds);
             }
-            // A re-imported tag that is open would keep showing — and could
-            // save — the bytes from before the import; replace the document
-            // with what is now on disk. Any unsaved edits to it are already
-            // overwritten on disk, which is what Import was asked to do.
-            if self.model.kits[kit_index].parsed_tags.contains_key(&key) {
-                self.model.kits[kit_index]
-                    .parsed_tags
-                    .insert(key, TagDocument::clean(tag));
+            // An open re-imported tag would keep showing -- and could save --
+            // the bytes from before the import. A clean one takes the new file;
+            // one with unsaved edits keeps them, and is offered the new file.
+            if self.adopt_rewritten_tag(kit_index, &key, tag) == crate::app::documents::selection::RewrittenTag::LeftAlone {
+                kept.push(self.model.tag_path_label(&key));
             }
         }
         if created_count > 0 {
@@ -187,9 +221,15 @@ impl Baboon {
             self.model.kits[kit_index].generation = self.model.kits[kit_index].generation.wrapping_add(1);
             self.model.kits[kit_index].field_index.invalidate();
         }
+        for label in &kept {
+            self.views[view].blam.push_log(
+                BlamLogKind::Info,
+                format!("{label}: open with unsaved changes, so it was left alone; reload it to see the import"),
+            );
+        }
         let mut failures = 0usize;
-        for (label, result) in &outcomes {
-            let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+        for (label, result) in outcomes {
+            let blam = &mut self.views[view].blam;
             match result {
                 Ok(summary) => blam.push_log(BlamLogKind::Good, format!("{label}: {summary}")),
                 Err(error) => {
@@ -205,7 +245,7 @@ impl Baboon {
         } else {
             format!("Imported {created_count} tag(s), {failures} pipeline(s) failed")
         };
-        let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+        let blam = &mut self.views[view].blam;
         blam.push_log(
             if failures == 0 && created_count > 0 {
                 BlamLogKind::Good
@@ -214,11 +254,10 @@ impl Baboon {
             },
             tally.clone(),
         );
-        blam.status = tally.clone();
+        blam.status.clone_from(&tally);
         if kit_index == self.model.active {
-            self.model.status = format!("Blam! — {tally}");
+            self.model.info(format!("Blam! — {tally}"));
         }
-        false
     }
 }
 
@@ -231,10 +270,25 @@ fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, me
     ctx.request_repaint();
 }
 
+/// File a built tag among those created, and its summary with how long it took.
+fn landed(
+    created: &mut Vec<(TagEntry, TagFile)>,
+    summary: &str,
+    entry: TagEntry,
+    tag: TagFile,
+    started: std::time::Instant,
+) -> String {
+    created.push((entry, tag));
+    timed(summary, started)
+}
+
 /// Append `({seconds}s)` so every finished pipeline says what it cost.
-fn timed(summary: String, started: std::time::Instant) -> String {
+fn timed(summary: &str, started: std::time::Instant) -> String {
     format!("{summary} ({:.1}s)", started.elapsed().as_secs_f32())
 }
+
+/// Each pipeline's label and outcome, and the tags the import created.
+type BlamImportResults = (Vec<(String, Result<String, String>)>, Vec<(TagEntry, TagFile)>);
 
 /// Run every ticked pipeline in kit order. One pipeline failing does not stop
 /// the others: each reports its own outcome.
@@ -243,10 +297,7 @@ fn run_blam_import(
     tx: &Sender<WorkerMessage>,
     stamp: KitStamp,
     ctx: &egui::Context,
-) -> (
-    Vec<(String, Result<String, String>)>,
-    Vec<(TagEntry, TagFile)>,
-) {
+) -> BlamImportResults {
     let mut outcomes = Vec::new();
     let mut created = Vec::new();
 
@@ -279,10 +330,7 @@ fn run_blam_import(
                 ),
             ))
         })
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push((label.to_owned(), result));
     }
     if job.collision {
@@ -316,10 +364,7 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push(("collision".to_owned(), result));
     }
     if job.physics {
@@ -353,16 +398,13 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push(("physics".to_owned(), result));
     }
     if job.structure {
         let started = std::time::Instant::now();
         let result = import_structures(job, tx, stamp, ctx, &mut created)
-            .map(|summary| timed(summary, started));
+            .map(|summary| timed(&summary, started));
         outcomes.push(("structure".to_owned(), result));
     }
     (outcomes, created)
@@ -458,7 +500,7 @@ fn import_jms_pipeline(
             job.asset_rel, job.asset_name
         ),
     );
-    let (entry, tag) = file_tag(job, tag, &job.asset_name, group)?;
+    let (entry, tag) = file_tag(job, &tag, &job.asset_name, group)?;
     Ok((summary, entry, tag))
 }
 
@@ -481,54 +523,133 @@ fn import_structures(
         return Err(format!("no .ass file in {}", dir.display()));
     }
     let schema = schema_path(&job.schema_dir, "scenario_structure_bsp")?;
+    // Read once for every BSP: the kit's `shader_collections.txt` and the
+    // shader tags under each collection, which tool searches for each
+    // material's shader.
+    progress(tx, stamp, ctx, "scenario_structure_bsp: indexing the kit's shader collections…".to_owned());
+    let groups: Vec<(&str, u32)> =
+        job.render_method_groups.iter().map(|(name, group)| (name.as_str(), *group)).collect();
+    let shaders = blam_tags::shader_collections::ShaderCollections::read(&job.tags_root, &groups);
+    // Each BSP stands alone, so one that fails does not stop the rest: the
+    // ones already filed stay filed, and the summary says which failed.
     let mut summaries = Vec::new();
+    let mut failures = Vec::new();
     for source in sources {
-        let file_name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let stem = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(job.asset_name.as_str())
-            .to_owned();
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!("scenario_structure_bsp: parsing {file_name}…"),
-        );
-        let text = std::fs::read_to_string(&source)
-            .map_err(|error| format!("could not read {}: {error}", source.display()))?;
-        let (ass, version) =
-            blam_tags::ass_parse::parse(&text).map_err(|error| format!("{file_name}: {error}"))?;
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!(
-                "scenario_structure_bsp: {file_name} is ASS v{version}, building the sealed world…"
-            ),
-        );
-        let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass(&ass, &schema)
-            .map_err(|error| format!("{file_name}: {error}"))?;
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!(
-                "scenario_structure_bsp: verifying and writing {}\\{stem}.scenario_structure_bsp…",
-                job.asset_rel
-            ),
-        );
-        let (entry, tag) = file_tag(job, tag, &stem, "scenario_structure_bsp")?;
-        summaries.push(format!(
-            "{stem}: {} vertices, {} triangles, {} portals",
-            report.vertices, report.triangles, report.portals_written
-        ));
-        created.push((entry, tag));
+        match import_structure(job, tx, stamp, ctx, &schema, &shaders, &source) {
+            Ok((summary, entry, tag)) => {
+                summaries.push(summary);
+                created.push((entry, tag));
+            }
+            Err(error) => failures.push(error),
+        }
     }
-    Ok(summaries.join(", "))
+    structure_summary(&summaries, &failures)
+}
+
+/// What a structure run reports: the BSPs built, then the ones that failed.
+/// An error only when nothing was built at all.
+fn structure_summary(summaries: &[String], failures: &[String]) -> Result<String, String> {
+    if summaries.is_empty() {
+        return Err(failures.join("; "));
+    }
+    let mut message = summaries.join(", ");
+    if !failures.is_empty() {
+        message.push_str("; failed ");
+        message.push_str(&failures.join("; "));
+    }
+    Ok(message)
+}
+
+/// One `.ass` file built into its `scenario_structure_bsp` and filed.
+fn import_structure(
+    job: &BlamImportJob,
+    tx: &Sender<WorkerMessage>,
+    stamp: KitStamp,
+    ctx: &egui::Context,
+    schema: &Path,
+    shaders: &blam_tags::shader_collections::ShaderCollections,
+    source: &Path,
+) -> Result<(String, TagEntry, TagFile), String> {
+    let file_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(job.asset_name.as_str())
+        .to_owned();
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!("scenario_structure_bsp: parsing {file_name}…"),
+    );
+    let text = std::fs::read_to_string(source)
+        .map_err(|error| format!("could not read {}: {error}", source.display()))?;
+    let (ass, version) =
+        blam_tags::ass_parse::parse(&text).map_err(|error| format!("{file_name}: {error}"))?;
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!(
+            "scenario_structure_bsp: {file_name} is ASS v{version}, building the sealed world…"
+        ),
+    );
+    // Each material's shader resolved as H3 tool resolves it: through the
+    // kit's shader collections, else `shaders\invalid`, which the report
+    // names.
+    let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass_resolving(
+        &ass,
+        schema,
+        blam_tags::sbsp_import::SbspOptions::default(),
+        shaders,
+    )
+    .map_err(|error| format!("{file_name}: {error}"))?;
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!(
+            "scenario_structure_bsp: verifying and writing {}\\{stem}.scenario_structure_bsp…",
+            job.asset_rel
+        ),
+    );
+    let (entry, tag) = file_tag(job, &tag, &stem, "scenario_structure_bsp")?;
+    let mut summary = format!(
+        "{stem}: {} vertices, {} triangles, {} portals",
+        report.vertices, report.triangles, report.portals_written
+    );
+    push_material_notes(&mut summary, &report);
+    Ok((summary, entry, tag))
+}
+
+/// Append the report's notes about materials to `summary`: shaders tool
+/// would not find (written as `shaders\invalid`), unknown material types,
+/// and materials given no sbsp material. The report's `not_written` is
+/// blocks this importer does not fill, the same for every BSP, and stays
+/// out of the summary.
+fn push_material_notes(summary: &mut String, report: &blam_tags::sbsp_import::SbspReport) {
+    use std::fmt::Write as _;
+    for note in &report.material_notes {
+        let _ = write!(summary, "; {note}");
+    }
+}
+
+/// Every group descended from `render_method` in `game`, with the name its
+/// tag files take as their extension.
+/// Every `rm  ` child group (`shader`, `shader_terrain`, ...) of `game`, as
+/// its name and tag: the groups a shader collection search looks for.
+pub(in crate::app) fn render_method_groups(definitions_root: &Path, game: GameId) -> Vec<(String, u32)> {
+    let render_method = u32::from_be_bytes(*b"rm  ");
+    let hierarchy = crate::core::group_hierarchy::group_hierarchy(Some(definitions_root), Some(game));
+    hierarchy
+        .expand(&[render_method])
+        .into_iter()
+        .filter(|&group| group != render_method)
+        .filter_map(|group| Some((hierarchy.name(group)?.to_owned(), group)))
+        .collect()
 }
 
 fn schema_path(schema_dir: &Path, group: &str) -> Result<PathBuf, String> {
@@ -544,7 +665,7 @@ fn schema_path(schema_dir: &Path, group: &str) -> Result<PathBuf, String> {
 /// the editor is exactly what is on disk.
 fn file_tag(
     job: &BlamImportJob,
-    tag: TagFile,
+    tag: &TagFile,
     stem: &str,
     group: &str,
 ) -> Result<(TagEntry, TagFile), String> {
@@ -561,7 +682,9 @@ fn file_tag(
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
-    std::fs::write(&output, &bytes)
+    // Swapped in whole: this can be overwriting a kit tag, and a crash part-way
+    // through a plain write would leave it truncated.
+    crate::core::fs_atomic::write_atomic(&output, &bytes)
         .map_err(|error| format!("could not write {}: {error}", output.display()))?;
     // Built the way the folder scan builds it: a bare display-path key cannot
     // be read back out of the entry index, and never matches a tab the user
@@ -576,10 +699,67 @@ fn file_tag(
 mod tests {
     use super::*;
 
-    /// Root of a real H3EK install, via `BLAM_TEST_H3EK_ROOT`. Skips (like the
-    /// other kit-dependent tests) when absent.
+    #[test]
+    fn a_bsp_summary_names_its_unresolved_shaders_and_not_the_unfilled_blocks() {
+        let report = blam_tags::sbsp_import::SbspReport {
+            material_notes: vec![blam_tags::sbsp_import::MaterialNote::ShaderNotFound { shaders: vec!["rock".to_owned()] }],
+            not_written: vec!["decorators".to_owned()],
+            ..Default::default()
+        };
+        let mut summary = "bsp: 4 vertices".to_owned();
+        push_material_notes(&mut summary, &report);
+        assert!(summary.starts_with("bsp: 4 vertices; "), "{summary}");
+        assert!(summary.contains("unable to find shader (rock)"), "{summary}");
+        assert!(!summary.contains("decorators"), "{summary}");
+        assert_eq!(summary.matches("; ").count(), 1, "{summary}");
+    }
+
+    #[test]
+    fn render_method_groups_are_the_shader_types_not_render_method_itself() {
+        let root = crate::core::game_cache::bundled_definitions_root();
+        let groups = render_method_groups(root, GameId::Halo3);
+        let rmsh = u32::from_be_bytes(*b"rmsh");
+        assert!(groups.iter().any(|(name, group)| name == "shader" && *group == rmsh), "{groups:?}");
+        assert!(!groups.iter().any(|(_, group)| *group == u32::from_be_bytes(*b"rm  ")));
+    }
+
+    #[test]
+    fn one_failing_bsp_does_not_hide_the_ones_that_were_built() {
+        let built = ["a: 1 vertices, 1 triangles, 0 portals".to_owned()];
+        let failed = ["b.ass: bad header".to_owned()];
+        let message = structure_summary(&built, &failed).expect("one was built");
+        assert!(message.contains("a: 1 vertices") && message.contains("failed b.ass: bad header"));
+        assert_eq!(structure_summary(&[], &failed), Err("b.ass: bad header".to_owned()));
+    }
+
+    #[test]
+    fn a_blam_runs_progress_survives_a_generation_bump_but_not_a_new_source() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        app.views[id].blam.run_session = app.model.kits[0].source_session;
+        let stamp = app.model.kit_stamp();
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.handle_blam_import_progress(stamp, BlamLogKind::Info, "step".to_owned());
+        assert_eq!(app.views[id].blam.status, "step");
+        app.model.kits[0].source_session = app.model.kits[0].source_session.wrapping_add(1);
+        app.handle_blam_import_progress(stamp, BlamLogKind::Info, "late".to_owned());
+        assert_eq!(app.views[id].blam.status, "step", "a new source's run drops the old one's progress");
+    }
+
+    #[test]
+    fn a_blam_asset_path_that_leaves_the_data_folder_is_refused() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        app.views[id].blam.asset_path = "..\\..\\outside".to_owned();
+        app.begin_blam_import(0, &egui::Context::default());
+        assert!(!app.views[id].blam.running);
+        assert!(app.views[id].blam.status.contains("leaves the kit's data folder"), "{}", app.views[id].blam.status);
+    }
+
+    /// Root of a real H3EK install: the folder above `BLAM_TEST_H3EK`'s tags
+    /// folder. Skips (like the other kit-dependent tests) when absent.
     fn h3ek_root() -> Option<PathBuf> {
-        let root = PathBuf::from(std::env::var("BLAM_TEST_H3EK_ROOT").ok()?);
+        let root = crate::core::test_kits::h3ek_tags().parent()?.to_path_buf();
         root.join("data").is_dir().then_some(root)
     }
 
@@ -589,10 +769,7 @@ mod tests {
 
     fn run_job(
         job: &BlamImportJob,
-    ) -> (
-        Vec<(String, Result<String, String>)>,
-        Vec<(TagEntry, TagFile)>,
-    ) {
+    ) -> BlamImportResults {
         let (tx, _rx) = std::sync::mpsc::channel();
         let stamp = KitStamp {
             kit: KitId(0),
@@ -636,6 +813,7 @@ mod tests {
             asset_name: "ghost_aa".to_owned(),
             schema_dir: locate_definitions_root().join("halo3_mcc"),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: true,
             prt: false,
             collision: true,
@@ -684,6 +862,7 @@ mod tests {
             asset_name: "test_level".to_owned(),
             schema_dir: locate_definitions_root().join("halo3_mcc"),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: false,
             prt: false,
             collision: false,
@@ -720,6 +899,7 @@ mod tests {
             asset_name: "test".to_owned(),
             schema_dir: schema_dir.clone(),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: false,
             prt: false,
             collision: false,
@@ -728,7 +908,7 @@ mod tests {
         };
         let tag = TagFile::new(schema_path(&schema_dir, "render_model").unwrap()).unwrap();
 
-        let (entry, _) = file_tag(&job, tag, "test", "render_model").unwrap();
+        let (entry, _) = file_tag(&job, &tag, "test", "render_model").unwrap();
         let scanned = crate::core::source::scan_folder_subtree_entries(
             &tags_root,
             Path::new(""),

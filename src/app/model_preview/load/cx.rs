@@ -1,6 +1,7 @@
 //! What every feature reader is handed: the tag reader, the model's markers and the preview being built.
 
-use super::super::{RenderModelPreviewMarker, TagFile};
+use crate::app::model_preview::data::RenderModelPreviewMarker;
+use blam_tags::TagFile;
 use super::TagReader;
 
 /// What a feature reader reads an object with: the kit, the object's tag, the
@@ -22,3 +23,26 @@ impl<F> Clone for LoadCx<'_, F> {
 }
 
 impl<F> Copy for LoadCx<'_, F> {}
+
+impl<'a, F> LoadCx<'a, F> {
+    /// The previewed object's own: its features hang on owner 0 and go by no
+    /// name.
+    pub(in crate::app::model_preview) fn own(
+        reader: &'a TagReader,
+        object: &'a TagFile,
+        markers: &'a [RenderModelPreviewMarker],
+        frame: &'a F,
+    ) -> Self {
+        Self { reader, object, owner: 0, markers, frame, name: None }
+    }
+
+    /// `found` renamed after this object when it is attached (see
+    /// [`named`](crate::app::model_preview::common::attached::named)).
+    pub(in crate::app::model_preview) fn named<T, I>(&self, found: I) -> impl Iterator<Item = T> + use<'a, T, F, I>
+    where
+        T: crate::app::model_preview::common::attached::Attached,
+        I: IntoIterator<Item = T>,
+    {
+        crate::app::model_preview::common::attached::named(found, self.name)
+    }
+}

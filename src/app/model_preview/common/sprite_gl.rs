@@ -3,13 +3,18 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::gl::buffer::slice_bytes;
-use super::super::gl::glsl::{VIEW_DEPTH, fill};
-use super::super::{ModelGpuCamera, clip_position, link_pass_program};
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes, stream_objects};
+use crate::app::model_preview::gl::glsl::{VIEW_DEPTH, fill};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position}, renderer::link_pass_program,
+};
 use crate::app::model_preview::common;
 
 /// The vertex stream of Halo CE's lens flares: clip position, then texcoord.
-pub(in crate::app::model_preview) const SPRITE_STRIDE: i32 = 6 * 4;
+const SPRITE_ATTRIBUTES: [i32; 2] = [4, 2];
+
+/// [`SPRITE_ATTRIBUTES`] with a colour at each corner after them.
+const COLORED_SPRITE_ATTRIBUTES: [i32; 3] = [4, 2, 4];
 
 pub(in crate::app::model_preview) const SPRITE_VERTEX: &str = include_str!("shaders/flare.vert");
 
@@ -35,6 +40,12 @@ pub(in crate::app::model_preview) struct SpriteGl {
     pub(in crate::app::model_preview) fade: Option<glow::NativeUniformLocation>,
     pub(in crate::app::model_preview) depth: Option<glow::NativeUniformLocation>,
     pub(in crate::app::model_preview) scene_depth: Option<glow::NativeUniformLocation>,
+    /// The same buffer laid out with a colour at each corner
+    /// ([`COLORED_SPRITE_ATTRIBUTES`]), for quads whose colour runs across
+    /// them; none if the driver would not make it.
+    pub(in crate::app::model_preview) colored_vertex_array: Option<glow::NativeVertexArray>,
+    /// `u_vertex_color`: whether the quad's corners carry their colours.
+    pub(in crate::app::model_preview) vertex_color: Option<glow::NativeUniformLocation>,
     /// A patch's samples past the depth buffer, and in all.
     pub(in crate::app::model_preview) queries: [glow::NativeQuery; 2],
 }
@@ -65,7 +76,7 @@ pub(in crate::app::model_preview) fn sprite_quad(
             center[axis] + view.right[axis] * right + view.up[axis] * up
         });
         let clip = clip_position(camera, corner);
-        let scale = depth[3] / clip[3];
+        let scale = corner_scale(depth[3], clip[3]);
         [
             clip[0] * scale,
             clip[1] * scale,
@@ -77,14 +88,28 @@ pub(in crate::app::model_preview) fn sprite_quad(
     })
 }
 
-/// How much of `patch` the model leaves showing, if any of it is on screen.
-pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
+/// What brings a corner at clip `w` of `corner_w` to the center's `w`. A
+/// sprite wider than its distance from the eye puts a corner at or behind
+/// the eye plane, where dividing by its `w` would give an infinite or
+/// mirrored corner; it is held at the near limit the camera keeps instead.
+fn corner_scale(center_w: f32, corner_w: f32) -> f32 {
+    center_w / corner_w.max(super::camera::PERSPECTIVE_NEAR_FRACTION)
+}
+
+/// `patch` drawn into the depth buffer under `queries`, the samples past the
+/// depth and then all of them, each query handed to `ended` once it ends.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+unsafe fn draw_occlusion_patch(
     gl: &glow::Context,
-    flares: &SpriteGl,
     camera: &ModelGpuCamera,
     view: &common::view::ViewFrame,
     patch: &crate::app::model_preview::common::flares::FlareSprite,
-) -> Option<f32> {
+    queries: [glow::NativeQuery; 2],
+    mut ended: impl FnMut(usize, glow::NativeQuery),
+) {
     unsafe {
         let vertices = sprite_quad(camera, view, patch);
         gl.buffer_data_u8_slice(
@@ -94,27 +119,71 @@ pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
         );
         gl.enable(glow::DEPTH_TEST);
         gl.color_mask(false, false, false, false);
-        let mut samples = [0.0; 2];
-        for (sample, (query, compare)) in samples.iter_mut().zip([
-            (flares.queries[0], glow::LEQUAL),
-            (flares.queries[1], glow::ALWAYS),
-        ]) {
+        for (index, (query, compare)) in queries
+            .into_iter()
+            .zip([glow::LEQUAL, glow::ALWAYS])
+            .enumerate()
+        {
             gl.depth_func(compare);
             gl.begin_query(glow::SAMPLES_PASSED, query);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.end_query(glow::SAMPLES_PASSED);
-            // glow's plain reads take the EXT entry point below GL 4.5,
-            // which panics on a Mac. This one checks the core entry
-            // point, and with no query buffer bound its offset is
-            // where the result goes.
-            let mut passed = 0_u64;
-            let result = &raw mut passed as usize;
-            gl.get_query_parameter_u64_with_offset(query, glow::QUERY_RESULT, result);
-            *sample = passed as f32;
+            ended(index, query);
         }
         gl.disable(glow::DEPTH_TEST);
         gl.color_mask(true, true, true, false);
-        (samples[1] > 0.0).then(|| samples[0] / samples[1])
+    }
+}
+
+/// How much of `patch` the model leaves showing, if any of it is on screen,
+/// each count waited for as its query ends: Halo CE's and Halo 2's flares.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
+    gl: &glow::Context,
+    flares: &SpriteGl,
+    camera: &ModelGpuCamera,
+    view: &common::view::ViewFrame,
+    patch: &crate::app::model_preview::common::flares::FlareSprite,
+) -> Option<f32> {
+    let mut samples = [0.0; 2];
+    unsafe {
+        draw_occlusion_patch(gl, camera, view, patch, flares.queries, |index, query| {
+            samples[index] = crate::app::model_preview::gl::query::samples_passed(gl, query) as f32;
+        });
+    }
+    (samples[1] > 0.0).then(|| samples[0] / samples[1])
+}
+
+/// [`sprite_occlusion`] read as Halo 3, ODST and Reach read it, a frame or
+/// more late (see `gl::occlusion`): flare `key`'s patch drawn under its own
+/// queries unless they are still out, and the share its last result showed;
+/// 0 before the first, none when that result saw none of the patch.
+///
+/// # Safety
+///
+/// The context must be current on this thread, the GL names used made in it,
+/// and no buffer bound to `GL_QUERY_BUFFER`.
+pub(in crate::app::model_preview) unsafe fn sprite_occlusion_late(
+    gl: &glow::Context,
+    queries: &mut crate::app::model_preview::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
+    key: usize,
+    camera: &ModelGpuCamera,
+    view: &common::view::ViewFrame,
+    patch: &crate::app::model_preview::common::flares::FlareSprite,
+) -> Option<f32> {
+    unsafe {
+        let mut backend = crate::app::model_preview::gl::occlusion::GlQueries::new(gl);
+        let counts = queries.sample(&mut backend, key, 2, |made| {
+            draw_occlusion_patch(gl, camera, view, patch, [made[0], made[1]], |_, _| {});
+        });
+        match counts {
+            None => Some(0.0),
+            Some(&[passed, total]) => (total > 0).then(|| passed as f32 / total as f32),
+            Some(_) => None,
+        }
     }
 }
 
@@ -161,14 +230,26 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
         let program = link_pass_program(gl, main, SPRITE_VERTEX, &sprite_fragment())
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, SPRITE_STRIDE, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, SPRITE_STRIDE, 16);
+        // Each step that fails deletes what the earlier ones made, so a
+        // failed link leaves nothing behind.
+        let (vertex_array, buffer) = stream_objects(gl, program)?;
+        let queries = match (gl.create_query(), gl.create_query()) {
+            (Ok(first), Ok(second)) => [first, second],
+            (first, second) => {
+                for query in [first, second].into_iter().flatten() {
+                    gl.delete_query(query);
+                }
+                gl.delete_buffer(buffer);
+                gl.delete_vertex_array(vertex_array);
+                gl.delete_program(program);
+                return None;
+            }
+        };
+        FloatStream::lay_out(gl, vertex_array, buffer, &SPRITE_ATTRIBUTES);
+        let colored_vertex_array = gl.create_vertex_array().ok();
+        if let Some(colored) = colored_vertex_array {
+            FloatStream::lay_out(gl, colored, buffer, &COLORED_SPRITE_ATTRIBUTES);
+        }
         Some(SpriteGl {
             program,
             vertex_array,
@@ -181,7 +262,9 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
             fade: gl.get_uniform_location(program, "u_fade"),
             depth: gl.get_uniform_location(program, "u_depth"),
             scene_depth: gl.get_uniform_location(program, "u_scene_depth"),
-            queries: [gl.create_query().ok()?, gl.create_query().ok()?],
+            colored_vertex_array,
+            vertex_color: gl.get_uniform_location(program, "u_vertex_color"),
+            queries,
         })
     }
 }
@@ -189,6 +272,14 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corner_at_or_behind_the_eye_is_held_finite_and_unmirrored() {
+        assert_eq!(corner_scale(2.0, 1.0), 2.0);
+        assert!(corner_scale(1.0, 0.0).is_finite());
+        assert!(corner_scale(1.0, -0.5) > 0.0, "a corner behind the eye is not mirrored");
+        assert_eq!(corner_scale(1.0, -0.5), corner_scale(1.0, 0.0));
+    }
     use crate::app::model_preview::gl::glslang::assert_compiles_under_glslang;
 
     /// The flare program, which Reach's light volumes' disc and depth fade

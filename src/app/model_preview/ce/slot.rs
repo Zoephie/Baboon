@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::image::Image;
-use super::super::common::slots::GameSlot;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::slots::GameSlot;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gl::texture::upload_image;
 
 /// A map per image, per sheet, per particle system.
@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) struct CeSimulations {
 
 impl CeSimulations {
     /// Each simulation by name, for the G-sim gate.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn each(
         &self,
         visit: &mut dyn FnMut(&str, &dyn std::fmt::Debug),
@@ -56,7 +56,8 @@ pub(in crate::app::model_preview) struct CeTextures {
     /// The flares of the lights the effects make, by effect.
     pub(in crate::app::model_preview) effect_flares:
         HashMap<usize, Vec<Vec<Option<glow::NativeTexture>>>>,
-    pub(in crate::app::model_preview) antennas: Vec<Option<glow::NativeTexture>>,
+    /// Each antenna's images' maps.
+    pub(in crate::app::model_preview) antennas: Vec<Vec<Option<glow::NativeTexture>>>,
     /// The effects' particles' images, by effect.
     pub(in crate::app::model_preview) particles:
         HashMap<usize, Vec<Vec<Option<glow::NativeTexture>>>>,
@@ -92,7 +93,7 @@ impl CeTextures {
             .into_iter()
             .flatten()
             .chain(effect_flares.into_values().flatten().flatten())
-            .chain(antennas)
+            .chain(antennas.into_iter().flatten())
             .chain(particles.into_values().flatten().flatten())
             .chain(contrails.into_iter().flatten())
             .chain(light_volumes)
@@ -142,7 +143,13 @@ impl CeTextures {
                     .ce
                     .antennas
                     .iter()
-                    .map(|antenna| upload_image(gl, &antenna.image))
+                    .map(|antenna| {
+                        antenna
+                            .images
+                            .iter()
+                            .map(|image| upload_image(gl, image))
+                            .collect()
+                    })
                     .collect(),
                 particles: reachable
                     .iter()
@@ -211,15 +218,39 @@ pub(in crate::app::model_preview) struct CeSlot {
     textures_for: Option<u64>,
     pub(in crate::app::model_preview) simulations: CeSimulations,
     pub(in crate::app::model_preview) textures: CeTextures,
+    /// Where particles land, found once per upload: it depends on the mesh
+    /// alone, and three draws a frame ask for it.
+    ground: Option<f32>,
+    /// The lights the effects have made this frame, by effect and light:
+    /// worked out once as the frame prepares, for the passes' point lights
+    /// and then the flares.
+    pub(in crate::app::model_preview) frame_lights: Vec<(usize, usize, crate::app::model_preview::ce::lights::CeLight)>,
+    /// Whether a played event effect still had something running when the
+    /// slot's last frame stepped its effects, so the view keeps drawing.
+    pub(in crate::app::model_preview) events_running: bool,
 }
 
 impl GameSlot for CeSlot {
     fn restart(&mut self) {
         self.simulations = CeSimulations::default();
+        self.ground = None;
+        self.frame_lights.clear();
+        self.events_running = false;
     }
 }
 
 impl CeSlot {
+    /// [`particle_ground`](crate::app::model_preview::renderer::particle_ground)
+    /// of `preview`, the slot's uploaded mesh, worked out on first ask.
+    pub(in crate::app::model_preview) fn ground(
+        &mut self,
+        preview: &crate::app::model_preview::data::RenderModelPreview,
+    ) -> f32 {
+        *self
+            .ground
+            .get_or_insert_with(|| crate::app::model_preview::renderer::particle_ground(preview))
+    }
+
     /// The maps of what `frame`'s geometry draws, uploaded once per geometry.
     pub(in crate::app::model_preview) unsafe fn sync_textures(
         &mut self,
@@ -234,5 +265,15 @@ impl CeSlot {
             self.textures = CeTextures::upload(gl, frame);
         }
         self.textures_for = Some(frame.geometry_id);
+    }
+
+    /// Every map the slot holds, deleted, for a frame that draws no sprites
+    /// (Game Shaders off): they would otherwise stay allocated until the
+    /// slot next took a different Halo CE geometry. The next frame that
+    /// draws sprites uploads them again.
+    pub(in crate::app::model_preview) unsafe fn release_textures(&mut self, gl: &glow::Context) {
+        if self.textures_for.take().is_some() {
+            unsafe { self.textures.delete(gl) };
+        }
     }
 }

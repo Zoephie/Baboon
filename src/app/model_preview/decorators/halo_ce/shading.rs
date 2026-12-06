@@ -6,23 +6,25 @@
 //! `type1.vsh` (viewer-facing) and `shaders\psh\modulate.psh`, blends by
 //! alpha, tests depth without writing it, culls nothing, and writes colour
 //! alone. The vertex shaders read their constants from tables
-//! `detail_object_build_vertices` and the begin fill (`c13` to `c18`, a type's
-//! from `c19`, a sprite's from `c29`), which [`halo_ce_vertex_constants`]
+//! `detail_object_build_vertices` and the begin fill (`c13` to `c18`, every
+//! type's from `c19` with no cap, then a sprite's from `c29`, over the types
+//! past the tenth as in the game), which [`halo_ce_vertex_constants`]
 //! fills from the collection.
 
-use super::super::super::ModelGpuFrame;
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
     Dx9DrawTexture,
 };
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::load::TagReader;
-use super::super::super::materials::decode_image;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::decode_image;
 use super::{DetailType, HaloCeCollection};
-use crate::core::h2_pixel_shader::SamplerKind;
-use crate::core::hlsl::emit::{Stage, translate};
+use crate::core::shader_translate::SamplerKind;
+use crate::core::hlsl::emit::{Stage, TranslateOptions, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::{Lines, Preprocessor};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -86,16 +88,11 @@ pub(in crate::app::model_preview) fn detail_object_pass(
     });
     pass.cull = Dx9Cull::None;
     pass.channels = [true, true, true, false];
-    pass.textures = vec![Dx9DrawTexture {
-        slot: 0,
-        kind: SamplerKind::Texture2D,
-        image: decode_image(reader, plate, SamplerKind::Texture2D, 0).map(Arc::new),
-        normalization: false,
-        texaccum: false,
-        frame_copy: false,
-        falloff: false,
-        gel: false,
-    }];
+    pass.textures = vec![Dx9DrawTexture::image(
+        0,
+        SamplerKind::Texture2D,
+        decode_image(reader, plate, SamplerKind::Texture2D, 0).map(Arc::new),
+    )];
     Ok(pass)
 }
 
@@ -109,7 +106,7 @@ fn translate_file(folder: &Path, file: &str, stage: Stage) -> Result<String, Str
         Some((Arc::<str>::from(name), Arc::new(Lines::of(&text))))
     };
     let tokens = Preprocessor::new(&[], &mut include).run(&text)?;
-    Ok(translate(&parse(&tokens)?, "main", stage)?.source)
+    Ok(translate(&parse(&tokens)?, "main", stage, &TranslateOptions::default())?.source)
 }
 
 /// A translated vertex stage with its colours held to 0 to 1, as Direct3D
@@ -119,11 +116,12 @@ fn clamped_colors(vertex: &str) -> String {
     let Some(end) = vertex.rfind('}') else {
         return vertex.to_owned();
     };
-    let clamps: String = ["v_COLOR0", "v_COLOR1"]
-        .iter()
-        .filter(|name| vertex.contains(&format!("out vec4 {name};")))
-        .map(|name| format!("    {name} = clamp({name}, 0.0, 1.0);\n"))
-        .collect();
+    let mut clamps = String::new();
+    for name in ["v_COLOR0", "v_COLOR1"] {
+        if vertex.contains(&format!("out vec4 {name};")) {
+            let _ = writeln!(clamps, "    {name} = clamp({name}, 0.0, 1.0);");
+        }
+    }
     format!("{}{clamps}{}", &vertex[..end], &vertex[end..])
 }
 
@@ -132,8 +130,10 @@ fn clamped_colors(vertex: &str) -> String {
 /// takes it whole and reads its first components; its sampler is the dx9
 /// pass's first, `s0`.
 fn pixel_reading(pixel: &str, vertex: &str) -> Result<String, String> {
-    let mut pixel = pixel.to_owned();
-    for line in pixel.clone().lines() {
+    // The lines are read from the input as given while the copy is rewritten.
+    let source = pixel;
+    let mut pixel = source.to_owned();
+    for line in source.lines() {
         let Some((width, name)) = line
             .strip_prefix("in vec")
             .and_then(|rest| rest.split_once(' '))
@@ -188,10 +188,11 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     // Whether the Distance card's fade is on.
     fade: bool,
 ) -> Vec<[f32; 4]> {
-    use super::super::super::gen3::pipeline::view_projection;
-    use super::super::super::{eye_position, unrotate_view_vector};
-    let sprites: Vec<_> = collection.plate.sequences.iter().flatten().collect();
-    let mut constants = vec![[0.0; 4]; FRAME_DATA + sprites.len()];
+    use crate::app::model_preview::gen3::pipeline::view_projection;
+    use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
+    let sprites = || collection.plate.sequences.iter().flatten();
+    let length = (FRAME_DATA + sprites().count()).max(TYPE_DATA + collection.types.len());
+    let mut constants = vec![[0.0; 4]; length];
     let columns = view_projection(&frame.camera);
     for (row, constant) in constants.iter_mut().take(4).enumerate() {
         *constant = std::array::from_fn(|column| columns[column * 4 + row]);
@@ -208,17 +209,17 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     constants[13] = DETAIL_OBJECT_OFFSET;
     constants[14] = DETAIL_OBJECT_CELL;
     constants[15..19].copy_from_slice(&CORNERS);
-    for (index, kind) in collection
-        .types
-        .iter()
-        .enumerate()
-        .take(EYE_XFORM - TYPE_DATA)
-    {
-        constants[TYPE_DATA + index] = type_data(collection, kind, fade);
-    }
+    // In the game's order: the eye axes, then every type from `c19`
+    // (`rasterizer_detail_objects_draw`, HCEX 0x837133A8, uploads the whole
+    // type table there), then the sprite table from `c29`. A collection of
+    // more than eight types overwrites the eye axes with types 8 and 9, and
+    // the sprites overwrite types 10 on, as the game's do.
     constants[EYE_XFORM] = axis([1.0, 0.0, 0.0]);
     constants[EYE_XFORM + 1] = axis([0.0, 0.0, 1.0]);
-    for (index, sprite) in sprites.iter().enumerate() {
+    for (index, kind) in collection.types.iter().enumerate() {
+        constants[TYPE_DATA + index] = type_data(collection, kind, fade);
+    }
+    for (index, sprite) in sprites().enumerate() {
         let [left, right, top, bottom] = sprite.bounds;
         constants[FRAME_DATA + index] = [left, top, right - left, bottom - top];
     }
@@ -390,6 +391,45 @@ mod tests {
         assert!((3.0 * scale + offset - 1.0).abs() < 1e-5 && (8.0 * scale + offset).abs() < 1e-5);
         let [offset, scale, ..] = type_data(&collection, &kind, false);
         assert_eq!((offset, scale), (1.0, 0.0));
+    }
+
+    /// Every type is laid from `c19`, as the game uploads its whole table, so
+    /// a ninth and tenth type land on the eye axes, as the game's do.
+    #[test]
+    fn every_type_is_laid_out_from_c19_as_the_game_uploads_them() {
+        use crate::app::model_preview::{
+            state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
+            frame::build_frame,
+        };
+        let data = model_preview_data(
+            String::new(),
+            String::new(),
+            RenderModelPreview::default(),
+            Vec::new(),
+        );
+        let rect = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(64.0, 64.0),
+        );
+        let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+        let kind = |near_fade: f32| DetailType {
+            near_fade,
+            far_fade: near_fade + 10.0,
+            ..Default::default()
+        };
+        let collection = HaloCeCollection {
+            types: (0..12).map(|at| kind(at as f32)).collect(),
+            ..Default::default()
+        };
+        let constants = halo_ce_vertex_constants(&frame, &collection, true);
+        assert!(constants.len() >= TYPE_DATA + 12);
+        for at in 0..12 {
+            assert_eq!(
+                constants[TYPE_DATA + at],
+                type_data(&collection, &collection.types[at], true),
+                "type {at}"
+            );
+        }
     }
 
     /// A translated pixel stage takes what the vertex stage writes whole and

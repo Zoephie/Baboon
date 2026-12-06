@@ -5,6 +5,16 @@
 use super::Appearance;
 use serde_json::Value;
 
+/// The opening every written theme file starts with, through its `$schema`
+/// line.
+pub(super) const THEME_FILE_HEADER: &str = "{\n  \"$schema\": \"./baboon-theme.schema.json\",\n";
+
+/// `text` as a JSON string literal, quotes and escapes included, for the
+/// hand-laid theme files the editor and Export write.
+pub(super) fn json_quote(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
 /// One problem with a theme, named by its file and, where there is one, its
 /// key. None of them stops Baboon from drawing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +75,7 @@ pub(in crate::app) fn parse_theme(
         match key.as_str() {
             "name" => match value.as_str() {
                 Some(name) if !name.trim().is_empty() => {
-                    file.name = name.trim().to_owned();
+                    name.trim().clone_into(&mut file.name);
                     named = true;
                 }
                 _ => reports.push(Report::new(
@@ -156,7 +166,7 @@ pub(in crate::app) fn parse_theme(
                 "has no name; the file name is used",
             ));
         }
-        file.name = id.to_owned();
+        id.clone_into(&mut file.name);
     }
     Ok((file, reports))
 }

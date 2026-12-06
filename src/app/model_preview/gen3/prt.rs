@@ -6,14 +6,15 @@
 //! `static_prt_ambient`, linear and quadratic are "no longer supported" and
 //! light by `static_sh`. The client (`sub_1404019F0`) clamps the gray to 0..1.
 
-use super::super::RenderModelPreview;
-use super::super::common::streams::{VertexStream, VertexStreamKind};
-use super::super::gl::buffer::slice_bytes;
-use blam_tags::TagFile;
-use eframe::glow::{self, HasContext as _};
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
+use blam_tags::{TagFile, TagStruct};
+use eframe::glow;
 
-use super::super::common::fields::elements;
-use super::super::{RenderModel, preview_mesh_order};
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::math::rows_product;
+use blam_tags::RenderModel;
+use crate::app::model_preview::load::preview_mesh_order;
 use blam_tags::render_model::RenderMesh;
 
 /// The most any vertex carries: quadratic's nine.
@@ -31,11 +32,13 @@ pub(crate) enum Gen3PrtKind {
 }
 
 impl Gen3PrtKind {
-    fn from_tag(value: i128) -> Self {
-        match value {
-            1 => Self::Ambient,
-            2 => Self::Linear,
-            3 => Self::Quadratic,
+    /// A mesh's `PRT vertex type`, by option name; none for `No PRT`, an
+    /// unnamed value or no field.
+    fn from_tag(mesh: TagStruct<'_>) -> Self {
+        match mesh.read_enum_option("PRT vertex type").as_deref() {
+            Some("PRT Ambient") => Self::Ambient,
+            Some("PRT Linear") => Self::Linear,
+            Some("PRT Quadratic") => Self::Quadratic,
             _ => Self::None,
         }
     }
@@ -101,7 +104,7 @@ pub(in crate::app) fn read_gen3_prt(
         .is_some_and(|mesh| mesh.field("lighting policy").is_some());
     let mut per_mesh = Vec::with_capacity(meshes.len());
     for ((mesh, tag_mesh), element) in meshes.iter().zip(&tag_meshes).zip(&data) {
-        let kind = Gen3PrtKind::from_tag(tag_mesh.read_int_any("PRT vertex type").unwrap_or(0));
+        let kind = Gen3PrtKind::from_tag(*tag_mesh);
         let kind = if has_policy && kind != Gen3PrtKind::Ambient {
             Gen3PrtKind::None
         } else {
@@ -186,17 +189,12 @@ fn second_order_basis() -> [[[f32; 3]; 3]; 5] {
 pub(in crate::app::model_preview) fn second_order_rotation(
     rotation: [[f32; 3]; 3],
 ) -> [[f32; 5]; 5] {
-    let product = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] {
-        std::array::from_fn(|row| {
-            std::array::from_fn(|column| (0..3).map(|at| a[row][at] * b[at][column]).sum())
-        })
-    };
     let transpose = std::array::from_fn(|row| std::array::from_fn(|column| rotation[column][row]));
     let basis = second_order_basis();
     std::array::from_fn(|row| {
         std::array::from_fn(|column| {
-            let turned = product(product(rotation, basis[column]), transpose);
-            let both = product(basis[row], turned);
+            let turned = rows_product(rows_product(rotation, basis[column]), transpose);
+            let both = rows_product(basis[row], turned);
             (both[0][0] + both[1][1] + both[2][2]) / 2.0
         })
     })
@@ -220,40 +218,15 @@ impl VertexStream for Gen3PrtStream {
         preview: &RenderModelPreview,
         buffer: glow::NativeBuffer,
     ) {
-        unsafe {
-            match &preview.gen3.prt {
-                Some(prt) => {
-                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                    gl.buffer_data_u8_slice(
-                        glow::ARRAY_BUFFER,
-                        slice_bytes(&prt.vertices),
-                        glow::STATIC_DRAW,
-                    );
-                    let stride = std::mem::size_of::<[f32; COEFFICIENTS]>() as i32;
-                    for (index, attribute) in
-                        super::pipeline::PRT_ATTRIBUTES.into_iter().enumerate()
-                    {
-                        gl.enable_vertex_attrib_array(attribute);
-                        // The first holds a fourth for the linear shader, in the
-                        // second's first place.
-                        let size = if index == 0 { 4 } else { 3 };
-                        gl.vertex_attrib_pointer_f32(
-                            attribute,
-                            size,
-                            glow::FLOAT,
-                            false,
-                            stride,
-                            index as i32 * 12,
-                        );
-                    }
-                }
-                None => {
-                    for attribute in super::pipeline::PRT_ATTRIBUTES {
-                        gl.disable_vertex_attrib_array(attribute);
-                    }
-                }
-            }
-        }
+        let stride = std::mem::size_of::<[f32; COEFFICIENTS]>() as i32;
+        // Three coefficients each, 12 bytes apart; the first holds a fourth
+        // for the linear shader, in the second's first place.
+        let attributes: [(u32, i32, i32); 3] = std::array::from_fn(|index| {
+            let size = if index == 0 { 4 } else { 3 };
+            (super::pipeline::PRT_ATTRIBUTES[index], size, index as i32 * 12)
+        });
+        let vertices = preview.gen3.prt.as_ref().map(|prt| prt.vertices.as_slice());
+        unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
     }
 
     fn pad(&self, preview: &mut RenderModelPreview, count: usize) {

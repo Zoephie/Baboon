@@ -27,12 +27,19 @@ pub(in crate::app) fn mark_find_render_cell(ui: &egui::Ui, tag_key: &str, field_
             data.insert_temp(
                 find_render_cell_id(),
                 FindRenderCell {
-                    tag_key: tag_key.to_owned(),
-                    field_path: field_path.to_owned(),
+                    tag_key: tag_key.into(),
+                    field_path: field_path.into(),
                 },
             )
         });
     }
+}
+
+/// Forget the field row last marked, before drawing widgets that belong to
+/// no row (a tag's summaries and players): they would otherwise look up
+/// Find's matches against whichever row was drawn last.
+pub(in crate::app) fn clear_find_render_cell(ui: &egui::Ui) {
+    ui.data_mut(|data| data.remove::<FindRenderCell>(find_render_cell_id()));
 }
 
 /// Return non-overlapping byte ranges matching `query` in `text`.
@@ -62,8 +69,10 @@ pub(in crate::app) fn find_text_has_match(
 /// lowercasing each candidate cost more than the whole tree traversal.
 ///
 /// Case folding is ASCII-only, so a match's byte range is the same in the
-/// folded and original text. A match rejected by `whole_word` still consumes
-/// its bytes; the search resumes at its end.
+/// folded and original text. Accepted matches don't overlap, but a match
+/// rejected by `whole_word` consumes only its first byte: a whole word can
+/// start inside it (`a a` in `aa a a`). Every match starts at a char
+/// boundary, since the needle's first byte is never a continuation byte.
 fn find_text_matches<'a>(
     text: &'a str,
     query: &'a str,
@@ -90,7 +99,6 @@ fn find_text_matches<'a>(
                 })?;
             let start = offset + found;
             let end = start + needle.len();
-            offset = end;
             let boundary_ok = !whole_word
                 || (!text[..start]
                     .chars()
@@ -98,10 +106,22 @@ fn find_text_matches<'a>(
                     .is_some_and(is_find_word_char)
                     && !text[end..].chars().next().is_some_and(is_find_word_char));
             if boundary_ok {
+                offset = end;
                 return Some(start..end);
             }
+            offset = start + 1;
         }
     })
+}
+
+/// Whether `source` is a loose folder whose full scan has not finished, so
+/// only the folders browsed so far are listed. A scan that finished and found
+/// no tags leaves `all_entries` empty too; taking that for "not scanned"
+/// started the scan again every frame, and listings waited for it forever.
+pub(in crate::app) fn loose_folder_unscanned(source: &LoadedSourceData) -> bool {
+    source.source.is_loose_folder()
+        && !source.complete_scan
+        && source.all_entries.is_empty()
 }
 
 fn is_find_word_char(ch: char) -> bool {
@@ -113,9 +133,11 @@ fn is_find_word_char(ch: char) -> bool {
 /// those matches the query. None of it depends on the element being visited,
 /// and a scenario repeats a few thousand definitions across millions of
 /// fields, so a walk builds each plan once and reuses it for every instance.
-pub(in crate::app) struct FindStructPlan<'a> {
+pub(in crate::app) struct FindStructPlan {
     pub(in crate::app) fields: Vec<FindFieldPlan>,
-    pub(in crate::app) entries: &'a [DefEntry],
+    /// The struct's documentation entries, copied once when the plan is made,
+    /// so a plan outlives the walk that made it (a sliced Find keeps them).
+    pub(in crate::app) entries: std::rc::Rc<[DefEntry]>,
     /// Documentation entries rendered after the last field.
     pub(in crate::app) trailing_docs: std::ops::Range<usize>,
     /// Per documentation entry: whether its cleaned title / body match.
@@ -135,10 +157,8 @@ pub(in crate::app) struct FindFieldPlan {
     /// clean name otherwise.
     pub(in crate::app) label: Box<str>,
     pub(in crate::app) label_matches: bool,
-    pub(in crate::app) explanation_matches: bool,
     pub(in crate::app) inherited_parent: bool,
     pub(in crate::app) is_block: bool,
-    pub(in crate::app) is_documentation: bool,
     /// A `!` field: the editor draws it, and everything under it, only in
     /// expert mode. The marker comes from the definition, as the editor's does.
     pub(in crate::app) hidden: bool,
@@ -147,15 +167,33 @@ pub(in crate::app) struct FindFieldPlan {
     /// number's text has only a few characters, so a query with any other
     /// skips formatting it: most of a large tag's fields are numbers.
     pub(in crate::app) value_can_match: bool,
+    /// A flags field's options whose label holds the query, in bit order.
+    pub(in crate::app) flag_matches: Box<[FindFlagOption]>,
+    /// How many options a flags field declares, matching or not.
+    pub(in crate::app) flag_option_count: usize,
+    /// A block-flags field: its options are its target block's element
+    /// labels, which hold any text, whatever its mask's alphabet.
+    pub(in crate::app) block_flags: bool,
+}
+
+/// One option of a flags field that Find matches: its bit, whether it is a
+/// `!` option the panel lists only in expert mode, and the label the panel
+/// paints for it.
+pub(in crate::app) struct FindFlagOption {
+    pub(in crate::app) bit: u32,
+    pub(in crate::app) advanced: bool,
+    pub(in crate::app) label: Box<str>,
 }
 
 /// Every character a value of `field_type` can show as Find text (see
 /// `format_foundation_scalar_value`), or `None` when any can. `f32`s
-/// print without exponents, and as `inf` or `NaN` when not finite.
+/// print without exponents, and as `inf` or `NaN` when not finite, except
+/// a lone angle under 1e-4 degrees, which `fmt_angle` writes as `1.5e-6`.
 fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
     const INTEGER: &[u8] = b"-0123456789";
     const HEX: &[u8] = b"x0123456789ABCDEF";
     const REAL: &[u8] = b"-.0123456789infNa";
+    const ANGLE: &[u8] = b"-.0123456789infNae";
     const POINT: &[u8] = b"-.0123456789infNaxyz=, ";
     const VECTOR: &[u8] = b"-.0123456789infNaijkwd=, ";
     const EULER: &[u8] = b"-.0123456789infNayawpitchrol=, ";
@@ -172,7 +210,8 @@ fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
         | T::CustomShortBlockIndex | T::LongBlockIndex | T::CustomLongBlockIndex => {
             b"-0123456789NOE"
         }
-        T::Angle | T::Real | T::RealSlider | T::RealFraction
+        T::Angle => ANGLE,
+        T::Real | T::RealSlider | T::RealFraction
         | T::AngleBounds | T::RealBounds | T::FractionBounds => REAL,
         T::RealPoint2d | T::RealPoint3d => POINT,
         T::RealVector2d | T::RealVector3d | T::RealQuaternion
@@ -199,8 +238,11 @@ pub(in crate::app) struct FindPlans<'a> {
     query: &'a str,
     match_case: bool,
     whole_word: bool,
-    by_definition: HashMap<usize, std::rc::Rc<FindStructPlan<'a>>>,
+    by_definition: FindPlanCache,
 }
+
+/// Struct plans by definition index, for one tag and one query.
+pub(in crate::app) type FindPlanCache = HashMap<usize, std::rc::Rc<FindStructPlan>>;
 
 impl<'a> FindPlans<'a> {
     pub(in crate::app) fn new(
@@ -222,7 +264,18 @@ impl<'a> FindPlans<'a> {
         find_text_has_match(text, self.query, self.match_case, self.whole_word)
     }
 
-    pub(in crate::app) fn plan(&mut self, tag_struct: &TagStruct<'_>) -> std::rc::Rc<FindStructPlan<'a>> {
+    /// Start from plans an earlier walk of the same tag and query made.
+    pub(in crate::app) fn with_cache(mut self, cache: FindPlanCache) -> Self {
+        self.by_definition = cache;
+        self
+    }
+
+    /// The plans made, for a later walk of the same tag and query.
+    pub(in crate::app) fn into_cache(self) -> FindPlanCache {
+        self.by_definition
+    }
+
+    pub(in crate::app) fn plan(&mut self, tag_struct: &TagStruct<'_>) -> std::rc::Rc<FindStructPlan> {
         let index = tag_struct.definition().index();
         if let Some(plan) = self.by_definition.get(&index) {
             return plan.clone();
@@ -232,14 +285,15 @@ impl<'a> FindPlans<'a> {
         plan
     }
 
-    fn build(&self, tag_struct: &TagStruct<'_>) -> FindStructPlan<'a> {
-        let entries: &'a [DefEntry] = self
+    fn build(&self, tag_struct: &TagStruct<'_>) -> FindStructPlan {
+        let entries: std::rc::Rc<[DefEntry]> = self
             .docs
             .map(|docs| docs.entries_for_struct(tag_struct))
-            .unwrap_or(&[]);
+            .unwrap_or(&[])
+            .into();
         let mut doc_title_matches = Vec::with_capacity(entries.len());
         let mut doc_body_matches = Vec::with_capacity(entries.len());
-        for entry in entries {
+        for entry in entries.iter() {
             let (title, body) = match entry {
                 DefEntry::Explanation { title, body } => (
                     self.matches(&clean_field_name(title)),
@@ -270,7 +324,29 @@ impl<'a> FindPlans<'a> {
                 }
                 let clean = field.clean_name().into_owned();
                 let is_block = field.as_block().is_some() || field.as_array().is_some();
-                let is_documentation = field.field_type() == TagFieldType::Explanation;
+                // A flags field's options are labelled as the flags panel
+                // labels them, each its own match.
+                let flag_options = match field.field_type() {
+                    TagFieldType::ByteFlags | TagFieldType::WordFlags | TagFieldType::LongFlags => {
+                        match field.options() {
+                            Some(blam_tags::TagOptions::Flags(options)) => options,
+                            _ => Vec::new(),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let flag_option_count = flag_options.len();
+                let flag_matches = flag_options
+                    .iter()
+                    .filter_map(|option| {
+                        let meta = crate::app::editor::field_display_meta(option.name);
+                        self.matches(&meta.label).then(|| FindFlagOption {
+                            bit: option.bit,
+                            advanced: meta.advanced,
+                            label: Box::from(&*meta.label),
+                        })
+                    })
+                    .collect();
                 // What the editor shows, so a match is where it's painted.
                 let label = if is_block {
                     foundation_block_title(field.name())
@@ -281,13 +357,9 @@ impl<'a> FindPlans<'a> {
                     docs_before,
                     segment: format!("{clean}#{}", field.ordinal()).into(),
                     label_matches: self.matches(&label),
-                    explanation_matches: field
-                        .explanation()
-                        .is_some_and(|body| self.matches(body.trim_end())),
                     inherited_parent: field.as_struct().is_some()
                         && is_inherited_parent_name(field.name()),
                     is_block,
-                    is_documentation,
                     hidden,
                     read_only,
                     value_can_match: value_text_alphabet(field.field_type()).is_none_or(
@@ -295,13 +367,19 @@ impl<'a> FindPlans<'a> {
                     ),
                     label: label.into(),
                     clean: clean.into(),
+                    flag_matches,
+                    flag_option_count,
+                    block_flags: matches!(
+                        field.field_type(),
+                        TagFieldType::ByteBlockFlags | TagFieldType::WordBlockFlags | TagFieldType::LongBlockFlags
+                    ),
                 }
             })
             .collect();
         FindStructPlan {
             fields,
-            entries,
             trailing_docs: doc_cursor..entries.len(),
+            entries,
             doc_title_matches,
             doc_body_matches,
         }
@@ -310,20 +388,50 @@ impl<'a> FindPlans<'a> {
 
 /// Collect exact label/value occurrences from a parsed tag in render order.
 pub(in crate::app) fn collect_find_occurrences(
-    tag: &TagFile,
-    tag_key: &str,
-    names: &TagNameIndex,
-    docs: Option<&DefDocs>,
-    query: &str,
-    look_in: FindLookIn,
-    match_case: bool,
-    whole_word: bool,
-    expert_mode: bool,
+    source: FindSource<'_>,
+    search: &FindSearch<'_>,
 ) -> Vec<FindOccurrence> {
     let mut out = Vec::new();
-    let search = FindSearch { query, look_in, match_case, whole_word, expert_mode, limit: None };
-    collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), None, &mut out);
+    collect_find_occurrences_slice(source, search, &mut FindCursor::default(), &mut FindPlanCache::new(), None, &mut out);
     out
+}
+
+/// The tag a walk searches: the parsed tag, its key, the names its
+/// references resolve against, and the definition docs Find also searches.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FindSource<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) tag_key: &'a str,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) docs: Option<&'a DefDocs>,
+    /// Where the editor labels the tag's block elements from, so a
+    /// block-flags field's options are searched as its panel names them.
+    /// `None` searches only such a field's mask.
+    pub(in crate::app) labels: Option<FindLabels<'a>>,
+}
+
+/// The source a tag's editor labels its block elements from: the kit's
+/// definitions folder (`None` for the bundled one) and its game. A
+/// block-flags field's bits are its target block's elements, found and
+/// labelled as the flags panel finds and labels them.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FindLabels<'a> {
+    pub(in crate::app) definitions_root: Option<&'a std::path::Path>,
+    pub(in crate::app) game: Option<GameId>,
+}
+
+/// A block-flags field's element labels, each with its bit, shared among the
+/// fields whose target block and width match.
+type ElementLabels = std::rc::Rc<[(u32, String)]>;
+
+/// What a walk labels block-flags fields with: the tag's root, the
+/// index-target table that finds a field's target block, the editor's
+/// element labeller, and the labels already built for each target block.
+struct FindBlockFlags<'a> {
+    root: TagStruct<'a>,
+    targets: std::sync::Arc<blam_tags::index_targets::IndexTargets>,
+    labeler: crate::app::editor::BlockLabeler<'a>,
+    built: HashMap<(String, u8), ElementLabels>,
 }
 
 /// What a walk looks for, as one value: [`collect_find_occurrences`]'s
@@ -349,21 +457,40 @@ pub(in crate::app) struct FindCursor(Vec<(usize, usize)>);
 /// [`collect_find_occurrences`] from `cursor`, appending to `out`, until
 /// the walk ends (`true`) or passes `deadline` (`false`, with `cursor`
 /// where to pick up). Matches come in the same order either way.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn collect_find_occurrences_slice(
-    tag: &TagFile,
-    tag_key: &str,
-    names: &TagNameIndex,
-    docs: Option<&DefDocs>,
+    source: FindSource<'_>,
     search: &FindSearch<'_>,
     cursor: &mut FindCursor,
+    plans: &mut FindPlanCache,
     deadline: Option<std::time::Instant>,
     out: &mut Vec<FindOccurrence>,
 ) -> bool {
+    let FindSource { tag, tag_key, names, docs, labels } = source;
+    // A failed index-target load leaves the editor's block-flags rows
+    // unlabelled too: only their masks are searched then.
+    let block_flags = labels.and_then(|labels| {
+        let targets = crate::core::index_targets::load(labels.definitions_root, labels.game, tag.is_halo5()).ok()?;
+        Some(FindBlockFlags {
+            root: tag.root(),
+            targets,
+            labeler: crate::app::editor::BlockLabeler::for_tag(
+                labels.definitions_root,
+                labels.game,
+                tag.group().tag,
+                Some(tag.root()),
+                names,
+            ),
+            built: HashMap::new(),
+        })
+    });
+    // The struct plans an earlier slice of this tag made: each is a name parse
+    // and three matcher runs per field, made once per definition per run
+    // rather than again every slice.
     let mut walk = FindWalk {
         tag_key,
         names,
-        plans: FindPlans::new(docs, search.query, search.match_case, search.whole_word),
+        plans: FindPlans::new(docs, search.query, search.match_case, search.whole_word)
+            .with_cache(std::mem::take(plans)),
         query: search.query,
         look_in: search.look_in,
         match_case: search.match_case,
@@ -373,15 +500,18 @@ pub(in crate::app) fn collect_find_occurrences_slice(
         out,
         deadline: None,
         limit: search.limit,
+        block_flags,
     };
     walk.deadline = deadline;
-    match walk.collect_struct_from(tag.root(), true, &cursor.0) {
+    let finished = match walk.collect_struct_from(tag.root(), true, &cursor.0) {
         Some(stop) => {
             cursor.0 = stop;
             false
         }
         None => true,
-    }
+    };
+    *plans = walk.plans.into_cache();
+    finished
 }
 
 /// One occurrence walk. `path` is the renderer path of the node being
@@ -404,13 +534,16 @@ struct FindWalk<'a> {
     deadline: Option<std::time::Instant>,
     /// Stop there too once `out` holds this many matches.
     limit: Option<usize>,
+    /// How block-flags fields are labelled; `None` searches only their masks.
+    block_flags: Option<FindBlockFlags<'a>>,
 }
 
 impl FindWalk<'_> {
-    /// Time to stop: past the deadline, or holding as many matches as
-    /// were asked for.
+    /// Time to stop: past the deadline, or holding one match more than were
+    /// asked for. The one more is what says there are more: stopping at
+    /// exactly the limit could not tell "more" from "that was all".
     fn past_deadline(&self) -> bool {
-        self.limit.is_some_and(|limit| self.out.len() >= limit)
+        self.limit.is_some_and(|limit| self.out.len() > limit)
             || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
@@ -452,7 +585,7 @@ impl FindWalk<'_> {
     /// cursor inside it.
     fn collect_field(
         &mut self,
-        plan: &FindStructPlan<'_>,
+        plan: &FindStructPlan,
         field_plan: &FindFieldPlan,
         field: TagField<'_>,
         following_inherited_chain: bool,
@@ -477,45 +610,58 @@ impl FindWalk<'_> {
             &field_plan.segment
         });
         // TODO(find-phantom-results): these schema entries can inflate the counter
-        // with matches that have no corresponding rendered widget. Audit inherited
-        // parent wrapper labels skipped by Foundation, advanced/internal fields
-        // hidden by the editor, and inline function structures rendered as one
-        // consolidated row.
-        let label_kind = if field_plan.is_documentation {
-            FindTargetKind::Documentation
-        } else if field_plan.is_block {
+        // with matches that have no corresponding rendered widget. Audit
+        // advanced/internal fields hidden by the editor, and inline function
+        // structures rendered as one consolidated row (inherited parent wrapper
+        // labels are skipped below).
+        // Plans come from `TagStruct::fields`, which skips explanation
+        // fields: the only documentation Find sees is the injected docs.
+        let label_kind = if field_plan.is_block {
             FindTargetKind::Block
         } else {
             FindTargetKind::Label
         };
-        let include_label = if field_plan.is_block || field_plan.is_documentation {
+        let include_label = if field_plan.is_block {
             self.look_in.includes_blocks()
         } else {
             self.look_in.includes_field_names()
         };
-        if include_label && !resuming {
-            if field_plan.label_matches {
+        // An inherited wrapper (`item`, `unit`...) draws no row of its own,
+        // only its fields inline: a match on its name had nowhere to land,
+        // and the jump to it never landed, keeping the pane's rows unculled.
+        if include_label && !resuming && !inherited_wrapper
+            && field_plan.label_matches {
                 self.append(label_kind, &field_plan.label);
             }
-            if field_plan.is_documentation && field_plan.explanation_matches {
-                if let Some(body) = field.explanation() {
-                    self.append(FindTargetKind::Documentation, body.trim_end());
-                }
-            }
-        }
         let stop = if let Some(block) = field.as_block() {
             self.collect_elements(block.len(), |index| block.element(index), element, inner)
         } else if let Some(array) = field.as_array() {
             self.collect_elements(array.len(), |index| array.element(index), element, inner)
-        } else if let Some(child) = field.as_struct() {
+        // An exploded resource's header struct is searched where the editor
+        // draws it: inline, under the resource field's own path.
+        } else if let Some(child) = crate::app::references::struct_or_resource(&field) {
             self.collect_struct_from(child, inherited_wrapper, inner).map(|stop| (0, stop))
         } else {
             if self.look_in.includes_values()
-                && field_plan.value_can_match
+                && (field_plan.value_can_match || (field_plan.block_flags && self.block_flags.is_some()))
                 && let Some(value) = field.value()
             {
-                let text = format_foundation_scalar_value(self.names, &value);
-                self.append(FindTargetKind::Value, &text);
+                match crate::app::editor::flag_value_parts(&value) {
+                    Some((raw, _)) => {
+                        let element_labels = if field_plan.block_flags {
+                            // Owned: the labeller borrows `self` mutably.
+                            let struct_path = self.path[..parent_len].to_owned();
+                            self.block_flags_labels(&field, &struct_path, &value)
+                        } else {
+                            None
+                        };
+                        self.flags(field_plan, element_labels.as_deref(), &value, raw);
+                    }
+                    None => {
+                        let text = format_foundation_scalar_value(self.names, &value);
+                        self.append(FindTargetKind::Value, &text);
+                    }
+                }
             }
             None
         };
@@ -550,7 +696,7 @@ impl FindWalk<'_> {
     }
 
     /// Injected documentation rows, addressed like `documentation_path`.
-    fn documentation(&mut self, plan: &FindStructPlan<'_>, range: std::ops::Range<usize>) {
+    fn documentation(&mut self, plan: &FindStructPlan, range: std::ops::Range<usize>) {
         if !self.look_in.includes_blocks() {
             return;
         }
@@ -577,6 +723,82 @@ impl FindWalk<'_> {
         }
     }
 
+    /// A block-flags field's options: its target block's element labels,
+    /// bit `n` element `n`, as the flags panel names them. Built once per
+    /// target block and width in a walk. `None` when the walk has no labels
+    /// or the field's target block isn't found, as the panel then has none.
+    fn block_flags_labels(
+        &mut self,
+        field: &TagField<'_>,
+        struct_path: &str,
+        value: &TagFieldData,
+    ) -> Option<ElementLabels> {
+        let labels = self.block_flags.as_mut()?;
+        let target = crate::app::editor::block_index_target_options(
+            &labels.root,
+            field,
+            Some(labels.root),
+            struct_path,
+            &labels.targets,
+        )?;
+        let width = match value {
+            TagFieldData::ByteBlockFlags(_) => 8,
+            TagFieldData::WordBlockFlags(_) => 16,
+            _ => 32,
+        };
+        let key = (target.path.clone(), width);
+        if let Some(built) = labels.built.get(&key) {
+            return Some(built.clone());
+        }
+        let built: ElementLabels =
+            crate::app::editor::block_flags_labels(Some(labels.root), &labels.labeler, &target, value).into();
+        labels.built.insert(key, built.clone());
+        Some(built)
+    }
+
+    /// A flags field's matches, as the flags panel paints the field: one
+    /// target per option whose label matches (a `!` option only in expert
+    /// mode), and in expert mode the mask written under the options. A
+    /// block-flags field's options are `element_labels`, its target block's
+    /// element labels; without them only its mask is searched.
+    fn flags(
+        &mut self,
+        field_plan: &FindFieldPlan,
+        element_labels: Option<&[(u32, String)]>,
+        value: &TagFieldData,
+        raw: u64,
+    ) {
+        for option in field_plan.flag_matches.iter() {
+            if option.advanced && !self.expert_mode {
+                continue;
+            }
+            self.append(FindTargetKind::FlagOption(option.bit), &option.label);
+        }
+        for (bit, label) in element_labels.unwrap_or_default() {
+            self.append(FindTargetKind::FlagOption(*bit), label);
+        }
+        if self.expert_mode {
+            let block_flags = matches!(
+                value,
+                TagFieldData::ByteBlockFlags(_) | TagFieldData::WordBlockFlags(_) | TagFieldData::LongBlockFlags(_)
+            );
+            // The panel says what an option-less mask means; a block-flags
+            // field's options are its elements, which a walk without labels
+            // can't count, so it searches the bare mask.
+            let no_options = if block_flags {
+                element_labels.is_some_and(|labels| labels.is_empty())
+            } else {
+                field_plan.flag_option_count == 0
+            };
+            let text = if no_options {
+                crate::app::editor::unnamed_flags_text(raw)
+            } else {
+                crate::app::editor::flags_mask_text(raw)
+            };
+            self.append(FindTargetKind::Value, &text);
+        }
+    }
+
     /// Record every match of the query in `text` at the current path.
     fn append(&mut self, kind: FindTargetKind, text: &str) {
         let mut shared: Option<std::sync::Arc<str>> = None;
@@ -593,13 +815,13 @@ impl FindWalk<'_> {
     }
 }
 
-/// Where a results key's query starts (see `find_results_key`).
-const FIND_KEY_QUERY: char = '\u{1e}';
-
 /// How many recent searches Find keeps the results of, and the most matches
 /// it keeps for one: enough to go back over a few typed letters.
 const FIND_RECENT_SEARCHES: usize = 8;
 const FIND_RECENT_MATCHES: usize = 100_000;
+/// The most matches the recent searches hold between them; the oldest go first.
+/// Eight full searches were up to 800,000 matches held while Find was open.
+const FIND_RECENT_TOTAL_MATCHES: usize = 200_000;
 
 /// The most matches a search while typing keeps. A letter or two in a large
 /// tag matches hundreds of thousands of fields; stepping through the
@@ -617,30 +839,32 @@ pub(in crate::app) const FIND_TYPING_LIMIT: usize = 10_000;
 /// answer only a search with one. The bool says whether they were cut short.
 fn recall_find_results(
     find: &mut FindDialogState,
-    key: &str,
+    key: &FindResultsKey,
     limit: Option<usize>,
-) -> Option<(Vec<FindOccurrence>, bool)> {
-    let (base, query) = key.split_once(FIND_KEY_QUERY)?;
+) -> Option<(std::sync::Arc<Vec<FindOccurrence>>, bool)> {
+    let (base, query) = (key.base, key.query.as_str());
     if let Some(index) = find
+        .progress
         .recent
         .iter()
-        .position(|recent| recent.key == key && (recent.complete || limit.is_some()))
+        .position(|recent| recent.key == *key && (recent.complete || limit.is_some()))
     {
-        let recent = find.recent.remove(index);
+        let recent = find.progress.recent.remove(index);
         let found = (recent.occurrences.clone(), !recent.complete);
-        find.recent.push(recent);
+        find.progress.recent.push(recent);
         return Some(found);
     }
-    if find.whole_word {
+    if find.query.whole_word {
         return None;
     }
-    let fold = |text: &str| if find.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
+    let fold = |text: &str| if find.query.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
     let folded = fold(query);
     let wider = find
+        .progress
         .recent
         .iter()
         .filter_map(|recent| {
-            let (recent_base, recent_query) = recent.key.split_once(FIND_KEY_QUERY)?;
+            let (recent_base, recent_query) = (recent.key.base, recent.key.query.as_str());
             (recent.complete
                 && recent_base == base
                 && !recent_query.is_empty()
@@ -649,29 +873,35 @@ fn recall_find_results(
         })
         .max_by_key(|(len, _)| *len)?
         .1;
-    let mut occurrences = narrow_find_occurrences(&wider.occurrences, query, find.match_case);
+    let mut occurrences = narrow_find_occurrences(&wider.occurrences, query, find.query.match_case);
     let capped = limit.is_some_and(|limit| occurrences.len() > limit);
     if let Some(limit) = limit.filter(|_| capped) {
         occurrences.truncate(limit);
     }
+    let occurrences = std::sync::Arc::new(occurrences);
     remember_find_results(find, key, &occurrences, !capped);
     Some((occurrences, capped))
 }
 
 fn remember_find_results(
     find: &mut FindDialogState,
-    key: &str,
-    occurrences: &[FindOccurrence],
+    key: &FindResultsKey,
+    occurrences: &std::sync::Arc<Vec<FindOccurrence>>,
     complete: bool,
 ) {
-    find.recent.retain(|recent| recent.key != key);
+    find.progress.recent.retain(|recent| recent.key != *key);
     if occurrences.len() > FIND_RECENT_MATCHES {
         return;
     }
-    if find.recent.len() >= FIND_RECENT_SEARCHES {
-        find.recent.remove(0);
+    if find.progress.recent.len() >= FIND_RECENT_SEARCHES {
+        find.progress.recent.remove(0);
     }
-    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.to_vec(), complete });
+    // Held, not copied: the results shown share this list.
+    find.progress.recent.push(FindRecent { key: key.clone(), occurrences: occurrences.clone(), complete });
+    let mut held: usize = find.progress.recent.iter().map(|recent| recent.occurrences.len()).sum();
+    while held > FIND_RECENT_TOTAL_MATCHES && find.progress.recent.len() > 1 {
+        held -= find.progress.recent.remove(0).occurrences.len();
+    }
 }
 
 /// The matches of `query` within the texts `wider` matched, in order. One
@@ -700,11 +930,74 @@ fn narrow_find_occurrences(wider: &[FindOccurrence], query: &str, match_case: bo
 }
 
 /// How long a frame spends on a Current Tag or Open Tags search.
-const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
+pub(super) const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// How long typing must pause, in a tag whose last search took more than a
 /// slice, before the next search starts (seconds).
 const FIND_TYPING_PAUSE: f64 = 0.2;
+
+impl Baboon {
+    /// Whether a reply from the all-tag Find scan answers the search Find is
+    /// showing: for the active kit, with Find open on All Tags and this
+    /// request the latest one asked for.
+    fn find_all_reply_is_current(&self, stamp: KitStamp, request_id: u64) -> bool {
+        self.model.resolve_stamp(stamp) == Some(self.model.active)
+            && self.search.find.open && self.search.find.all_requested
+            && self.search.find.query.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
+    }
+
+    pub(in crate::app) fn handle_find_all_progress(
+        &mut self,
+        stamp: KitStamp,
+        request_id: u64,
+        processed: usize,
+        total: usize,
+    ) {
+        if self.find_all_reply_is_current(stamp, request_id) {
+            self.search.find.progress.counts = Some((processed, total));
+            self.model.info(format!("Find: searching all tags… {processed}/{total}"));
+        }
+    }
+
+    pub(in crate::app) fn handle_find_all_finished(
+        &mut self,
+        stamp: KitStamp,
+        request_id: u64,
+        occurrences: Vec<FindOccurrence>,
+        unreadable: usize,
+        error: Option<String>,
+    ) {
+        if self.find_all_reply_is_current(stamp, request_id) {
+            // The worker read open tags too; theirs are counted
+            // from their documents, as they are shown.
+            let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
+            let open_hits = self.search.find.occurrences.iter().filter(|hit|
+                parsed_tags.contains_key(&hit.tag_key)).count();
+            let closed_hits = occurrences.iter().filter(|hit|
+                !parsed_tags.contains_key(&hit.tag_key)).count();
+            let matches = open_hits + closed_hits;
+            self.model.info(format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" }));
+            if unreadable > 0 {
+                let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
+                self.model.status.escalate(StatusKind::Warning);
+            }
+            if let Some(error) = error {
+                self.model.error(format!("Find stopped: {error}"));
+            }
+            self.search.find.all_closed_occurrences = occurrences;
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
+        } else if request_id == self.search.find.all_request_id {
+            // The search this Find is waiting on ended for a kit
+            // that is no longer the active one. Left as it was, Find
+            // stayed "in progress" for good and, back on that kit,
+            // its unchanged signature never started a new search.
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
+            self.search.find.all_signature = None;
+        }
+    }
+}
 
 impl Baboon {
     /// Refresh synchronous Current/Open Tag results and publish render highlights.
@@ -724,13 +1017,32 @@ impl Baboon {
     }
 
     fn refresh_find_results(&mut self, ctx: &egui::Context) {
-        if let Some(context) = &self.search.find.string_context {
-            if let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+        // Searches of open documents run over frames (`step_find_run_over`):
+        // Current Tag, Open Tags, All Tags' open half, and a Replace pass
+        // that Find was pressed for. When anything else answers this refresh
+        // -- Replace with nothing pending, a String Find -- a run still waiting
+        // is for a search nobody is asking for, and left behind it kept Find
+        // on "Searching…" for good:
+        // `busy()` stayed true, Enter did nothing, the step arrows stayed off.
+        let find = &self.search.find;
+        let steps_over_frames = (!find.replace_mode || find.replace_pending.is_some())
+            && find.query.strings.is_none();
+        if !steps_over_frames {
+            self.search.find.progress.run = None;
+            self.search.find.progress.jump_on_results = false;
+        }
+        if let Some(context) = &self.search.find.string_context
+            && let Some(latest) = string_find_context(ctx, context.kit, &context.tag_key) {
                 self.search.find.string_context = Some(latest);
             }
+        if self.search.find.open && self.search.find.replace_mode {
+            if self.search.find.replace_pending.is_some() {
+                self.step_replace_find(ctx);
+                return;
+            }
+            if !self.refresh_replace_capture(ctx) { return; }
         }
-        if self.search.find.open && self.search.find.replace_mode && !self.refresh_replace_capture(ctx) { return; }
-        if self.search.find.open && self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows || self.search.find.replace_mode) {
+        if self.search.find.open && self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows || self.search.find.replace_mode) {
             if self.search.find.selection_run.as_ref().is_some_and(|run| run.query != self.search.find.query()) {
                 self.search.find.selection_run = None;
                 self.search.find.occurrences.clear();
@@ -746,12 +1058,17 @@ impl Baboon {
                 if !same_context || run.context.kit != self.model.active_kit_id() { return None; }
                 let doc = self.model.kits[self.model.active].parsed_tags.get(&run.context.tag_key)?;
                 if doc.id != run.document_id { return None; }
-                let stamp = format!("{:?}", doc.content_stamp());
+                let stamp = doc.content_stamp();
                 if stamp == run.document_stamp { Some((stamp, None)) }
-                else { blam_tags::string_list::read_string_list(&doc.tag).map(|list| (stamp, Some(list.entries))) }
+                else {
+                    blam_tags::string_list::read_string_list(doc.tag()).map(|list| {
+                        let hud_messages = list.storage == blam_tags::string_list::Storage::HudMessages;
+                        (stamp, Some((list.entries, hud_messages)))
+                    })
+                }
             });
             if let Some((stamp, rows)) = current {
-                if let Some(rows) = rows { self.rebase_selected_string_find(rows, None, stamp); }
+                if let Some((rows, hud_messages)) = rows { self.rebase_selected_string_find(rows, hud_messages, None, stamp); }
             } else {
                 if self.search.find.selection_run.is_some() { self.search.find.filter_results = false; }
                 self.search.find.selection_run = None;
@@ -762,18 +1079,22 @@ impl Baboon {
             self.publish_find_snapshot(ctx);
             return;
         }
-        if self.search.find.within == FindWithin::AllTags && !self.search.find.all_requested {
+        if self.search.find.query.within == FindWithin::AllTags && !self.search.find.all_requested {
+            // All Tags searches only when asked; a run still waiting from the
+            // scope before it would keep Find on "Searching…" for good.
+            self.search.find.progress.run = None;
+            self.search.find.progress.jump_on_results = false;
             self.search.find.occurrences.clear();
             self.search.find.active = None;
             self.search.find.matching_cells = Default::default();
             self.publish_find_snapshot(ctx);
             return;
         }
-        let nothing = self.search.find.strings.as_ref().map_or_else(|| self.search.find.look_in.is_empty(), |options| !options.ids && !options.text);
-        if !self.search.find.open || self.search.find.query.is_empty() || nothing {
-            self.search.find.run = None;
+        let nothing = self.search.find.query.strings.as_ref().map_or_else(|| self.search.find.query.look_in.is_empty(), |options| !options.ids && !options.text);
+        if !self.search.find.open || self.search.find.query.text.is_empty() || nothing {
+            self.search.find.progress.run = None;
             self.search.find.occurrences.clear();
-            self.search.find.capped = false;
+            self.search.find.progress.capped = false;
             self.search.find.active = None;
             self.search.find.results_key = None;
             self.search.find.matching_cells = Default::default();
@@ -784,17 +1105,20 @@ impl Baboon {
         if key.is_some() && key == self.search.find.results_key {
             // Back to what the results already show: a search started since
             // is for something no longer asked.
-            self.search.find.run = None;
+            self.search.find.progress.run = None;
             self.publish_find_snapshot(ctx);
             return;
         }
         let old_active = self.search.find.active_occurrence().cloned();
-        if self.search.find.strings.is_some() {
-            self.search.find.capped = false;
+        if self.search.find.query.strings.is_some() {
+            self.search.find.progress.capped = false;
             self.refresh_string_find();
-        } else if self.search.find.within == FindWithin::AllTags {
-            self.search.find.capped = false;
-            self.refresh_all_tag_find(ctx);
+        } else if self.search.find.query.within == FindWithin::AllTags {
+            self.search.find.progress.capped = false;
+            if !self.refresh_all_tag_find(ctx) {
+                self.publish_find_snapshot(ctx);
+                return;
+            }
         } else if !self.step_find_run(ctx, key) {
             self.publish_find_snapshot(ctx);
             return;
@@ -803,7 +1127,7 @@ impl Baboon {
         // request id and `searching`, both part of the key.
         self.search.find.results_key = self.find_results_key();
         self.finish_find_refresh(ctx, old_active);
-        if std::mem::take(&mut self.search.find.jump_on_results)
+        if std::mem::take(&mut self.search.find.progress.jump_on_results)
             && let Some(hit) = self.search.find.active_occurrence().cloned()
         {
             self.activate_find_occurrence(ctx, hit);
@@ -814,62 +1138,104 @@ impl Baboon {
     /// starting it if it is new. `true` once it has finished and
     /// `occurrences` holds its results; a small tag finishes in its first
     /// slice, the same frame.
-    fn step_find_run(&mut self, ctx: &egui::Context, key: Option<String>) -> bool {
+    fn step_find_run(&mut self, ctx: &egui::Context, key: Option<FindResultsKey>) -> bool {
         let Some(key) = key else {
-            self.refresh_open_tag_find();
+            self.search.find.progress.run = None;
+            self.search.find.occurrences.clear();
+            self.search.find.progress.capped = false;
             return true;
         };
+        let limit = (!self.search.find.progress.full_results)
+            .then(|| self.search.find.typing_limit());
+        let tags = self.find_run_tags();
+        self.step_find_run_over(ctx, key, tags, limit)
+    }
+
+    /// The open documents a search walks, in order: the selected tag, the
+    /// open tabs, or for All Tags every loaded document (the worker reads
+    /// the rest from disk).
+    pub(super) fn find_run_tags(&self) -> Vec<String> {
+        let kit = &self.model.kits[self.model.active];
+        match self.search.find.query.within {
+            FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
+            FindWithin::OpenTags => kit.open_tabs.clone(),
+            FindWithin::AllTags => {
+                let mut keys = kit.parsed_tags.keys().cloned().collect::<Vec<_>>();
+                keys.sort();
+                keys
+            }
+        }
+    }
+
+    /// [`Self::step_find_run`] over `tags`, keeping at most `limit` matches.
+    pub(super) fn step_find_run_over(
+        &mut self,
+        ctx: &egui::Context,
+        key: FindResultsKey,
+        tags: Vec<String>,
+        limit: Option<usize>,
+    ) -> bool {
         let now = ctx.input(|input| input.time);
-        let limit = (!self.search.find.full_results)
-            .then(|| self.search.find.typing_limit.unwrap_or(FIND_TYPING_LIMIT));
-        if self.search.find.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
+        if self.search.find.progress.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
             // Searched a moment ago, or narrowing what an earlier query
             // found: no walk needed.
             if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
-                self.search.find.run = None;
-                self.search.find.occurrences = occurrences;
-                self.search.find.capped = capped;
+                self.search.find.progress.run = None;
+                self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
+                self.search.find.progress.capped = capped;
                 return true;
             }
-            let kit = &self.model.kits[self.model.active];
-            let tags = match self.search.find.within {
-                FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
-                FindWithin::OpenTags => kit.open_tabs.clone(),
-                FindWithin::AllTags => unreachable!(),
-            };
             // Typing in a tag too large to search within a frame: wait for a
             // pause, rather than walk it again for every letter.
-            let typing = limit.is_some() && self.search.find.slow_search;
+            let typing = limit.is_some() && self.search.find.progress.slow_search;
             let start_at = if typing { now + FIND_TYPING_PAUSE } else { now };
-            self.search.find.run = Some(FindRun {
+            self.search.find.progress.run = Some(FindRun {
                 key,
                 limit,
                 start_at,
                 tags,
                 tag: 0,
                 cursor: FindCursor::default(),
+                plans: FindPlanCache::new(),
                 slices: 0,
                 occurrences: Vec::new(),
+                worker: None,
             });
         }
-        let Some(mut run) = self.search.find.run.take() else {
+        let Some(mut run) = self.search.find.progress.run.take() else {
             return false;
         };
         if now < run.start_at {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(run.start_at - now));
-            self.search.find.run = Some(run);
+            self.search.find.progress.run = Some(run);
             return false;
         }
-        let deadline = std::time::Instant::now() + self.search.find.slice.unwrap_or(FIND_SLICE);
+        if let Some(worker) = run.worker.as_mut() {
+            // Its answer wakes the UI when it comes.
+            let Some((occurrences, capped)) = worker.done.take() else {
+                self.search.find.progress.run = Some(run);
+                return false;
+            };
+            run.occurrences = occurrences;
+            self.finish_find_run(run, capped);
+            return true;
+        }
+        let deadline = std::time::Instant::now() + self.search.find.slice();
         run.slices += 1;
         let groups = self.active_group_hierarchy();
-        let query = self.search.find.query.clone();
-        let look_in = self.search.find.look_in;
-        let match_case = self.search.find.match_case;
-        let whole_word = self.search.find.whole_word;
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
         let expert_mode = self.model.prefs.expert_mode;
         let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: run.limit };
         let mut capped = false;
+        let label_source = self.model.kits[self.model.active].source.as_ref();
+        let label_root = label_source
+            .and_then(|source| source.source.definitions_root())
+            .map(std::path::Path::to_path_buf);
+        let label_game = label_source.and_then(|source| source.game);
+        let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
         while let Some(tag_key) = run.tags.get(run.tag).cloned() {
             let entry = self
                 .model
@@ -881,148 +1247,252 @@ impl Baboon {
                 .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
             let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
                 (Some(_), Some(doc)) => collect_find_occurrences_slice(
-                    &doc.tag,
-                    &tag_key,
-                    self.model.names(),
-                    docs.as_deref(),
+                    FindSource { tag: doc.tag(), tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref(), labels: Some(labels) },
                     &search,
                     &mut run.cursor,
+                    &mut run.plans,
                     Some(deadline),
                     &mut run.occurrences,
                 ),
                 _ => true,
             };
-            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() >= limit) {
-                // Enough for now; the rest are searched for on request.
-                capped = run.occurrences.len() > limit || !finished || run.tag + 1 < run.tags.len();
+            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() > limit) {
+                // Enough for now, and at least one more exists; the rest are
+                // searched for on request.
+                capped = true;
                 run.occurrences.truncate(limit);
                 break;
             }
             if !finished {
-                self.search.find.run = Some(run);
-                ctx.request_repaint();
+                // Too large for a frame: the rest goes to a worker, over the
+                // documents shared, and this frame goes on.
+                self.hand_find_run_to_worker(ctx, run, &groups, labels.definitions_root.map(std::path::Path::to_path_buf), labels.game);
                 return false;
             }
             run.tag += 1;
             run.cursor = FindCursor::default();
+            // A plan is for one tag's definitions.
+            run.plans.clear();
         }
-        self.search.find.slow_search = run.slices > 1;
-        remember_find_results(&mut self.search.find, &run.key, &run.occurrences, !capped);
-        self.search.find.occurrences = run.occurrences;
-        self.search.find.capped = capped;
+        self.finish_find_run(run, capped);
         true
     }
 
-    /// Everything Find's results depend on, or `None` while they cannot be
-    /// cached (All Tags waiting on the tag index). The query comes last,
-    /// after [`FIND_KEY_QUERY`], so searches of the same tags with other
-    /// queries can be told apart from the rest (see [`recall_find_results`]).
-    fn find_results_key(&self) -> Option<String> {
-        let mut key = self.find_results_key_without_query()?;
-        key.push(FIND_KEY_QUERY);
-        key.push_str(&self.search.find.query);
-        Some(key)
+    /// Put a finished run's matches up as Find's results and remember them.
+    fn finish_find_run(&mut self, run: FindRun, capped: bool) {
+        // A search that needed more than one frame's slice, here or on a
+        // worker, waits for a pause in typing next time.
+        self.search.find.progress.slow_search = run.slices > 1 || run.worker.is_some();
+        let occurrences = std::sync::Arc::new(run.occurrences);
+        remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
+        self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
+        self.search.find.progress.capped = capped;
     }
 
-    fn find_results_key_without_query(&self) -> Option<String> {
-        use std::fmt::Write as _;
-        let kit = &self.model.kits[self.model.active];
-        let mut key = format!(
-            "{:?}|{}|{:?}|{:?}|{}|{}|{}",
-            kit.id,
-            kit.generation,
-            self.search.find.within,
-            self.search.find.look_in,
-            self.search.find.match_case,
-            self.search.find.whole_word,
-            // Hidden (`!`) fields are searched only in expert mode.
-            self.model.prefs.expert_mode,
+    /// Walk the rest of `run` on a worker: each tag still to search goes as
+    /// its document shared with the stamp it had (part of the run's key, so
+    /// an edit meanwhile makes a new run and drops this one's answer), its
+    /// documentation, and where the walk stood. The worker stops when the run
+    /// is dropped, letting go of the documents.
+    fn hand_find_run_to_worker(
+        &mut self,
+        ctx: &egui::Context,
+        mut run: FindRun,
+        groups: &GroupHierarchy,
+        label_root: Option<std::path::PathBuf>,
+        label_game: Option<crate::core::game::GameId>,
+    ) {
+        let mut tags = Vec::new();
+        for tag_key in run.tags.iter().skip(run.tag) {
+            let entry = self
+                .model
+                .entry_for_key(tag_key)
+                .cloned()
+                .filter(|entry| supports_field_search(entry, groups));
+            let shared = match entry {
+                Some(entry) => {
+                    let docs = self.def_docs_for_entry(self.model.active, &entry);
+                    self.model.kits[self.model.active].parsed_tags.get(tag_key).map(|doc| (doc.share().0, docs))
+                }
+                None => None,
+            };
+            tags.push((tag_key.clone(), shared));
+        }
+        static NEXT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = std::sync::Arc::clone(&cancel);
+        let names = self.model.names().clone();
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
+        let expert_mode = self.model.prefs.expert_mode;
+        let limit = run.limit;
+        let mut cursor = std::mem::take(&mut run.cursor);
+        let mut occurrences = std::mem::take(&mut run.occurrences);
+        let kit = self.model.active_kit_id();
+        let (key, panic_key) = (run.key.clone(), run.key.clone());
+        run.tags = Vec::new();
+        run.plans.clear();
+        run.worker = Some(FindRunWorker { id, done: None, _cancel: FindRunCancel(cancel) });
+        self.search.find.progress.run = Some(run);
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit };
+                let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
+                let mut plans = FindPlanCache::new();
+                let mut capped = false;
+                'tags: for (tag_key, shared) in tags {
+                    if let Some((tag, docs)) = shared {
+                        loop {
+                            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                break 'tags;
+                            }
+                            // In slices, so a dropped run stops within one.
+                            let finished = collect_find_occurrences_slice(
+                                FindSource { tag: &tag, tag_key: &tag_key, names: &names, docs: docs.as_deref(), labels: Some(labels) },
+                                &search,
+                                &mut cursor,
+                                &mut plans,
+                                Some(std::time::Instant::now() + FIND_SLICE),
+                                &mut occurrences,
+                            );
+                            if let Some(limit) = limit.filter(|&limit| occurrences.len() > limit) {
+                                capped = true;
+                                occurrences.truncate(limit);
+                                break 'tags;
+                            }
+                            if finished {
+                                break;
+                            }
+                        }
+                    }
+                    cursor = FindCursor::default();
+                    plans.clear();
+                }
+                WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped }
+            },
+            move |_| WorkerMessage::FindRunFinished { kit, id, key: panic_key, occurrences: Vec::new(), capped: false },
         );
+    }
+
+    /// Applies `WorkerMessage::FindRunFinished`: the worker half of a run
+    /// over open documents answered. Kept only by the run it was handed off
+    /// from, still waiting in the same kit.
+    pub(in crate::app) fn handle_find_run_finished(
+        &mut self,
+        kit: KitId,
+        id: u64,
+        key: &FindResultsKey,
+        occurrences: Vec<FindOccurrence>,
+        capped: bool,
+    ) {
+        if kit != self.model.active_kit_id() {
+            return;
+        }
+        let Some(worker) = self.search.find.progress.run.as_mut()
+            .filter(|run| run.key == *key)
+            .and_then(|run| run.worker.as_mut())
+            .filter(|worker| worker.id == id)
+        else {
+            return;
+        };
+        worker.done = Some((occurrences, capped));
+    }
+
+    /// Everything Find's results depend on, or `None` while they cannot be
+    /// cached (All Tags waiting on the tag index). The query is kept apart
+    /// from the rest, so searches of the same tags with other queries can be
+    /// told apart from the rest (see [`recall_find_results`]). Built every
+    /// frame Find is open, so the rest is hashed rather than written out.
+    pub(super) fn find_results_key(&self) -> Option<FindResultsKey> {
+        Some(FindResultsKey {
+            base: self.find_results_base(true)?,
+            query: self.search.find.query.text.clone(),
+        })
+    }
+
+    /// The key of the open-document half of an All Tags search: the same as
+    /// [`Self::find_results_key`] without the worker's request, which moves
+    /// as the closed half starts and ends while the open half goes on.
+    fn find_open_half_key(&self) -> Option<FindResultsKey> {
+        Some(FindResultsKey {
+            base: self.find_results_base(false)?,
+            query: self.search.find.query.text.clone(),
+        })
+    }
+
+    fn find_results_base(&self, with_all_request: bool) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let kit = &self.model.kits[self.model.active];
+        let find = &self.search.find;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // Hidden (`!`) fields are searched only in expert mode, and angle
+        // values are matched as the text the unit setting formats them in.
+        // The kit's generation is All Tags' alone: it moves on every index
+        // refresh, and Current or Open Tags results depend only on their
+        // documents, whose content stamps are hashed below. In their key it
+        // restarted a running search and emptied the remembered results.
+        (kit.id, find.query.within, find.query.look_in, find.query.match_case, find.query.whole_word, self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees)
+            .hash(&mut hasher);
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
-        if self.search.find.within == FindWithin::AllTags {
-            let _ = write!(key, "|{}|{}", self.search.find.all_request_id, self.search.find.searching);
+        if find.query.within == FindWithin::AllTags && with_all_request {
+            (find.all_request_id, find.progress.searching).hash(&mut hasher);
         }
-        if let Some(options) = &self.search.find.strings {
-            let context = self.search.find.string_context.as_ref()?;
+        if let Some(options) = &find.query.strings {
+            let context = find.string_context.as_ref()?;
             let current = if options.language == StringFindLanguage::Current { context.language } else { 0 };
-            let _ = write!(key, "|strings:{options:?}|{:?}|{}|{current}|{}", context.kit, context.tag_key, context.scope);
-            if let Some(doc) = kit.parsed_tags.get(&context.tag_key) { let _ = write!(key, "|{:?}", doc.content_stamp()); }
-            return Some(key);
+            (1u8, options, context.kit, &context.tag_key, current, &context.scope).hash(&mut hasher);
+            kit.parsed_tags.get(&context.tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
+            return Some(hasher.finish());
         }
-        let keys: Vec<&String> = match self.search.find.within {
-            FindWithin::CurrentTag => kit.selected_key.iter().collect(),
-            FindWithin::OpenTags => kit.open_tabs.iter().collect(),
+        let mut hash_tag = |tag_key: &String| {
+            tag_key.hash(&mut hasher);
+            kit.parsed_tags.get(tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
+        };
+        match find.query.within {
+            FindWithin::CurrentTag => kit.selected_key.iter().for_each(&mut hash_tag),
+            FindWithin::OpenTags => kit.open_tabs.iter().for_each(&mut hash_tag),
             FindWithin::AllTags => {
                 let source = kit.source.as_ref()?;
-                if matches!(source.source, TagSource::LooseFolder { .. })
-                    && source.all_entries.is_empty()
-                {
+                if loose_folder_unscanned(source) {
                     return None;
                 }
-                let _ = write!(
-                    key,
-                    "|{}|{}",
-                    source.entries.len(),
-                    source.all_entries.len()
-                );
-                let mut keys = kit.parsed_tags.keys().collect::<Vec<_>>();
-                keys.sort();
-                keys
-            }
-        };
-        for tag_key in keys {
-            let _ = write!(key, "\u{1f}{tag_key}");
-            if let Some(doc) = kit.parsed_tags.get(tag_key) {
-                let _ = write!(key, "@{:?}", doc.content_stamp());
+                // Every loaded document, in no particular order: each is
+                // hashed alone and the hashes summed, which the map's order
+                // cannot move, rather than collecting and sorting every key
+                // each frame.
+                let documents = kit.parsed_tags.iter().fold(0u64, |sum, (tag_key, doc)| {
+                    let mut tag = std::collections::hash_map::DefaultHasher::new();
+                    (tag_key, doc.content_stamp()).hash(&mut tag);
+                    sum.wrapping_add(tag.finish())
+                });
+                (kit.parsed_tags.len(), documents).hash(&mut hasher);
+                (kit.generation, source.entries.len(), source.all_entries.len()).hash(&mut hasher);
             }
         }
-        Some(key)
-    }
-
-    pub(super) fn refresh_open_tag_find(&mut self) {
-        let keys = match self.search.find.within {
-            FindWithin::CurrentTag => self.model.kits[self.model.active]
-                .selected_key
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-            FindWithin::OpenTags => self.model.kits[self.model.active].open_tabs.clone(),
-            FindWithin::AllTags => unreachable!(),
-        };
-        let groups = self.active_group_hierarchy();
-        let mut occurrences = Vec::new();
-        for key in keys {
-            let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-                continue;
-            };
-            if !supports_field_search(&entry, &groups) {
-                continue;
-            }
-            let docs = self.def_docs_for_entry(self.model.active, &entry);
-            let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&key) else {
-                continue;
-            };
-            occurrences.extend(collect_find_occurrences(
-                &doc.tag,
-                &key,
-                self.model.names(),
-                docs.as_deref(),
-                &self.search.find.query,
-                self.search.find.look_in,
-                self.search.find.match_case,
-                self.search.find.whole_word,
-                self.model.prefs.expert_mode,
-            ));
-        }
-        self.search.find.occurrences = occurrences;
-        self.search.find.capped = false;
+        Some(hasher.finish())
     }
 
     pub(super) fn finish_find_refresh(&mut self, ctx: &egui::Context, old_active: Option<FindOccurrence>) {
         self.search.find.active = old_active
             .and_then(|active| self.search.find.occurrences.iter().position(|hit| *hit == active))
             .or_else(|| (!self.search.find.occurrences.is_empty()).then_some(0));
+        // A step that waited for every match takes them now, and shows where it
+        // lands as the refresh's jump does.
+        let len = self.search.find.occurrences.len() as isize;
+        if !self.search.find.progress.capped
+            && len > 0
+            && let Some(delta) = self.search.find.progress.step_when_complete.take()
+        {
+            let current = self.search.find.active.unwrap_or(0) as isize;
+            self.search.find.active = Some((current + delta).rem_euclid(len) as usize);
+            self.search.find.progress.jump_on_results = true;
+        }
         let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
         // A field's matches come together: copy its names once, not per match.
         let mut last: Option<&FindOccurrence> = None;
@@ -1041,7 +1511,7 @@ impl Baboon {
                 .map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind))
                 .collect(),
         );
-        if self.search.find.within == FindWithin::AllTags && self.search.find.all_requested {
+        if self.search.find.query.within == FindWithin::AllTags && self.search.find.all_requested {
             self.capture_find_filter();
         }
         self.publish_find_snapshot(ctx);
@@ -1063,136 +1533,149 @@ impl Baboon {
         let filter = self.search.find.filter_run.as_ref().filter(|run|
             self.search.find.explicit_find() && self.search.find.filter_results && run.kit == self.model.active_kit_id());
         let run = self.search.find.selection_run.as_ref()
-            .filter(|_| self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows));
+            .filter(|_| self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows));
+        // This runs every frame Find is open. egui keeps temp data between
+        // frames, so a snapshot equal to the installed one is left in place
+        // rather than rebuilt, which cloned the query, the active occurrence
+        // and the string context each time.
+        let find = &self.search.find;
+        let query = filter.map_or_else(|| run.map_or(find.query.text.as_str(), |run| run.query.text.as_str()), |run| run.query.text.as_str());
+        let match_case = filter.map_or_else(|| run.map_or(find.query.match_case, |run| run.query.match_case), |run| run.query.match_case);
+        let whole_word = filter.map_or_else(|| run.map_or(find.query.whole_word, |run| run.query.whole_word), |run| run.query.whole_word);
+        let matching_cells = filter.map_or_else(|| find.replace_run.as_ref().filter(|_| find.replace_mode)
+            .map_or(&find.matching_cells, |run| &run.matching_cells), |run| &run.cells);
+        let string_context = filter.map_or(find.string_context.as_ref(), |run| run.context.as_ref());
+        let active = find.active_occurrence();
+        let installed = ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id()));
+        if installed.is_some_and(|shown| {
+            shown.query == query
+                && shown.match_case == match_case
+                && shown.whole_word == whole_word
+                && shown.filter_results == find.filter_results
+                && shown.active.as_ref() == active
+                && std::sync::Arc::ptr_eq(&shown.matching_cells, matching_cells)
+                && shown.string_context.as_ref() == string_context
+        }) {
+            return;
+        }
         let snapshot = std::sync::Arc::new(FindRenderSnapshot {
-            query: filter.map_or_else(|| run.map_or_else(|| self.search.find.query.clone(), |run| run.query.text.clone()), |run| run.query.text.clone()),
-            match_case: filter.map_or_else(|| run.map_or(self.search.find.match_case, |run| run.query.match_case), |run| run.query.match_case),
-            whole_word: filter.map_or_else(|| run.map_or(self.search.find.whole_word, |run| run.query.whole_word), |run| run.query.whole_word),
-            active: self.search.find.active_occurrence().cloned(),
-            matching_cells: filter.map_or_else(|| self.search.find.replace_run.as_ref().filter(|_| self.search.find.replace_mode)
-                .map_or_else(|| self.search.find.matching_cells.clone(), |run| run.matching_cells.clone()), |run| run.cells.clone()),
-            string_context: filter.map_or_else(|| self.search.find.string_context.clone(), |run| run.context.clone()),
-            filter_results: self.search.find.filter_results,
+            query: query.to_owned(),
+            match_case,
+            whole_word,
+            active: active.cloned(),
+            matching_cells: matching_cells.clone(),
+            string_context: string_context.cloned(),
+            filter_results: find.filter_results,
         });
         ctx.data_mut(|data| data.insert_temp(find_render_snapshot_id(), snapshot));
     }
 
-    fn refresh_all_tag_find(&mut self, ctx: &egui::Context) {
-        let needs_full_scan = self.model.source().is_some_and(|source| {
-            matches!(source.source, TagSource::LooseFolder { .. }) && source.all_entries.is_empty()
-        });
+    /// The All Tags results: the worker's matches for tags that are not
+    /// loaded, and the loaded documents' own, walked a slice a frame like any
+    /// other search of open tags. `false` while that walk is still going, and
+    /// the results shown are left as they were.
+    fn refresh_all_tag_find(&mut self, ctx: &egui::Context) -> bool {
+        let needs_full_scan = self.model.source().is_some_and(loose_folder_unscanned);
+        // A scan that failed at this generation is not started again every
+        // frame: Find shows its error until the kit refreshes or reloads.
+        let kit = &self.model.kits[self.model.active];
+        if needs_full_scan && !kit.scanning_entries
+            && let Some(error) = kit.index_jobs.scan_failure_at(kit.generation)
+        {
+            self.model.error(format!("Find: could not index the tags: {error}"));
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
+            self.search.find.occurrences.clear();
+            return true;
+        }
         if needs_full_scan {
             if !self.model.kits[self.model.active].scanning_entries {
-                self.begin_scan_all_entries_with_label(ctx.clone(), "Indexing tags for Find...");
+                self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
             }
-            self.search.find.searching = true;
-            self.search.find.progress = self.model.kits[self.model.active]
+            self.search.find.progress.searching = true;
+            self.search.find.progress.counts = self.model.kits[self.model.active]
                 .index_jobs
                 .entry_progress
                 .as_ref()
                 .map(|progress| (progress.processed, progress.total));
-            self.model.status = self.search.find.progress.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
-                |(done, total)| format!("Find: indexing tags… {done}/{total}"));
+            self.model.info(self.search.find.progress.counts.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
+                |(done, total)| format!("Find: indexing tags… {done}/{total}")));
             self.search.find.occurrences.clear();
-            return;
+            return true;
         }
         if self.model.source().is_none() {
             self.search.find.occurrences.clear();
-            return;
+            return true;
         }
-        let mut open_keys = self.model.kits[self.model.active]
-            .parsed_tags
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        open_keys.sort();
         // Read in place: this runs on every edit while Find is open, and the
         // entry list is the whole kit. It used to be cloned, all of it, before
         // the signature said whether anything needed re-searching at all.
+        //
+        // Which tags are open is not part of the signature. The worker reads
+        // every tag, and an open one's matches come from its document instead,
+        // so opening or closing a tab re-reads nothing from disk; it used to
+        // send the whole kit back through the worker.
         let (signature, fresh) = {
             let kit = &self.model.kits[self.model.active];
             let source = kit.source.as_ref().expect("checked above");
-            let entries = if source.all_entries.is_empty() {
-                &source.entries
-            } else {
-                &source.all_entries
-            };
+            let entries = source.shared_full_entry_set();
             // The kit's id as well as its generation: generations count per
             // kit, so two kits of matching shape could otherwise share a
             // signature and one would show the other's closed-tag hits.
-            let signature = format!(
-                "{:?}|{}|{:?}|{}|{}|{}|{}|{}|{}",
-                kit.id,
-                kit.generation,
-                self.search.find.look_in,
-                self.search.find.match_case,
-                self.search.find.whole_word,
-                self.search.find.query,
-                entries.len(),
-                entries
-                    .first()
-                    .map(|entry| entry.key.as_str())
-                    .unwrap_or(""),
-                open_keys.join("\u{1f}"),
-            );
+            // Hashed, as the results key is, rather than written out.
+            let signature = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (
+                    kit.id,
+                    kit.generation,
+                    self.search.find.query.look_in,
+                    self.search.find.query.match_case,
+                    self.search.find.query.whole_word,
+                    self.model.prefs.expert_mode,
+                    &self.search.find.query.text,
+                    entries.len(),
+                    entries.first().map(|entry| entry.key.as_str()).unwrap_or(""),
+                )
+                    .hash(&mut hasher);
+                hasher.finish()
+            };
             let fresh =
-                (self.search.find.all_signature.as_deref() != Some(signature.as_str())).then(|| {
-                    let closed_entries = entries
-                        .iter()
-                        .filter(|entry| !kit.parsed_tags.contains_key(&entry.key))
-                        .cloned()
-                        .collect::<Vec<_>>();
+                (self.search.find.all_signature != Some(signature)).then(|| {
                     let order = entries.iter().map(|entry| entry.key.clone()).collect();
-                    (closed_entries, order)
+                    (entries, order)
                 });
             (signature, fresh)
         };
-        if let Some((closed_entries, order)) = fresh {
+        if let Some((all_entries, order)) = fresh {
             self.search.find.all_signature = Some(signature);
             self.search.find.all_order = order;
-            self.begin_all_tag_find(ctx.clone(), closed_entries);
+            self.begin_all_tag_find(ctx.clone(), all_entries);
         }
 
+        let Some(open_key) = self.find_open_half_key() else {
+            return true;
+        };
+        let tags = self.find_run_tags();
+        if !self.step_find_run_over(ctx, open_key, tags, None) {
+            return false;
+        }
+        let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
         let mut by_key: HashMap<String, Vec<FindOccurrence>> = HashMap::new();
         for hit in &self.search.find.all_closed_occurrences {
-            if !self.model.kits[self.model.active]
-                .parsed_tags
-                .contains_key(&hit.tag_key)
-            {
+            if !parsed_tags.contains_key(&hit.tag_key) {
                 by_key
                     .entry(hit.tag_key.clone())
                     .or_default()
                     .push(hit.clone());
             }
         }
-        let groups = self.active_group_hierarchy();
-        for key in open_keys {
-            let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-                continue;
-            };
-            if !supports_field_search(&entry, &groups) {
-                continue;
-            }
-            let docs = self.def_docs_for_entry(self.model.active, &entry);
-            let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&key) else {
-                continue;
-            };
-            by_key.insert(
-                key.clone(),
-                collect_find_occurrences(
-                    &doc.tag,
-                    &key,
-                    self.model.names(),
-                    docs.as_deref(),
-                    &self.search.find.query,
-                    self.search.find.look_in,
-                    self.search.find.match_case,
-                    self.search.find.whole_word,
-                    self.model.prefs.expert_mode,
-                ),
-            );
+        for hit in self.search.find.occurrences.iter() {
+            by_key.entry(hit.tag_key.clone()).or_default().push(hit.clone());
         }
-        self.search.find.occurrences = order_find_occurrences(&self.search.find.all_order, by_key);
+        let merged = order_find_occurrences(&self.search.find.all_order, by_key);
+        self.search.find.occurrences.set(Some(self.model.active_kit_id()), merged);
+        true
     }
 
     /// The active kit's group hierarchy, for telling which tags Find can
@@ -1205,7 +1688,7 @@ impl Baboon {
         bundled_group_hierarchy(game)
     }
 
-    fn begin_all_tag_find(&mut self, ctx: egui::Context, entries: Vec<TagEntry>) {
+    fn begin_all_tag_find(&mut self, ctx: egui::Context, entries: std::sync::Arc<Vec<TagEntry>>) {
         let Some(source) = self.model.kits[self.model.active].source.as_ref() else {
             return;
         };
@@ -1214,28 +1697,23 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tag_source = source.source.clone();
         let groups = bundled_group_hierarchy(source.game);
-        let documentation_source = match (&source.source, source.game) {
-            (
-                TagSource::LooseFolder {
-                    definitions_root, ..
-                },
-                Some(game),
-            ) => Some((definitions_root.clone(), game)),
-            _ => None,
-        };
+        let documentation_source = source.source.definitions_root()
+            .zip(source.game)
+            .map(|(definitions_root, game)| (definitions_root.to_path_buf(), game));
+        let label_root = source.source.definitions_root().map(std::path::Path::to_path_buf);
+        let label_game = source.game;
         let names = self.model.names().clone();
-        let query = self.search.find.query.clone();
-        let look_in = self.search.find.look_in;
-        let match_case = self.search.find.match_case;
-        let whole_word = self.search.find.whole_word;
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
         let expert_mode = self.model.prefs.expert_mode;
         let total = entries.len();
         let tx = self.tx.clone();
         self.search.find.all_closed_occurrences.clear();
-        self.search.find.searching = true;
-        self.search.find.progress = Some((0, total));
-        self.model.status = format!("Find: searching all tags… 0/{total}");
-        self.search.find.unreadable = 0;
+        self.search.find.progress.searching = true;
+        self.search.find.progress.counts = Some((0, total));
+        self.model.info(format!("Find: searching all tags… 0/{total}"));
         let worker_ctx = ctx.clone();
         let progress_tx = tx.clone();
         spawn_worker(
@@ -1246,29 +1724,20 @@ impl Baboon {
                 let mut occurrences = Vec::new();
                 let mut unreadable = 0;
                 let mut docs_by_group = HashMap::new();
-                for (index, entry) in entries.into_iter().enumerate() {
-                    if supports_field_search(&entry, &groups) {
+                for (index, entry) in entries.iter().enumerate() {
+                    if supports_field_search(entry, &groups) {
                         let docs = documentation_source.as_ref().and_then(|(root, game)| {
-                            let group = names
-                                .name_for(entry.group_tag)
-                                .or_else(|| group_tag_to_extension(entry.group_tag))?;
+                            let group = crate::app::references::group_extension(&names, entry.group_tag)?;
                             Some(
                                 docs_by_group
                                     .entry(entry.group_tag)
                                     .or_insert_with(|| build_def_docs(root, *game, group)),
                             )
                         });
-                        match crate::core::source::read_entry(&tag_source, &entry) {
+                        match crate::core::source::read_entry_shared(&tag_source, entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
-                                &tag,
-                                &entry.key,
-                                &names,
-                                docs.map(|docs| &*docs),
-                                &query,
-                                look_in,
-                                match_case,
-                                whole_word,
-                                expert_mode,
+                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game }) },
+                                &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
                             )),
                             Err(_) => unreadable += 1,
                         }
@@ -1289,24 +1758,27 @@ impl Baboon {
                     request_id,
                     occurrences,
                     unreadable,
+                    error: None,
                 }
             },
-            // A crashed search ends like an empty one, so Find stops waiting.
-            move |_| WorkerMessage::FindAllFinished {
+            // A crashed search ends, so Find stops waiting, but says it
+            // stopped rather than reading as a search that found nothing.
+            move |error| WorkerMessage::FindAllFinished {
                 stamp,
                 request_id,
                 occurrences: Vec::new(),
                 unreadable: 0,
+                error: Some(error),
             },
         );
     }
 
     /// Move the active Find occurrence with wraparound and reveal its field.
     pub(in crate::app) fn step_find(&mut self, ctx: &egui::Context, delta: isize) {
-        if self.search.find.capped {
+        if self.search.find.progress.capped {
             // Stepping wants every match: search for the rest, keeping
             // this one active once they arrive.
-            self.search.find.full_results = true;
+            self.search.find.progress.full_results = true;
             self.search.find.results_key = None;
             ctx.request_repaint();
         }
@@ -1316,6 +1788,14 @@ impl Baboon {
             return;
         }
         let current = self.search.find.active.unwrap_or(0) as isize;
+        // Past either end of a capped list is not the end of the matches:
+        // wrapping there put Shift+Enter from the first match on the
+        // 10,000th, and Enter from the 10,000th on the first. The step waits
+        // for every match instead (`finish_find_refresh` takes it).
+        if self.search.find.progress.capped && !(0..len as isize).contains(&(current + delta)) {
+            self.search.find.progress.step_when_complete = Some(delta);
+            return;
+        }
         self.search.find.active = Some((current + delta).rem_euclid(len as isize) as usize);
         let Some(hit) = self.search.find.active_occurrence().cloned() else {
             return;
@@ -1326,19 +1806,18 @@ impl Baboon {
     /// Select a Find result's tag and navigate immediately or after its load completes.
     pub(in crate::app) fn activate_find_occurrence(&mut self, ctx: &egui::Context, hit: FindOccurrence) {
         if hit.kind.string_row().is_some() {
-            if let Some(context) = self.search.find.string_context.clone() {
-                if context.kit == self.model.active_kit_id() {
+            if let Some(context) = self.search.find.string_context.clone()
+                && context.kit == self.model.active_kit_id() {
                     if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {
-                        self.select_entry(hit.tag_key.clone(), ctx.clone());
+                        self.select_entry(hit.tag_key.clone(), &ctx.clone());
                     }
                     ctx.data_mut(|data| data.insert_temp(string_find_jump_id(&context.scope, &hit.tag_key), hit));
                     self.publish_find_snapshot(ctx);
                 }
-            }
             return;
         }
         if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {
-            self.select_entry(hit.tag_key.clone(), ctx.clone());
+            self.select_entry(hit.tag_key.clone(), &ctx.clone());
         }
         if !self.model.kits[self.model.active]
             .parsed_tags
@@ -1362,8 +1841,10 @@ impl Baboon {
         }
         self.search.pending_find_jump = None;
         self.navigate_to_field(ctx, &hit.tag_key, &hit.field_path);
-        if hit.kind != FindTargetKind::Value {
-            ctx.data_mut(|data| data.insert_temp(jump_target_id(), hit.field_path));
+        // A value or a flag option shows its own highlight; anything else
+        // marks the field it landed on.
+        if !matches!(hit.kind, FindTargetKind::Value | FindTargetKind::FlagOption(_)) {
+            ctx.data_mut(|data| data.insert_temp(jump_target_id(&hit.tag_key), hit.field_path));
         }
     }
 }
@@ -1381,7 +1862,18 @@ fn order_find_occurrences(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
+
+    #[test]
+    fn widgets_outside_a_row_see_no_marked_cell_once_it_is_cleared() {
+        let ctx = egui::Context::default();
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            ui.data_mut(|data| data.insert_temp(find_render_cell_id(), FindRenderCell { tag_key: "tag".into(), field_path: "row".into() }));
+            clear_find_render_cell(ui);
+            assert!(ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id())).is_none());
+        });
+    }
     use crate::core::document::value::append_field_path_for;
 
     #[test]
@@ -1389,22 +1881,106 @@ mod tests {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::AllTags;
-        app.search.find.query = "needle".into();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
-        app.search.find.searching = true;
+        app.search.find.progress.searching = true;
         let stamp = app.model.kit_stamp();
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 2, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: searching all tags… 2/3");
-        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 2,
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 2, error: None,
             occurrences: vec![FindOccurrence { tag_key: "closed-tag".into(), field_path: "field".into(),
                 kind: FindTargetKind::Value, text: "needle".into(), range: 0..6 }] }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read");
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         app.search.find.close();
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 3, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read", "late progress cannot overwrite status after Find closes");
+    }
+
+    /// An index refresh moves the kit's generation without touching an open
+    /// document, so a Current Tag search keeps its key and its results.
+    #[test]
+    fn an_index_refresh_keeps_the_current_tag_find_key() {
+        let mut app = Baboon::for_test();
+        app.open_find();
+        app.search.find.query.within = FindWithin::CurrentTag;
+        app.search.find.query.text = "x".into();
+        let before = app.find_results_key().map(|key| key.base);
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        assert!(before.is_some());
+        assert_eq!(app.find_results_key().map(|key| key.base), before);
+    }
+
+    /// Angle values are matched as formatted text, so switching the unit is
+    /// a different search: the results found in the old unit are not kept.
+    #[test]
+    fn switching_the_angle_unit_changes_the_find_results_key() {
+        let mut app = Baboon::for_test();
+        app.open_find();
+        app.search.find.query.text = "90".into();
+        let before = app.find_results_key();
+        app.model.prefs.angles_in_degrees = !app.model.prefs.angles_in_degrees;
+        let after = app.find_results_key();
+        assert!(before.is_some());
+        assert_ne!(before.map(|key| key.base), after.map(|key| key.base));
+    }
+
+    /// A crashed All Tags search says it stopped, not that it found nothing.
+    #[test]
+    fn a_crashed_all_tag_search_says_it_stopped() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.open_find();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
+        app.search.find.all_requested = true;
+        app.search.find.progress.searching = true;
+        let stamp = app.model.kit_stamp();
+        let request_id = app.search.find.all_request_id;
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0,
+            error: Some("index out of bounds".to_owned()), occurrences: Vec::new() }, &ctx);
+        assert_eq!(app.model.status, "Find stopped: index out of bounds");
+        assert!(!app.search.find.progress.searching);
+    }
+
+    /// An All Tags result that lands after a switch to another kit is not
+    /// shown, but it ends the search it answered: Find stayed "in progress"
+    /// and, back on the first kit, never searched again.
+    #[test]
+    fn a_search_answered_for_another_kit_still_ends() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.open_find();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
+        app.search.find.all_requested = true;
+        app.search.find.progress.searching = true;
+        app.search.find.all_signature = Some(1);
+        let mut stamp = app.model.kit_stamp();
+        stamp.generation = stamp.generation.wrapping_add(1);
+        let request_id = app.search.find.all_request_id;
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0, error: None,
+            occurrences: Vec::new() }, &ctx);
+        assert!(!app.search.find.progress.searching);
+        assert_eq!(app.search.find.all_signature, None, "the next refresh searches again");
+    }
+
+    /// A Campaign Evolved container set at `root` with no containers and no
+    /// tags, part-scanned: a kit Find's All Tags search can run over.
+    fn empty_container_set(root: &str) -> LoadedSourceData {
+        LoadedSourceData {
+            label: "Campaign Evolved".to_owned(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
+                root: PathBuf::from(root),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            }, Vec::new())
+        }
     }
 
     /// Two kits of the same shape are still two kits. Find's "All Tags"
@@ -1413,43 +1989,76 @@ mod tests {
     /// closed-tag hits instead of searching again.
     #[test]
     fn find_all_tags_searches_again_in_another_kit_of_the_same_shape() {
-        let container = || LoadedSourceData {
-            label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/find-signature-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        };
+        let container = || empty_container_set("C:/find-signature-test/Paks");
         let mut app = Baboon::for_test();
         app.install_loaded_source(container());
         app.add_kit();
         app.install_loaded_source(container());
         assert_eq!(app.model.kits[0].generation, app.model.kits[1].generation);
-        app.search.find.query = "marine".to_owned();
+        app.search.find.query.text = "marine".to_owned();
         let ctx = egui::Context::default();
 
         app.model.active = 0;
         app.refresh_all_tag_find(&ctx);
-        let first = app.search.find.all_signature.clone();
+        let first = app.search.find.all_signature;
         app.model.active = 1;
         app.refresh_all_tag_find(&ctx);
 
         assert!(first.is_some());
         assert_ne!(app.search.find.all_signature, first, "the other kit is searched");
+    }
+
+    /// Opening a tab while All Tags results are shown searches that tag's
+    /// document, not the whole kit again: which tags are open is no part of
+    /// the worker's signature.
+    #[test]
+    fn opening_a_tag_does_not_send_the_whole_kit_back_through_the_worker() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(empty_container_set("C:/find-open-tab-test/Paks"));
+        app.search.find.query.text = "marine".to_owned();
+        let ctx = egui::Context::default();
+        app.refresh_all_tag_find(&ctx);
+        let request = app.search.find.all_request_id;
+        let signature = app.search.find.all_signature;
+
+        let tag = TagFile::new(crate::core::test_kits::definitions().join("halo3_mcc/test_tag.json")).unwrap();
+        app.model.kits[0]
+            .parsed_tags
+            .insert("file:opened.test_tag".to_owned(), TagDocument::modified(tag));
+        app.refresh_all_tag_find(&ctx);
+
+        assert!(signature.is_some());
+        assert_eq!(app.search.find.all_signature, signature);
+        assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
+
+        // A new query does need the kit read again.
+        app.search.find.query.text = "elite".to_owned();
+        app.refresh_all_tag_find(&ctx);
+        assert_ne!(app.search.find.all_signature, signature);
+        assert_ne!(app.search.find.all_request_id, request, "a new worker search was started");
+    }
+
+    /// A full scan that failed is not restarted by Find every frame at the
+    /// same generation; Find reports its error instead.
+    #[test]
+    fn find_all_tags_shows_a_failed_scan_instead_of_scanning_again() {
+        let kit = crate::app::loose_fixture::LooseKit::new("find-scan-failed", "halo3_mcc");
+        let mut source = kit.source();
+        source.complete_scan = false;
+        source.all_entries.clear();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        app.model.kits[0].scanning_entries = false;
+        let generation = app.model.kits[0].generation;
+        app.model.kits[0].index_jobs.scan_failed = Some((generation, "access denied".to_owned()));
+        app.search.find.query.text = "marine".to_owned();
+
+        assert!(app.refresh_all_tag_find(&egui::Context::default()));
+
+        assert!(!app.model.kits[0].scanning_entries, "no new scan");
+        assert_eq!(app.model.kits[0].generation, generation);
+        assert!(!app.search.find.progress.searching);
+        assert!(app.model.status.text().contains("access denied"), "{}", app.model.status);
     }
 
     /// Toggling expert mode changes which fields Find searches, so the
@@ -1458,7 +2067,7 @@ mod tests {
     fn expert_mode_is_part_of_the_find_results_key() {
         let mut app = Baboon::for_test();
         app.search.find.open = true;
-        app.search.find.query = "needle".to_owned();
+        app.search.find.query.text = "needle".to_owned();
         app.model.prefs.expert_mode = false;
         let normal = app.find_results_key();
         app.model.prefs.expert_mode = true;
@@ -1488,15 +2097,8 @@ mod tests {
         let docs = build_def_docs(&root, GameId::HaloReach, "marker_test");
         let hits = |expert_mode: bool| -> Vec<String> {
             collect_find_occurrences(
-                &tag,
-                "test.marker_test",
-                &TagNameIndex::default(),
-                Some(&docs),
-                "needle",
-                field_names_only(),
-                false,
-                false,
-                expert_mode,
+                FindSource { tag: &tag, tag_key: "test.marker_test", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
+                &FindSearch { query: "needle", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode, limit: None },
             )
             .into_iter()
             .map(|hit| hit.text.to_string())
@@ -1597,15 +2199,8 @@ mod tests {
         let tag = tag_with_one_ai_properties_element();
         let expected = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
             .iter()
@@ -1614,30 +2209,42 @@ mod tests {
         assert_eq!(hit.field_path, expected);
     }
 
+    /// The cells Find collects are the ones the field widgets' own lookup
+    /// accepts: a frame marks the rendered cell the way the editor does and
+    /// asks the widget lookup, rather than rebuilding its probe here.
     #[test]
     fn collected_match_identity_is_accepted_by_widget_lookup() {
         let tag = tag_with_one_ai_properties_element();
         let rendered_path = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
-        let matching_cells = occurrences
-            .iter()
-            .map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind))
-            .collect::<HashSet<_>>();
-        assert!(matching_cells.contains(&(
-            "test.object".to_owned(),
-            rendered_path,
-            FindTargetKind::Label,
-        )));
+        let mut matching_cells = FindMatchingCells::default();
+        for hit in &occurrences {
+            matching_cells.insert(hit.tag_key.clone(), hit.field_path.clone(), hit.kind);
+        }
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                find_render_snapshot_id(),
+                std::sync::Arc::new(FindRenderSnapshot {
+                    query: "ai type name".to_owned(),
+                    match_case: false,
+                    whole_word: false,
+                    active: None,
+                    matching_cells: std::sync::Arc::new(matching_cells),
+                    string_context: None,
+                    filter_results: false,
+                }),
+            )
+        });
+        let mut accepted = None;
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            mark_find_render_cell(ui, "test.object", &rendered_path);
+            accepted = Some(crate::app::editor::findable_text_has_match(ui, "ai type name", FindTargetKind::Label));
+        });
+        assert_eq!(accepted, Some(true), "the rendered label's cell was not accepted");
     }
 
     #[test]
@@ -1649,15 +2256,8 @@ mod tests {
             blocks: true,
         };
         let block_hits = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai properties",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "ai properties", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             block_hits
@@ -1666,15 +2266,8 @@ mod tests {
         );
 
         let field_hits = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai properties",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "ai properties", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             field_hits
@@ -1687,7 +2280,7 @@ mod tests {
     fn block_search_includes_injected_documentation_titles_and_bodies() {
         let tag = TagFile::new(test_definition_path("halo3_mcc/model.json"))
             .expect("model test definition");
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "model");
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "model");
         let blocks_only = FindLookIn {
             field_names: false,
             field_values: false,
@@ -1695,15 +2288,8 @@ mod tests {
         };
 
         let title_hits = collect_find_occurrences(
-            &tag,
-            "test.model",
-            &TagNameIndex::default(),
-            Some(&docs),
-            "level of detail",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
+            &FindSearch { query: "level of detail", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             title_hits
@@ -1712,15 +2298,8 @@ mod tests {
         );
 
         let body_hits = collect_find_occurrences(
-            &tag,
-            "test.model",
-            &TagNameIndex::default(),
-            Some(&docs),
-            "descending order",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
+            &FindSearch { query: "descending order", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             body_hits
@@ -1736,15 +2315,8 @@ mod tests {
         let tag = biped_with_one_inherited_ai_properties_element();
         let expected = inherited_ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.biped",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
             .iter()
@@ -1752,6 +2324,28 @@ mod tests {
             .expect("inherited nested label should be collected");
         assert_eq!(hit.field_path, expected);
         assert!(expected.starts_with("unit/object/ai properties#"));
+    }
+
+    /// An inheritance wrapper draws no row of its own, so its name is no
+    /// match: Find for "object" in a biped lists no `unit/object` label,
+    /// while the fields inside it whose names hold "object" still match (the
+    /// disagreeing case).
+    #[test]
+    fn an_inherited_wrapper_is_not_a_name_match() {
+        let tag = biped_with_one_inherited_ai_properties_element();
+        let occurrences = collect_find_occurrences(
+            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "object", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
+        );
+        assert!(
+            occurrences.iter().all(|hit| hit.field_path != "unit" && hit.field_path != "unit/object"),
+            "{:?}",
+            occurrences.iter().map(|hit| &hit.field_path).collect::<Vec<_>>()
+        );
+        assert!(
+            occurrences.iter().any(|hit| hit.field_path.starts_with("unit/object/")),
+            "a field inside the wrapper still matches"
+        );
     }
 
     #[test]
@@ -1796,6 +2390,7 @@ mod tests {
             out: &mut out,
             deadline: None,
             limit: None,
+            block_flags: None,
         };
         walk.append(FindTargetKind::Label, "needle label");
         walk.append(FindTargetKind::Value, "needle value");
@@ -1805,10 +2400,11 @@ mod tests {
         assert_eq!(out[1].kind, FindTargetKind::Value);
     }
 
-    /// A match rejected as a partial word still consumes its bytes, as it did
-    /// when the search ran over lowercased copies.
+    /// A match rejected as a partial word gives way to a whole word that
+    /// starts inside it.
     #[test]
-    fn rejected_word_match_resumes_after_itself() {
+    fn a_rejected_word_match_does_not_hide_a_whole_word_inside_it() {
+        assert_eq!(find_text_ranges("aa a a", "a a", false, true), vec![3..6]);
         assert_eq!(find_text_ranges("aaa a", "aa", false, true), Vec::<std::ops::Range<usize>>::new());
         assert_eq!(find_text_ranges("xaa aa", "aa", false, true), vec![4..6]);
         assert_eq!(find_text_ranges("Ünit UNIT", "unit", false, false), vec![6..10]);
@@ -1839,6 +2435,22 @@ mod tests {
         }
     }
 
+    /// An exploded resource's header struct is searched, under the resource
+    /// field's own path as the editor draws it.
+    #[test]
+    fn find_searches_inside_an_exploded_resource() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/bink.json")).unwrap();
+        tag.root_mut().field_mut("bink resource").unwrap().init_resource().unwrap();
+        let names = TagNameIndex::default();
+        let look_in = FindLookIn { field_names: true, field_values: false, blocks: false };
+        let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None }, &FindSearch { query: "bink data", look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
+        let [hit] = found.as_slice() else {
+            panic!("one match inside the resource: {found:?}");
+        };
+        assert!(hit.field_path.starts_with("bink resource"), "under the resource's own path: {}", hit.field_path);
+        assert!(hit.field_path.contains("/bink data"), "{}", hit.field_path);
+    }
+
     /// A walk stopped at every chance (its deadline already passed) and
     /// resumed each time finds what one unbroken walk does, in its order:
     /// labels, values, blocks and documentation, at every depth.
@@ -1846,20 +2458,26 @@ mod tests {
     fn a_sliced_walk_finds_what_an_unbroken_one_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 2);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         for query in ["e", "point", "0"] {
-            let whole = collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, false, false, true);
+            let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
             let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None };
             let mut cursor = FindCursor::default();
+            let mut plans = FindPlanCache::new();
             let mut sliced = Vec::new();
             let mut slices = 0;
             while !collect_find_occurrences_slice(
-                &tag, "k", &names, Some(&docs), &search, &mut cursor,
-                Some(std::time::Instant::now()), &mut sliced,
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None },
+                &search,
+                &mut cursor,
+                &mut plans,
+                Some(std::time::Instant::now()),
+                &mut sliced,
             ) {
+                assert!(!plans.is_empty() || slices == 0, "a slice kept the plans it made");
                 slices += 1;
                 assert!(slices < 1_000_000, "the walk moves forward");
             }
@@ -1918,7 +2536,7 @@ mod tests {
                 TagFieldData::ArgbColor(ArgbColor(v as u32)),
                 TagFieldData::ByteBlockFlags(v as u8),
                 TagFieldData::WordBlockFlags(v as u16),
-                TagFieldData::LongBlockFlags(v as i32),
+                TagFieldData::LongBlockFlags(v as u32),
                 TagFieldData::CharBlockIndex(v as i8),
                 TagFieldData::CustomCharBlockIndex(v as i8),
                 TagFieldData::ShortBlockIndex(v as i16),
@@ -1942,13 +2560,183 @@ mod tests {
         assert!(!query_fits_alphabet("marine", b"-.0123456789infNa", false));
     }
 
+    /// A flags option: its bit, stored name and label.
+    type FlagOption = (u32, String, String);
+
+    /// A weapon's first root flags field with two options the panel lists
+    /// outside expert mode: its stored name, its path segment, and the bit
+    /// and label of those two options.
+    fn weapon_flags_field(tag: &TagFile) -> (String, String, FlagOption, FlagOption) {
+        tag.root()
+            .fields()
+            .find_map(|field| {
+                if !matches!(
+                    field.field_type(),
+                    TagFieldType::ByteFlags | TagFieldType::WordFlags | TagFieldType::LongFlags
+                ) || crate::app::editor::field_display_meta(field.name()).advanced
+                {
+                    return None;
+                }
+                let Some(blam_tags::TagOptions::Flags(options)) = field.options() else { return None };
+                let shown: Vec<(u32, String, String)> = options
+                    .iter()
+                    .map(|option| (option.bit, option.name.to_owned(), crate::app::editor::field_display_meta(option.name)))
+                    .filter(|(_, _, meta)| !meta.advanced)
+                    .map(|(bit, name, meta)| (bit, name, meta.label.to_string()))
+                    .collect();
+                (shown.len() >= 2).then(|| {
+                    (
+                        field.name().to_owned(),
+                        format!("{}#{}", field.clean_name(), field.ordinal()),
+                        shown[0].clone(),
+                        shown[1].clone(),
+                    )
+                })
+            })
+            .expect("a weapon has a flags field with two options")
+    }
+
+    /// Each option of a flags field is a match of its own, set or not, and
+    /// says which option it is, as the panel paints every option: an unset
+    /// option was not found at all while Find matched only the value text,
+    /// which names set bits only. The mask is searched in expert mode only,
+    /// in the width the panel writes it.
+    #[test]
+    fn each_flag_option_is_a_match_of_its_own_set_or_not() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/weapon.json")).unwrap();
+        let (name, segment, (set_bit, set_name, set_label), (unset_bit, _, unset_label)) = weapon_flags_field(&tag);
+        assert_eq!(tag.root_mut().set_flags(&name, &[set_name.as_str()], true), 1);
+        let names = TagNameIndex::default();
+        let values_only = FindLookIn { field_names: false, field_values: true, blocks: false };
+        let find = |query: &str, expert_mode: bool| {
+            collect_find_occurrences(
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None },
+                &FindSearch { query, look_in: values_only, match_case: true, whole_word: false, expert_mode, limit: None },
+            )
+        };
+        for (bit, label) in [(set_bit, &set_label), (unset_bit, &unset_label)] {
+            let found = find(label, false);
+            let here: Vec<&FindOccurrence> = found.iter().filter(|hit| hit.field_path == segment).collect();
+            assert!(
+                here.iter().any(|hit| hit.kind == FindTargetKind::FlagOption(bit) && *hit.text == **label),
+                "{label}: {here:?}"
+            );
+            assert!(
+                here.iter().all(|hit| matches!(hit.kind, FindTargetKind::FlagOption(_))),
+                "outside expert mode a flags field is only its options: {here:?}"
+            );
+        }
+        let mask = crate::app::editor::flags_mask_text(1u64 << set_bit);
+        let at_field = |expert_mode: bool| {
+            find(&mask, expert_mode).into_iter().filter(|hit| hit.field_path == segment && hit.kind == FindTargetKind::Value).count()
+        };
+        assert_eq!(at_field(true), 1, "the expert mask {mask}");
+        assert_eq!(at_field(false), 0, "no mask is painted outside expert mode");
+    }
+
+    /// A block-flags field's options are its target block's elements,
+    /// labelled as the flags panel labels them (`block_flags_labels`): each
+    /// is a match of its own, set or not. A walk without labels searches
+    /// only the mask, and found none of them.
+    #[test]
+    fn a_block_flags_fields_element_labels_are_found_as_its_options() {
+        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/test_tag.json")).unwrap();
+        for _ in 0..3 {
+            crate::core::document::apply::apply_one_block_op(
+                &mut tag,
+                &crate::core::document::ops::BlockOp {
+                    path: "basic block".to_owned(),
+                    kind: crate::core::document::ops::BlockOpKind::Add,
+                },
+            )
+            .unwrap();
+        }
+        // Named, so each element's label (its `name^`) is text to find.
+        for (index, name) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+            crate::core::document::apply::apply_field_edit(&mut tag, &format!("basic block[{index}]/name"), name).unwrap();
+        }
+        // Element 0 set, element 1 (the one searched for) not.
+        crate::core::document::apply::apply_field_edit(&mut tag, "byte block flags", "1").unwrap();
+        let names = TagNameIndex::default();
+        let game = Some(GameId::HaloReach);
+        let field = tag.root().fields().find(|field| field.name() == "byte block flags").unwrap();
+        let segment = format!("{}#{}", field.clean_name(), field.ordinal());
+        let value = field.value().unwrap();
+        let targets = crate::core::index_targets::load(None, game, false).unwrap();
+        let target = crate::app::editor::block_index_target_options(&tag.root(), &field, Some(tag.root()), "", &targets)
+            .expect("the field's target block");
+        let labeler = crate::app::editor::BlockLabeler::for_tag(None, game, tag.group().tag, Some(tag.root()), &names);
+        let labels = crate::app::editor::block_flags_labels(Some(tag.root()), &labeler, &target, &value);
+        assert_eq!(labels.len(), 3, "one option per element: {labels:?}");
+        let query = labels[1].1.clone();
+        let expected: Vec<u32> = labels.iter().filter(|(_, label)| label.contains(&query)).map(|(bit, _)| *bit).collect();
+        let values_only = FindLookIn { field_names: false, field_values: true, blocks: false };
+        let find = |labels: Option<FindLabels<'_>>| {
+            collect_find_occurrences(
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels },
+                &FindSearch { query: &query, look_in: values_only, match_case: true, whole_word: false, expert_mode: false, limit: None },
+            )
+            .into_iter()
+            .filter(|hit| hit.field_path == segment)
+            .collect::<Vec<_>>()
+        };
+        let found = find(Some(FindLabels { definitions_root: None, game }));
+        assert!(
+            found.iter().any(|hit| hit.kind == FindTargetKind::FlagOption(1) && *hit.text == *query),
+            "{query}: {found:?}"
+        );
+        let bits: Vec<u32> = found
+            .iter()
+            .filter_map(|hit| match hit.kind {
+                FindTargetKind::FlagOption(bit) => Some(bit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bits, expected, "every element whose label holds the query, once each");
+        assert!(find(None).is_empty(), "without labels only the mask is searched");
+    }
+
+    /// The panel highlights exactly the option Find matched: a cell holding
+    /// one option's match does not light up another option with the same
+    /// text in it.
+    #[test]
+    fn a_flag_options_match_lights_only_that_option() {
+        let mut matching_cells = FindMatchingCells::default();
+        matching_cells.insert("k".to_owned(), "flags#0".to_owned(), FindTargetKind::FlagOption(3));
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                find_render_snapshot_id(),
+                std::sync::Arc::new(FindRenderSnapshot {
+                    query: "fire".to_owned(),
+                    match_case: false,
+                    whole_word: false,
+                    active: None,
+                    matching_cells: std::sync::Arc::new(matching_cells),
+                    string_context: None,
+                    filter_results: false,
+                }),
+            )
+        });
+        let mut lit = None;
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            mark_find_render_cell(ui, "k", "flags#0");
+            lit = Some([
+                crate::app::editor::findable_text_has_match(ui, "fire on spawn", FindTargetKind::FlagOption(3)),
+                crate::app::editor::findable_text_has_match(ui, "fire twice", FindTargetKind::FlagOption(4)),
+                crate::app::editor::findable_text_has_match(ui, "fire on spawn", FindTargetKind::Value),
+            ]);
+        });
+        assert_eq!(lit, Some([true, false, false]));
+    }
+
     /// Searches that skip numbers they can't match find what formatting
     /// every value would: the scenario's many number fields included.
     #[test]
     fn skipping_numbers_finds_every_value_match() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
         let look_in = FindLookIn { field_names: false, field_values: true, blocks: false };
         fn every_value(tag_struct: TagStruct<'_>, names: &TagNameIndex, query: &str, count: &mut usize) {
             for field in tag_struct.fields() {
@@ -1963,13 +2751,36 @@ mod tests {
                 } else if let Some(child) = field.as_struct() {
                     every_value(child, names, query, count);
                 } else if let Some(value) = field.value() {
+                    // A flags field is searched as its panel paints it: each
+                    // option's label, then (in expert mode) the mask.
+                    if let Some((raw, _)) = crate::app::editor::flag_value_parts(&value) {
+                        let options = match field.options() {
+                            Some(blam_tags::TagOptions::Flags(options)) => options,
+                            _ => Vec::new(),
+                        };
+                        for option in &options {
+                            let label = crate::app::editor::field_display_meta(option.name).label;
+                            *count += find_text_ranges(&label, query, false, false).len();
+                        }
+                        let block_flags = matches!(
+                            value,
+                            TagFieldData::ByteBlockFlags(_) | TagFieldData::WordBlockFlags(_) | TagFieldData::LongBlockFlags(_)
+                        );
+                        let mask = if options.is_empty() && !block_flags {
+                            crate::app::editor::unnamed_flags_text(raw)
+                        } else {
+                            crate::app::editor::flags_mask_text(raw)
+                        };
+                        *count += find_text_ranges(&mask, query, false, false).len();
+                        continue;
+                    }
                     let text = format_foundation_scalar_value(names, &value);
                     *count += find_text_ranges(&text, query, false, false).len();
                 }
             }
         }
         for query in ["0", "-1", "NONE", "none", "x=", "0x", "inf", "e", "marine", "0.5", " "] {
-            let found = collect_find_occurrences(&tag, "k", &names, None, query, look_in, false, false, true);
+            let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             let mut expected = 0;
             every_value(tag.root(), &names, query, &mut expected);
             assert_eq!(found.len(), expected, "{query}");
@@ -1983,11 +2794,11 @@ mod tests {
     fn narrowing_finds_what_a_fresh_walk_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         let walk = |query: &str, match_case: bool| {
-            collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, match_case, false, true)
+            collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })
         };
         for (wider, query, match_case) in [
             ("e", "en", false), ("o", "point", false), ("0", "0, 0", false),
@@ -2012,13 +2823,17 @@ mod tests {
             text: text.into(),
             range: start..end,
         };
-        let key = |base: &str, query: &str| format!("{base}{FIND_KEY_QUERY}{query}");
+        // Distinct bases stand for distinct tags and options.
+        let key = |base: &str, query: &str| FindResultsKey {
+            base: u64::from(base.as_bytes()[0]),
+            query: query.to_owned(),
+        };
         let mut find = FindDialogState::default();
         let recall = |find: &mut FindDialogState, base: &str, query: &str, limit: Option<usize>| {
-            recall_find_results(find, &key(base, query), limit)
+            recall_find_results(find, &key(base, query), limit).map(|(hits, capped)| (hits.to_vec(), capped))
         };
         assert_eq!(recall(&mut find, "a", "ri", None), None);
-        remember_find_results(&mut find, &key("a", "ri"), &[hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)], true);
+        remember_find_results(&mut find, &key("a", "ri"), &std::sync::Arc::new(vec![hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)]), true);
         assert_eq!(recall(&mut find, "a", "ri", None).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
         assert_eq!(recall(&mut find, "a", "RIF", None), Some((vec![hit("rifle rig", 0, 3)], false)));
         assert_eq!(recall(&mut find, "b", "rif", None), None, "another tag");
@@ -2026,7 +2841,7 @@ mod tests {
         // Every match answers a search with a limit too.
         assert_eq!(recall(&mut find, "a", "ri", Some(1)).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
         let mut find = FindDialogState::default();
-        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2), hit("rifle rig", 7, 8)], true);
+        remember_find_results(&mut find, &key("a", "i"), &std::sync::Arc::new(vec![hit("rifle rig", 1, 2), hit("rifle rig", 7, 8)]), true);
         assert_eq!(recall(&mut find, "a", "ri", Some(1)), Some((vec![hit("rifle rig", 0, 2)], true)));
         // Results cut short answer only another search with a limit, and
         // aren't narrowed: matches past the limit are missing from them.
@@ -2038,19 +2853,46 @@ mod tests {
         );
         assert_eq!(recall(&mut find, "a", "rif", Some(1)), Some((vec![hit("rifle rig", 0, 3)], false)), "from the whole \"i\"");
         let mut find = FindDialogState::default();
-        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2)], false);
+        remember_find_results(&mut find, &key("a", "i"), &std::sync::Arc::new(vec![hit("rifle rig", 1, 2)]), false);
         assert_eq!(recall(&mut find, "a", "rig", Some(5)), None);
-        find.match_case = true;
-        remember_find_results(&mut find, &key("a", "RI"), &[], true);
+        find.query.match_case = true;
+        remember_find_results(&mut find, &key("a", "RI"), &std::sync::Arc::new(vec![]), true);
         assert_eq!(recall(&mut find, "a", "RIFL", None), Some((Vec::new(), false)));
         assert_eq!(recall(&mut find, "a", "rif", None), None, "Match Case: \"rif\" doesn't hold \"RI\"");
-        find.whole_word = true;
+        find.query.whole_word = true;
         assert_eq!(recall(&mut find, "a", "rifle", None), None);
         for index in 0..FIND_RECENT_SEARCHES {
-            remember_find_results(&mut find, &key("c", &index.to_string()), &[], true);
+            remember_find_results(&mut find, &key("c", &index.to_string()), &std::sync::Arc::new(Vec::new()), true);
         }
-        assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
-        assert!(find.recent.iter().all(|recent| recent.key.starts_with('c')), "the oldest go first");
+        assert_eq!(find.progress.recent.len(), FIND_RECENT_SEARCHES);
+        assert!(find.progress.recent.iter().all(|recent| recent.key.base == key("c", "").base), "the oldest go first");
+    }
+
+    /// A remembered search holds the list it was given, not a copy, and its
+    /// recall hands that same list back; the searches held keep to a total.
+    #[test]
+    fn remembered_results_are_shared_and_kept_to_a_total() {
+        let hit = FindOccurrence {
+            tag_key: "t".to_owned(),
+            field_path: "f".to_owned(),
+            kind: FindTargetKind::Value,
+            text: "rifle".into(),
+            range: 0..1,
+        };
+        let key = |name: &str| FindResultsKey { base: 1, query: name.to_owned() };
+        let mut find = FindDialogState::default();
+        let found = std::sync::Arc::new(vec![hit.clone(); 3]);
+        remember_find_results(&mut find, &key("r"), &found, true);
+        let (recalled, _) = recall_find_results(&mut find, &key("r"), None).expect("recalled");
+        assert!(std::sync::Arc::ptr_eq(&found, &recalled), "the recall copied the list");
+
+        let many = FIND_RECENT_TOTAL_MATCHES / 2 - 1;
+        for name in ["x", "y", "z"] {
+            remember_find_results(&mut find, &key(name), &std::sync::Arc::new(vec![hit.clone(); many]), true);
+        }
+        let held: usize = find.progress.recent.iter().map(|recent| recent.occurrences.len()).sum();
+        assert!(held <= FIND_RECENT_TOTAL_MATCHES, "{held} matches held");
+        assert!(find.progress.recent.iter().all(|recent| recent.key != key("r") && recent.key != key("x")), "the oldest go first");
     }
 
     #[test]
@@ -2069,5 +2911,26 @@ mod tests {
         let ordered = order_find_occurrences(&["a".to_owned(), "b".to_owned()], by_key);
         assert_eq!(ordered[0].tag_key, "a");
         assert_eq!(ordered[1].tag_key, "b");
+    }
+
+    /// The render snapshot is installed again only when what it holds
+    /// changes, not every frame Find is open.
+    #[test]
+    fn an_unchanged_find_snapshot_is_left_in_place() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let installed = || {
+            ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id()))
+                .expect("a snapshot")
+        };
+        app.search.find.query.text = "grass".to_owned();
+        app.publish_find_snapshot(&ctx);
+        let first = installed();
+        app.publish_find_snapshot(&ctx);
+        assert!(std::sync::Arc::ptr_eq(&first, &installed()), "an unchanged snapshot was rebuilt");
+
+        app.search.find.query.text = "dirt".to_owned();
+        app.publish_find_snapshot(&ctx);
+        assert_eq!(installed().query, "dirt");
     }
 }

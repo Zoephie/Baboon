@@ -2,10 +2,10 @@
 //! screen to the clipboard without its background, and its scale menu
 //! (`model_preview::snapshot`).
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
-use super::super::super::ui_kit::style::{subtle_dark, text_dark};
-use super::super::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_size};
-use super::super::ModelPreviewState;
+use crate::app::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::model_preview::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
+use crate::app::model_preview::state::ModelPreviewState;
 use eframe::egui::{self, RichText, Ui};
 
 /// The slider's reach; the number box takes any scale above 0.
@@ -46,14 +46,17 @@ pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, state: 
     {
         // A very large image asks first: it takes gigabytes on its way.
         let confirmed = matches!(state.snapshot, SnapshotPhase::Confirming(asked) if asked == size);
-        if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
+        if let Some(refusal) = snapshot_refusal(size) {
+            state.snapshot = SnapshotPhase::Idle;
+            state.snapshot_message = Some(crate::app::status::Status::warning(refusal));
+        } else if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
             state.snapshot = SnapshotPhase::Confirming(size);
-            state.snapshot_message = Some(format!(
+            state.snapshot_message = Some(crate::app::status::Status::warning(format!(
                 "A {} × {} snapshot is {}: press the camera again to copy it",
                 size[0],
                 size[1],
                 gigabytes(snapshot_bytes(size))
-            ));
+            )));
         } else {
             state.snapshot = SnapshotPhase::Asked;
         }
@@ -93,8 +96,8 @@ pub(in crate::app::model_preview) fn parse_pixels(text: &str) -> Option<u32> {
 /// click elsewhere commits it, if it was changed (a box left as it was
 /// commits nothing, so a rounded width doesn't nudge the scale). Shows what
 /// it was given again after.
-fn committed_text(ui: &mut Ui, id: egui::Id, shown: String, width: f32) -> Option<String> {
-    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
+fn committed_text(ui: &mut Ui, id: egui::Id, shown: &str, width: f32) -> Option<String> {
+    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.to_owned());
     let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).align(egui::Align2::LEFT_CENTER));
     if response.lost_focus() {
         ui.data_mut(|data| data.remove::<String>(id));
@@ -130,7 +133,7 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     ui.horizontal(|ui| {
         label(ui, "Scale");
         let shown = scale_label(state.snapshot_scale);
-        if let Some(scale) = committed_text(ui, id.with("snapshot_scale_box"), shown, 80.0).as_deref().and_then(parse_scale) {
+        if let Some(scale) = committed_text(ui, id.with("snapshot_scale_box"), &shown, 80.0).as_deref().and_then(parse_scale) {
             state.snapshot_scale = scale;
         }
     });
@@ -142,9 +145,9 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     let [width, height] = snapshot_size(source.points, source.pixels_per_point, state.snapshot_scale);
     ui.horizontal(|ui| {
         label(ui, "Size");
-        let typed_width = committed_text(ui, id.with("snapshot_width_box"), width.to_string(), 60.0);
+        let typed_width = committed_text(ui, id.with("snapshot_width_box"), &width.to_string(), 60.0);
         ui.label("×");
-        let typed_height = committed_text(ui, id.with("snapshot_height_box"), height.to_string(), 60.0);
+        let typed_height = committed_text(ui, id.with("snapshot_height_box"), &height.to_string(), 60.0);
         // Either side sets the scale; the other follows at the viewport's ratio.
         if let Some(pixels) = typed_width.as_deref().and_then(parse_pixels) {
             state.snapshot_scale = pixels as f32 / viewport[0].max(1.0);
@@ -154,7 +157,7 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
         }
     });
     let mut notes = Vec::new();
-    if super::super::renderer::snapshot_size_limit().is_some_and(|limit| width.max(height) > limit) {
+    if crate::app::model_preview::renderer::snapshot_size_limit().is_some_and(|limit| width.max(height) > limit) {
         notes.push("drawn in tiles".to_owned());
     }
     let bytes = snapshot_bytes([width, height]);

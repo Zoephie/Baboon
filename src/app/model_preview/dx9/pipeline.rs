@@ -3,7 +3,8 @@
 //! shields; and what the finished frame blooms over. Each game hooks in
 //! where its own differs.
 
-use super::super::{FrameCx, ModelGpuFrame, RenderCore};
+use crate::app::model_preview::dx9::draw::Dx9Batches;
+use crate::app::model_preview::{renderer::{FrameCx, RenderCore}, frame::ModelGpuFrame};
 use super::binds::{Dx9Binds, NoOwnBinds};
 use super::draw::draw_order;
 use super::passes::{DEFAULT_LIGHTS, Dx9Layer, SHADOWED_LIGHT};
@@ -20,6 +21,9 @@ pub(in crate::app::model_preview) trait Dx9Game {
     /// lights, once a frame.
     unsafe fn prepare(&mut self, _cx: &mut FrameCx<'_>) {}
 
+    /// `slot` took a new model (see `GameRender::slot_released`).
+    unsafe fn slot_released(&mut self, _gl: &glow::Context, _slot: usize) {}
+
     /// What the game binds on its passes beside the shared uniforms.
     fn binds(&self) -> &dyn Dx9Binds {
         &NoOwnBinds
@@ -30,9 +34,7 @@ pub(in crate::app::model_preview) trait Dx9Game {
         unsafe {
             cx.core.draw_dx9_layer(
                 cx.gl,
-                cx.frame,
-                cx.slot,
-                order,
+                Dx9Batches { frame: cx.frame, slot: cx.slot, order },
                 Dx9Layer::Transparent,
                 None,
                 self.binds(),
@@ -65,7 +67,7 @@ pub(in crate::app::model_preview) trait Dx9Game {
 
     /// Each simulation the game keeps for `slot` while it holds its
     /// `uploads`th model, by name.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         _slot: usize,
@@ -91,32 +93,30 @@ impl RenderCore {
         }
         unsafe {
             if self.dx9_camo_on(frame) {
-                let order = frame.visible_batches.clone();
-                self.copy_dx9_frame(gl, frame, &order);
+                let order = frame.visible_batches.as_slice();
+                self.copy_dx9_frame(gl, frame, order);
                 self.draw_dx9_layer(
                     gl,
-                    frame,
-                    slot,
-                    &order,
+                    Dx9Batches { frame, slot, order },
                     Dx9Layer::ActiveCamo,
                     None,
                     game.binds(),
                 );
             } else {
                 // The lit layers, the self shadow, then every light.
-                let order = frame.visible_batches.clone();
-                self.copy_dx9_frame(gl, frame, &order);
-                self.fill_dx9_texaccum(gl, frame, slot, &order, game.binds());
+                let order = frame.visible_batches.as_slice();
+                self.copy_dx9_frame(gl, frame, order);
+                self.fill_dx9_texaccum(gl, frame, slot, order, game.binds());
                 let lightmap = frame.dx9_lightmap_layer();
-                self.draw_dx9_layer(gl, frame, slot, &order, lightmap, None, game.binds());
-                self.draw_dx9_layer(gl, frame, slot, &order, Dx9Layer::Prt, None, game.binds());
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, lightmap, None, game.binds());
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Prt, None, game.binds());
                 if frame.self_shadow
                     && !frame.default_lights
                     && self.draw_dx9_shadow(
                         gl,
                         frame,
                         slot,
-                        &order,
+                        order,
                         ShadowStyle::dx9(frame),
                         game.binds(),
                     )
@@ -125,12 +125,10 @@ impl RenderCore {
                     gl.stencil_func(glow::EQUAL, 1, 0xFF);
                     gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
                     let shadowed = Some(&SHADOWED_LIGHT);
-                    self.draw_dx9_layer(gl, frame, slot, &order, lightmap, shadowed, game.binds());
+                    self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, lightmap, shadowed, game.binds());
                     self.draw_dx9_layer(
                         gl,
-                        frame,
-                        slot,
-                        &order,
+                        Dx9Batches { frame, slot, order },
                         Dx9Layer::Prt,
                         shadowed,
                         game.binds(),
@@ -142,7 +140,7 @@ impl RenderCore {
                     Dx9Layer::SelfIllumination,
                     Dx9Layer::Overlay,
                 ] {
-                    self.draw_dx9_layer(gl, frame, slot, &order, layer, None, game.binds());
+                    self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, layer, None, game.binds());
                 }
                 if frame.default_lights {
                     let shadowed = frame.self_shadow
@@ -150,7 +148,7 @@ impl RenderCore {
                             gl,
                             frame,
                             slot,
-                            &order,
+                            order,
                             ShadowStyle::dx9(frame),
                             game.binds(),
                         );
@@ -163,9 +161,7 @@ impl RenderCore {
                         for layer in [Dx9Layer::LightDiffuse, Dx9Layer::LightSpecular] {
                             self.draw_dx9_layer(
                                 gl,
-                                frame,
-                                slot,
-                                &order,
+                                Dx9Batches { frame, slot, order },
                                 layer,
                                 Some(light),
                                 game.binds(),
@@ -182,13 +178,11 @@ impl RenderCore {
                         core: self,
                         slot,
                     },
-                    &order,
+                    order,
                 );
                 self.draw_dx9_layer(
                     gl,
-                    frame,
-                    slot,
-                    &order,
+                    Dx9Batches { frame, slot, order },
                     Dx9Layer::Hologram,
                     None,
                     game.binds(),
@@ -216,7 +210,7 @@ impl RenderCore {
             // `rasterizer_postprocess_scene` blooms the finished frame,
             // after every transparent and effect.
             if frame.bloom {
-                return Some(order.clone());
+                return Some(order);
             }
             None
         }

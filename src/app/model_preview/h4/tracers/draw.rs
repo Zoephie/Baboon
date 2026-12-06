@@ -4,7 +4,7 @@ use super::definition::TracerPath;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
 use super::properties::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, TracerState};
 use super::read::H4TracerAt;
-use super::{FunctionValues, length, posed_on};
+use super::{FunctionValues, length, posed_on, posed_part};
 
 /// The per-tracer part of a frame: its states, and the seconds its system
 /// has run.
@@ -24,13 +24,13 @@ impl H4TracerAt {
         &self.scale_by
     }
 
-    pub(crate) fn sort_layer(&self) -> i32 {
+    pub(crate) fn sort_layer(&self) -> crate::app::model_preview::common::sprites::GlobalSortLayer {
         self.definition.sort_layer
     }
 
     /// World units nearer the camera it sorts.
     pub(crate) fn sort_bias(&self) -> f32 {
-        self.definition.sort_bias
+        self.definition.tracer.sort_bias
     }
 
     /// Its location this frame, and its forward.
@@ -39,7 +39,7 @@ impl H4TracerAt {
             TracerPath::Trailing { forward } => forward,
             TracerPath::PointToPoint { .. } => [1.0, 0.0, 0.0],
         };
-        posed_on(self.start.0, self.start.1, forward, bones)
+        posed_part(self.start.0, self.start.1, forward, bones, self.world_oriented)
     }
 
     /// Its sort position: `Tracer::Submit` hands over its location's.
@@ -85,7 +85,6 @@ impl H4TracerAt {
     }
 
     /// `SetMaterialState`'s overall state around `states`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_of(
         &self,
         state: &TracerState,
@@ -95,7 +94,7 @@ impl H4TracerAt {
         direction: [f32; 3],
         states: Vec<[u32; 16]>,
     ) -> H4TracerDraw {
-        let tracer = &*self.definition;
+        let tracer = &self.definition.tracer;
         let random = |flag: u32, seed: f32| {
             if tracer.appearance & flag != 0 {
                 seed
@@ -104,7 +103,7 @@ impl H4TracerAt {
             }
         };
         H4TracerDraw {
-            shape: tracer.shape as f32,
+            shape: tracer.shape.shader_index(),
             ngon_sides: tracer.ngon_sides as f32,
             appearance: tracer.appearance as f32,
             percentile_step: step,
@@ -150,7 +149,7 @@ impl H4TracerAt {
         let TracerPath::PointToPoint { end } = self.path else {
             return None;
         };
-        let tracer = &*self.definition;
+        let tracer = &self.definition.tracer;
         if tracer.most_profiles <= 0 {
             return None;
         }

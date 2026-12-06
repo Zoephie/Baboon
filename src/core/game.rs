@@ -13,7 +13,7 @@ pub(crate) trait GameFacts: Copy {
     /// The game's name as the UI shows it.
     fn display_name(self) -> &'static str;
     /// The editing kit's short name (`H3EK`), or `None` for a game without a
-    /// standalone editing kit (Campaign Evolved).
+    /// standalone editing kit (Campaign Evolved, Halo 5).
     fn kit_name(self) -> Option<&'static str>;
     /// The program an editing kit runs a scenario in, or `None` for a game
     /// without one.
@@ -35,6 +35,11 @@ pub(crate) trait GameFacts: Copy {
     /// themselves and take no option to change it (checked in IDA for the
     /// Halo 3 and Reach `tool.exe`).
     fn tools_take_folder_arguments(self) -> bool;
+    /// Which engine family the game's tags are of, for how near two games
+    /// are when Port Tags converts between them: Halo CE, Halo 2, the Halo 3
+    /// engines, then Reach and the engines built on it. `None` for a game
+    /// outside that line (Campaign Evolved, Halo 5).
+    fn engine_family(self) -> Option<u8>;
 }
 
 impl GameFacts for GameId {
@@ -48,6 +53,7 @@ impl GameFacts for GameId {
             GameId::HaloReach => "Halo: Reach",
             GameId::Halo4 => "Halo 4",
             GameId::CampaignEvolved => "Halo: Campaign Evolved",
+            GameId::Halo5 => "Halo 5: Guardians",
         }
     }
 
@@ -60,7 +66,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "H3ODSTEK",
             GameId::HaloReach => "HREK",
             GameId::Halo4 => "H4EK",
-            GameId::CampaignEvolved => return None,
+            GameId::CampaignEvolved | GameId::Halo5 => return None,
         })
     }
 
@@ -73,7 +79,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "atlas_tag_test.exe",
             GameId::HaloReach => "reach_tag_test.exe",
             GameId::Halo4 => "halo4_tag_test.exe",
-            GameId::CampaignEvolved => return None,
+            GameId::CampaignEvolved | GameId::Halo5 => return None,
         })
     }
 
@@ -115,16 +121,26 @@ impl GameFacts for GameId {
                 "monitor-strings",
             ],
             GameId::Halo4 => &["monitor-bitmaps", "monitor-strings"],
-            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved => &[],
+            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 => &[],
         }
     }
 
     fn has_script_docs(self) -> bool {
-        !self.is_campaign_evolved()
+        !matches!(self, GameId::CampaignEvolved | GameId::Halo5)
     }
 
     fn tools_take_folder_arguments(self) -> bool {
         self.is_classic()
+    }
+
+    fn engine_family(self) -> Option<u8> {
+        match self {
+            GameId::HaloCe => Some(0),
+            GameId::Halo2 => Some(1),
+            GameId::Halo3 | GameId::Halo3Odst => Some(2),
+            GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => Some(3),
+            GameId::CampaignEvolved | GameId::Halo5 => None,
+        }
     }
 }
 
@@ -228,11 +244,22 @@ mod tests {
     fn only_kit_games_launch_scenarios_and_halo_ce_starts_them_by_map_name() {
         for game in GameId::ALL {
             assert_eq!(game.launches_scenarios(), game.tag_test_executable().is_some(), "{game}");
-            assert_eq!(
-                game.sapien_takes_scenario_argument(),
-                game.launches_scenarios() && game != GameId::HaloCe,
-                "{game}"
-            );
+        }
+        // Per game, as the kits' tools behave: every kit's Sapien takes the
+        // scenario on its command line except Halo CE's, and Campaign Evolved
+        // has no kit tools at all.
+        for (game, launches, takes_argument) in [
+            (GameId::HaloCe, true, false),
+            (GameId::Halo2, true, true),
+            (GameId::Halo2Amp, true, true),
+            (GameId::Halo3, true, true),
+            (GameId::Halo3Odst, true, true),
+            (GameId::HaloReach, true, true),
+            (GameId::Halo4, true, true),
+            (GameId::CampaignEvolved, false, false),
+        ] {
+            assert_eq!(game.launches_scenarios(), launches, "{game}");
+            assert_eq!(game.sapien_takes_scenario_argument(), takes_argument, "{game}");
         }
         assert!(!GameId::CampaignEvolved.launches_scenarios());
         assert_eq!(GameId::HaloCe.scenario_startup_command(), "map_name");

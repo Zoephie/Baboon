@@ -9,6 +9,8 @@ uniform float falloff;
 uniform vec3 ping;
 uniform vec4 default_color;
 uniform vec4 ping_color;
+// Where this draw sits in the whole picture: a tile of a snapshot.
+uniform vec4 window;
 out vec4 color;
 vec3 world_at(ivec2 at, float raw) {
     vec2 size = vec2(textureSize(depth, 0));
@@ -26,7 +28,7 @@ float game_depth(ivec2 at) {
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     float raw = texelFetch(depth, at, 0).r;
-    vec2 place = gl_FragCoord.xy / vec2(textureSize(depth, 0));
+    vec2 place = gl_FragCoord.xy / vec2(textureSize(depth, 0)) * window.zw + window.xy;
     float cover = texture(mask, vec2(place.x, 1.0 - place.y)).r;
     if (raw >= 1.0 || cover <= 0.0) {
         discard;

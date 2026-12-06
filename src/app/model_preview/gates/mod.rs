@@ -17,25 +17,46 @@ use crate::core::game::GameId;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-mod field_lines;
+pub(in crate::app::model_preview) mod field_lines;
 mod load;
 mod options;
 #[cfg(target_os = "macos")]
 mod pixels;
 
+#[cfg(any(target_os = "macos", windows))]
 pub(super) use field_lines::field_lines;
-use field_lines::{debug_text, inline_field_lines, line};
+use field_lines::{debug_text, field_lines_grouped, line};
 pub(super) use load::LOAD_SET;
 
+/// The gates' folder, from `BABOON_GATE_DIR`. Set but empty counts as
+/// unset: an empty path joins into folders relative to the working
+/// directory, which under `cargo test` is inside the repository.
 fn gate_dir() -> Option<PathBuf> {
-    std::env::var_os("BABOON_GATE_DIR").map(PathBuf::from)
+    gate_dir_from(std::env::var_os("BABOON_GATE_DIR"))
+}
+
+fn gate_dir_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+#[test]
+fn an_empty_gate_folder_variable_counts_as_unset() {
+    assert_eq!(gate_dir_from(Some("".into())), None);
+    assert_eq!(gate_dir_from(None), None);
+    assert_eq!(gate_dir_from(Some("/gates".into())), Some(PathBuf::from("/gates")));
+}
+
+/// Whether this run blesses the baselines (`BABOON_GATE_BLESS`) rather than
+/// comparing with them.
+fn blessing() -> bool {
+    std::env::var_os("BABOON_GATE_BLESS").is_some()
 }
 
 /// Writes `snapshot` as `name`'s baseline, or compares it with the one there,
 /// naming each line that differs.
 fn bless_or_compare(dir: &std::path::Path, name: &str, snapshot: &str) -> Result<(), String> {
     let path = dir.join(name);
-    if std::env::var_os("BABOON_GATE_BLESS").is_some() {
+    if blessing() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         std::fs::write(&path, snapshot).map_err(|error| error.to_string())?;
         eprintln!("blessed {}", path.display());
@@ -46,16 +67,77 @@ fn bless_or_compare(dir: &std::path::Path, name: &str, snapshot: &str) -> Result
     if baseline == snapshot {
         return Ok(());
     }
-    let (old, new): (Vec<_>, Vec<_>) = (baseline.lines().collect(), snapshot.lines().collect());
+    Err(line_diff(name, &baseline, snapshot))
+}
+
+/// The first word (the shot's name) of each line of `snapshot` that the
+/// baseline `dir/name` does not hold: the shots whose line changed. Asked of
+/// the files, not read out of [`line_diff`]'s report text.
+fn changed_names(
+    dir: &std::path::Path,
+    name: &str,
+    snapshot: &str,
+) -> std::collections::BTreeSet<String> {
+    let baseline = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let kept: std::collections::HashSet<&str> = baseline.lines().collect();
+    snapshot
+        .lines()
+        .filter(|line| !kept.contains(line))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_changed_shots_are_the_lines_the_baseline_lacks() {
+    let dir = crate::core::test_kits::unique_temp_dir("gate-changed-names");
+    std::fs::write(dir.join("g.txt"), "rock_a 1\nrock_b 2\n").unwrap();
+    let changed = changed_names(&dir, "g.txt", "rock_a 1\nrock_b 3\nrock_c 4\n");
+    assert_eq!(changed.into_iter().collect::<Vec<_>>(), ["rock_b", "rock_c"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What differs between `baseline` and `snapshot`, line by line, counting
+/// repeats: a line dropped or doubled shows as `-`/`+` with how many times,
+/// and only when every line is there as often is it "another order".
+fn line_diff(name: &str, baseline: &str, snapshot: &str) -> String {
+    let mut counts: std::collections::HashMap<&str, isize> = std::collections::HashMap::new();
+    for line in baseline.lines() {
+        *counts.entry(line).or_default() += 1;
+    }
+    for line in snapshot.lines() {
+        *counts.entry(line).or_default() -= 1;
+    }
+    let times = |count: isize| {
+        if count.abs() > 1 { format!(" ×{}", count.abs()) } else { String::new() }
+    };
     let mut report = format!("{name} differs from its baseline:\n");
-    for gone in old.iter().filter(|row| !new.contains(row)) {
-        let _ = writeln!(report, "  - {gone}");
+    let mut said = std::collections::HashSet::new();
+    for line in baseline.lines() {
+        let count = counts[line];
+        if count > 0 && said.insert(line) {
+            let _ = writeln!(report, "  - {line}{}", times(count));
+        }
     }
-    for came in new.iter().filter(|row| !old.contains(row)) {
-        let _ = writeln!(report, "  + {came}");
+    for line in snapshot.lines() {
+        let count = counts[line];
+        if count < 0 && said.insert(line) {
+            let _ = writeln!(report, "  + {line}{}", times(count));
+        }
     }
-    if old.iter().all(|row| new.contains(row)) && new.iter().all(|row| old.contains(row)) {
+    if counts.values().all(|&count| count == 0) {
         report.push_str("  (the same lines, in another order)\n");
     }
-    Err(report)
+    report
+}
+
+#[test]
+fn a_dropped_repeat_line_is_named_not_called_a_reordering() {
+    let report = line_diff("g", "a\nb\nb\n", "b\na\n");
+    assert!(report.contains("  - b\n"), "{report}");
+    assert!(!report.contains("another order"), "{report}");
+    let reordered = line_diff("g", "a\nb\n", "b\na\n");
+    assert!(reordered.contains("another order"), "{reordered}");
+    let doubled = line_diff("g", "a\n", "a\na\na\n");
+    assert!(doubled.contains("  + a ×2"), "{doubled}");
 }

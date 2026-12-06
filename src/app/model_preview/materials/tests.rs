@@ -7,12 +7,13 @@
 //! thing being tested *is* whether shipped tags match the assumptions. So these
 //! run against installed kits and self-skip without them.
 
-use super::super::super::TagSource;
-use super::super::{
-    RenderModelPreviewMaterial, load_referenced_tag_from_source, texture_resolve_note,
+use crate::app::TagSource;
+use crate::app::{
+    model_preview::{data::RenderModelPreviewMaterial, panel::texture_resolve_note},
+    export::load_referenced_tag_from_source,
 };
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use std::path::PathBuf;
 
@@ -25,30 +26,23 @@ fn case_kit_root(case: &Case) -> Option<PathBuf> {
     crate::app::model_preview::harness::kit::kit_root(case.kit)
 }
 
-fn loose_source(tags_root: PathBuf, game: &str) -> TagSource {
-    TagSource::LooseFolder {
-        root: tags_root,
-        game: GameId::from_id(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    }
-}
-
 /// Load a render_model and turn it into the preview's material list, the same
 /// way the preview loader does.
-fn model_materials(source: &TagSource, rel: &str) -> Option<Vec<RenderModelPreviewMaterial>> {
-    let tag = load_referenced_tag_from_source(source, rel, "render_model", b"mode").ok()?;
-    let model = blam_tags::render_model::RenderModel::from_tag(&tag).ok()?;
-    Some(
+/// The model's materials, or which step failed to read them. Once a kit is
+/// found, a model that does not read is a failure, not a skip.
+fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPreviewMaterial>, String> {
+    let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode")
+        .map_err(|error| format!("{rel}.render_model did not load: {error}"))?;
+    let model = blam_tags::render_model::RenderModel::from_tag(&tag)
+        .map_err(|error| format!("{rel}.render_model did not parse: {error}"))?;
+    Ok(
         model
             .materials
             .iter()
             .map(|material| RenderModelPreviewMaterial {
                 shader_path: material.render_method.clone(),
                 shader_group: material.render_method_group,
-                ce: Default::default(),
-                h2: Default::default(),
-                object: 0,
-                surface: String::new(),
+                ..Default::default()
             })
             .collect(),
     )
@@ -87,11 +81,8 @@ fn a_shipped_character_resolves_to_real_textures_in_both_games() {
         let Some(root) = case_kit_root(&case) else {
             continue;
         };
-        let source = loose_source(root, case.game);
-        let Some(materials) = model_materials(&source, case.model) else {
-            eprintln!("skipping: could not read {}", case.model);
-            continue;
-        };
+        let source = kit_source_at(root, case.kit);
+        let materials = model_materials(&source, case.model).unwrap_or_else(|error| panic!("{error}"));
         assert!(
             !materials.is_empty(),
             "{} has no materials at all",
@@ -173,11 +164,8 @@ fn masterchiefs_body_shader_carries_diffuse_detail_and_normal() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
-    let Some(materials) = model_materials(&source, CASES[0].model) else {
-        eprintln!("skipping: could not read masterchief.render_model");
-        return;
-    };
+    let source = kit_source_at(root, GameId::Halo3);
+    let materials = model_materials(&source, CASES[0].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
     // The body material is the one that has all three; the visor and light
@@ -201,17 +189,10 @@ fn masterchiefs_body_shader_carries_diffuse_detail_and_normal() {
 /// bare, so the panel can say why a part is untextured.
 #[test]
 fn a_material_with_no_shader_reports_why() {
-    let source = loose_source(PathBuf::from("C:/nonexistent/tags"), "halo3_mcc");
+    let source = kit_source_at(PathBuf::from("C:/nonexistent/tags"), GameId::Halo3);
     let resolved = resolve_model_textures(
         &source, None,
-        &[RenderModelPreviewMaterial {
-            shader_path: String::new(),
-            shader_group: 0,
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material("", [0; 4])],
         true,
     );
     assert_eq!(resolved.len(), 1);
@@ -239,11 +220,8 @@ fn dervish_resolves_a_detail_normal_on_top_of_his_bump_map() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
-    let Some(materials) = model_materials(&source, CASES[1].model) else {
-        eprintln!("skipping: could not read dervish.render_model");
-        return;
-    };
+    let source = kit_source_at(root, GameId::Halo3);
+    let materials = model_materials(&source, CASES[1].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
     assert!(
@@ -267,15 +245,8 @@ fn a_gen3_material_translates_its_passes_only_for_game_shaders() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
-    let material = RenderModelPreviewMaterial {
-        shader_path: r"objects\characters\dervish\shaders\dervish_armor".to_owned(),
-        shader_group: u32::from_be_bytes(*b"rmsh"),
-        ce: Default::default(),
-        h2: Default::default(),
-        object: 0,
-        surface: String::new(),
-    };
+    let source = kit_source_at(root, GameId::Halo3);
+    let material = material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh");
     let resolve = |game_shaders| {
         resolve_model_textures(&source, None, std::slice::from_ref(&material), game_shaders).remove(0)
     };
@@ -297,17 +268,10 @@ fn detail_tiling_comes_from_the_shaders_animator() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
+    let source = kit_source_at(root, GameId::Halo3);
     let resolved = resolve_model_textures(
         &source, None,
-        &[RenderModelPreviewMaterial {
-            shader_path: r"objects\characters\dervish\shaders\dervish_armor".to_owned(),
-            shader_group: u32::from_be_bytes(*b"rmsh"),
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh")],
         true,
     );
     let material = &resolved[0];
@@ -336,22 +300,24 @@ fn detail_tiling_comes_from_the_shaders_animator() {
 }
 
 /// One classic shader, resolved the way the preview resolves a material.
-fn resolve_classic(source: &TagSource, path: &str, group: &[u8; 4]) -> MaterialTextures {
+/// A material of the shader at `path`, of `group`, as a render model names one.
+fn material(path: &str, group: [u8; 4]) -> RenderModelPreviewMaterial {
+    RenderModelPreviewMaterial {
+        shader_path: path.to_owned(),
+        shader_group: u32::from_be_bytes(group),
+        ..Default::default()
+    }
+}
+
+fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_classic_in(source, None, path, group)
 }
 
 /// [`resolve_classic`], in a kit whose root the kit names as `kit_root`.
-fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: &[u8; 4]) -> MaterialTextures {
+fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_model_textures(
         source, kit_root,
-        &[RenderModelPreviewMaterial {
-            shader_path: path.to_owned(),
-            shader_group: u32::from_be_bytes(*group),
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material(path, group)],
         true,
     )
     .remove(0)
@@ -369,8 +335,8 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
         return;
     };
     let tread = |root: PathBuf| {
-        let source = loose_source(root, "haloce_mcc");
-        resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", b"soso")
+        let source = kit_source_at(root, GameId::HaloCe);
+        resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", *b"soso")
     };
     let animated = |textures: &MaterialTextures| {
         textures
@@ -429,10 +395,10 @@ fn halo_ce_game_shaders_read_the_shader_source_from_the_kits_root() {
     if !link.exists() {
         std::os::unix::fs::symlink(&tags, &link).unwrap();
     }
-    let source = loose_source(link, "haloce_mcc");
+    let source = kit_source_at(link, GameId::HaloCe);
     let tread = r"vehicles\scorpion\shaders\tread_left";
-    let named = resolve_classic_in(&source, Some(root), tread, b"soso");
-    let beside = resolve_classic(&source, tread, b"soso");
+    let named = resolve_classic_in(&source, Some(root), tread, *b"soso");
+    let beside = resolve_classic(&source, tread, *b"soso");
     std::fs::remove_dir_all(&elsewhere).unwrap();
     assert_eq!(named.game_shaders_error, None, "found in the kit's root");
     let error = beside.game_shaders_error.expect("not beside its tags folder");
@@ -447,11 +413,11 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     let Some(tags) = kit_root(GameId::HaloCe) else {
         return;
     };
-    let source = loose_source(tags, "haloce_mcc");
+    let source = kit_source_at(tags, GameId::HaloCe);
 
     // The cyborg's armor: every map, its detail masked by the reflection
     // channel in Xbox order, tiled ten times, alpha tested on the base.
-    let armor = resolve_classic(&source, r"characters\cyborg\shaders\armor", b"soso");
+    let armor = resolve_classic(&source, r"characters\cyborg\shaders\armor", *b"soso");
     assert_eq!(armor.error, None);
     for slot in [
         TextureSlot::Base,
@@ -477,7 +443,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     assert!(armor.get(TextureSlot::Bump).is_none());
 
     // `not alpha tested`: the same resolver must leave the alpha slot empty.
-    let metal = resolve_classic(&source, r"scenery\c_metalwide\shaders\c_metal", b"soso");
+    let metal = resolve_classic(&source, r"scenery\c_metalwide\shaders\c_metal", *b"soso");
     assert!(metal.get(TextureSlot::Base).is_some());
     assert!(
         metal.get(TextureSlot::AlphaTest).is_none(),
@@ -489,7 +455,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     let teleporter = resolve_classic(
         &source,
         r"scenery\teleporter_base\shaders\teleporter_base",
-        b"senv",
+        *b"senv",
     );
     assert!(teleporter.get(TextureSlot::Base).is_some());
     assert!(teleporter.get(TextureSlot::AlphaTest).is_some());
@@ -497,14 +463,14 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     assert_eq!(teleporter.detail.mask, 0);
 
     // A chicago shader draws through its pass, not through the slots.
-    let shield = resolve_classic(&source, r"characters\cyborg\shaders\light shield", b"schi");
+    let shield = resolve_classic(&source, r"characters\cyborg\shaders\light shield", *b"schi");
     assert!(shield.error.is_none());
     assert!(shield.slots.iter().all(Option::is_none));
     assert_eq!(shield.dx9_layers[Dx9Layer::Transparent as usize].len(), 1);
     // `smet` is Halo 4's `structure_meta` in the cross-game extension table;
     // the kit's own names make it `shader_transparent_meter`, so the shader
     // loads rather than being reported as a missing file.
-    let meter = resolve_classic(&source, r"vehicles\warthog\shaders\meter engine", b"smet");
+    let meter = resolve_classic(&source, r"vehicles\warthog\shaders\meter engine", *b"smet");
     assert!(meter.error.is_none(), "{:?}", meter.error);
     assert_eq!(meter.dx9_layers[Dx9Layer::Transparent as usize].len(), 1);
 }
@@ -531,9 +497,9 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
         };
         resolve_model_textures(&source, None, &[material], true).remove(0)
     };
-    let shader = load_referenced_tag_from_source(&source, path, "shader_model", b"soso").unwrap();
+    let shader = load_referenced_tag_from_source(&source, path, "shader_model", *b"soso").unwrap();
     let base = shader.root().read_tag_ref_path("base map").unwrap();
-    let tag = load_referenced_tag_from_source(&source, &base, "bitmap", b"bitm").unwrap();
+    let tag = load_referenced_tag_from_source(&source, &base, "bitmap", *b"bitm").unwrap();
     let count = blam_tags::bitmap::Bitmap::new(&tag).unwrap().len();
     assert!(count > 1, "{base} holds {count}");
     let slot = |textures: &MaterialTextures| {
@@ -545,8 +511,8 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
     let pass = |textures: &MaterialTextures| match textures.dx9_layers[Dx9Layer::Lightmap as usize]
         [0]
     .textures[0]
-        .image
-        .as_deref()
+        .bound_image()
+        .map(|image| &**image)
     {
         Some(Image::Flat(image)) => image.rgba.clone(),
         _ => panic!("no base map"),
@@ -564,7 +530,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let Some(tags) = kit_root(GameId::Halo2) else {
         return;
     };
-    let source = loose_source(tags, "halo2_mcc");
+    let source = kit_source_at(tags, GameId::Halo2);
 
     // The chief authors his maps, and his detail tiling as a `bitmap scale
     // x`/`y` pair of 9 with no uniform; reading only the uniform fell back to
@@ -572,7 +538,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let chief = resolve_classic(
         &source,
         r"objects\characters\masterchief\shaders\masterchief",
-        b"shad",
+        *b"shad",
     );
     assert_eq!(chief.error, None);
     assert!(
@@ -595,7 +561,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let shoulder = resolve_classic(
         &source,
         r"objects\characters\brute\shaders\brute_shoulder_armor",
-        b"shad",
+        *b"shad",
     );
     assert_eq!(
         shoulder
@@ -610,7 +576,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let shotgun = resolve_classic(
         &source,
         r"objects\weapons\rifle\shotgun\shaders\shotgun_primary",
-        b"shad",
+        *b"shad",
     );
     assert!(
         shotgun.get(TextureSlot::AlphaTest).is_some(),
@@ -719,14 +685,7 @@ fn every_h2_shader_takes_the_global_active_camo() {
     let Some(source) = kit_source(GameId::Halo2) else {
         return;
     };
-    let material = |path: &str| RenderModelPreviewMaterial {
-        shader_path: path.to_owned(),
-        shader_group: u32::from_be_bytes(*b"shad"),
-        ce: Default::default(),
-        h2: Default::default(),
-        object: 0,
-        surface: String::new(),
-    };
+    let material = |path: &str| material(path, *b"shad");
     let camo = |path: &str| {
         let textures = resolve_model_textures(&source, None, &[material(path)], true);
         textures[0].dx9_layers[Dx9Layer::ActiveCamo as usize].clone()
@@ -735,7 +694,7 @@ fn every_h2_shader_takes_the_global_active_camo() {
     let brute = camo("objects\\characters\\brute\\shaders\\brute");
     assert_eq!(chief.len(), 1);
     assert_eq!(brute.len(), 1);
-    let bump = |passes: &[Dx9DrawPass]| match passes[0].textures[0].image.as_deref() {
+    let bump = |passes: &[Dx9DrawPass]| match passes[0].textures[0].bound_image().map(|image| &**image) {
         Some(Image::Flat(image)) => image.rgba.clone(),
         other => panic!("the bump should be a flat map: {other:?}"),
     };
@@ -796,7 +755,7 @@ fn kit_an_arrays_layers_are_whole_chains_apart() {
         panic!("the render texture should decode as layers");
     };
     assert_eq!((width, height, depth), (64, 64, 14));
-    let tag = load_referenced_tag_from_source(&source, path, "bitmap", b"bitm").unwrap();
+    let tag = load_referenced_tag_from_source(&source, path, "bitmap", *b"bitm").unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
     let pixels = image.pixel_bytes().unwrap();
@@ -868,6 +827,18 @@ fn game_shaders_say_what_they_left_out() {
          1 of 2 materials not translated, drawn as with Game Shaders off:\n\
          shaders/b: no definition\n\
          Context: OpenGL 3.3"
+    );    // A material that lost one of its pass layers is named too, with why.
+    let dropped = [
+        MaterialTextures {
+            passes_dropped: Some("its transparent passes were left out: a.psh".to_owned()),
+            ..Default::default()
+        },
+        MaterialTextures::default(),
+    ];
+    let (_, detail) = game_shaders_note(None, &dropped, &materials).unwrap();
+    assert!(
+        detail.contains("its transparent passes were left out: a.psh"),
+        "{detail}"
     );
 }
 
@@ -910,22 +881,20 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
     for (game, path, extension, group, limit) in cases {
         let Some(source) = kit_source(game) else { continue };
         let Some(root) = kit_root(game) else { continue };
-        let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, group);
+        let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, *group);
         let materials = &data.preview.materials;
         let whole = resolve_model_textures(&source, None, materials, true);
         let mut caches = resolve_caches(&source);
         for index in (0..whole.len()).filter(|&index| !materials[index].shader_path.is_empty()).take(limit) {
-            let again = resolve_model_materials(&source, None, materials, &whole, &[index as u16], None, true, &mut caches);
+            let again = resolve_model_materials(
+                &source,
+                None,
+                materials,
+                MaterialEdit { previous: &whole, indices: &[index as u16], shader: None },
+                true,
+                &mut caches,
+            );
             for (at, (before, after)) in whole.iter().zip(&again).enumerate() {
-                if let Some(folder) = std::env::var_os("BABOON_RESOLVE_DUMP")
-                    && fingerprint(before) != fingerprint(after)
-                {
-                    let folder = std::path::PathBuf::from(folder);
-                    let _ = std::fs::create_dir_all(&folder);
-                    let scrub = |texture: &MaterialTextures| format!("{:#?}", MaterialTextures { own_dx9_layers: Default::default(), ..texture.clone() });
-                    std::fs::write(folder.join("before.txt"), scrub(before)).unwrap();
-                    std::fs::write(folder.join("after.txt"), scrub(after)).unwrap();
-                }
                 assert_eq!(
                     fingerprint(before),
                     fingerprint(after),
@@ -935,9 +904,21 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
                 );
             }
             // The disagreeing case: what sharing gave it, the material's own
-            // resolve alone does not have.
-            let counts = |layers: &[Vec<_>]| layers.iter().map(Vec::len).collect::<Vec<_>>();
-            if counts(&whole[index].dx9_layers) != counts(&whole[index].own_dx9_layers) {
+            // resolve alone does not have. Only the layers
+            // `share_object_layers` hands out count: the rest of
+            // `finish_dx9_layers` (the lightmap copy, the shadow passes)
+            // differs for nearly every material.
+            let shared = [
+                Dx9Layer::Hologram,
+                Dx9Layer::ShieldDamaged,
+                Dx9Layer::Overshield,
+                Dx9Layer::HologramBloom,
+            ]
+            .map(|layer| layer as usize);
+            let differs = shared.iter().any(|&layer| {
+                whole[index].dx9_layers[layer].len() != whole[index].own_dx9_layers[layer].len()
+            });
+            if game == GameId::Halo2 && differs {
                 shared_somewhere = true;
             }
             checked += 1;

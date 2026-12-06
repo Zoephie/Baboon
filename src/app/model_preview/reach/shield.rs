@@ -1,25 +1,24 @@
 //! Reach's shield impact: the model's `shield_impact` with both its explicit
 //! passes, translated to read the preview's depth. The settings and constants
-//! it shares with Halo 4 are in `gen3::shield`. See
-//! `docs/reach-preview-research/shield.md`.
+//! it shares with Halo 4 are in `gen3::shield`.
 
 use crate::app::model_preview::load::TagReader;
 use std::sync::Arc;
 
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::SHIELD_DAMAGE;
-use super::super::gen3::shield::shield_parts;
-use super::super::gen3::state::Gen3State;
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE;
+use crate::app::model_preview::gen3::shield::{ShieldDraw, shield_parts};
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::renderer::RenderCore;
 use eframe::glow;
 
 use blam_tags::TagFile;
 
-use super::super::gen3::shaders::{Gen3Pass, Gen3Sources};
-use super::super::gen3::shield::{
-    DEPTH_DECODE, OSCILLATION, PLASMA, ShieldSettings, shield_impact_path,
+use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
+use crate::app::model_preview::gen3::shield::{
+    DepthDecode, OSCILLATION, PLASMA, ShieldSettings, rewire_depth_decode, shield_impact_path,
 };
-use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
+use crate::core::hlsl::parse::TextureKind;
 
 /// The two explicit shaders and the settings that pick between them.
 #[derive(Debug)]
@@ -40,7 +39,7 @@ impl ReachShield {
     }
 
     /// 61, then 119 if it translated.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn passes(&self) -> impl Iterator<Item = &Arc<Gen3Pass>> {
         std::iter::once(&self.pass).chain(&self.procedural)
     }
@@ -51,11 +50,17 @@ pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<A
     let path = shield_impact_path(model)?;
     let settings = ShieldSettings::read(reader, &path)?;
     let mut sources = Gen3Sources::new(&reader.source);
-    let pass = Arc::new(shield_pass(&*sources.explicit_pass("shield_impact").ok()?));
+    let pass = sources
+        .explicit_pass("shield_impact")
+        .and_then(|pass| shield_pass(&pass))
+        .map_err(|error| reader.note(format!("Reach shield pass not translated: {error}")))
+        .ok()?;
+    let pass = Arc::new(pass);
     let procedural = sources
         .explicit_pass("shield_impact_procedural_uv")
         .ok()
-        .map(|pass| Arc::new(shield_pass(&pass)));
+        .and_then(|pass| shield_pass(&pass).ok())
+        .map(Arc::new);
     Some(Arc::new(ReachShield {
         settings,
         pass,
@@ -64,8 +69,9 @@ pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<A
 }
 
 /// The translated pass, made to read the preview's depth and to give its
-/// vertex stage the oscillation textures.
-fn shield_pass(pass: &Gen3Pass) -> Gen3Pass {
+/// vertex stage the oscillation textures; an error when the depth decode
+/// it rewires is not in the translation.
+fn shield_pass(pass: &Gen3Pass) -> Result<Gen3Pass, String> {
     let mut vertex = pass.vertex.clone();
     for (plasma, oscillation) in PLASMA.iter().zip(OSCILLATION) {
         vertex = vertex.replace(plasma, oscillation);
@@ -73,42 +79,38 @@ fn shield_pass(pass: &Gen3Pass) -> Gen3Pass {
     // `compute_depth_fade`: Reach's reversed float depth, in the preview's
     // terms. Its view depth (`view_depth` of the soft particles) runs from the
     // orbit point; the eye sits `.w` before it, and `.z` scales to world units.
-    let pixel = pass.pixel.replace(
-        "float l_scene_depth = (1.0 / (depth_constants.z - (l_depth_value.x * depth_constants.y)));",
-        &format!(
-            "float l_window_ndc = l_depth_value.x * 2.0 - 1.0;
-float l_scene_depth = ((l_window_ndc - {DEPTH_DECODE}.y) / ({DEPTH_DECODE}.x - l_window_ndc * {DEPTH_DECODE}.z) + {DEPTH_DECODE}.w) / reach_shield_world_scale;"
-        ),
-    );
-    let pixel = pixel.replacen(
-        "uniform sampler2D depth_buffer;",
-        &format!("uniform sampler2D depth_buffer;\nuniform vec4 {DEPTH_DECODE};\nuniform float reach_shield_world_scale;"),
-        1,
-    );
-    let mut uniforms = pass.uniforms.clone();
-    uniforms.push((DEPTH_DECODE.to_owned(), Type::Vector(Scalar::Float, 4)));
-    uniforms.push((
-        "reach_shield_world_scale".to_owned(),
-        Type::Scalar(Scalar::Float),
-    ));
     let mut textures = pass.textures.clone();
     textures.extend(
         OSCILLATION
             .iter()
             .map(|name| ((*name).to_owned(), TextureKind::Flat)),
     );
-    Gen3Pass {
+    let mut shield = Gen3Pass {
         fullscreen: false,
         vertex,
-        pixel,
-        uniforms,
+        pixel: pass.pixel.clone(),
+        uniforms: pass.uniforms.clone(),
         textures,
-    }
+    };
+    rewire_depth_decode(
+        &mut shield,
+        DepthDecode {
+            line: "float l_scene_depth = (1.0 / (depth_constants.z - (l_depth_value.x * depth_constants.y)));",
+            sampled: "l_depth_value",
+            scene: "l_scene_depth",
+            anchor: "uniform sampler2D depth_buffer;",
+        },
+    )?;
+    Ok(shield)
 }
 
 /// `c_render_shield::render_object_internal`: every part that takes the
 /// shield, through 61 or 119, added over what lies behind with no depth
 /// written and no face culled.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_reach_shield(
     pipeline: &mut Gen3State,
     core: &mut RenderCore,
@@ -138,5 +140,10 @@ pub(in crate::app::model_preview) unsafe fn draw_reach_shield(
         .settings
         .state(damage, frame.time, frame.function_values.as_ref());
     let values = shield.settings.values(&state, center);
-    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, &parts, shield.pass(), values) }
+    let draw = ShieldDraw {
+        parts: &parts,
+        pass: shield.pass(),
+        values,
+    };
+    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, &draw) }
 }

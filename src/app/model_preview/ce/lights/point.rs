@@ -1,18 +1,18 @@
 //! Point lights, baked to the register rows the shader passes read.
 
-use super::super::super::ModelGpuFrame;
-use super::super::super::TagReader;
-use super::super::super::dx9::binds::Dx9Binds;
-use super::super::super::dx9::passes::Dx9DrawPass;
-use super::super::super::dx9::stage::Dx9VertexStage;
-use super::super::super::gl::program::Linked;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::Dx9DrawPass;
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::program::Linked;
 use super::flare::read_flare;
 use super::light::CeLight;
-use super::{UNSET, argb, dot, has_flag, rgb_interpolation_flags};
+use super::{UNSET, argb, dot, has_flag, RgbInterpolation};
 use eframe::glow::{self, HasContext as _};
 use std::sync::Arc;
 
-pub(crate) use super::super::super::dx9::stage::CE_POINT_LIGHT_ROWS;
+pub(crate) use crate::app::model_preview::dx9::stage::CE_POINT_LIGHT_ROWS;
 
 /// `lights_prepare_for_object_dynamic` for one object: the two lights strongest
 /// at `center`, within `reach` of their radius.
@@ -81,7 +81,7 @@ pub(super) fn baked_colors(mut lower: [f32; 4], mut upper: [f32; 4]) -> ([f32; 4
 
 /// A `light` tag as tool's postprocess leaves it, placed nowhere yet.
 pub(super) fn read_light_tag(reader: &TagReader, path: &str) -> Option<CeLight> {
-    let light = reader.load(path, "light", b"ligh").ok()?;
+    let light = reader.load(path, "light", *b"ligh").ok()?;
     let root = light.root();
     let flare_path = root
         .read_tag_ref_path("lens flare")
@@ -110,14 +110,15 @@ pub(super) fn read_light_tag(reader: &TagReader, path: &str) -> Option<CeLight> 
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
+        marker_scale: 1.0,
         primary: None,
         change_color: None,
         lower,
         upper,
-        interpolation: rgb_interpolation_flags(
-            has_flag(root, "interpolation flags", "blend in hsv"),
-            has_flag(root, "interpolation flags", "...more colors"),
-        ),
+        interpolation: RgbInterpolation {
+            hsv: has_flag(root, "interpolation flags", "blend in hsv"),
+            long_way: has_flag(root, "interpolation flags", "...more colors"),
+        },
         dynamic: has_flag(root, "flags", "dynamic"),
         spares_owner: has_flag(root, "flags", "don't light own object"),
         radius,
@@ -146,6 +147,44 @@ fn is_ce_lit(pass: &Dx9DrawPass) -> bool {
 }
 
 impl Dx9Binds for CePointBinds {
+    /// A Halo CE detail object's vertex constants.
+    unsafe fn bind_own_stage(
+        &self,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+        program: &Linked,
+        pass: &Dx9DrawPass,
+    ) {
+        if let (Dx9VertexStage::DetailObject(_), Some(set)) = (pass.stage, frame.preview.decorators.as_ref())
+            && let Some(collection) = &set.halo_ce
+        {
+            let constants =
+                crate::app::model_preview::decorators::halo_ce_vertex_constants(frame, collection, set.layout.fade);
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe {
+                let location = program.location(gl, "c");
+                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
+            }
+        }
+    }
+
+    /// Halo CE's game shaders keep their constants in one register array
+    /// (`shader_translate::ce`).
+    unsafe fn own_register_location(
+        &self,
+        gl: &glow::Context,
+        program: glow::NativeProgram,
+        register: u32,
+    ) -> Option<glow::NativeUniformLocation> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            gl.get_uniform_location(
+                program,
+                &format!("{}[{register}]", crate::core::shader_translate::ce::REGISTER_ARRAY),
+            )
+        }
+    }
+
     unsafe fn bind_own_lights(
         &self,
         gl: &glow::Context,

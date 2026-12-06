@@ -1,7 +1,7 @@
 //! Screen-space helpers for the overlays: polygons, segment distance and the hover label.
 
 use eframe::egui;
-use eframe::egui::{Align2, Color32, FontId, Vec2};
+use eframe::egui::{Color32, FontId, Vec2};
 
 pub(in crate::app::model_preview) fn polygon_edges(
     polygon: &[egui::Pos2],
@@ -16,8 +16,12 @@ pub(in crate::app::model_preview) fn point_in_polygon(
     point: egui::Pos2,
     polygon: &[egui::Pos2],
 ) -> bool {
+    // Fewer than three corners enclose nothing.
+    let (3.., Some(&last)) = (polygon.len(), polygon.last()) else {
+        return false;
+    };
     let mut inside = false;
-    let mut previous = polygon[polygon.len() - 1];
+    let mut previous = last;
     for &current in polygon {
         if (current.y > point.y) != (previous.y > point.y)
             && point.x
@@ -46,20 +50,18 @@ pub(in crate::app::model_preview) fn draw_preview_hover_label(
     text: &str,
     color: Color32,
 ) {
-    let label_rect =
-        egui::Rect::from_min_size(text_pos, Vec2::new(text.len() as f32 * 6.0 + 8.0, 16.0));
+    // Sized from the laid-out text, so wide glyphs and non-ASCII names fit.
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(10.0), color);
+    let label_rect = egui::Rect::from_min_size(
+        text_pos,
+        Vec2::new(galley.size().x + 8.0, galley.size().y.max(14.0) + 2.0),
+    );
     painter.rect_filled(
         label_rect,
         2.0,
         Color32::from_rgba_unmultiplied(0, 0, 0, 180),
     );
-    painter.text(
-        text_pos + Vec2::new(4.0, 1.0),
-        Align2::LEFT_TOP,
-        text,
-        FontId::proportional(10.0),
-        color,
-    );
+    painter.galley(text_pos + Vec2::new(4.0, 1.0), galley, color);
 }
 
 pub(in crate::app::model_preview) fn point_segment_distance(
@@ -81,4 +83,23 @@ pub(in crate::app::model_preview) fn screen_edge_length(a: egui::Pos2, b: egui::
     let dx = a.x - b.x;
     let dy = a.y - b.y;
     (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_polygon_of_fewer_than_three_corners_holds_no_point() {
+        let point = egui::pos2(0.0, 0.0);
+        assert!(!point_in_polygon(point, &[]));
+        assert!(!point_in_polygon(point, &[egui::pos2(-1.0, -1.0), egui::pos2(1.0, 1.0)]));
+        let square = [
+            egui::pos2(-1.0, -1.0),
+            egui::pos2(1.0, -1.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(-1.0, 1.0),
+        ];
+        assert!(point_in_polygon(point, &square));
+    }
 }

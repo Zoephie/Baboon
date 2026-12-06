@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::super::ModelRegionSelection;
-use super::super::RenderModelPreview;
-use super::super::frame::marker_active;
+use crate::app::model_preview::state::ModelRegionSelection;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::frame::marker_active;
 
 /// One of the things a preview carries.
 pub(in crate::app::model_preview) trait Feature {
@@ -216,6 +216,8 @@ impl FeatureShown {
         preview: &RenderModelPreview,
         selections: &HashMap<String, ModelRegionSelection>,
     ) -> Self {
+        #[cfg(test)]
+        crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::FEATURE_SHOWN_CALLS);
         let mut lists = Vec::new();
         preview.each_feature(&mut |path, list| lists.push((path, list.shown(selections))));
         Self { lists }
@@ -253,6 +255,7 @@ pub(in crate::app::model_preview) mod paths {
     paths! {
         PARTICLES => "particles",
         ANTENNAS => "antennas",
+        CLOTH => "cloth",
         H2_FLARES => "h2.flares",
         H2_POINT_LIGHTS => "h2.point_lights",
         H2_GEL_LIGHTS => "h2.gel_lights",
@@ -263,6 +266,7 @@ pub(in crate::app::model_preview) mod paths {
         GEN3_FLARES => "gen3.flares",
         GEN3_LIGHT_VOLUMES => "gen3.light_volumes",
         GEN3_STRIPS => "gen3.strips",
+        GEN3_SCREEN_EFFECTS => "gen3.screen_effects",
         H3_LIGHTS => "h3.lights",
         REACH_LIGHTS => "reach.lights",
         REACH_CHEAP_LIGHTS => "reach.cheap_lights",
@@ -289,9 +293,9 @@ impl RenderModelPreview {
         &self,
         visit: &mut dyn FnMut(&'static str, &dyn FeatureList),
     ) {
-        visit("particles", &self.particles);
-        visit("antennas", &self.antennas);
-        visit("cloth", &self.cloth);
+        visit(paths::PARTICLES, &self.particles);
+        visit(paths::ANTENNAS, &self.antennas);
+        visit(paths::CLOTH, &self.cloth);
         self.h2.each(visit);
         self.gen3.each(visit);
         self.h3.each(visit);
@@ -322,9 +326,9 @@ impl RenderModelPreview {
         &mut self,
         visit: &mut dyn FnMut(&'static str, &mut dyn FeatureList),
     ) {
-        visit("particles", &mut self.particles);
-        visit("antennas", &mut self.antennas);
-        visit("cloth", &mut self.cloth);
+        visit(paths::PARTICLES, &mut self.particles);
+        visit(paths::ANTENNAS, &mut self.antennas);
+        visit(paths::CLOTH, &mut self.cloth);
         self.h2.each_mut(visit);
         self.gen3.each_mut(visit);
         self.h3.each_mut(visit);
@@ -375,13 +379,19 @@ impl RenderModelPreview {
 macro_rules! features {
     ($group:path { $($field:ident => $path:literal),* $(,)? ; skip $($skipped:ident),* $(,)? }) => {
         impl $crate::app::model_preview::common::features::Features for $group {
-            fn each(&self, visit: &mut dyn FnMut(&'static str, &dyn $crate::app::model_preview::common::features::FeatureList)) {
+            fn each(
+                &self,
+                visit: &mut dyn FnMut(&'static str, &dyn $crate::app::model_preview::common::features::FeatureList),
+            ) {
                 let Self { $($field,)* $($skipped: _,)* } = self;
                 $(visit($path, $field);)*
             }
 
             #[cfg(test)]
-            fn each_mut(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn $crate::app::model_preview::common::features::FeatureList)) {
+            fn each_mut(
+                &mut self,
+                visit: &mut dyn FnMut(&'static str, &mut dyn $crate::app::model_preview::common::features::FeatureList),
+            ) {
                 let Self { $($field,)* $($skipped: _,)* } = self;
                 $(visit($path, $field);)*
             }
@@ -401,21 +411,34 @@ pub(in crate::app::model_preview) use features;
 /// [`Attached`]: super::attached::Attached
 macro_rules! attached_feature {
     (sprite particles $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, false, true, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, false, true, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (sprite values $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (values $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl false, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl false, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (sprite $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     ($kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl false, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl false, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
-    (@impl $sprite:literal, $values:literal, $particles:literal, $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
+    (
+        @impl $sprite:literal, $values:literal, $particles:literal, $kind:ty,
+        moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr
+    ) => {
         impl $crate::app::model_preview::common::features::Feature for $kind {
             const SPRITE: bool = $sprite;
             const NEEDS_VALUES: bool = $values;
@@ -450,18 +473,32 @@ macro_rules! attached_feature {
 
 pub(in crate::app::model_preview) use attached_feature;
 
-attached_feature!(sprite particles super::super::particles::ParticleSystem, moves: |_at| true, inputs: |at| at.scale_names().into_iter().collect());
-attached_feature!(sprite super::super::particles::cheap::CheapEmitterAt, moves: |_at| true, inputs: |at| at.scale_names().into_iter().collect());
+attached_feature!(
+    sprite particles crate::app::model_preview::particles::ParticleSystem,
+    moves: |_at| true,
+    inputs: |at| at.scale_names().into_iter().collect()
+);
+attached_feature!(
+    sprite crate::app::model_preview::particles::cheap::CheapEmitterAt,
+    moves: |_at| true,
+    inputs: |at| at.scale_names().into_iter().collect()
+);
 
-impl Feature for super::super::antennas::Antenna {
+impl Feature for crate::app::model_preview::antennas::Antenna {
     const SPRITE: bool = true;
 
     fn only_under(&self) -> Option<&(String, String)> {
         super::attached::Attached::only_under(self)
     }
+
+    /// A spring antenna swings tick by tick on the frame's clock: without
+    /// repaints it would freeze mid-swing once nothing else moves.
+    fn moves(&self) -> bool {
+        self.has_spring()
+    }
 }
 
-impl Feature for super::super::cloth::ClothAt {
+impl Feature for crate::app::model_preview::cloth::ClothAt {
     fn moves(&self) -> bool {
         true
     }
@@ -472,7 +509,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::app::model_preview::ModelPreviewData;
+    use crate::app::model_preview::data::ModelPreviewData;
 
     fn paths(group: &dyn Features) -> Vec<&'static str> {
         let mut found = Vec::new();
@@ -536,13 +573,13 @@ mod tests {
     /// Every object the load gate loads, by game.
     fn gate_objects() -> Vec<(String, ModelPreviewData)> {
         let mut loaded = Vec::new();
-        for (_, game, objects) in crate::app::model_preview::gates::LOAD_SET {
+        for (game, objects) in crate::app::model_preview::gates::LOAD_SET {
             let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
                 continue;
             };
             for (path, extension, group) in *objects {
                 let data = crate::app::model_preview::harness::kit::kit_preview(
-                    &root, *game, path, extension, group,
+                    &root, *game, path, extension, **group,
                 );
                 loaded.push((format!("{game:?} {path}"), data));
             }
@@ -645,6 +682,18 @@ mod tests {
         }
         // The drawing code reads the frame's `shown` only through the
         // constants: no call of its `is` or `list` with a string literal.
+        // rustfmt splits most calls across lines (`frame\n.shown\n.is(..)`,
+        // `.is(\n "..."`), so the text is searched with its whitespace taken
+        // out. Built in pieces, so this file's own text holds neither.
+        let spelled = [concat!("shown", ".is(\""), concat!("shown", ".list(\"")];
+        let spells_by_hand = |text: &str| {
+            let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            spelled.iter().any(|spelled| squeezed.contains(spelled))
+        };
+        // The check sees a call split as rustfmt splits it.
+        let split = concat!("frame\n    .shown\n    .", "is(\n        \"h4.lights\",\n    index)");
+        assert!(spells_by_hand(split), "a split call goes unseen");
+        assert!(!spells_by_hand("frame\n    .shown\n    .is(paths::H4_LIGHTS, index)"));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/model_preview");
         let mut stack = vec![root];
         while let Some(folder) = stack.pop() {
@@ -654,14 +703,7 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let text = std::fs::read_to_string(&path).expect("a source file");
-                    // Built in pieces, so this file's own text holds neither.
-                    for spelled in [concat!("shown", ".is(\""), concat!("shown", ".list(\"")] {
-                        assert!(
-                            !text.contains(spelled),
-                            "{}: a path spelled by hand",
-                            path.display()
-                        );
-                    }
+                    assert!(!spells_by_hand(&text), "{}: a path spelled by hand", path.display());
                 }
             }
         }
@@ -672,7 +714,7 @@ mod tests {
     #[test]
     fn kit_reach_antenna_shows_only_with_its_permutation() {
         use crate::app::model_preview::harness::kit::kit_root;
-        use crate::app::model_preview::{ModelPreviewState, ModelRegionSelection};
+        use crate::app::model_preview::state::{ModelPreviewState, ModelRegionSelection};
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::HaloReach) else {
             return;
@@ -683,7 +725,7 @@ mod tests {
             crate::core::game::GameId::HaloReach,
             path,
             "biped",
-            b"bipd",
+            *b"bipd",
         );
         let shown = |permutation: &str| {
             let mut state = ModelPreviewState::default();

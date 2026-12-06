@@ -8,10 +8,11 @@
 //! not edited are the same ones), so the renderer uploads only what the edit
 //! changed (`TexturePool`).
 
-use super::super::super::Baboon;
-use super::super::material_editor::{DrawnFrom, editor_materials};
-use super::super::materials::{MaterialTextures, resolve_caches, resolve_model_materials};
-use super::super::{KitStamp, WorkerMessage, egui, spawn_worker};
+use crate::app::Baboon;
+use crate::app::model_preview::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
+use crate::app::model_preview::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
+use crate::app::{kits::KitStamp, shell::{WorkerMessage, spawn_worker}};
+use eframe::egui;
 use std::sync::{Arc, Mutex};
 
 impl Baboon {
@@ -87,18 +88,18 @@ impl Baboon {
             return false;
         };
         let kit_root = kit.source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
-        // A clean document is its file; edits go to the worker as bytes, and
-        // a picker's draft as the edits to make over them.
-        let bytes = kit
+        // A clean document is its file; edits go to the worker as the
+        // document's tag, shared, and a picker's draft as the edits to make
+        // over them.
+        let edited = kit
             .parsed_tags
             .get(&document)
             .filter(|document| document.dirty.is_set() || draft.is_some())
-            .and_then(|document| document.tag.write_to_bytes().ok());
-        let group = material.group;
+            .map(|document| document.share().0);
         let preview = Arc::clone(&data.preview);
         let textures_id = data.textures_id;
         let game_shaders = data.textures_game_shaders;
-        let reads = state.reads.clone();
+        let reads = self.model_preview_reads(kit_index, key);
         let stamp_of_kit = KitStamp { kit: kit.id, generation: kit.generation };
         let kit_id = kit.id;
         let state = self.views[kit_id].caches.model_previews.get_mut(key).expect("checked above");
@@ -117,27 +118,31 @@ impl Baboon {
             ctx,
             move || {
                 let _recording = crate::core::source::reads::record_reads(&reads);
-                let definitions_root = match &source {
-                    crate::core::source::TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
-                    _ => crate::core::bundled::locate_definitions_root(),
+                let shader = match edited_shader(edited, draft, source.game()) {
+                    Ok(shader) => shader,
+                    // Not drawn from the file in its place: that would show
+                    // the saved shader as though it were the edit.
+                    Err(error) => {
+                        return WorkerMessage::MaterialsResolved {
+                            stamp: stamp_of_kit,
+                            key,
+                            textures_id,
+                            document,
+                            drawn: stamp,
+                            textures: Err(error),
+                        };
+                    }
                 };
-                let shader = bytes.and_then(|bytes| {
-                    let tag = crate::core::source::read_tag_from_bytes(&bytes, source.game(), Some(&definitions_root), group).ok()?;
-                    let Some(ops) = draft else { return Some(Arc::new(tag)) };
-                    // The draft made on a copy, as OK will make it on the
-                    // document.
-                    let mut copy = crate::core::document::TagDocument::clean(tag);
-                    crate::core::document::apply::apply_deferred_ops(&mut copy, ops, "Material Editor preview");
-                    Some(Arc::new(copy.tag))
-                });
                 let mut caches = caches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let textures = resolve_model_materials(
                     &source,
                     kit_root,
                     &preview.materials,
-                    &textures,
-                    &indices,
-                    shader,
+                    MaterialEdit {
+                        previous: &textures,
+                        indices: &indices,
+                        shader: shader.as_ref(),
+                    },
                     game_shaders,
                     &mut caches,
                 );
@@ -147,16 +152,16 @@ impl Baboon {
                     textures_id,
                     document,
                     drawn: stamp,
-                    textures: Some(textures),
+                    textures: Ok(textures),
                 }
             },
-            move |_| WorkerMessage::MaterialsResolved {
+            move |panic| WorkerMessage::MaterialsResolved {
                 stamp: stamp_of_kit,
                 key: panic_key,
                 textures_id,
                 document: panic_document,
                 drawn: stamp,
-                textures: None,
+                textures: Err(format!("resolving it crashed: {panic}")),
             },
         );
         true
@@ -174,11 +179,11 @@ impl Baboon {
             return;
         }
         let now = kit.parsed_tags.get(document).map(|document| document.content_stamp());
-        let changed = model.drawn.is_some_and(|drawn| drawn != now);
+        let changed = model.drawn.changed_to(now);
         let kit_id = kit.id;
         let Some(state) = self.views[kit_id].caches.model_previews.get_mut(key) else { return };
         if let Some(model) = state.material_live.render_model.as_mut() {
-            model.drawn = Some(now);
+            model.drawn = DrawnStamp::of(now);
         }
         if changed {
             state.invalidate_load();
@@ -190,6 +195,19 @@ impl Baboon {
     /// document's layout has moved since it opened.
     fn drop_stale_draft(&mut self, kit_index: usize, key: &str) {
         use crate::app::editor::{ColorPopupWindow, FunctionPopupWindow};
+        // A live function editor's colour from a picker another replaced: that
+        // picker never said it stopped, and the editor's draft would keep a
+        // colour OK does not write.
+        let tentative_from = self
+            .dialogs
+            .get::<FunctionPopupWindow>()
+            .and_then(|window| window.popup.as_ref()?.tentative_from);
+        if let Some(from) = tentative_from
+            && !self.dialogs.any::<ColorPopupWindow>(|window| window.live.as_ref().is_some_and(|live| live.draft_id == from))
+            && let Some(popup) = self.dialogs.get_mut::<FunctionPopupWindow>().and_then(|window| window.popup.as_mut())
+        {
+            popup.set_tentative_color(None);
+        }
         let kit = &self.model.kits[kit_index];
         let Some(state) = self.views[kit.id].caches.model_previews.get(key) else { return };
         let Some(draft) = &state.material_live.draft else { return };
@@ -208,46 +226,97 @@ impl Baboon {
 
     /// Applies `WorkerMessage::MaterialsResolved`: the materials of
     /// `document`'s shader, resolved from it as `drawn` says, in place of
-    /// those drawn, unless the model loaded again meanwhile.
+    /// those drawn, unless the model loaded again meanwhile. An error says
+    /// why the edit could not be drawn, as a note on the preview.
     pub(in crate::app) fn handle_materials_resolved(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         textures_id: u64,
         document: String,
         drawn: DrawnFrom,
-        textures: Option<Vec<MaterialTextures>>,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(&key) else {
-            return true;
+        textures: Result<Vec<MaterialTextures>, String>,
+    ) {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
+            return;
         };
         state.material_live.in_flight = false;
         let Some(Ok(data)) = state.data.as_mut() else {
-            return true;
+            return;
         };
         if stale || data.textures_id != textures_id {
-            return true;
+            return;
         }
-        // A resolve that failed outright leaves the materials as they were,
-        // noted as drawn so it isn't tried again until the shader changes.
-        if let Some(textures) = textures {
-            let game_shaders = data.textures_game_shaders;
-            data.set_textures(textures, game_shaders);
+        // A resolve that failed leaves the materials as they were, noted as
+        // drawn so it isn't tried again until the shader changes, and says
+        // why in one note per shader, kept while its edit cannot be drawn.
+        let prefix = undrawn_note_prefix(&document);
+        data.notes.retain(|note| !note.starts_with(&prefix));
+        match textures {
+            Ok(textures) => {
+                let game_shaders = data.textures_game_shaders;
+                data.set_textures(textures, game_shaders);
+            }
+            Err(error) => data.notes.push(format!("{prefix}{error}")),
         }
         state.material_live.drawn.insert(document, drawn);
-        true
     }
+}
+
+/// How a note that `document`'s edit is not drawn begins.
+fn undrawn_note_prefix(document: &str) -> String {
+    format!("The Material Editor's edit to {document} is not drawn: ")
+}
+
+/// The shader a live resolve draws with: the editor's document, shared, with
+/// `draft`'s edits made on a copy, as OK will make them on the document.
+/// `Ok(None)` for a clean document, drawn from its file. `Err` says why the
+/// edit cannot be drawn: the draft's edits were refused.
+fn edited_shader(
+    edited: Option<Arc<blam_tags::TagFile>>,
+    draft: Option<crate::core::document::apply::DeferredOps>,
+    game: Option<crate::core::game::GameId>,
+) -> Result<Option<Arc<blam_tags::TagFile>>, String> {
+    let Some(tag) = edited else { return Ok(None) };
+    let Some(ops) = draft else { return Ok(Some(tag)) };
+    let mut copy = crate::core::document::TagDocument::clean(blam_tags::TagFile::clone(&tag));
+    // The same game the tag was read with, so a reference the preview drafts
+    // resolves to the group OK will write.
+    let applied = crate::core::document::apply::apply_deferred_ops(&mut copy, ops, "Material Editor preview", game);
+    let refused: Vec<String> = applied
+        .outcomes
+        .iter()
+        .filter_map(|outcome| outcome.result.as_ref().err().map(|error| format!("{}: {error}", outcome.path)))
+        .collect();
+    if !refused.is_empty() {
+        return Err(format!("its edits were refused ({})", refused.join("; ")));
+    }
+    Ok(Some(copy.into_shared()))
 }
 
 /// What the editor's caches belong to: the load the drawn textures came
 /// from. A new load starts them over.
-fn data_basis(state: &super::super::ModelPreviewState) -> u64 {
+fn data_basis(state: &crate::app::model_preview::state::ModelPreviewState) -> u64 {
     match &state.data {
         Some(Ok(data)) => data.geometry_id,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edited_shader;
+
+    /// A clean document is drawn from its file; an edited one is drawn from
+    /// the document itself, shared rather than written out and read back, so
+    /// an edit that would not serialize is still drawn.
+    #[test]
+    fn an_edited_shader_is_drawn_from_the_document_itself() {
+        assert!(matches!(edited_shader(None, None, None), Ok(None)));
+        let tag = std::sync::Arc::new(
+            blam_tags::TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/shader.json")).unwrap(),
+        );
+        let drawn = edited_shader(Some(std::sync::Arc::clone(&tag)), None, None).unwrap().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&drawn, &tag), "the document's own tag, uncopied");
     }
 }

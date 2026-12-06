@@ -20,7 +20,7 @@
 //! are actually there; a tolerance would additionally merge vertices that were
 //! merely close, which is a different operation with a different failure mode.
 
-use blam_tags::iostore::static_mesh::{StaticMesh, StaticVertex};
+use blam_tags::iostore::asset::static_mesh::{StaticMesh, StaticVertex};
 use std::collections::HashMap;
 
 /// A vertex reduced to the bits of everything that distinguishes it.

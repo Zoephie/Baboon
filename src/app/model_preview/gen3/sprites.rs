@@ -4,22 +4,25 @@
 //! particles and the lens flares.
 
 use super::state::Gen3State;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
-use super::super::super::effects::EffectOnsets;
-use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};
-use super::super::common::sprites::{
+use crate::app::effects::EffectOnsets;
+use super::effects::flares::Gen3FlareFrame;
+use crate::app::model_preview::particles::{ParticleDraw, ParticleLight, ParticleMaps};
+use crate::app::model_preview::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion_late};
+use crate::app::model_preview::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
     draw_sprite_quad,
 };
-use super::super::common::view::ViewFrame;
-use super::super::common::view::camera_view_frame;
-use super::super::gl::pass_state::PassState;
-use super::super::particles::ParticleField;
-use super::super::particles::{CHEAP_FLOATS, CheapGl, ParticleGl, link_cheap_gl, particle_floats};
-use super::super::{
-    ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, clip_position, scene_depth_terms,
-    sprite_pixels,
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::particles::ParticleField;
+use crate::app::model_preview::particles::{CheapGl, ParticleGl, link_cheap_gl, particle_floats};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position, scene_depth_terms, sprite_pixels},
+    frame::ModelGpuFrame, renderer::{ModelGpuSlot, RenderCore},
 };
 use super::pipeline::{gen3_lighting_constants, gen3_set_blend};
 use super::render::Gen3Game;
@@ -38,6 +41,10 @@ pub(in crate::app::model_preview) enum SpriteStage {
 
 impl Gen3State {
     /// The part of the frame's sprites `stage` names.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_sprites(
         &mut self,
         core: &mut RenderCore,
@@ -60,19 +67,25 @@ impl Gen3State {
             return;
         }
         unsafe {
-            let Some(gen3) = core.begin_sprites(gl, frame, slot) else {
-                return;
-            };
-            let Some(flares) = core.sprite_gl.as_ref().and_then(Option::as_ref) else {
-                return;
-            };
+            let gen3 = core.gen3_draws(frame);
             let uploaded = &mut core.slots[slot];
+            let Some(flares) = RenderCore::begin_sprites(
+                &mut core.sprite_gl,
+                (&mut core.particle_gl, &mut core.notes),
+                uploaded,
+                core.program,
+                gen3,
+                gl,
+                frame,
+            ) else {
+                return;
+            };
             let camera = &frame.camera;
             let pass = SpritePass {
                 gl,
                 frame,
                 flares,
-                particle_gl: core.particle_gl.as_ref().and_then(Option::as_ref),
+                particle_gl: core.particle_gl.made(),
                 no_map: core.black_flat,
                 // What Reach's area screen effects do to the sprites' exposure.
                 stops: self.stops,
@@ -86,19 +99,20 @@ impl Gen3State {
                 bones: frame.bones.as_ref().map(|bones| bones.as_slice()),
             };
             if matches!(stage, SpriteStage::Rest) {
-                let (gl, flares, bones, view) = (pass.gl, pass.flares, pass.bones, &pass.view);
+                let (gl, flares, view) = (pass.gl, pass.flares, &pass.view);
                 draw_antennas(
                     gl,
                     flares,
                     &mut uploaded.simulations.antennas,
                     &uploaded.antenna_textures,
                     frame,
-                    bones,
                     view,
                     gen3,
                 );
             }
-            gl.color_mask(true, true, true, false);
+            // The sprites add light and leave the picture's alpha, its
+            // coverage of the background, as the scene left it.
+            PassState::new().color_mask([true, true, true, false]).apply(gl);
             pass.advance(game, uploaded, &mut core.sprites_advanced);
             // Sorted once a frame, the first time its sprites draw: the
             // simulations have stepped by then, and drawing moves nothing a
@@ -109,19 +123,23 @@ impl Gen3State {
                 distortions: pass.sorted(&*game, SpriteStage::Distortions, uploaded),
             });
             if matches!(stage, SpriteStage::Distortions) {
-                let mut distorted = 0;
                 for &(_, sprite) in &queue.distortions {
-                    distorted += 1;
                     pass.draw_sorted(game, uploaded, &mut core.distortion_copy, sprite);
                 }
-                self.distorted = distorted > 0;
+                self.distorted = !queue.distortions.is_empty();
             } else {
                 while let Some(sprite) = queue.next_farther_than(stage_limit(stage)) {
                     pass.draw_sorted(game, uploaded, &mut core.distortion_copy, sprite);
                 }
             }
             if matches!(stage, SpriteStage::Rest) {
-                pass.draw_cheap_particles(&*game, uploaded, &mut core.cheap_gl, core.program);
+                pass.draw_cheap_particles(
+                    &*game,
+                    uploaded,
+                    &mut core.cheap_gl,
+                    &mut core.notes,
+                    core.program,
+                );
             }
             if matches!(
                 stage,
@@ -258,6 +276,10 @@ impl SpritePass<'_> {
     /// `render_effects`, among the transparents: every profile is its own
     /// quad. The shared simulations step once a frame, by whichever call draws
     /// first, and the game's own with them.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn advance(
         &self,
         game: &mut dyn Gen3Game,
@@ -345,11 +367,15 @@ impl SpritePass<'_> {
 
     /// One sorted sprite: the game's own first, through its hook, else the
     /// shared draw for its kind.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_sorted(
         &self,
         game: &mut dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        distortion_copy: &mut Option<super::super::gl::target::ColorTarget>,
+        distortion_copy: &mut Option<crate::app::model_preview::gl::target::ColorTarget>,
         sprite: SortedSprite,
     ) {
         unsafe {
@@ -368,6 +394,10 @@ impl SpritePass<'_> {
 
     /// A light volume, through the sprite program: its map or its circular
     /// falloff, faded by the scene's depth where it asks.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_volume(
         &self,
         game: &mut dyn Gen3Game,
@@ -377,7 +407,7 @@ impl SpritePass<'_> {
         let (gl, frame, flares, camera) = (self.gl, self.frame, self.flares, self.camera);
         let at = &frame.preview.gen3.light_volumes[index];
         if !frame.shown.is(
-            super::super::common::features::paths::GEN3_LIGHT_VOLUMES,
+            crate::app::model_preview::common::features::paths::GEN3_LIGHT_VOLUMES,
             index,
         ) {
             return;
@@ -431,17 +461,21 @@ impl SpritePass<'_> {
     }
 
     /// A particle system, the game's own or through the particle program.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_system(
         &self,
         game: &mut dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        distortion_copy: &mut Option<super::super::gl::target::ColorTarget>,
+        distortion_copy: &mut Option<crate::app::model_preview::gl::target::ColorTarget>,
         index: usize,
     ) {
         if !self
             .frame
             .shown
-            .is(super::super::common::features::paths::PARTICLES, index)
+            .is(crate::app::model_preview::common::features::paths::PARTICLES, index)
         {
             return;
         }
@@ -465,12 +499,16 @@ impl SpritePass<'_> {
     }
 
     /// A strip, through the particle program, from its simulation.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_strip(&self, uploaded: &mut ModelGpuSlot, index: usize) {
         let (frame, camera, stops) = (self.frame, self.camera, self.stops);
         let strip = &frame.preview.gen3.strips[index];
         if !frame
             .shown
-            .is(super::super::common::features::paths::GEN3_STRIPS, index)
+            .is(crate::app::model_preview::common::features::paths::GEN3_STRIPS, index)
         {
             return;
         }
@@ -486,7 +524,17 @@ impl SpritePass<'_> {
         );
         let lighting = gen3_lighting_constants(frame);
         let drawn = uploaded.simulations.strips.vertices(
-            index, strip, values, self.bones, &self.view, &lighting, frame.time, onset, stops,
+            index,
+            strip,
+            ParticleDraw {
+                values,
+                bones: self.bones,
+                view: &self.view,
+                lighting: &lighting,
+                time: frame.time,
+                onset,
+                stops,
+            },
         );
         if drawn.is_empty() {
             return;
@@ -502,23 +550,32 @@ impl SpritePass<'_> {
                 self.gl,
                 strip.shader(),
                 &vertices,
-                textures,
-                self.no_map,
-                self.depth_copy,
+                ParticleMaps {
+                    stages: textures,
+                    no_map: self.no_map,
+                    depth: self.depth_copy,
+                },
                 camera,
-                &lighting,
-                stops,
+                ParticleLight {
+                    lighting: &lighting,
+                    stops,
+                },
             )
         };
     }
 
     /// `s_cheap_particle_system::render`: after every other transparent, in
     /// one batch, in ring-slot order.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_cheap_particles(
         &self,
         game: &dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        cheap_gl: &mut Option<Option<CheapGl>>,
+        cheap_gl: &mut Tried<CheapGl>,
+        notes: &mut Vec<String>,
         program: glow::NativeProgram,
     ) {
         let (gl, frame, camera) = (self.gl, self.frame, self.camera);
@@ -528,32 +585,38 @@ impl SpritePass<'_> {
         ) else {
             return;
         };
-        let drawn = uploaded
-            .simulations
-            .cheap
-            .vertices(first.library(), &self.view);
         unsafe {
-            if !drawn.is_empty()
-                && let Some(cheap) = cheap_gl
-                    .get_or_insert_with(|| link_cheap_gl(gl, program))
-                    .as_ref()
-            {
-                let vertices: Vec<[f32; CHEAP_FLOATS]> = drawn
-                    .iter()
-                    .map(|vertex| {
-                        let [a, b, c, d] = clip_position(camera, vertex.place);
-                        let ([e, f, g], [h, i, j, k]) = (vertex.texcoord, vertex.color);
-                        [a, b, c, d, e, f, g, h, i, j, k]
-                    })
-                    .collect();
+            let cheap = match cheap_gl.get_or_explain(|| link_cheap_gl(gl, program)) {
+                Ok(cheap) => cheap,
+                Err(why) => {
+                    crate::app::model_preview::renderer::note_once(notes, why);
+                    return;
+                }
+            };
+            let mut stream = std::mem::take(&mut cheap.stream);
+            stream.clear();
+            uploaded
+                .simulations
+                .cheap
+                .each_vertex(first.library(), &self.view, |vertex| {
+                    let [a, b, c, d] = clip_position(camera, vertex.place);
+                    let ([e, f, g], [h, i, j, k]) = (vertex.texcoord, vertex.color);
+                    stream.push([a, b, c, d, e, f, g, h, i, j, k]);
+                });
+            if !stream.is_empty() {
                 let exposures = game.cheap_exposures(self.stops);
-                cheap.draw(gl, &vertices, texture, exposures);
+                cheap.draw(gl, &stream, texture, exposures);
             }
+            cheap.stream = stream;
         }
     }
 
     /// The lens flares, under the flares' added blend: each tested for
     /// occlusion, and a light's own going out with its light.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_flares(&self, uploaded: &mut ModelGpuSlot, viewport: [i32; 2]) {
         let (gl, frame, flares, camera, bones, view) = (
             self.gl,
@@ -565,10 +628,14 @@ impl SpritePass<'_> {
         );
         let pixels =
             |center: [f32; 3], half: [f32; 2]| sprite_pixels(camera, viewport, center, half);
+        // SAFETY: the context is current, and nothing binds a query buffer.
+        uploaded
+            .flare_occlusion
+            .begin_frame(&mut unsafe { crate::app::model_preview::gl::occlusion::GlQueries::new(gl) });
         for (index, at) in frame.preview.gen3.flares.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::GEN3_FLARES, index)
+                .is(crate::app::model_preview::common::features::paths::GEN3_FLARES, index)
             {
                 continue;
             }
@@ -589,16 +656,32 @@ impl SpritePass<'_> {
                 Some(None) => continue,
                 state => state.flatten(),
             };
+            let flare_at = Gen3FlareFrame {
+                light,
+                values,
+                bones,
+                view,
+                time: event_time,
+            };
             let occlusion =
-                match at.occlusion_patch(light, values, bones, view, event_time, &pixels) {
+                match at.occlusion_patch(flare_at, &pixels) {
                     None => Some(1.0),
-                    Some(patch) => unsafe { sprite_occlusion(gl, flares, camera, view, &patch) },
+                    Some(patch) => unsafe {
+                        sprite_occlusion_late(
+                            gl,
+                            &mut uploaded.flare_occlusion,
+                            index,
+                            camera,
+                            view,
+                            &patch,
+                        )
+                    },
                 };
             let Some(occlusion) = occlusion else {
                 continue;
             };
-            if let Some(sprite) = at.sprite(light, values, bones, view, event_time, occlusion, 0)
-                && let Some(textures) = uploaded.flare_textures.get(index)
+            if let Some(sprite) = at.sprite(flare_at, occlusion, 0)
+                && let Some(textures) = uploaded.flare_images(index)
             {
                 unsafe { draw_flare_sprites(gl, flares, camera, view, &[sprite], textures) };
             }
@@ -650,9 +733,9 @@ pub(in crate::app::model_preview) struct Gen3Sprites<'a> {
 mod tests {
     use super::*;
 
-    /// Today's staged draw before the queue: each call sorted the whole list
-    /// again, skipped the `cursor` already drawn, and drew while not nearer
-    /// than the limit.
+    /// The pre-queue cursor algorithm, kept as the oracle: each call sorted the
+    /// whole list again, skipped the `cursor` already drawn, and drew while
+    /// not nearer than the limit.
     fn drawn_by_cursor(
         sorted: &[(f32, SortedSprite)],
         cursor: &mut usize,

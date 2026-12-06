@@ -1,11 +1,13 @@
 //! The picture finished: distortion, the suck and vision effects, and the composite.
+use super::FrameSlot;
 
-use super::super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch};
+use crate::app::model_preview::{renderer::RenderCore, data::RenderModelPreviewBatch};
 use super::blend::gen3_set_blend;
 use super::{Gen3Cx, Gen3Game, Gen3State, screen_program};
 use crate::app::model_preview::gen3;
-use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::blit::{blit_color, blit_depth};
 use crate::app::model_preview::gl::blit::empty_vertex_array;
+use crate::app::model_preview::gl::program::Linked;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
@@ -13,6 +15,78 @@ const DISTORTION_FRAGMENT: &str = include_str!("shaders/distortion.frag");
 
 /// `c_screen_postprocess::blur_display`, for how much of it covers the frame.
 const BLUR_FRAGMENT: &str = include_str!("shaders/blur.frag");
+
+/// What a game's screen blur (`render_postprocess_blur`) blurs and blends:
+/// the light its picture holds, or the encoded values its `display` holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum Gen3BlurSpace {
+    /// ODST's: its `display` has sRGB views, so the blur's
+    /// `downsample_4x4_block` reads light and its blend onto `display`
+    /// mixes light.
+    Light,
+    /// Reach's: its `display` is the swap chain's `R8G8B8A8_UNORM`, which
+    /// holds the encoded picture, and the blur reads, blurs and blends those
+    /// values as they are.
+    Encoded,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The blur space this thread's frames use in place of the game's, for
+    /// the harness's before-and-after shot (`frame_cost_blur_space`).
+    pub(in crate::app::model_preview) static BLUR_SPACE: std::cell::Cell<Option<Gen3BlurSpace>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `game`'s blur space, or the one the harness set in its place.
+fn blur_space(game: &dyn Gen3Game) -> Gen3BlurSpace {
+    #[cfg(test)]
+    if let Some(space) = BLUR_SPACE.with(std::cell::Cell::get) {
+        return space;
+    }
+    game.blur_space()
+}
+
+/// The blurred copy of `picture` (`behind`, just copied from the picture)
+/// over the bound picture framebuffer: spread by axis and covering by
+/// `blur`'s two, in `space`. The encoded space blends with
+/// `FRAMEBUFFER_SRGB` off, so the picture's stored values are mixed as they
+/// are; it is left on after, as the light space needs it.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+unsafe fn draw_blur(
+    gl: &glow::Context,
+    linked: &Linked,
+    picture: glow::NativeTexture,
+    (spread, cover): ([f32; 2], f32),
+    space: Gen3BlurSpace,
+    array: glow::NativeVertexArray,
+) {
+    let encoded = space == Gen3BlurSpace::Encoded;
+    unsafe {
+        let picture_at = linked.location(gl, "picture");
+        let spread_at = linked.location(gl, "spread");
+        let cover_at = linked.location(gl, "cover");
+        let encoded_at = linked.location(gl, "encoded");
+        gl.use_program(Some(linked.program));
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(picture));
+        gl.uniform_1_i32(picture_at.as_ref(), 0);
+        gl.uniform_2_f32_slice(spread_at.as_ref(), &spread);
+        gl.uniform_1_f32(cover_at.as_ref(), cover);
+        gl.uniform_1_i32(encoded_at.as_ref(), i32::from(encoded));
+        if encoded {
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+        }
+        gl.enable(glow::BLEND);
+        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+        gl.bind_vertex_array(Some(array));
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        gl.enable(glow::FRAMEBUFFER_SRGB);
+    }
+}
 
 /// The preview lens' half angle, in `PERSPECTIVE_FOV_Y`'s terms.
 pub(in crate::app::model_preview) const HALF_LENS: f32 = 30.0 * std::f32::consts::PI / 180.0;
@@ -28,11 +102,18 @@ pub(in crate::app::model_preview) struct PictureCopies {
     /// What `copy_depth` copies the scene's depth into.
     pub(in crate::app::model_preview) depth_copy: glow::NativeTexture,
     depth_copy_framebuffer: glow::NativeFramebuffer,
+    /// Whether `copy_depth` has copied it this frame: nothing drawn over the
+    /// finished picture writes depth, so once is enough for every reader.
+    depth_copied: std::cell::Cell<bool>,
 }
 
 impl PictureCopies {
     /// The picture into `behind`. A shader reads the picture through
     /// texcoords that run top down, so it is turned over unless `upright`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn screen_copy(
         &self,
         gl: &glow::Context,
@@ -41,35 +122,27 @@ impl PictureCopies {
         let size = self.size;
         unsafe {
             gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.picture_framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.behind_framebuffer));
-            let (top, bottom) = if upright { (0, size[1]) } else { (size[1], 0) };
-            gl.blit_framebuffer(
-                0,
-                0,
-                size[0],
-                size[1],
-                0,
-                top,
-                size[0],
-                bottom,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            blit_color(gl, self.picture_framebuffer, self.behind_framebuffer, size, !upright);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.picture_framebuffer));
             gl.enable(glow::FRAMEBUFFER_SRGB);
         }
     }
 
     /// The scene's depth and stencil into `depth_copy`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn copy_depth(&self, gl: &glow::Context) {
         unsafe {
-            blit_depth(
-                gl,
-                self.accumulation_framebuffer,
-                self.depth_copy_framebuffer,
-                self.size,
-            );
+            if !self.depth_copied.replace(true) {
+                blit_depth(
+                    gl,
+                    self.accumulation_framebuffer,
+                    self.depth_copy_framebuffer,
+                    self.size,
+                );
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.picture_framebuffer));
         }
     }
@@ -78,6 +151,10 @@ impl PictureCopies {
 impl Gen3State {
     /// `apply_distortions`: each pixel the distortions leaned reads the scene
     /// from where they leaned it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn apply_distortions(
         &mut self,
         gl: &glow::Context,
@@ -85,36 +162,25 @@ impl Gen3State {
         size: [i32; 2],
     ) {
         unsafe {
-            if self.distortion_program.is_none() {
-                self.distortion_program = screen_program(gl, DISTORTION_FRAGMENT);
-            }
-            let (Some(program), Some(targets)) = (self.distortion_program, self.targets.as_ref())
+            let linked = self
+                .distortion_program
+                .get_or_insert_with(|| screen_program(gl, DISTORTION_FRAGMENT).map(Linked::new));
+            let (Some(linked), Some(targets)) = (linked.as_ref(), self.targets.as_ref())
             else {
                 return;
             };
-            let [width, height] = size;
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(accumulation_target));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(targets.scene_copy_framebuffer));
-            gl.blit_framebuffer(
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            let program = linked.program;
+            let scene = linked.location(gl, "scene");
+            let displacement = linked.location(gl, "displacement");
+            blit_color(gl, accumulation_target, targets.scene_copy_framebuffer, size, false);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accumulation_target));
             gl.use_program(Some(program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.scene_copy));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "scene").as_ref(), 0);
+            gl.uniform_1_i32(scene.as_ref(), 0);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.distortion));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "displacement").as_ref(), 1);
+            gl.uniform_1_i32(displacement.as_ref(), 1);
             gl.active_texture(glow::TEXTURE0);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
@@ -127,19 +193,21 @@ impl Gen3State {
     /// `c_player_view`'s last steps: `render_screen_shaders`, then the blur, on
     /// a surface that holds light rather than the encoded frame, as the game's
     /// sRGB one does.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn finish_picture(
         &mut self,
         core: &mut RenderCore,
         game: &mut dyn Gen3Game,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        at: FrameSlot<'_>,
         framebuffer: glow::NativeFramebuffer,
         size: [i32; 2],
-        screen: &gen3::effects::screen::Gen3ScreenSettings,
-        shaders: &[gen3::effects::screen::Gen3ScreenShader],
+        (screen, shaders): (&gen3::effects::screen::Gen3ScreenSettings, &[gen3::effects::screen::Gen3ScreenShader]),
     ) {
+        let FrameSlot { gl, frame, slot } = at;
+        game.screen_settled(slot, core.slot_uploads(slot), screen);
         let blur = screen.blur();
         if !shaders
             .iter()
@@ -194,6 +262,7 @@ impl Gen3State {
                 accumulation_framebuffer,
                 depth_copy,
                 depth_copy_framebuffer,
+                depth_copied: std::cell::Cell::new(false),
             };
             game.before_screen_shaders(
                 &mut Gen3Cx {
@@ -207,12 +276,10 @@ impl Gen3State {
                 &copies,
             );
             for shader in shaders.iter().filter(|shader| shader.at_frame_end()) {
-                let screen = u32::from_be_bytes(*b"rmss");
-                let found = frame.preview.materials.iter().position(|material| {
-                    material.shader_group == screen && material.shader_path == shader.path
-                });
+                // Recorded as the material was added (WP16a-36), not looked
+                // up by path each frame.
                 let textures = frame.textures.as_ref();
-                let material = found.and_then(|at| {
+                let material = shader.material.and_then(|at| {
                     textures?
                         .get(at)?
                         .gen3
@@ -222,35 +289,33 @@ impl Gen3State {
                 let Some((at, material)) = material else {
                     continue;
                 };
+                // A batch names its material in 16 bits; one past that has none.
+                let Ok(material_index) = u16::try_from(at) else {
+                    continue;
+                };
                 copies.screen_copy(gl, false);
                 gen3_set_blend(gl, material.blend);
                 self.screen_alpha = Some(shader.alpha);
                 let batch = RenderModelPreviewBatch {
-                    material_index: at as u16,
+                    material_index,
                     ..Default::default()
                 };
-                self.draw_pass(core, gl, frame, slot, &batch, material, &material.lit, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, &batch, material, &material.lit, None);
                 self.screen_alpha = None;
+                // `gen3_set_blend` writes alpha for a blend that adds no
+                // light; masked again, so what follows leaves the picture's
+                // coverage of the background as it was.
+                gl.color_mask(true, true, true, false);
             }
-            if let Some((spread, cover)) = blur {
-                if self.blur_program.is_none() {
-                    self.blur_program = screen_program(gl, BLUR_FRAGMENT);
-                }
-                if let Some(program) = self.blur_program {
+            if let Some(blur) = blur {
+                let space = blur_space(&*game);
+                let array = self.empty_array(gl);
+                let linked = self
+                    .blur_program
+                    .get_or_insert_with(|| screen_program(gl, BLUR_FRAGMENT).map(Linked::new));
+                if let Some(linked) = linked.as_ref() {
                     copies.screen_copy(gl, true);
-                    gl.use_program(Some(program));
-                    gl.active_texture(glow::TEXTURE0);
-                    gl.bind_texture(glow::TEXTURE_2D, Some(behind));
-                    gl.uniform_1_i32(gl.get_uniform_location(program, "picture").as_ref(), 0);
-                    gl.uniform_2_f32_slice(
-                        gl.get_uniform_location(program, "spread").as_ref(),
-                        &spread,
-                    );
-                    gl.uniform_1_f32(gl.get_uniform_location(program, "cover").as_ref(), cover);
-                    gl.enable(glow::BLEND);
-                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                    gl.bind_vertex_array(Some(self.empty_array(gl)));
-                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    draw_blur(gl, linked, behind, blur, space, array);
                 }
             }
             gl.disable(glow::FRAMEBUFFER_SRGB);
@@ -266,29 +331,155 @@ impl Gen3State {
                 &copies,
             );
             gl.color_mask(true, true, true, true);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(picture_framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(framebuffer));
-            gl.blit_framebuffer(
-                0,
-                0,
-                size[0],
-                size[1],
-                0,
-                0,
-                size[0],
-                size[1],
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            blit_color(gl, picture_framebuffer, framebuffer, size, false);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.enable(glow::DEPTH_TEST);
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn empty_array(
         &mut self,
         gl: &glow::Context,
     ) -> glow::NativeVertexArray {
         unsafe { empty_vertex_array(gl, &mut self.empty_vertex_array) }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod gl_tests {
+    use super::{BLUR_FRAGMENT, Gen3BlurSpace, draw_blur, screen_program};
+    use crate::app::model_preview::gl::program::Linked;
+    use crate::app::model_preview::harness::gl::headless_gl;
+    use eframe::glow::{self, HasContext as _};
+
+    const WIDTH: i32 = 32;
+    const HEIGHT: i32 = 4;
+    /// The column read back, whose kernel stays inside the picture.
+    const COLUMN: i32 = 16;
+
+    /// A picture of columns alternating between the stored values 0 and
+    /// 255, white at even columns, as `SRGB8_ALPHA8` like the preview's.
+    fn stripes() -> Vec<u8> {
+        (0..WIDTH * HEIGHT)
+            .flat_map(|at| {
+                let value = if (at % WIDTH) % 2 == 0 { 255 } else { 0 };
+                [value, value, value, 255]
+            })
+            .collect()
+    }
+
+    /// The stored red value at [`COLUMN`] of the stripes blurred over
+    /// themselves with spread 0.5 (a sample a texel apart) and `cover`, in
+    /// `space`, as `finish_picture` draws it.
+    fn blurred(gl: &glow::Context, space: Gen3BlurSpace, cover: f32) -> u8 {
+        let texels = stripes();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            let texture = || {
+                let texture = gl.create_texture().expect("a texture");
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
+                }
+                for parameter in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::CLAMP_TO_EDGE as i32);
+                }
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::SRGB8_ALPHA8 as i32,
+                    WIDTH,
+                    HEIGHT,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&texels)),
+                );
+                texture
+            };
+            let (picture, behind) = (texture(), texture());
+            let framebuffer = gl.create_framebuffer().expect("a framebuffer");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(picture), 0);
+            gl.viewport(0, 0, WIDTH, HEIGHT);
+            gl.disable(glow::DEPTH_TEST);
+            gl.enable(glow::FRAMEBUFFER_SRGB);
+            let program = screen_program(gl, BLUR_FRAGMENT).expect("the blur builds");
+            let linked = Linked::new(program);
+            let array = gl.create_vertex_array().expect("a vertex array");
+            draw_blur(gl, &linked, behind, ([0.5, 0.5], cover), space, array);
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+            let mut pixel = [0u8; 4];
+            gl.read_pixels(
+                COLUMN,
+                HEIGHT / 2,
+                1,
+                1,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixel)),
+            );
+            gl.delete_vertex_array(array);
+            gl.delete_program(program);
+            gl.delete_framebuffer(framebuffer);
+            gl.delete_texture(picture);
+            gl.delete_texture(behind);
+            pixel[0]
+        }
+    }
+
+    /// The share of the blur's kernel that falls on white at [`COLUMN`]:
+    /// with spread 0.5 its samples sit a texel apart, so this is the
+    /// blurred value of stripes of 0 and 1.
+    fn white_share() -> f32 {
+        let weight = |x: i32, y: i32| (-0.5 * ((x * x + y * y) as f32 / 16.0)).exp();
+        let (mut white, mut total) = (0.0, 0.0);
+        for y in -8..=8 {
+            for x in -8..=8 {
+                total += weight(x, y);
+                if (COLUMN + x) % 2 == 0 {
+                    white += weight(x, y);
+                }
+            }
+        }
+        white / total
+    }
+
+    fn encode(light: f32) -> f32 {
+        if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+    }
+
+    fn byte(value: f32) -> u8 {
+        (value * 255.0).round() as u8
+    }
+
+    /// Reach blurs and blends the encoded picture, ODST the light it holds
+    /// (`Gen3BlurSpace`'s evidence). Over stripes of stored 0 and 255 the
+    /// encoded blur is the kernel's share of white, near 128, where light's
+    /// blur is that share of light encoded, near 188; and half covering a
+    /// white column mixes stored values in one and light in the other. The
+    /// old linear blur gave Reach the light answers, which this rejects.
+    #[test]
+    fn the_blur_works_on_the_encoded_picture_for_reach_and_on_light_for_odst() {
+        let gl = headless_gl();
+        let share = white_share();
+        assert!((share - 0.5).abs() < 0.05, "the stripes blur to about half: {share}");
+        let near = |got: u8, want: u8, what: &str| {
+            assert!(got.abs_diff(want) <= 2, "{what}: stored {got}, want {want}");
+        };
+        let encoded = blurred(&gl, Gen3BlurSpace::Encoded, 1.0);
+        let light = blurred(&gl, Gen3BlurSpace::Light, 1.0);
+        near(encoded, byte(share), "the encoded blur, whole");
+        near(light, byte(encode(share)), "the light blur, whole");
+        assert!(light.abs_diff(encoded) > 40, "the two disagree: {encoded} against {light}");
+        // COLUMN is white, stored 255: half covered by the blur.
+        let encoded = blurred(&gl, Gen3BlurSpace::Encoded, 0.5);
+        let light = blurred(&gl, Gen3BlurSpace::Light, 0.5);
+        near(encoded, byte(0.5 + 0.5 * share), "the encoded blend");
+        near(light, byte(encode(0.5 + 0.5 * share)), "the light blend");
+        assert!(light.abs_diff(encoded) > 20, "the two blends disagree: {encoded} against {light}");
     }
 }

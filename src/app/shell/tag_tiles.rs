@@ -2,8 +2,16 @@
 //! It owns the editor area's layout; one pane's contents belong to `tag_pane`.
 
 use super::*;
-use crate::app::shell::frame::centered_empty_state;
-use crate::app::shell::frame::wheel_scroll_tab_bar;
+use crate::app::shell::frame::pane_header::centered_empty_state;
+use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
+use crate::app::editor::PendingExpand;
+
+/// The scope a tag tile draws its pane under. It salts every widget id under
+/// the pane, so the same tag shown in two tiles keeps independent scroll,
+/// focus and collapse state, and it names the pane a tab's Expand All is for.
+pub(in crate::app) fn tag_pane_scope(kit: KitId, tile: egui_tiles::TileId) -> String {
+    format!("kit{}_tile{}", kit.0, tile.0)
+}
 
 /// A tab-strip control with the same silhouette and hover as the tabs.
 fn navigation_pane_button(ui: &mut Ui, kit: KitId, view: &mut KitView, divider: bool) {
@@ -15,7 +23,7 @@ fn navigation_pane_button(ui: &mut Ui, kit: KitId, view: &mut KitView, divider: 
     let fill = if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
         context_menu_hover()
     } else { Color32::TRANSPARENT };
-    crate::app::shell::frame::paint_connected_tab(ui, rect, fill, false, false);
+    crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, false, false);
     paint_button_icon_at(ui, ButtonIcon::NavigationPane,
         egui::Rect::from_center_size(response.rect.center(), Vec2::splat(16.0)), text_dark());
     if divider {
@@ -70,28 +78,37 @@ struct TagPaneBehavior<'a, 'c, 'p> {
     /// reaching it through Reveal in browser first is a detour.
     reveal_in_explorer: Option<String>,
     discard: Option<String>,
-    /// Tag to expand or collapse throughout, and which of the two.
-    expand: Option<(String, bool)>,
-    tab_groups: HashMap<egui_tiles::TileId,std::sync::Arc<Vec<String>>>,
+    /// Tag to expand or collapse throughout, which of the two, and the pane
+    /// whose tab asked.
+    expand: Option<(String, PendingExpand)>,
+    /// Each tab's group, as the tile ids of its members. Ids rather than
+    /// keys, so drawing a frame copies no strings; the keys are read only
+    /// when a close-group menu item is clicked.
+    tab_groups: HashMap<egui_tiles::TileId, std::sync::Arc<[egui_tiles::TileId]>>,
     close_group: Option<(Vec<String>,Option<String>)>,
 }
 
 impl TagPaneBehavior<'_, '_, '_> {
-    fn tab_close_menu(&mut self, ui: &mut Ui, key: &str, group: &[String]) {
-        if crate::app::browser::context_menu_button(ui, "Close Tab").clicked() {
+    fn tab_close_menu(
+        &mut self,
+        ui: &mut Ui,
+        tiles: &egui_tiles::Tiles<String>,
+        key: &str,
+        group: &[egui_tiles::TileId],
+    ) {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::CloseTab, "Close Tab").clicked() {
             self.close_requests.push(key.to_owned());
             close_menu(ui);
         }
         if crate::app::browser::context_menu_button(ui, "Close All").clicked() {
-            self.close_group = Some((group.to_vec(), None));
+            self.close_group = Some((group_keys(tiles, group), None));
             close_menu(ui);
         }
         if crate::app::browser::context_menu_button(ui, "Close All Other Tabs").clicked() {
             self.close_group = Some((
-                group
-                    .iter()
+                group_keys(tiles, group)
+                    .into_iter()
                     .filter(|other| other.as_str() != key)
-                    .cloned()
                     .collect(),
                 Some(key.to_owned()),
             ));
@@ -107,8 +124,12 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
     ) {
         // The Tabs container is absent from Tiles while its children draw.
         // Capture its exact membership before on_tab_button needs it.
-        let members:std::sync::Arc<Vec<String>>=std::sync::Arc::new(tabs.children.iter().filter_map(|id|match tiles.get(*id) {Some(egui_tiles::Tile::Pane(key))=>Some(key.clone()),_=>None}).collect());
-        for child in &tabs.children {self.tab_groups.insert(*child,members.clone());}
+        let members: std::sync::Arc<[egui_tiles::TileId]> = tabs.children
+            .iter()
+            .copied()
+            .filter(|id| matches!(tiles.get(*id), Some(egui_tiles::Tile::Pane(_))))
+            .collect();
+        for child in &tabs.children {self.tab_groups.insert(*child, std::sync::Arc::clone(&members));}
         // Only the first (top/left) group controls this kit's navigation.
         if *self.primary_group.get_or_insert(tile_id) == tile_id {
             let divider = tabs.children.iter().find(|id| tiles.is_visible(**id))
@@ -150,28 +171,33 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         let view = &mut parts.views[self.kit];
         // The panes that are not tags. Handled before the entry lookup,
         // because nothing in the source answers to their keys by design.
-        if is_folder_pane_key(&key) {
-            let language = parts.audio.language.as_deref();
-            draw_folder_browser_pane(cx, ui, kit_index, &key, view, language);
-            return egui_tiles::UiResponse::None;
+        match PaneKind::of(&key) {
+            PaneKind::Folder => {
+                let language = parts.audio.language.as_deref();
+                draw_folder_browser_pane(cx, ui, kit_index, &key, view, language);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::BitmapLibrary => {
+                draw_thumbnail_library::<Bitmaps>(cx, ui, kit_index, &mut view.bitmap_browser);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::ModelLibrary => {
+                draw_thumbnail_library::<Models>(cx, ui, kit_index, &mut view.model_browser);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::GitReview => {
+                draw_git_review(cx, ui, self.kit, &mut view.git_review);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::Blam => {
+                draw_blam_pane(cx, ui, kit_index, &mut view.blam);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::Tag => {}
         }
-        if key == BITMAP_LIBRARY_KEY {
-            draw_thumbnail_library::<Bitmaps>(cx, ui, kit_index, &mut view.bitmap_browser);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == MODEL_LIBRARY_KEY {
-            draw_thumbnail_library::<Models>(cx, ui, kit_index, &mut view.model_browser);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == GIT_REVIEW_KEY {
-            draw_git_review(cx, ui, self.kit, &mut view.git_review);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == BLAM_KEY {
-            draw_blam_pane(cx, ui, kit_index, &mut view.blam);
-            return egui_tiles::UiResponse::None;
-        }
-        let Some(entry) = tag_pane_entry(&cx.model.kits[kit_index], &key) else {
+        // Borrowed from the model for the frame: cloning the entry here copied
+        // its strings once per open pane per frame.
+        let Some(entry) = cx.model.kits[kit_index].entry_for_key(&key) else {
             ui.label(RichText::new("This tag is no longer in the source").color(subtle_dark()));
             return egui_tiles::UiResponse::None;
         };
@@ -179,7 +205,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         // The scope salts every widget id under the pane, so the same tag shown
         // in two panes keeps independent scroll, focus, and collapse state
         // while both edit the one shared document.
-        let scope = format!("kit{}_tile{}", self.kit.0, tile_id.0);
+        let scope = tag_pane_scope(self.kit, tile_id);
         let caches = self.inputs.tags.get(&(self.kit, key));
         Frame::NONE
             .inner_margin(pane_content_margin())
@@ -199,9 +225,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                         draw_tag_pane(
                             cx,
                             ui,
-                            kit_index,
-                            &entry,
-                            &scope,
+                            crate::app::editor::PaneTag { kit_index, entry, scope: &scope },
                             true,
                             inputs,
                             &mut parts.views[self.kit],
@@ -224,21 +248,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
     }
 
     fn tab_title_for_pane(&mut self, pane: &String) -> egui::WidgetText {
-        if pane == BITMAP_LIBRARY_KEY {
-            return RichText::new(BITMAP_LIBRARY_TITLE)
-                .color(text_dark())
-                .into();
+        let kind = PaneKind::of(pane);
+        if let Some(title) = kind.tool_title() {
+            return RichText::new(title).color(text_dark()).into();
         }
-        if pane == MODEL_LIBRARY_KEY {
-            return RichText::new(MODEL_LIBRARY_TITLE).color(text_dark()).into();
-        }
-        if pane == GIT_REVIEW_KEY {
-            return RichText::new(GIT_REVIEW_TITLE).color(text_dark()).into();
-        }
-        if pane == BLAM_KEY {
-            return RichText::new(BLAM_TITLE).color(text_dark()).into();
-        }
-        if is_folder_pane_key(pane) {
+        if kind == PaneKind::Folder {
             let label = self.parts.views[self.kit]
                 .browser
                 .folder_browsers
@@ -289,7 +303,8 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             return button_response;
         };
         let key = key.clone();
-        let group=self.tab_groups.get(&tile_id).cloned().unwrap_or_else(||std::sync::Arc::new(vec![key.clone()]));
+        let group: std::sync::Arc<[egui_tiles::TileId]> = self.tab_groups.get(&tile_id).cloned()
+            .unwrap_or_else(|| std::sync::Arc::from([tile_id]));
         // Queued exactly as the close button queues it, so a middle-click on a
         // tab with unsaved edits still raises the prompt instead of discarding
         // them. `tiles` is shared here, so the removal happens after the walk.
@@ -303,7 +318,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             let writable = self.cx.model.kits[self.kit_index]
                 .source
                 .as_ref()
-                .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }))
+                .is_some_and(|source| source.source.is_loose_folder())
                 && !self.cx.model.editing_kit_is_read_only(self.kit_index);
             if let Some(action) = crate::app::browser::drag_move::drop_target(
                 ctx,
@@ -327,31 +342,35 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                 key: key.clone(),
             });
         }
-        if is_folder_pane_key(&key) || key == GIT_REVIEW_KEY {
+        // Panes that are not tags take only the folder items and Close: the
+        // tag menu's Reveal, Discard and Expand items have no tag to act on.
+        if PaneKind::of(&key) != PaneKind::Tag {
+            let tiles = &*tiles;
             context_menu(&button_response, |ui| {
                 crate::app::browser::style_tag_context_menu(ui);
                 if is_folder_pane_key(&key) {
-                    if crate::app::browser::context_menu_button(ui,"Reveal in Browser").clicked() {self.reveal=Some(key.clone());close_menu(ui);}
-                    let loose=self.cx.model.kits[self.kit_index].source.as_ref().is_some_and(|source|matches!(source.source,TagSource::LooseFolder {..}));
-                    if ui.add_enabled_ui(loose,|ui|crate::app::browser::context_menu_button(ui,crate::app::browser::actions::folder_opener_label())).inner
+                    if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NavigationPane,"Reveal in Browser").clicked() {self.reveal=Some(key.clone());close_menu(ui);}
+                    let loose=self.cx.model.kits[self.kit_index].source.as_ref().is_some_and(|source|source.source.is_loose_folder());
+                    if ui.add_enabled_ui(loose,|ui|crate::app::browser::context_menu_icon_button(ui, ButtonIcon::FileExplorer,crate::app::browser::actions::folder_opener_label())).inner
                         .on_disabled_hover_text("This folder is inside a container and has no folder on disk").clicked() {self.reveal_in_explorer=Some(key.clone());close_menu(ui);}
                     ui.separator();
                 }
-                self.tab_close_menu(ui,&key,&group);
+                self.tab_close_menu(ui,tiles,&key,&group);
             });
             return button_response;
         }
+        let tiles = &*tiles;
         let discardable = self
             .cx
             .model
             .tag_has_discardable_changes(self.kit_index, &key);
         context_menu(&button_response, |ui| {
             crate::app::browser::style_tag_context_menu(ui);
-            if crate::app::browser::context_menu_button(ui,"Reveal in Browser").clicked() {
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NavigationPane,"Reveal in Browser").clicked() {
                 self.reveal = Some(key.clone());
                 close_menu(ui);
             }
-            if crate::app::browser::context_menu_button(ui,crate::app::browser::actions::folder_opener_label()).clicked() {
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::FileExplorer,crate::app::browser::actions::folder_opener_label()).clicked() {
                 self.reveal_in_explorer = Some(key.clone());
                 close_menu(ui);
             }
@@ -360,7 +379,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // edits and re-reads the file; for a container kit it also forgets
             // what the project stashed, or the edit comes straight back.
             if ui
-                .add_enabled_ui(discardable,|ui|crate::app::browser::context_menu_button(ui,"Discard Unsaved Changes")).inner
+                .add_enabled_ui(discardable,|ui|crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Undo,"Discard Unsaved Changes")).inner
                 .on_disabled_hover_text("This tag has no unsaved changes")
                 .clicked()
             {
@@ -372,15 +391,15 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // place, so these reach groups, structs, blocks and arrays alike,
             // however deeply nested.
             if crate::app::browser::context_menu_button(ui,"Expand All").clicked() {
-                self.expand = Some((key.clone(), true));
+                self.expand = Some((key.clone(), PendingExpand { open: true, pane: tag_pane_scope(self.kit, tile_id) }));
                 close_menu(ui);
             }
-            if crate::app::browser::context_menu_button(ui,"Collapse All").clicked() {
-                self.expand = Some((key.clone(), false));
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Closed,"Collapse All").clicked() {
+                self.expand = Some((key.clone(), PendingExpand { open: false, pane: tag_pane_scope(self.kit, tile_id) }));
                 close_menu(ui);
             }
             ui.separator();
-            self.tab_close_menu(ui,&key,&group);
+            self.tab_close_menu(ui,tiles,&key,&group);
         });
         button_response
     }
@@ -413,8 +432,9 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             Some(key) => self.group_tag_for_key(key),
             _ => None,
         };
-        let folder_icon = pane_key.is_some_and(|key| is_folder_pane_key(key));
-        let git_icon = pane_key.is_some_and(|key| key == GIT_REVIEW_KEY);
+        let pane_kind = pane_key.map(|key| PaneKind::of(key));
+        let folder_icon = pane_kind == Some(PaneKind::Folder);
+        let git_icon = pane_kind == Some(PaneKind::GitReview);
         let dirty = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
             .parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()));
         // A tag whose file was deleted: its dot shows, in red, edited or not.
@@ -450,7 +470,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // rounded above, flush below, with no outline separating the two.
             let focused = workspace_has_focus(ui.ctx()) && self.cx.model.active == self.kit_index
                 && pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index].current_pane.as_ref() == Some(key));
-            crate::app::shell::frame::paint_connected_tab(ui, tab_rect, bg, state.active, focused);
+            crate::app::shell::frame::tab_paint::paint_connected_tab(ui, tab_rect, bg, state.active, focused);
             // A missing tag's tab is tinted the red of its dot, edited or not.
             if dirty || missing {
                 let tint = if missing { disk_missing_icon() } else { crate::app::browser::modified_text() };
@@ -501,7 +521,10 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                         2.0, color,
                     );
                 }
-                let close_id = ui.auto_id_with("tab_close_btn");
+                // Derived from the tab's own id, which follows the tile: an
+                // auto id comes from the tab bar's counter and shifts when tabs
+                // are opened, closed or reordered.
+                let close_id = id.with("close");
                 let close_response = ui
                     .interact(close_rect, close_id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::Default);
@@ -583,17 +606,66 @@ impl TagPaneBehavior<'_, '_, '_> {
         // The Bitmap Library, Model Library, and Blam! are not tags and have no
         // group icon; `Some(0)` here would reserve icon space and paint
         // whatever group zero resolves to.
-        if key == BITMAP_LIBRARY_KEY
-            || key == MODEL_LIBRARY_KEY
-            || key == GIT_REVIEW_KEY
-            || key == BLAM_KEY
-        {
+        if PaneKind::of(key).is_tool() {
             return None;
         }
         self.tab_labels
             .get(key)
             .and_then(|(_, group_tag)| *group_tag)
     }
+}
+
+/// What a pane key opens: a folder, one of the tool panes, or a tag.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaneKind {
+    Folder,
+    BitmapLibrary,
+    ModelLibrary,
+    GitReview,
+    Blam,
+    Tag,
+}
+
+impl PaneKind {
+    fn of(key: &str) -> Self {
+        match key {
+            BITMAP_LIBRARY_KEY => Self::BitmapLibrary,
+            MODEL_LIBRARY_KEY => Self::ModelLibrary,
+            GIT_REVIEW_KEY => Self::GitReview,
+            BLAM_KEY => Self::Blam,
+            _ if is_folder_pane_key(key) => Self::Folder,
+            _ => Self::Tag,
+        }
+    }
+
+    /// The panes that are tools rather than tags or folders: the Bitmap
+    /// Library, Model Library, Git Review and Blam!.
+    fn is_tool(self) -> bool {
+        self.tool_title().is_some()
+    }
+
+    /// A tool pane's fixed tab title; `None` for folders and tags.
+    fn tool_title(self) -> Option<&'static str> {
+        match self {
+            Self::BitmapLibrary => Some(BITMAP_LIBRARY_TITLE),
+            Self::ModelLibrary => Some(MODEL_LIBRARY_TITLE),
+            Self::GitReview => Some(GIT_REVIEW_TITLE),
+            Self::Blam => Some(BLAM_TITLE),
+            Self::Folder | Self::Tag => None,
+        }
+    }
+}
+
+/// The keys of a tab group's panes, in tab order. Only the group's Tabs
+/// container is held out of `tiles` while its tabs draw; the panes are there.
+fn group_keys(tiles: &egui_tiles::Tiles<String>, group: &[egui_tiles::TileId]) -> Vec<String> {
+    group
+        .iter()
+        .filter_map(|id| match tiles.get(*id) {
+            Some(egui_tiles::Tile::Pane(pane)) => Some(pane.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Resolve every open pane's tab label and group tag in a single pass over
@@ -615,25 +687,14 @@ fn tab_labels_for_open_panes(
         if labels.contains_key(key) {
             continue;
         }
-        if key == BITMAP_LIBRARY_KEY {
+        let kind = PaneKind::of(key);
+        if let Some(title) = kind.tool_title() {
             // No group, so no icon: `group_tag_for_key` reads this map, and
             // the bitmap group's icon would claim this is a bitmap tag.
-            labels.insert(key.clone(), (BITMAP_LIBRARY_TITLE.to_owned(), None));
+            labels.insert(key.clone(), (title.to_owned(), None));
             continue;
         }
-        if key == MODEL_LIBRARY_KEY {
-            labels.insert(key.clone(), (MODEL_LIBRARY_TITLE.to_owned(), None));
-            continue;
-        }
-        if key == GIT_REVIEW_KEY {
-            labels.insert(key.clone(), (GIT_REVIEW_TITLE.to_owned(), None));
-            continue;
-        }
-        if key == BLAM_KEY {
-            labels.insert(key.clone(), (BLAM_TITLE.to_owned(), None));
-            continue;
-        }
-        if is_folder_pane_key(key) {
+        if kind == PaneKind::Folder {
             let label = view
                 .browser
                 .folder_browsers
@@ -652,13 +713,13 @@ fn tab_labels_for_open_panes(
 
 /// The entry a tag pane shows: from the kit's source, one of its favorites
 /// from outside it, or an open tag whose file is missing.
-fn tag_pane_entry(kit: &Kit, key: &str) -> Option<TagEntry> {
-    kit.entry_for_key(key).cloned()
+fn tag_pane_entry<'a>(kit: &'a Kit, key: &str) -> Option<&'a TagEntry> {
+    kit.entry_for_key(key)
 }
 
 /// One open tag pane's caches, filled before the tiles draw.
 struct TagPaneCaches {
-    def_docs: Option<Rc<DefDocs>>,
+    def_docs: Option<std::sync::Arc<DefDocs>>,
     ce_sound: Option<Arc<crate::core::source::ce_audio::CeSoundBinding>>,
 }
 
@@ -698,19 +759,25 @@ impl Baboon {
                 })
                 .collect();
             for key in keys {
-                if is_folder_pane_key(&key) {
-                    self.refresh_folder_browser_pane(kit_index, &key, ctx);
-                } else if key == BITMAP_LIBRARY_KEY {
-                    self.refresh_thumbnail_library::<Bitmaps>(kit_index, ctx);
-                } else if key == MODEL_LIBRARY_KEY {
-                    self.refresh_thumbnail_library::<Models>(kit_index, ctx);
-                } else if key == GIT_REVIEW_KEY || key == BLAM_KEY {
-                } else if let Some(entry) = tag_pane_entry(&self.model.kits[kit_index], &key) {
-                    let def_docs = self.def_docs_for_entry(kit_index, &entry);
-                    let ce_sound = self.ce_sound_binding(kit_index, &entry.key, &entry);
-                    inputs
-                        .tags
-                        .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });
+                match PaneKind::of(&key) {
+                    PaneKind::Folder => self.refresh_folder_browser_pane(kit_index, &key, ctx),
+                    PaneKind::BitmapLibrary => self.refresh_thumbnail_library::<Bitmaps>(kit_index, ctx),
+                    PaneKind::ModelLibrary => self.refresh_thumbnail_library::<Models>(kit_index, ctx),
+                    PaneKind::GitReview | PaneKind::Blam => {}
+                    PaneKind::Tag => {
+                        let Some(group_tag) =
+                            tag_pane_entry(&self.model.kits[kit_index], &key).map(|entry| entry.group_tag)
+                        else {
+                            continue;
+                        };
+                        // Borrowed, not copied out per pane per frame: what the
+                        // caches need is read from the kit's entry in place.
+                        let def_docs = self.def_docs_for_group(kit_index, group_tag);
+                        let ce_sound = self.ce_sound_binding_for_key(kit_index, &key);
+                        inputs
+                            .tags
+                            .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });
+                    }
                 }
             }
         }
@@ -770,7 +837,7 @@ pub(in crate::app) fn draw_tag_tiles(
             let tab = behavior.active_tab_rects.get(id);
             let focused = workspace_has_focus(ui.ctx()) && cx.model.active == kit_index
                 && cx.model.kits[kit_index].current_pane.as_ref() == Some(key);
-            crate::app::shell::frame::paint_page_outline(ui, rect, page_corners(rect, tab), tab, focused);
+            crate::app::shell::frame::tab_paint::paint_page_outline(ui, rect, page_corners(rect, tab), tab, focused);
         }
     }
     let TagPaneBehavior {
@@ -816,13 +883,35 @@ pub(in crate::app) fn draw_tag_tiles(
     if let Some(key) = discard {
         cx.send(AppAction::DiscardChanges { kit, key });
     }
-    if let Some((key, open)) = expand {
-        parts.views[kit].pending_expand.insert(key, open);
+    if let Some((key, pending)) = expand {
+        parts.views[kit].pending_expand.insert(key, pending);
     }
     if let Some((keys,keep))=close_group {
-        cx.send(AppAction::Close(PendingCloseAction::CloseTabGroup {kit,keys,keep}));
+        cx.send(AppAction::Close(PendingCloseAction::TabGroup {kit,keys,keep}));
     }
     for key in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::CloseTab(key)));
+        cx.send(AppAction::Close(PendingCloseAction::Tab { kit, key }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_panes_are_told_apart_from_tags_and_folders() {
+        for key in [BITMAP_LIBRARY_KEY, MODEL_LIBRARY_KEY, GIT_REVIEW_KEY, BLAM_KEY] {
+            assert!(PaneKind::of(key).is_tool(), "{key} should take the close-only tab menu");
+        }
+        assert_eq!(PaneKind::of("objects\\weapons\\rifle\\assault_rifle.weapon"), PaneKind::Tag);
+    }
+
+    #[test]
+    fn a_tab_groups_keys_are_read_from_its_tile_ids_in_order() {
+        let mut tiles = egui_tiles::Tiles::<String>::default();
+        let a = tiles.insert_pane("a".to_owned());
+        let b = tiles.insert_pane("b".to_owned());
+        let tabs = tiles.insert_tab_tile(vec![a, b]);
+        assert_eq!(group_keys(&tiles, &[b, tabs, a]), vec!["b".to_owned(), "a".to_owned()]);
     }
 }

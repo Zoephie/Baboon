@@ -1,9 +1,10 @@
 //! The import-tool error overlay: each primitive drawn in its colour, and the hover that names it.
 
-use super::super::{
-    ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewState, PreviewCamera,
-    model_layer_visible,
+use crate::app::model_preview::{
+    data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape}, state::ModelPreviewState,
+    common::camera::PreviewCamera, frame::model_layer_visible,
 };
+use crate::app::model_preview::animation::skin_point;
 use super::screen::{
     draw_preview_hover_label, point_in_polygon, point_segment_distance, polygon_area_twice,
     polygon_edges, screen_edge_length,
@@ -43,6 +44,11 @@ pub(in crate::app::model_preview) fn draw_model_errors(
         .then(|| ui.input(|input| input.pointer.hover_pos()))
         .flatten();
     let mut hover = ErrorHoverState::new(pointer);
+    let view = ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    };
 
     for error in errors {
         if !model_layer_visible(state, error.layer)
@@ -52,15 +58,7 @@ pub(in crate::app::model_preview) fn draw_model_errors(
         }
         let color = model_error_color(error);
         let label_color = Color32::from_rgb(error.color[0], error.color[1], error.color[2]);
-        draw_model_error_shape(
-            painter,
-            camera,
-            error,
-            color,
-            label_color,
-            skinning_rows,
-            &mut hover,
-        );
+        draw_model_error_shape(view, error, color, label_color, &mut hover);
     }
 
     if let Some(hovered) = hover.closest {
@@ -137,15 +135,27 @@ impl<'a> ErrorHoverState<'a> {
     }
 }
 
+/// What every error overlay of a frame is drawn through: the painter, the
+/// camera that projects it, and the skinning rows that pose its points.
+#[derive(Clone, Copy)]
+struct ErrorView<'v> {
+    painter: &'v egui::Painter,
+    camera: &'v PreviewCamera,
+    skinning_rows: Option<&'v [[f32; 4]]>,
+}
+
 fn draw_model_error_shape<'a>(
-    painter: &egui::Painter,
-    camera: &PreviewCamera,
+    view: ErrorView<'_>,
     error: &'a ModelErrorPrimitive,
     color: Color32,
     label_color: Color32,
-    skinning_rows: Option<&[[f32; 4]]>,
     hover: &mut ErrorHoverState<'a>,
 ) {
+    let ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    } = view;
     match &error.shape {
         ModelErrorShape::Point(point) => {
             let Some(position) = project_error_point(camera, point, skinning_rows) else {
@@ -161,11 +171,7 @@ fn draw_model_error_shape<'a>(
             length,
         } => {
             let start_world = animated_error_point(point, skinning_rows);
-            let end_world = [
-                start_world[0] + normal[0] * length,
-                start_world[1] + normal[1] * length,
-                start_world[2] + normal[2] * length,
-            ];
+            let end_world = animated_error_vector_end(point, *normal, *length, skinning_rows);
             let (start, end) = (camera.project(start_world), camera.project(end_world));
             if !start.in_front || !end.in_front {
                 return;
@@ -184,30 +190,24 @@ fn draw_model_error_shape<'a>(
             }
         }
         ModelErrorShape::Face(points) => {
-            draw_model_error_face(
-                painter,
-                camera,
-                error,
-                points,
-                color,
-                label_color,
-                skinning_rows,
-                hover,
-            );
+            draw_model_error_face(view, error, points, color, label_color, hover);
         }
     }
 }
 
 fn draw_model_error_face<'a>(
-    painter: &egui::Painter,
-    camera: &PreviewCamera,
+    view: ErrorView<'_>,
     error: &'a ModelErrorPrimitive,
     points: &[ModelErrorPoint],
     color: Color32,
     label_color: Color32,
-    skinning_rows: Option<&[[f32; 4]]>,
     hover: &mut ErrorHoverState<'a>,
 ) {
+    let ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    } = view;
     let Some(projected) = project_error_points(camera, points, skinning_rows) else {
         return;
     };
@@ -267,46 +267,79 @@ fn project_error_points(
         .collect()
 }
 
-fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4]]>) -> [f32; 3] {
-    let Some(rows) = skinning_rows else {
-        return point.position;
+/// Where an error vector from `point` along `normal` ends as posed: its
+/// bind-pose end skinned by the start's own nodes, so the vector turns with
+/// the part it reports rather than keeping its bind-pose direction.
+fn animated_error_vector_end(
+    point: &ModelErrorPoint,
+    normal: [f32; 3],
+    length: f32,
+    skinning_rows: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    let end = ModelErrorPoint {
+        position: std::array::from_fn(|axis| point.position[axis] + normal[axis] * length),
+        ..point.clone()
     };
-    // As the vertex shader does: by the weights of the nodes that exist,
-    // over their sum.
-    let mut result = [0.0; 3];
-    let mut applied = 0.0;
-    for (&index, &weight) in point.node_indices.iter().zip(&point.node_weights) {
-        if index < 0 || weight <= 0.0 {
-            continue;
-        }
-        let start = index as usize * 3;
-        let Some(matrix) = rows.get(start..start + 3) else {
-            continue;
-        };
-        applied += weight;
-        for axis in 0..3 {
-            result[axis] += weight
-                * (matrix[axis][0] * point.position[0]
-                    + matrix[axis][1] * point.position[1]
-                    + matrix[axis][2] * point.position[2]
-                    + matrix[axis][3]);
-        }
-    }
-    if applied <= f32::EPSILON {
-        return point.position;
-    }
-    result.map(|axis| axis / applied)
+    animated_error_point(&end, skinning_rows)
+}
+
+/// Where `point` sits as posed: skinned as the vertex shader skins the face
+/// it reports ([`skin_point`]), so it stays on the drawn face.
+fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4]]>) -> [f32; 3] {
+    skin_point(point.position, point.node_indices.map(f32::from), point.node_weights, skinning_rows)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
+    use crate::app::model_preview::data::{
         ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer,
     };
-    use super::super::screen::{point_in_polygon, polygon_area_twice};
+    use crate::app::model_preview::viewport::screen::{point_in_polygon, polygon_area_twice};
     use super::*;
     use eframe::egui;
     use eframe::egui::Color32;
+
+    #[test]
+    fn an_error_vector_turns_with_the_node_it_is_skinned_to() {
+        let point = ModelErrorPoint {
+            position: [1.0, 0.0, 0.0],
+            node_indices: [0, -1, -1, -1],
+            node_weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        // Node 0 turned a quarter about z.
+        let rows = [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let start = animated_error_point(&point, Some(&rows));
+        let end = animated_error_vector_end(&point, [1.0, 0.0, 0.0], 2.0, Some(&rows));
+        let along: Vec<f32> = (0..3).map(|axis| end[axis] - start[axis]).collect();
+        assert!((along[0]).abs() < 1e-6 && (along[1] - 2.0).abs() < 1e-6, "{along:?}");
+        let unposed = animated_error_vector_end(&point, [1.0, 0.0, 0.0], 2.0, None);
+        assert_eq!(unposed, [3.0, 0.0, 0.0]);
+    }
+
+    /// An error point with a dangling influence (a NONE node index that
+    /// still carries weight) lands where the vertex shader puts a face vertex
+    /// with the same influences: node 0 for the NONE index, over the total
+    /// weight, so the point sits on the drawn face.
+    #[test]
+    fn an_error_point_sits_where_the_shader_puts_its_face() {
+        // Node 0 stays put; node 1 moves everything one unit along x.
+        let rows = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let point = ModelErrorPoint {
+            position: [0.0; 3],
+            node_indices: [1, -1, -1, -1],
+            node_weights: [0.5, 0.5, 0.0, 0.0],
+        };
+        let face_vertex = skin_point([0.0; 3], [1.0, -1.0, -1.0, -1.0], [0.5, 0.5, 0.0, 0.0], Some(&rows));
+        assert_eq!(animated_error_point(&point, Some(&rows)), face_vertex);
+        assert_eq!(face_vertex, [0.5, 0.0, 0.0]);
+    }
 
     #[test]
     fn error_face_hover_detects_inside_and_outside_points() {
@@ -331,7 +364,7 @@ mod tests {
     #[test]
     fn error_overlay_uses_the_primitives_authored_color() {
         let error = ModelErrorPrimitive {
-            label: "open edge".to_owned(),
+            label: "open edge".into(),
             non_critical: false,
             color: [12, 34, 56, 78],
             layer: ModelPreviewLayer::Collision,

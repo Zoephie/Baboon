@@ -24,16 +24,26 @@ fn entry_name_field(element: TagStruct<'_>, prefix: &str) -> Option<(String, Str
     None
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The labeler an entry without a name field is labelled by, built once for
+/// `tag` rather than once per row: the game's label rules sit behind a lock.
+fn entry_labeler<'a>(
+    tag: &'a TagFile,
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    definitions_root: Option<&std::path::Path>,
+) -> crate::app::editor::fields::BlockLabeler<'a> {
+    crate::app::editor::fields::BlockLabeler::for_tag(definitions_root, game, tag.group().tag, Some(tag.root()), names)
+}
+
+/// One table row for entry `index` of `tag`'s block at `path`. `labeler` is
+/// [`entry_labeler`] for the same `tag`.
 fn table_row(
     tag: &TagFile,
     path: &str,
     index: usize,
     id: u64,
     original: Option<usize>,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    definitions_root: Option<&std::path::Path>,
+    labeler: &crate::app::editor::fields::BlockLabeler<'_>,
 ) -> Result<BlockTableRow, String> {
     let field = tag
         .root()
@@ -44,11 +54,7 @@ fn table_row(
     let (name_field, name) = match entry_name_field(element, "") {
         Some((field, name)) => (Some(field), name),
         // No name to edit: show the label the game's editor gives the entry.
-        None => (
-            None,
-            crate::app::editor::fields::BlockLabeler::for_tag(definitions_root, game, tag.group().tag, Some(tag.root()), names)
-                .bare_label(path, block, index),
-        ),
+        None => (None, labeler.bare_label(path, block, index)),
     };
     Ok(BlockTableRow {
         id,
@@ -67,17 +73,7 @@ impl BlockTableState {
     /// Validate on a fresh copy; a failed rename or index remap never partly
     /// mutates even the staged tag, much less the live document.
     pub(in crate::app) fn candidate(&self) -> Result<TagFile, String> {
-        let bytes = self
-            .tag
-            .write_to_bytes()
-            .map_err(|error| error.to_string())?;
-        let mut candidate = crate::core::source::read_tag_from_bytes(
-            &bytes,
-            self.game,
-            self.definitions_root.as_deref(),
-            self.tag.group().tag,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut candidate = self.tag.clone();
         for (index, row) in self.rows.iter().enumerate() {
             if row.name == row.stored_name {
                 continue;
@@ -118,7 +114,45 @@ impl BlockTableState {
             row.stored_name = row.name.clone();
         }
         let mut next_id = self.next_id;
-        for kind in kinds {
+        // One path, lent to each op and taken back, and each kind moved into
+        // its op: a 500-row delete cloned both 500 times, and a paste cloned
+        // its elements once more only to build an op it borrowed.
+        let mut path = self.request.path.clone();
+        let mut kinds = kinds.into_iter().peekable();
+        while let Some(kind) = kinds.next() {
+            // A run of deletes (a multi-row delete) is one change to the tag
+            // and one remap of its indices, not one per row.
+            if let BlockOpKind::Delete(first) = kind
+                && let Some(BlockOpKind::Delete(_)) = kinds.peek()
+            {
+                let mut deletes = vec![first];
+                while let Some(BlockOpKind::Delete(at)) = kinds.peek() {
+                    deletes.push(*at);
+                    kinds.next();
+                }
+                let in_range = candidate
+                    .root()
+                    .field_path(&self.request.path)
+                    .and_then(|field| field.as_block().map(|block| block.len()))
+                    .and_then(|len| crate::core::document::apply::original_positions_of_deletes(len, &deletes))
+                    .is_some();
+                if in_range {
+                    crate::core::document::apply::apply_block_deletes_with_targets(&mut candidate, &self.request.path, &deletes, &targets)?;
+                    for at in deletes {
+                        rows.remove(at);
+                    }
+                    continue;
+                }
+                // One is out of range, or the block is gone: replay them one
+                // at a time, for that op's own error.
+                for at in deletes {
+                    let op = BlockOp { path, kind: BlockOpKind::Delete(at) };
+                    apply_one_block_op_with_targets(&mut candidate, &op, &targets)?;
+                    path = op.path;
+                    rows.remove(at);
+                }
+                continue;
+            }
             let (len, cap) = {
                 let field = candidate
                     .root()
@@ -129,7 +163,9 @@ impl BlockTableState {
             };
             let adds = match &kind {
                 BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => 1,
-                BlockOpKind::Paste { elements, .. } => elements.len(),
+                BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
+                    elements.len()
+                }
                 _ => 0,
             };
             if cap != 0 && adds > 0 && len + adds > cap {
@@ -139,14 +175,10 @@ impl BlockTableState {
                     format!("Adding {adds} entries would exceed this block's maximum of {cap}")
                 });
             }
-            apply_one_block_op_with_targets(
-                &mut candidate,
-                &BlockOp {
-                    path: self.request.path.clone(),
-                    kind: kind.clone(),
-                },
-                &targets,
-            )?;
+            let op = BlockOp { path, kind };
+            apply_one_block_op_with_targets(&mut candidate, &op, &targets)?;
+            let BlockOp { path: lent, kind } = op;
+            path = lent;
             match kind {
                 BlockOpKind::Reorder { order } => {
                     rows = order.into_iter().map(|index| rows[index].clone()).collect();
@@ -160,9 +192,7 @@ impl BlockTableState {
                             index,
                             next_id,
                             None,
-                            names,
-                            self.game,
-                            self.definitions_root.as_deref(),
+                            &entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref()),
                         )?,
                     );
                     next_id += 1;
@@ -174,9 +204,7 @@ impl BlockTableState {
                         rows.len(),
                         next_id,
                         None,
-                        names,
-                        self.game,
-                        self.definitions_root.as_deref(),
+                        &entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref()),
                     )?);
                     next_id += 1;
                 }
@@ -190,7 +218,8 @@ impl BlockTableState {
                 BlockOpKind::Delete(index) => {
                     rows.remove(index);
                 }
-                BlockOpKind::Paste { at, elements } => {
+                BlockOpKind::Paste { at, elements } | BlockOpKind::Duplicates { at, elements } => {
+                    let labeler = entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref());
                     for index in at..at + elements.len() {
                         rows.insert(
                             index,
@@ -200,9 +229,7 @@ impl BlockTableState {
                                 index,
                                 next_id,
                                 None,
-                                names,
-                                self.game,
-                                self.definitions_root.as_deref(),
+                                &labeler,
                             )?,
                         );
                         next_id += 1;
@@ -295,43 +322,53 @@ impl BlockTableState {
             return Err("Select the entries to copy first".to_owned());
         }
         Ok(BlockClipboard {
+            game: self.game,
             group_tag: self.tag.group().tag,
             block_path: self.request.path.clone(),
             label: self.request.label.clone(),
             element_size: Some(element_size),
             whole_block: false,
-            elements,
+            elements: elements.into(),
             id: BlockClipboard::next_id(),
         })
     }
 
     /// How many entries `clip` would paste here, or why it can't.
     pub(in crate::app) fn paste_count(&self, clip: Option<&BlockClipboard>) -> Result<usize, &'static str> {
-        use crate::app::editor::fields::strip_element_indices;
+        use crate::app::editor::fields::PasteGate;
         let clip = clip.ok_or("Copy entries from this block first")?;
-        if clip.group_tag != self.tag.group().tag
-            || strip_element_indices(&clip.block_path) != strip_element_indices(&self.request.path)
-        {
-            return Err("The copied entries come from a different block");
-        }
         let element_size = self
             .tag
             .root()
             .field_path(&self.request.path)
             .and_then(|field| field.as_block())
             .map(|block| block.element_size());
-        if clip.element_size != element_size {
-            return Err("The copied entries use a different struct version and cannot be pasted here");
+        match clip.paste_gate(self.game, self.tag.group().tag, &self.request.path, element_size) {
+            PasteGate::Ready { count, .. } => Ok(count),
+            PasteGate::Empty => Err("The copied entries come from a different block"),
+            PasteGate::OtherGame => Err("The copied entries come from another game's tag"),
+            PasteGate::VersionMismatch => {
+                Err("The copied entries use a different struct version and cannot be pasted here")
+            }
         }
-        Ok(clip.elements.len())
     }
 
     /// Insert `clip`'s entries after the selection (at the end when nothing
     /// is selected), and select them.
     pub(in crate::app) fn paste(&mut self, clip: &BlockClipboard, names: &TagNameIndex) -> Result<(), String> {
         self.paste_count(Some(clip))?;
-        if let Some(mark) = self.marked.take_if(|mark| mark.cut && mark.clip == clip.id) {
-            return self.move_cut(&mark.ids, names);
+        // The cut mark goes only once the move has happened: taken first, a
+        // failed move left the cut a plain copy, and the next Paste inserted
+        // duplicates instead of moving.
+        if let Some(ids) = self
+            .marked
+            .as_ref()
+            .filter(|mark| mark.cut && mark.clip == clip.id)
+            .map(|mark| mark.ids.clone())
+        {
+            self.move_cut(&ids, names)?;
+            self.marked = None;
+            return Ok(());
         }
         let at = self.selected_indices().last().map_or(self.rows.len(), |last| last + 1);
         let first = self.next_id;
@@ -380,7 +417,7 @@ impl BlockTableState {
     /// selected they go to the end.
     fn move_cut(&mut self, cut: &std::collections::BTreeSet<u64>, names: &TagNameIndex) -> Result<(), String> {
         if !self.selected.is_empty() && self.selected.is_subset(cut) {
-            self.selected = cut.clone();
+            self.selected.clone_from(cut);
             self.anchor = self.selected.first().copied();
             return Ok(());
         }
@@ -399,7 +436,7 @@ impl BlockTableState {
         if order.iter().copied().ne(0..self.rows.len()) {
             self.stage_all(vec![BlockOpKind::Reorder { order }], names)?;
         }
-        self.selected = cut.clone();
+        self.selected.clone_from(cut);
         self.anchor = self.selected.first().copied();
         Ok(())
     }
@@ -412,7 +449,7 @@ impl BlockTableState {
             return Ok(());
         };
         let first = self.next_id;
-        self.stage_all(vec![BlockOpKind::Paste { at: last + 1, elements }], names)?;
+        self.stage_all(vec![BlockOpKind::Duplicates { at: last + 1, elements: elements.into() }], names)?;
         self.select_added(first);
         Ok(())
     }
@@ -469,7 +506,7 @@ pub(in crate::app) fn block_table_for(
     names: &TagNameIndex,
     request: BlockTableRequest,
 ) -> Result<BlockTableState, String> {
-    let baseline_bytes = doc.tag.write_to_bytes().map_err(|error| error.to_string())?;
+    let baseline_bytes = doc.tag().write_to_bytes().map_err(|error| error.to_string())?;
     let game = source.and_then(|source| source.game);
     let definitions_root = source.and_then(|source| match &source.source {
         TagSource::LooseFolder {
@@ -477,13 +514,10 @@ pub(in crate::app) fn block_table_for(
         } => Some(definitions_root.clone()),
         _ => None,
     });
-    let tag = crate::core::source::read_tag_from_bytes(
-        &baseline_bytes,
-        game,
-        definitions_root.as_deref(),
-        doc.tag.group().tag,
-    )
-    .map_err(|error| error.to_string())?;
+    // The staged copy is a clone; the baseline stays as bytes because
+    // "unchanged" is asked of what Save would write (`TagFile` has no
+    // equality of its own).
+    let tag = doc.tag().clone();
     let request_selected = request.selected;
     let count = tag
         .root()
@@ -491,8 +525,9 @@ pub(in crate::app) fn block_table_for(
         .and_then(|field| field.as_block())
         .ok_or("Field is not a block")?
         .len();
+    let labeler = entry_labeler(&tag, names, game, definitions_root.as_deref());
     let rows = (0..count)
-        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), names, game, definitions_root.as_deref()))
+        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), &labeler))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(BlockTableState {
         kit,
@@ -531,7 +566,7 @@ impl Baboon {
             if self.model.editing_kit_is_read_only(kit_index) {
                 return Err("This editing kit is read-only".to_owned());
             }
-            if matches!(table.request.path.as_str(), "messages" | "message elements")
+            if super::hud_messages::is_hud_message_block_path(&table.request.path)
                 && self.hud_message_usage(kit_index, &table.tag_key).locked(self.model.prefs.expert_mode)
                 && table.has_changes() {
                 return Err(super::hud_messages::EXPERT_REQUIRED.to_owned());
@@ -552,17 +587,16 @@ impl Baboon {
                 .unwrap_or(0);
             ctx.data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::unique((
-                        "field_edit",
+                    crate::app::editor::state::field_widget_id(
                         &table.request.view_scope,
                         &table.tag_key,
-                        ("block_sel", &table.request.path),
-                    )),
+                        ("block_sel", table.request.path.as_str()),
+                    ),
                     selected,
                 )
             });
             self.invalidate_tag_caches_in(kit_index, &table.tag_key);
-            self.model.status = format!("Reorganized {} (unsaved)", table.request.label);
+            self.model.info(format!("Reorganized {} (unsaved)", table.request.label));
             ctx.request_repaint();
             Ok(())
         })();
@@ -587,8 +621,8 @@ fn commit_table_document(table: &BlockTableState, doc: &mut TagDocument) -> Resu
         return Ok(false);
     }
     doc.journal.end_edit_window();
-    doc.journal.begin_edit(&doc.tag, "Reorganize Block Entries");
-    doc.tag = candidate;
+    doc.journal_begin_edit("Reorganize Block Entries");
+    doc.replace(candidate);
     doc.dirty.touch();
     doc.note_layout_change();
     doc.journal.end_edit_window();
@@ -662,10 +696,10 @@ mod tests {
             return;
         }
         let defs = crate::core::bundled::locate_definitions_root();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         let tag = crate::core::source::read_tag_at_path(&chud, game, Some(&defs), u32::from_be_bytes(*b"chgd")).unwrap();
         let names = TagNameIndex::default();
-        let row = table_row(&tag, "skins", 1, 1, Some(1), &names, game, Some(&defs)).unwrap();
+        let row = table_row(&tag, "skins", 1, 1, Some(1), &entry_labeler(&tag, &names, game, Some(&defs))).unwrap();
         assert_eq!(row.name_field, None);
         assert_eq!(row.name, "dervish");
     }
@@ -690,9 +724,10 @@ mod tests {
         )
         .unwrap();
         let names = TagNameIndex::default();
+        let labeler = entry_labeler(&tag, &names, None, None);
         let rows = (0..3)
             .map(|index| {
-                table_row(&tag, "variants", index, index as u64, Some(index), &names, None, None).unwrap()
+                table_row(&tag, "variants", index, index as u64, Some(index), &labeler).unwrap()
             })
             .collect();
         BlockTableState {
@@ -704,7 +739,7 @@ mod tests {
                 view_scope: "test".to_owned(),
                 selected: 0,
             },
-            stamp: (1, 0),
+            stamp: crate::core::document::ContentStamp { document: 1, revision: 0 },
             game,
             definitions_root,
             tag,
@@ -724,7 +759,6 @@ mod tests {
     #[test]
     fn staged_reorder_and_rename_keep_nested_data_and_references_attached() {
         let live = fixture();
-        let bytes = live.write_to_bytes().unwrap();
         let mut table = staged(&live);
         table.rows[2].name = "renamed_variant".to_owned();
         table
@@ -781,8 +815,6 @@ mod tests {
                 );
             }
         }
-        drop(table); // Cancel discards the private copy.
-        assert_eq!(live.write_to_bytes().unwrap(), bytes);
     }
 
     #[test]
@@ -876,8 +908,8 @@ mod tests {
     #[test]
     fn save_is_one_undo_step_and_conflicts_or_failed_names_leave_document_untouched() {
         let mut doc = TagDocument::clean(fixture());
-        let before = doc.tag.write_to_bytes().unwrap();
-        let mut table = staged(&doc.tag);
+        let before = doc.tag().write_to_bytes().unwrap();
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         assert!(!commit_table_document(&table, &mut doc).unwrap());
         assert!(!doc.dirty.is_set());
@@ -892,11 +924,11 @@ mod tests {
             )
             .unwrap();
         assert!(commit_table_document(&table, &mut doc).unwrap());
-        let after = doc.tag.write_to_bytes().unwrap();
+        let after = doc.tag().write_to_bytes().unwrap();
         assert!(doc.dirty.is_set());
-        let (undo, label) = doc.journal.undo(&doc.tag).unwrap();
+        let (undo, label) = doc.journal_undo().unwrap();
         assert!(
-            undo.as_ref() == &before,
+            undo.test_bytes() == before,
             "undo restores the exact original bytes"
         );
         assert_eq!(label, "Reorganize Block Entries");
@@ -904,36 +936,36 @@ mod tests {
             !doc.journal.can_undo(),
             "the entire staged session is one step"
         );
-        doc.tag = TagFile::read_from_bytes(&undo).unwrap();
-        let (redo, _) = doc.journal.redo(&doc.tag).unwrap();
-        assert!(redo.as_ref() == &after, "redo restores the staged commit");
+        doc.replace(undo.test_tag());
+        let (redo, _) = doc.journal_redo().unwrap();
+        assert!(redo.test_bytes() == after, "redo restores the staged commit");
 
         let mut doc = TagDocument::clean(fixture());
-        let before_failed_name = doc.tag.write_to_bytes().unwrap();
-        let mut table = staged(&doc.tag);
+        let before_failed_name = doc.tag().write_to_bytes().unwrap();
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         table.rows[0].name_field = Some("no such field".to_owned());
         table.rows[0].name = "bad".to_owned();
         assert!(commit_table_document(&table, &mut doc).is_err());
         assert!(
-            doc.tag.write_to_bytes().unwrap() == before_failed_name,
+            doc.tag().write_to_bytes().unwrap() == before_failed_name,
             "a failed rename leaves the live document untouched"
         );
         assert!(!doc.dirty.is_set());
         assert!(!doc.journal.can_undo());
 
-        let mut table = staged(&doc.tag);
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         table.rows[0].name = "staged_name".to_owned();
-        apply_field_edit(&mut doc.tag, "variants[2]/name", "concurrent_name").unwrap();
+        apply_field_edit(doc.tag_mut(), "variants[2]/name", "concurrent_name").unwrap();
         doc.dirty.touch();
-        let concurrent = doc.tag.write_to_bytes().unwrap();
+        let concurrent = doc.tag().write_to_bytes().unwrap();
         assert!(
             commit_table_document(&table, &mut doc)
                 .unwrap_err()
                 .contains("changed while")
         );
-        assert_eq!(doc.tag.write_to_bytes().unwrap(), concurrent);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), concurrent);
         assert!(!doc.journal.can_undo());
     }
 
@@ -1068,6 +1100,19 @@ mod tests {
             3,
             "nested blocks come along"
         );
+        // A same-block index inside a pasted entry is left as authored (it
+        // came from another tag), while the entries already here that the
+        // paste pushed along are renumbered: variant_1 and variant_2 moved
+        // from 1 and 2 to 3 and 4.
+        let parents: Vec<Option<i128>> = (0..to.rows.len())
+            .map(|index| {
+                to.tag
+                    .root()
+                    .descend(&format!("variants[{index}]/regions[0]"))
+                    .and_then(|region| region.read_int_any("parent variant"))
+            })
+            .collect();
+        assert_eq!(parents, [Some(3), Some(1), Some(0), Some(4), Some(0)]);
         assert!(to.has_changes());
 
         // Nothing selected: they go at the end.
@@ -1076,9 +1121,24 @@ mod tests {
         assert_eq!(to.rows.len(), 7);
         assert_eq!(to.selected_indices(), vec![5, 6]);
 
-        let other = BlockClipboard { block_path: "variants[0]/regions".to_owned(), ..clip };
+        let other = BlockClipboard { block_path: "variants[0]/regions".to_owned(), ..clip.clone() };
         assert!(to.paste_count(Some(&other)).is_err(), "only the same block pastes");
         assert!(to.paste_count(None).is_err());
+
+        // Another game's tag can share the group, the block and even the element
+        // size while its fields differ: the same entries are refused there, by the
+        // rule the field tree's block headers use too.
+        assert_eq!(clip.game, to.game, "the copy records the game it came from");
+        let mut elsewhere = staged(&fixture());
+        elsewhere.game = Some(GameId::Halo3Odst);
+        assert_eq!(
+            elsewhere.paste_count(Some(&clip)),
+            Err("The copied entries come from another game's tag")
+        );
+        assert!(matches!(
+            clip.paste_gate(Some(GameId::Halo3Odst), elsewhere.tag.group().tag, &elsewhere.request.path, Some(clip.element_size.unwrap())),
+            crate::app::editor::fields::PasteGate::OtherGame
+        ));
     }
 
     #[test]
@@ -1124,7 +1184,7 @@ mod tests {
         // the entries' names, or a count when they have none.
         assert_eq!(table.clipboard_text(&clip), "variant_0");
         assert_eq!(clip.summary_text(), format!("1 '{}' entry", clip.label));
-        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2], ..clip.clone() };
+        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2].into(), ..clip.clone() };
         assert_eq!(two.summary_text(), format!("2 '{}' entries", clip.label));
 
         // Pasting straight after the cut leaves the rows where they are.
@@ -1157,6 +1217,40 @@ mod tests {
         assert!(table.marked.is_none(), "a change ends the marks");
     }
 
+    /// A duplicate's index fields mean what the original's do. Each variant's
+    /// region names the next variant (0 -> 1 -> 2 -> 0). Copies inserted after
+    /// the selection push the variants behind them along, and a copy -- not only
+    /// the original -- must follow the entry it named. Staging the copies as a
+    /// paste left them pointing at whatever now sat at the old index: duplicating
+    /// variant 1 alone made its copy name itself instead of variant 2.
+    #[test]
+    fn duplicated_entries_keep_naming_the_entries_their_originals_name() {
+        let names = TagNameIndex::default();
+        let parents = |table: &BlockTableState| -> Vec<Option<i128>> {
+            (0..table.rows.len())
+                .map(|index| {
+                    table
+                        .tag
+                        .root()
+                        .descend(&format!("variants[{index}]/regions[0]"))
+                        .and_then(|region| region.read_int_any("parent variant"))
+                })
+                .collect()
+        };
+
+        let mut one = staged(&fixture());
+        select(&mut one, &[1]);
+        one.duplicate_selection(&names).unwrap();
+        assert_eq!(names_of(&one), ["variant_0", "variant_1", "variant_1", "variant_2"]);
+        assert_eq!(parents(&one), [Some(1), Some(3), Some(3), Some(0)], "the copy no longer names variant_2");
+
+        let mut two = staged(&fixture());
+        select(&mut two, &[0, 1]);
+        two.duplicate_selection(&names).unwrap();
+        assert_eq!(names_of(&two), ["variant_0", "variant_1", "variant_0", "variant_1", "variant_2"]);
+        assert_eq!(parents(&two), [Some(1), Some(4), Some(1), Some(4), Some(0)]);
+    }
+
     #[test]
     fn the_selection_duplicates_together_and_deletes_in_one_change() {
         let names = TagNameIndex::default();
@@ -1180,5 +1274,49 @@ mod tests {
             table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
             Some(-1)
         );
+    }
+    /// A run of deletes staged together leaves the tag as the same deletes
+    /// applied one at a time do: references into the block remapped once,
+    /// the deleted entries' referrers unset, whichever order the run names
+    /// them in. A run with an index out of range stages nothing.
+    #[test]
+    fn a_run_of_deletes_is_the_same_tag_as_deleting_one_at_a_time() {
+        let names = TagNameIndex::default();
+        for deletes in [vec![2, 0], vec![0, 1], vec![1, 0, 0]] {
+            let mut table = staged(&fixture());
+            let mut one_at_a_time = table.tag.clone();
+            let targets = crate::core::index_targets::load(table.definitions_root.as_deref(), table.game, false).unwrap();
+            for &at in &deletes {
+                apply_one_block_op_with_targets(
+                    &mut one_at_a_time,
+                    &BlockOp { path: "variants".to_owned(), kind: BlockOpKind::Delete(at) },
+                    &targets,
+                )
+                .unwrap();
+            }
+            let mut expected_names = vec!["variant_0", "variant_1", "variant_2"];
+            for &at in &deletes {
+                expected_names.remove(at);
+            }
+            table.stage_all(deletes.iter().copied().map(BlockOpKind::Delete).collect(), &names).unwrap();
+            assert_eq!(names_of(&table), expected_names, "{deletes:?}");
+            assert_eq!(table.tag.write_to_bytes().unwrap(), one_at_a_time.write_to_bytes().unwrap(), "{deletes:?}");
+        }
+        // Deleting 1 then 0 leaves variant_2, whose region named variant 0:
+        // unset, where remapping by the first delete alone would have left
+        // it naming variant 0's old place, the survivor itself.
+        let mut table = staged(&fixture());
+        table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(0)], &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_2"]);
+        assert_eq!(
+            table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
+            Some(-1)
+        );
+
+        let mut table = staged(&fixture());
+        let before = table.tag.write_to_bytes().unwrap();
+        assert!(table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(5)], &names).is_err());
+        assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_2"]);
+        assert_eq!(table.tag.write_to_bytes().unwrap(), before, "a refused run stages nothing");
     }
 }

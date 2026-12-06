@@ -1,8 +1,8 @@
 //! What a frame holds of Halo CE's: each object's state, its point lights and
 //! the panel's plays of its event effects.
 
-use super::super::ModelPreviewData;
-use super::super::frame::ModelGpuFrame;
+use crate::app::model_preview::data::ModelPreviewData;
+use crate::app::model_preview::frame::ModelGpuFrame;
 
 /// What a frame holds of Halo CE's.
 #[derive(Clone, Default)]
@@ -34,6 +34,16 @@ impl CeFrame {
     /// `object`'s `A out` to `D out` this frame; none for one it has not.
     pub(in crate::app::model_preview) fn outputs_of(&self, object: u8) -> Option<[f32; 4]> {
         self.objects.get(object as usize).map(|state| state.outputs)
+    }
+
+    /// `object`'s outputs and change colors this frame; for one it has not,
+    /// zero outputs and white change colors.
+    pub(in crate::app::model_preview) fn state_of(&self, object: u8) -> ([f32; 4], [[f32; 3]; 4]) {
+        let state = self.objects.get(usize::from(object));
+        (
+            state.map_or([0.0; 4], |state| state.outputs),
+            state.map_or([[1.0; 3]; 4], |state| state.change_colors),
+        )
     }
 
     /// `object`'s change colors this frame; none for one it has not.
@@ -138,13 +148,7 @@ impl ModelGpuFrame {
             .sum::<f32>()
             .sqrt();
         let bones = self.bones.as_ref().map(|bones| bones.as_slice());
-        let state = |object: u8| {
-            let state = self.ce.objects.get(usize::from(object));
-            (
-                state.map_or([0.0; 4], |state| state.outputs),
-                state.map_or([[1.0; 3]; 4], |state| state.change_colors),
-            )
-        };
+        let state = |object: u8| self.ce.state_of(object);
         (0..self.ce.objects.len().max(1) as u8)
             .map(|object| {
                 super::lights::point_light_rows(&lights, object, center, reach, state, bones)

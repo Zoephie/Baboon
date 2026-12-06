@@ -29,13 +29,16 @@ fn segments(path: &str) -> Vec<&str> {
     tag_path::segments(path).collect()
 }
 
-/// Everything already occupying a name directly inside `parent_rel`: child
-/// folder labels and the leaf file names of tags sitting in it.
+/// The folder names already directly inside `parent_rel`: those holding
+/// tags, and pending ones the user made that are still empty.
 ///
-/// Both matter. A folder colliding with a subfolder is an obvious duplicate; a
-/// folder colliding with a *tag* leaf is worse, because a pak's directory index
-/// refuses a name that is both a file and a directory, so the collision would
-/// not surface until a write.
+/// Tags sitting directly in the parent are not counted. A tag leaf always
+/// carries its group extension, a dot no folder name may hold, so it can
+/// never equal a valid folder name. Nor does a stem clash (the folder
+/// `warthog` beside `warthog-model.ubulk`) matter to a pak: its directory
+/// index keeps directories and files in separate chains
+/// (`FIoDirectoryIndexEntry` and `FIoFileIndexEntry`), so names never collide
+/// across the two.
 fn folder_siblings(
     entries: &[TagEntry],
     pending: &std::collections::BTreeSet<String>,
@@ -56,7 +59,8 @@ fn folder_siblings(
 
     for entry in entries {
         let parts = segments(&entry.display_path);
-        if parts.len() <= parent.len() {
+        // A tag directly in the parent names no folder (see above).
+        if parts.len() <= parent.len() + 1 {
             continue;
         }
         let matches_parent = parent
@@ -138,8 +142,8 @@ impl Baboon {
     }
 
     /// Raise the Rename Folder dialog for a pending folder.
-    pub(in crate::app) fn open_rename_container_folder(&mut self, rel: String) {
-        let rel = normalize_folder_rel(&rel);
+    pub(in crate::app) fn open_rename_container_folder(&mut self, rel: &str) {
+        let rel = normalize_folder_rel(rel);
         let parent_rel = tag_path::parent(&rel).map(str::to_owned);
         let leaf = tag_path::name(&rel).to_owned();
         let kit = self.model.kits[self.model.active].id;
@@ -172,7 +176,7 @@ impl Baboon {
             return false;
         }
         let loose_root = self.model.kits[kit_index].source.as_ref().and_then(|source| {
-            if let TagSource::LooseFolder { root, .. } = &source.source { Some(root.clone()) } else { None }
+            source.source.loose_root().map(Path::to_path_buf)
         });
         if let Some(root) = loose_root {
             let result = (|| -> Result<_, String> {
@@ -204,7 +208,7 @@ impl Baboon {
                         pane.cached_generation = kit.generation;
                         pane.group_tree_for = None;
                     }
-                    self.model.status = format!("Created folder {}", tag_path::relative_tag_path(&relative));
+                    self.model.info(format!("Created folder {}", tag_path::relative_tag_path(&relative)));
                     return true;
                 }
                 Err(error) => {
@@ -239,7 +243,7 @@ impl Baboon {
                 self.model.kits[kit_index]
                     .pending_container_folders
                     .insert(rel.clone());
-                self.model.status = format!("Created folder {rel}");
+                self.model.info(format!("Created folder {rel}"));
             }
         }
         self.refresh_container_folder_tree(kit_index);
@@ -252,31 +256,15 @@ impl Baboon {
     /// `a` after `a` was renamed would seed an orphan at the old path on the
     /// next rebuild.
     fn rename_pending_container_folder(&mut self, kit_index: usize, old: &str, new: &str) {
-        let old_key = folder_key(old);
-        let prefix = format!("{old_key}/");
         let folders = &mut self.model.kits[kit_index].pending_container_folders;
-        let moved: Vec<String> = folders
-            .iter()
-            .filter(|folder| {
-                let key = folder_key(folder);
-                key == old_key || key.starts_with(&prefix)
-            })
-            .cloned()
-            .collect();
-        for folder in &moved {
-            folders.remove(folder);
-        }
-        for folder in &moved {
-            let suffix = &folder[old.len().min(folder.len())..];
-            folders.insert(format!("{new}{suffix}"));
-        }
-        self.model.status = format!("Renamed folder {old} to {new}");
+        move_pending_folders(folders, old, new);
+        self.model.info(format!("Renamed folder {old} to {new}"));
     }
 
     /// Retire a pending folder. Only ever called for one the browser drew as
     /// empty, so nothing beneath it can be stranded.
-    pub(in crate::app) fn delete_container_folder(&mut self, rel: String) {
-        let rel = normalize_folder_rel(&rel);
+    pub(in crate::app) fn delete_container_folder(&mut self, rel: &str) {
+        let rel = normalize_folder_rel(rel);
         let kit_index = self.model.active;
         let key = folder_key(&rel);
         let folders = &mut self.model.kits[kit_index].pending_container_folders;
@@ -288,7 +276,7 @@ impl Baboon {
         for folder in removed {
             folders.remove(&folder);
         }
-        self.model.status = format!("Removed folder {rel}");
+        self.model.info(format!("Removed folder {rel}"));
         self.refresh_container_folder_tree(kit_index);
     }
 
@@ -334,7 +322,9 @@ fn insert_loose_folder(tree: &mut TagTree, tree_root: &Path, parent: &Path, rela
         if children.iter().any(|node| node.rel_path == relative) { return; }
         children.push(TagTreeNode { label: leaf.to_owned(), rel_path: relative.to_owned(),
             children_loaded: true, entries_loaded: true, ..Default::default() });
-        children.sort_by_key(|node| node.label.to_lowercase());
+        // The tree builder's order, so the new folder sits where a rebuild
+        // would put it.
+        children.sort_by_cached_key(|node| crate::core::source::natural_key(&node.label));
     }
     fn visit(nodes: &mut [TagTreeNode], parent: &Path, relative: &Path, leaf: &str) {
         for node in nodes {
@@ -347,6 +337,39 @@ fn insert_loose_folder(tree: &mut TagTree, tree_root: &Path, parent: &Path, rela
     }
     if tree_root == parent { insert(&mut tree.children, relative, leaf); }
     else { visit(&mut tree.children, parent, relative, leaf); }
+}
+
+/// Move the pending folder `old`, and every pending folder beneath it, to
+/// `new`. Pending folders are `\`-joined tag paths, so a descendant is found
+/// with the tag-path containment test rather than a `/` prefix, which would
+/// match nothing and leave the children seeding the old folder again.
+fn move_pending_folders(folders: &mut std::collections::BTreeSet<String>, old: &str, new: &str) {
+    let old_key = folder_key(old);
+    let moved: Vec<String> = folders
+        .iter()
+        .filter(|folder| tag_path::is_within(&folder_key(folder), &old_key))
+        .cloned()
+        .collect();
+    for folder in &moved {
+        folders.remove(folder);
+    }
+    for folder in &moved {
+        let suffix = &folder[old.len().min(folder.len())..];
+        folders.insert(format!("{new}{suffix}"));
+    }
+}
+
+impl Model {
+    /// Names occupying `parent_rel` in the given workspace.
+    fn folder_siblings_in(&self, kit_index: usize, parent_rel: Option<&str>) -> Vec<String> {
+        let kit = &self.kits[kit_index];
+        let entries = kit
+            .source
+            .as_ref()
+            .map(|source| source.entries.as_slice())
+            .unwrap_or_default();
+        folder_siblings(entries, &kit.pending_container_folders, parent_rel)
+    }
 }
 
 #[cfg(test)]
@@ -365,6 +388,13 @@ mod tests {
 
     fn folders(paths: &[&str]) -> std::collections::BTreeSet<String> {
         paths.iter().map(|path| (*path).to_owned()).collect()
+    }
+
+    #[test]
+    fn renaming_a_pending_folder_moves_its_pending_children_with_it() {
+        let mut pending = folders(&["a", "a\\b", "a\\b\\c", "ab", "other"]);
+        move_pending_folders(&mut pending, "a", "z");
+        assert_eq!(pending, folders(&["z", "z\\b", "z\\b\\c", "ab", "other"]));
     }
 
     #[test]
@@ -393,14 +423,20 @@ mod tests {
         assert_eq!(root, vec!["objects", "sound"]);
     }
 
-    /// A pak's directory index cannot hold a name that is both a file and a
-    /// directory, so this has to be refused here rather than at write time.
+    /// A folder named like a tag's stem beside it is no collision: the tag's
+    /// leaf carries its extension. Folders still collide with folders, both
+    /// those holding tags and pending empty ones.
     #[test]
-    fn a_folder_cannot_collide_with_a_tag_leaf_in_the_same_parent() {
-        let entries = vec![entry("objects\\warthog.model")];
-        let siblings = folder_siblings(&entries, &folders(&[]), Some("objects"));
-        assert!(validate_folder_leaf_name("warthog.model", &siblings).is_err());
-        assert!(validate_folder_leaf_name("vehicles", &siblings).is_ok());
+    fn a_folder_beside_a_tag_of_the_same_stem_is_accepted() {
+        let entries = vec![
+            entry(r"objects\warthog.model"),
+            entry(r"objects\vehicles\scorpion.model"),
+        ];
+        let siblings = folder_siblings(&entries, &folders(&[r"objects\props"]), Some("objects"));
+        assert_eq!(siblings, ["vehicles", "props"], "no tag leaf among the folder names");
+        assert!(validate_folder_leaf_name("warthog", &siblings).is_ok());
+        assert!(validate_folder_leaf_name("Vehicles", &siblings).is_err());
+        assert!(validate_folder_leaf_name("props", &siblings).is_err());
     }
 
     /// A container's `display_path` is lowercased at mount, so a seed kept in
@@ -463,18 +499,5 @@ mod tests {
             validate_folder_leaf_name(" vehicles", &[]).unwrap(),
             "vehicles"
         );
-    }
-}
-
-impl Model {
-    /// Names occupying `parent_rel` in the given workspace.
-    fn folder_siblings_in(&self, kit_index: usize, parent_rel: Option<&str>) -> Vec<String> {
-        let kit = &self.kits[kit_index];
-        let entries = kit
-            .source
-            .as_ref()
-            .map(|source| source.entries.as_slice())
-            .unwrap_or_default();
-        folder_siblings(entries, &kit.pending_container_folders, parent_rel)
     }
 }

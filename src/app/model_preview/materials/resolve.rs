@@ -1,11 +1,12 @@
 //! Resolving a model's materials into their textures.
 
-use super::super::super::{TagNameIndex, TagSource};
-use super::super::common::fields::elements;
-use super::super::{
-    MaterialTextures, RenderModelPreviewMaterial, ResolveCaches, TagReader, TextureImage,
-    TextureSlot, Values, cached_render_method_definition, cached_render_method_option,
-    decode_thumbnail,
+use crate::core::format::TagNameIndexExt as _;
+use crate::app::{TagNameIndex, TagSource};
+use crate::app::model_preview::common::fields::elements;
+use crate::app::{
+    model_preview::{materials::{MaterialTextures, ResolveCaches, TextureImage, Values}, data::RenderModelPreviewMaterial, load::TagReader},
+    editor::{cached_render_method_definition, cached_render_method_option},
+    browser::decode_thumbnail,
 };
 use super::binding::{cached_bitmap, slot_binding};
 use super::slots::{MAX_TEXTURE_EDGE, SLOT_PARAMETERS};
@@ -47,30 +48,47 @@ pub(crate) fn resolve_model_textures(
 /// kit's own group names.
 pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> ResolveCaches {
     ResolveCaches {
-        kit_names: match source {
-            TagSource::LooseFolder {
-                game: Some(game),
-                definitions_root,
-                ..
-            } => TagNameIndex::load_game(definitions_root, *game).ok(),
-            _ => None,
-        },
+        kit_names: source
+            .definitions_root()
+            .zip(source.game())
+            .and_then(|(definitions_root, game)| TagNameIndex::load_game(definitions_root, game).ok()),
         ..Default::default()
     }
 }
 
-/// [`resolve_one_material`], guarded: blam-tags' enum resolver panics on
-/// names a custom kit's recompiled shader tags can carry, and a panic here
-/// kills the worker before it sends its message, leaving the viewport on
-/// "Loading shaders…" forever.
+/// [`resolve_one_material`], guarded.
+///
+/// It used to exist for one reason, stated here until recently: blam-tags' enum
+/// resolver panicked on a schema name it had no variant for, and a custom kit's
+/// recompiled shader tags carry those. That is closed in the engine: an unknown
+/// value reads as `EnumRead::Unknown` instead, and the shader editor's own guards went with
+/// it. This one stays, for a different reason: a resolve walks a whole material —
+/// bitmaps, attached features, template chains — and one bad tag should cost its
+/// own textures, not the batch. The worker would catch the panic anyway; catching
+/// it here is what keeps the other materials on screen and names the one that
+/// failed.
+///
+/// What a deep reader left out of this material (`TagReader::note`, such as
+/// a camo pass that could not be rewritten) joins its error, so the panel
+/// names the material it belongs to.
 fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
-        .unwrap_or_else(|_| {
-            MaterialTextures::failed(
-                "this shader crashed the reader — its tags likely use names \
-                 this build of blam-tags does not know",
-            )
-        })
+    let mut textures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
+        .unwrap_or_else(|panic| {
+            // Any reader can crash here, not only on names this build does
+            // not know (a bad register in a material shader did), so the
+            // panic itself is what the note gives.
+            MaterialTextures::failed(format!(
+                "reading this shader crashed: {}",
+                crate::app::shell::worker::panic_detail(panic.as_ref())
+            ))
+        });
+    let notes = reader.take_notes();
+    if !notes.is_empty() {
+        let mut error = textures.error.take().into_iter().chain(notes).collect::<Vec<_>>();
+        error.dedup();
+        textures.error = Some(error.join("; "));
+    }
+    textures
 }
 
 /// What follows every material's resolve: each keeps its own DX9 passes,
@@ -80,17 +98,26 @@ fn finish_materials(materials: &[RenderModelPreviewMaterial], textures: &mut [Ma
     for texture in textures.iter_mut() {
         texture.own_dx9_layers = texture.dx9_layers.clone();
     }
-    super::super::dx9::resolved::finish_dx9_layers(
+    crate::app::model_preview::dx9::resolved::finish_dx9_layers(
         &materials[..textures.len().min(materials.len())],
         textures,
-        &super::super::load::shadow_passes(),
+        &crate::app::model_preview::load::shadow_passes(),
     );
 }
 
-/// The materials at `indices` resolved again, the rest as `previous` has
-/// them: the Material Editor's edit of one shader, which every material
-/// naming it draws. `shader`, when given, is that shader's document, read in
-/// place of its file. An object's shared passes are shared again from every
+/// The Material Editor's edit of one shader, which every material naming it
+/// draws: the materials as they were resolved before it (`previous`), the
+/// `indices` of those to resolve again, and, when given, the edited
+/// `shader`'s document, read in place of its file.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct MaterialEdit<'a> {
+    pub(in crate::app::model_preview) previous: &'a [MaterialTextures],
+    pub(in crate::app::model_preview) indices: &'a [u16],
+    pub(in crate::app::model_preview) shader: Option<&'a Arc<blam_tags::TagFile>>,
+}
+
+/// The materials at `edit.indices` resolved again, the rest as
+/// `edit.previous` has them (see [`MaterialEdit`]). An object's shared passes are shared again from every
 /// material's own, so an overlay shader edited hands its passes out anew,
 /// and a plain one keeps those it was given.
 ///
@@ -102,12 +129,15 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
     // As [`resolve_model_textures`]'s.
     kit_root: Option<std::path::PathBuf>,
     materials: &[RenderModelPreviewMaterial],
-    previous: &[MaterialTextures],
-    indices: &[u16],
-    shader: Option<Arc<blam_tags::TagFile>>,
+    edit: MaterialEdit<'_>,
     game_shaders: bool,
     caches: &mut ResolveCaches,
 ) -> Vec<MaterialTextures> {
+    let MaterialEdit {
+        previous,
+        indices,
+        shader,
+    } = edit;
     let reader = &TagReader::with_game_shaders(source, game_shaders).with_kit_root(kit_root);
     let mut textures = previous.to_vec();
     for &index in indices {
@@ -117,10 +147,10 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
         };
         caches.references.remove(&material.shader_path.to_ascii_lowercase());
         if let (Some(shader), Some(extension)) = (&shader, material_extension(material, caches)) {
-            reader.seed(&material.shader_path, &extension, &material.shader_group.to_be_bytes(), Arc::clone(shader));
+            reader.seed(&material.shader_path, &extension, material.shader_group.to_be_bytes(), Arc::clone(shader));
         }
         let mut resolved = guarded_resolve(reader, material, caches);
-        resolved.own_dx9_layers = resolved.dx9_layers.clone();
+        resolved.own_dx9_layers.clone_from(&resolved.dx9_layers);
         textures[index] = resolved;
     }
     // Shared again from every material's own passes, the new ones' too.
@@ -157,12 +187,12 @@ fn resolve_one_material(
         ));
     };
     let group = material.shader_group.to_be_bytes();
-    let shader = match reader.load(&material.shader_path, &extension, &group) {
+    let shader = match reader.load(&material.shader_path, &extension, group) {
         Ok(tag) => tag,
         Err(error) => return MaterialTextures::failed(error.to_string()),
     };
     if let Some(textures) =
-        super::super::load::resolve_own_shader(reader, &shader, group, material, caches)
+        crate::app::model_preview::load::resolve_own_shader(reader, &shader, group, material, caches)
     {
         return textures;
     }
@@ -217,7 +247,7 @@ fn resolve_one_material(
         sort_layer: shader
             .root()
             .descend("render_method")
-            .map_or(2, super::super::particles::gen3_sort_layer),
+            .map_or(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, crate::app::model_preview::particles::gen3_sort_layer),
     };
     let mut textures = MaterialTextures {
         used_shader_parameters_only: resolved.is_none(),
@@ -229,18 +259,15 @@ fn resolve_one_material(
         let Some(binding) = slot_binding(&values, parameter) else {
             continue;
         };
-        textures.slots[slot as usize] = cached_bitmap(reader, &binding, caches);
+        textures.set(slot, cached_bitmap(reader, &binding, caches));
     }
     // Foliage is the one family whose base alpha IS coverage: leaves are
     // authored as cutouts in the base map and the shader often names no
     // `alpha_test_map` at all. Everywhere else a base map's alpha carries a
     // mask (usually specular), which is why this stays scoped to `rmfl`
     // instead of becoming a general fallback.
-    if material.shader_group.to_be_bytes() == *b"rmfl"
-        && textures.slots[TextureSlot::AlphaTest as usize].is_none()
-    {
-        textures.slots[TextureSlot::AlphaTest as usize] =
-            textures.slots[TextureSlot::Base as usize].clone();
+    if material.shader_group.to_be_bytes() == *b"rmfl" {
+        textures.alpha_test_from_base();
     }
     // `Game::of` calls every tag after Halo 2 `Halo3`, Reach's included.
     if reader.game_shaders() && blam_tags::game::Game::of(&shader) == blam_tags::game::Game::Halo3
@@ -263,7 +290,7 @@ fn resolve_one_material(
 /// `globals`' `rasterizer data`, whose `glow` stands in for a Halo CE or
 /// Halo 2 light volume's bitmap.
 pub(in crate::app::model_preview) fn read_glow(reader: &TagReader) -> Option<Arc<Image>> {
-    let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+    let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
     let data = elements(globals.root(), "rasterizer data");
     let path = data
         .first()?
@@ -279,7 +306,7 @@ pub(in crate::app::model_preview) fn decode_image(
     kind: SamplerKind,
     index: usize,
 ) -> Option<Image> {
-    let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+    let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     if kind == SamplerKind::Texture2D {
         let image = decode_thumbnail(&tag, index, MAX_TEXTURE_EDGE).ok()?;
         return Some(Image::Flat(TextureImage {

@@ -1,8 +1,10 @@
 //! The global cheap particle library: its types, render textures and turbulence, read once per game.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::{COLLISION, COLOR0, FADE, PHYSICS, RENDER, elements};
 use blam_tags::{TagFieldData, TagStruct};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A map the cheap particle shaders fetch texels of: -1 to 1 for a signed
 /// format (`q8w8v8u8`), 0 to 1 otherwise, in the decoder's r, g, b, a
@@ -17,7 +19,7 @@ pub(crate) struct CheapTexels {
 impl CheapTexels {
     /// The top level of a bitmap's first image.
     pub(super) fn read(reader: &TagReader, path: &str) -> Option<Self> {
-        let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+        let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
         let image = bitmap.image(0)?;
         let format = image.format().ok()?;
@@ -52,7 +54,7 @@ impl CheapTexels {
             }
         };
         let texels = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|texel| std::array::from_fn(|channel| value(texel[channel])))
             .collect();
         Self {
@@ -94,7 +96,7 @@ pub(crate) struct CheapRenderTexture {
 
 impl CheapRenderTexture {
     fn read(reader: &TagReader, path: &str) -> Option<Self> {
-        let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+        let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
         let image = bitmap.image(0).filter(|image| image.is_array())?;
         let format = image.format().ok()?;
@@ -105,7 +107,7 @@ impl CheapRenderTexture {
                 let mut rgba = Vec::new();
                 for layer in 0..layers {
                     let bytes =
-                        super::super::super::materials::array_layer_bytes(&image, layer, level)?;
+                        crate::app::model_preview::materials::array_layer_bytes(&image, layer, level)?;
                     let decoded = blam_tags::bitmap::decode::decode_to_rgba8(
                         format,
                         across,
@@ -290,9 +292,10 @@ impl CheapTurbulence {
 }
 
 /// A `cheap_particle_type_library`, with the maps the shaders bind from it.
-/// The game binds the one `rasterizer_globals` names (`shader_setup_type_library`,
-/// the 360's 0x82DB2B50); every kit emitter names the same
-/// `globals\global.cheap_particle_type_library`, so the emitter's stands in.
+/// The game updates, spawns and draws every cheap particle by the one
+/// `rasterizer_globals` names (`Cheap Particle Type Library`, the globals'
+/// `+96`; `shader_setup_type_library`, the 360's 0x82DB2B50), whatever
+/// library an emitter names ([`Self::global`]).
 #[derive(Debug)]
 pub(crate) struct CheapLibrary {
     pub(super) names: Vec<String>,
@@ -303,12 +306,43 @@ pub(crate) struct CheapLibrary {
     pub(super) render: Option<CheapRenderTexture>,
     /// Halo 4's: per-type turbulence, its own rows, sizes and exposure.
     pub(super) turbulence_per_type: bool,
+    /// What a packed type adds back to index the types: 128 for Halo 4's,
+    /// whose signed byte holds the type less 128, none for Reach's.
+    pub(super) type_offset: i32,
 }
 
 impl CheapLibrary {
+    /// The library `rasterizer_globals` names, through `libraries`, the
+    /// libraries read so far by path.
+    pub(super) fn global(
+        reader: &TagReader,
+        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+    ) -> Option<Arc<Self>> {
+        let globals = reader
+            .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
+            .ok()?;
+        let path = globals
+            .root()
+            .read_tag_ref_path("Cheap Particle Type Library")
+            .filter(|path| !path.is_empty())?;
+        Self::cached(reader, &path, libraries)
+    }
+
+    /// The library at `path`, read once through `libraries`.
+    pub(super) fn cached(
+        reader: &TagReader,
+        path: &str,
+        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+    ) -> Option<Arc<Self>> {
+        libraries
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| Self::read(reader, path).map(Arc::new))
+            .clone()
+    }
+
     pub(super) fn read(reader: &TagReader, path: &str) -> Option<Self> {
         let tag = reader
-            .load(path, "cheap_particle_type_library", b"cptl")
+            .load(path, "cheap_particle_type_library", *b"cptl")
             .ok()?;
         let root = tag.root();
         let textures = elements(root, "textures").len();
@@ -341,7 +375,14 @@ impl CheapLibrary {
             turbulence,
             render: map("render_texture").and_then(|path| CheapRenderTexture::read(reader, &path)),
             turbulence_per_type: per_type,
+            type_offset: reader.rules().particles.cheap_type_offset,
         })
+    }
+
+    /// The type a packed type byte (or a spawn's sum of steps) stands for,
+    /// or none below the first.
+    pub(super) fn type_index(&self, packed: i32) -> Option<usize> {
+        usize::try_from(packed + self.type_offset).ok()
     }
 
     /// Row `row` of type `kind`. The texture is 256 types wide, and a type

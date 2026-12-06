@@ -1,12 +1,13 @@
 //! The viewport with its stats footer.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, icon_button};
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
+use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
-use super::super::{
-    MaterialTextures, ModelPreviewData, ModelPreviewLayer, RenderModelPreview, ModelPreviewState, RenderModelPreviewMaterial,
-    draw_model_viewport, model_gl_notes,
+use crate::app::model_preview::{
+    materials::MaterialTextures,
+    data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewMaterial},
+    state::ModelPreviewState, viewport::draw_model_viewport, renderer::model_gl_notes,
 };
 use super::section::MODEL_PREVIEW_STATS_FOOTER_HEIGHT;
 use eframe::egui;
@@ -187,7 +188,10 @@ pub(in crate::app::model_preview) fn game_shaders_note(
         .iter()
         .enumerate()
         .filter_map(|(index, texture)| {
-            let error = texture.game_shaders_error.as_ref()?;
+            let error = texture
+                .game_shaders_error
+                .as_ref()
+                .or(texture.passes_dropped.as_ref())?;
             let name = materials
                 .get(index)
                 .map(|material| material.shader_path.as_str())
@@ -282,33 +286,6 @@ pub(in crate::app::model_preview) fn texture_resolve_note(
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::super::{
-        ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
-    };
-
-    /// The footer counts the render model alone: collision drawn with it
-    /// adds nothing.
-    #[test]
-    fn the_footer_counts_the_render_geometry_alone() {
-        let batch = |index_start, layer| RenderModelPreviewBatch {
-            index_start,
-            index_count: 3,
-            layer,
-            ..Default::default()
-        };
-        let preview = RenderModelPreview {
-            vertices: vec![RenderModelPreviewVertex::default(); 7],
-            // A render triangle on 0-2, a collision one on 3-5, vertex 6 unused.
-            indices: vec![0, 1, 2, 3, 4, 5],
-            batches: vec![batch(0, ModelPreviewLayer::Render), batch(3, ModelPreviewLayer::Collision)],
-            ..Default::default()
-        };
-        assert_eq!(super::render_counts(&preview), (3, 1));
-    }
-}
-
 /// Pose mode's tools, in a strip in the viewport's top-left corner while
 /// posing, by the model they act on rather than in the crowded header.
 /// Drawn after the viewport, so a click on a tool is the tool's, not the
@@ -333,4 +310,31 @@ fn draw_pose_strip(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPrevie
                 super::view_menu::draw_pose_tools(ui, state, !data.preview.joint_limits.is_empty(), most_chain);
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::model_preview::data::{
+        ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewVertex,
+    };
+
+    /// The footer counts the render model alone: collision drawn with it
+    /// adds nothing.
+    #[test]
+    fn the_footer_counts_the_render_geometry_alone() {
+        let batch = |index_start, layer| RenderModelPreviewBatch {
+            index_start,
+            index_count: 3,
+            layer,
+            ..Default::default()
+        };
+        let preview = RenderModelPreview {
+            vertices: vec![RenderModelPreviewVertex::default(); 7],
+            // A render triangle on 0-2, a collision one on 3-5, vertex 6 unused.
+            indices: vec![0, 1, 2, 3, 4, 5],
+            batches: vec![batch(0, ModelPreviewLayer::Render), batch(3, ModelPreviewLayer::Collision)],
+            ..Default::default()
+        };
+        assert_eq!(super::render_counts(&preview), (3, 1));
+    }
 }

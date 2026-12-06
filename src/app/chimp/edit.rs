@@ -6,7 +6,7 @@
 //! discard returns to, and undoing an edit does not change what was saved.
 
 use super::*;
-use crate::core::document::journal::{EditJournal, JournalDocument};
+use crate::core::document::journal::{EditJournal, JournalDocument, StepState};
 use blam_tags::iostore::package::name_map::FNameMap;
 use std::cell::Cell;
 
@@ -32,18 +32,19 @@ pub(in crate::app) enum ChimpHeaderCommit {
 }
 
 /// What a journal snapshots for a Chimp document: the package as a save would
-/// rebuild it. A document that cannot be rebuilt — orphaned, or holding a
-/// header that does not validate — records no step.
+/// rebuild it. A document that cannot be rebuilt — holding a header or a
+/// value that does not validate — records no step. An orphaned one rebuilds
+/// like any other, so its edits can still be undone.
 struct ChimpJournalSource<'a> {
     world: &'a World,
     document: &'a ChimpDocument,
 }
 
 impl JournalDocument for ChimpJournalSource<'_> {
-    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+    fn snapshot_state(&self) -> Option<StepState> {
         rebuild_chimp_document(self.world, self.document)
             .ok()
-            .map(|(bytes, _)| bytes)
+            .map(|(bytes, _)| StepState::Bytes(Arc::new(bytes)))
     }
 }
 
@@ -52,8 +53,8 @@ impl JournalDocument for ChimpJournalSource<'_> {
 struct Captured(Cell<Option<Vec<u8>>>);
 
 impl JournalDocument for Captured {
-    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
-        self.0.take()
+    fn snapshot_state(&self) -> Option<StepState> {
+        self.0.take().map(|bytes| StepState::Bytes(Arc::new(bytes)))
     }
 }
 
@@ -105,6 +106,10 @@ pub(super) fn apply_chimp_edit(
     edit: ChimpEdit,
     now: f64,
 ) -> bool {
+    let edited_export = match &edit {
+        ChimpEdit::Properties { export, .. } => Some(*export),
+        ChimpEdit::Header(_) => None,
+    };
     match edit {
         ChimpEdit::Properties {
             export,
@@ -119,6 +124,7 @@ pub(super) fn apply_chimp_edit(
                 journal.begin_edit(source, &format!("Edit {object}"));
             });
             document.exports[export].decoded = Ok(decoded);
+            document.edited_exports.insert(export);
             document.header.name_map = name_map;
         }
         ChimpEdit::Header(commit) => {
@@ -149,10 +155,6 @@ pub(super) fn apply_chimp_edit(
                 pane.header_error = Some(error);
                 return false;
             }
-            // A step of its own, not folded into a run of property edits.
-            document.journal.end_edit_window();
-            document.journal.begin_edit(&before, label);
-            document.journal.end_edit_window();
             match commit {
                 ChimpHeaderCommit::Identity(_) => pane.header_identity_edit = None,
                 ChimpHeaderCommit::Export(_) => pane.header_export_edit = None,
@@ -160,9 +162,31 @@ pub(super) fn apply_chimp_edit(
                 ChimpHeaderCommit::Import { .. } => pane.header_import_edit = None,
             }
             pane.header_error = None;
+            // An Apply that changes no stored byte (an untouched draft, or a
+            // field an unversioned package does not store) is not an edit: no
+            // step that undoes nothing, and no unsaved mark on the package.
+            let before_bytes = before.0.take();
+            let unchanged = before_bytes.is_some()
+                && before_bytes == rebuild_chimp_document(world, document).ok().map(|(bytes, _)| bytes);
+            before.0.set(before_bytes);
+            if unchanged {
+                return false;
+            }
+            // A step of its own, not folded into a run of property edits.
+            document.journal.end_edit_window();
+            document.journal.begin_edit(&before, label);
+            document.journal.end_edit_window();
         }
     }
     note_chimp_change(document, pane, now);
+    // The pane's property draft is what was just applied, so it stays
+    // current at the new count. Left at the old one, the next frame took a
+    // fresh deep copy of the export and name map, every frame of a drag.
+    if let Some(export) = edited_export
+        && let Some(draft) = pane.property_draft.as_mut().filter(|draft| draft.export == export)
+    {
+        draft.edits = document.edits;
+    }
     refresh_chimp_header_usage(document, pane);
     true
 }
@@ -177,6 +201,19 @@ pub(super) fn step_chimp_journal(
     redo: bool,
     now: f64,
 ) -> Result<Option<String>, String> {
+    // Decoded before the step is taken: a step that fails to decode must
+    // leave the history where it was, not drop the popped bytes and record a
+    // step the document never took.
+    let next = {
+        let (undo, redo_stack) = document.journal.stacks();
+        let top = if redo { redo_stack.last() } else { undo.last() };
+        // A Chimp step is always bytes.
+        top.and_then(crate::core::document::journal::Snapshot::bytes)
+    };
+    let Some(next) = next else {
+        return Ok(None);
+    };
+    let (header, payloads, exports) = decode_chimp_exports(world, &document.provider, &next)?;
     let restored = with_journal(world, document, |journal, source| {
         if redo {
             journal.redo(source)
@@ -184,14 +221,15 @@ pub(super) fn step_chimp_journal(
             journal.undo(source)
         }
     });
-    let Some((bytes, label)) = restored else {
+    let Some((_, label)) = restored else {
         return Ok(None);
     };
-    let (header, payloads, exports) = decode_chimp_exports(world, &document.provider, &bytes)?;
     document.mesh_kind = chimp_mesh_kind(&exports);
     document.header = header;
     document.payloads = payloads;
     document.exports = exports;
+    // Decoded from the journal's bytes, not the baseline's.
+    document.decoded_from = Some(next.to_vec());
     // Drafts name rows of the header that was just replaced.
     pane.header_name_edit = None;
     pane.header_import_edit = None;
@@ -249,11 +287,11 @@ impl Baboon {
             .clone()
             .and_then(|package| self.chimp_document_and_pane(kit_index, &package))
             .map(|(world, document, pane)| step_chimp_journal(&world, document, pane, redo, now));
-        self.model.status = match stepped {
-            Some(Ok(Some(label))) => format!("{verb}: {label}"),
-            Some(Err(error)) => format!("{verb} failed: {error}"),
-            Some(Ok(None)) | None => format!("Nothing to {}", verb.to_ascii_lowercase()),
-        };
+        self.model.set_status(match stepped {
+            Some(Ok(Some(label))) => Status::info(format!("{verb}: {label}")),
+            Some(Err(error)) => Status::error(format!("{verb} failed: {error}")),
+            Some(Ok(None)) | None => Status::warning(format!("Nothing to {}", verb.to_ascii_lowercase())),
+        });
     }
 }
 
@@ -306,6 +344,27 @@ mod tests {
         }
     }
 
+    /// The draft a property edit came from stays current after the edit, so
+    /// the next frame does not take a fresh copy of the export.
+    #[test]
+    fn a_property_edit_keeps_its_draft_current() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        let edit = count_edit(&document, 42);
+        let ChimpEdit::Properties { export, decoded, name_map } = &edit else {
+            panic!("a property edit");
+        };
+        pane.property_draft = Some(ChimpPropertyDraft {
+            export: *export,
+            edits: document.edits,
+            decoded: decoded.clone(),
+            name_map: name_map.clone(),
+        });
+        assert!(apply_chimp_edit(&world, &mut document, &mut pane, edit, 1.0));
+        assert_eq!(pane.property_draft.as_ref().map(|draft| draft.edits), Some(document.edits));
+    }
+
     /// An undo decodes the package as it was before the edit, and redo the one
     /// after. Both are changes in their own right: the document stays modified,
     /// its edit count moves so a save in flight does not call it saved, and the
@@ -341,6 +400,27 @@ mod tests {
             Ok(None),
             "nothing left to redo"
         );
+    }
+
+    /// An undo whose bytes do not decode is refused and leaves the history
+    /// where it was, so the step is still there to retry or discard.
+    #[test]
+    fn an_undo_that_fails_to_decode_leaves_the_history_alone() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        document.journal.restore(
+            vec![crate::core::document::journal::Snapshot::new(
+                StepState::Bytes(Arc::new(b"not a package".to_vec())),
+                "Broken".to_owned(),
+            )],
+            Vec::new(),
+        );
+        assert!(step_chimp_journal(&world, &mut document, &mut pane, false, 0.0).is_err());
+        let (undo, redo) = document.journal.stacks();
+        assert_eq!(undo.len(), 1, "the undo step is kept");
+        assert!(redo.is_empty(), "nothing was pushed to redo");
+        assert!(!document.dirty);
     }
 
     /// Consecutive edit frames — a drag — are one undo step; a frame without an
@@ -396,6 +476,25 @@ mod tests {
         assert_eq!(undone, Ok(Some("Edit package identity".to_owned())));
         assert_eq!(document.header.summary.package_flags, 0);
         assert!(!document.journal.can_undo());
+    }
+
+    /// Applying a header draft that changes no stored byte records no step and
+    /// leaves the package clean, and the draft is closed.
+    #[test]
+    fn an_apply_that_changes_nothing_records_no_step() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        let flags = format!("{:08X}", document.header.summary.package_flags);
+        let untouched = identity_draft(&document, &flags);
+        pane.header_identity_edit = Some(untouched.clone());
+        let commit = ChimpEdit::Header(ChimpHeaderCommit::Identity(untouched));
+        assert!(!apply_chimp_edit(&world, &mut document, &mut pane, commit, 0.0));
+        assert!(!document.journal.can_undo());
+        assert!(!document.dirty);
+        assert_eq!(document.edits, 0);
+        assert!(pane.header_identity_edit.is_none());
+        assert!(pane.header_error.is_none());
     }
 
     /// A header commit straight after a property edit is not folded into that

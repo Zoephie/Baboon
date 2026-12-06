@@ -1,22 +1,26 @@
-use super::super::{
-    KitStamp, ModelPreviewData, RenderModel, RenderModelPreviewRegion, read_entry, tag_path,
+use crate::core::format::TagNameIndexExt as _;
+use crate::app::{
+    kits::KitStamp, model_preview::data::{ModelPreviewData, RenderModelPreviewRegion}, read_entry,
+    tag_path,
 };
+use blam_tags::RenderModel;
 use super::*;
 use crate::app::editor::{
     is_model_group, is_previewable_geometry_group, is_previewable_geometry_group_for_game,
 };
-use crate::app::model_preview::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreview;
 use crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::app::model_preview::load::build_particle_model_preview;
 use crate::app::model_preview::state::ModelTagPanelTab;
-use crate::app::{Baboon, LoadedSourceData, ModelPreviewState, TagDocument};
+use crate::app::{Baboon, LoadedSourceData, model_preview::state::ModelPreviewState, TagDocument};
 use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;
-use crate::core::source::{TagEntry, TagEntryLocation, TagSource, TagTree};
+use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
 use crate::core::tag_key::file_entry_key;
 use blam_tags::TagFile;
 use eframe::egui;
+use crate::app::loose_fixture::{LooseKit, classic_ce_tag};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -40,8 +44,6 @@ use std::time::{Duration, Instant};
 //
 // Skips silently when the corresponding tag set is absent.
 
-/// Root of an extracted MCC tag set, via `BLAM_TEST_<KIT>_TAGS` or the
-/// conventional local layout.
 /// A kit's `tags` folder by its short name, through the shared harness
 /// helper.
 fn kit_tags(kit: &str) -> Option<PathBuf> {
@@ -81,7 +83,7 @@ fn read(path: &std::path::Path, game: &str) -> TagFile {
 fn face_normal_agreement(preview: &RenderModelPreview) -> Option<f32> {
     let mut total = 0.0f64;
     let mut n = 0usize;
-    for tri in preview.indices.chunks_exact(3) {
+    for tri in preview.indices.as_chunks::<3>().0.iter() {
         let v: Vec<_> = tri
             .iter()
             .filter_map(|&i| preview.vertices.get(i as usize))
@@ -291,6 +293,41 @@ fn single_object_tag_still_yields_one_region() {
     );
 }
 
+/// Reach's meshes bake quadratic transfer, which it lights by spherical
+/// harmonics, and its ambient transfer keeps the client's 0..1 clamp.
+#[test]
+fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
+    let Some(tags) = kit_tags("haloreach") else {
+        return;
+    };
+    const QUADRATIC: &str = "objects/test/test_fbx_characters/test_fbx_civilian_female_custom_animation/test_fbx_civilian_female_custom_animation.render_model";
+    const AMBIENT: &str = "objects/characters/spartans/spartans.render_model";
+    if let Some(missing) = [QUADRATIC, AMBIENT].into_iter().find(|path| !tags.join(path).is_file()) {
+        eprintln!("skipping: the Reach kit has no {missing}");
+        return;
+    }
+    let read = |path: &str| {
+        let tag = TagFile::read(tags.join(path)).unwrap();
+        let model = RenderModel::from_tag(&tag).unwrap();
+        let meshes = RenderModel::derive_render_meshes(&tag).unwrap();
+        crate::app::model_preview::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
+    };
+    // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
+    let quadratic = read(QUADRATIC);
+    assert!(
+        (0..quadratic.vertices.len() as u32)
+            .all(|vertex| quadratic.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::None)
+    );
+    let ambient = read(AMBIENT);
+    assert!(
+        (0..ambient.vertices.len() as u32)
+            .any(|vertex| ambient.kind_at(vertex) == crate::app::model_preview::gen3::prt::Gen3PrtKind::Ambient)
+    );
+    // The client's clamp to 0..1 is kept, but no object in the kit has an
+    // ambient value outside it (all 1,549 render models scanned), so
+    // nothing here can show it.
+}
+
 /// Drive the real UI entry point, not the builder underneath it.
 ///
 /// `load_model_preview` is what the panel calls, and it derives the
@@ -298,35 +335,6 @@ fn single_object_tag_still_yields_one_region() {
 /// one. Asserting through it is what catches a stem derivation that
 /// silently yields `""` (every object would become `_1`, `_2`, …) or
 /// keeps the `.particle_model` extension.
-#[test]
-fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
-    let Some(tags) = kit_tags("haloreach") else {
-        return;
-    };
-    let read = |path: &str| {
-        let tag = TagFile::read(tags.join(path)).unwrap();
-        let model = RenderModel::from_tag(&tag).unwrap();
-        let meshes = RenderModel::derive_render_meshes(&tag).unwrap();
-        super::super::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
-    };
-    // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
-    let quadratic = read(
-        "objects/test/test_fbx_characters/test_fbx_civilian_female_custom_animation/test_fbx_civilian_female_custom_animation.render_model",
-    );
-    assert!(
-        (0..quadratic.vertices.len() as u32)
-            .all(|vertex| quadratic.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::None)
-    );
-    let ambient = read("objects/characters/spartans/spartans.render_model");
-    assert!(
-        (0..ambient.vertices.len() as u32)
-            .any(|vertex| ambient.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::Ambient)
-    );
-    // The client's clamp to 0..1 is kept, but no object in the kit has an
-    // ambient value outside it (all 1,549 render models scanned), so
-    // nothing here can show it.
-}
-
 #[test]
 fn load_model_preview_derives_object_names_from_the_entry() {
     let Some(tags) = kit_tags("haloreach") else {
@@ -343,7 +351,7 @@ fn load_model_preview_derives_object_names_from_the_entry() {
         display_path: r"fx\particles\models\debris\falling_leaves\falling_leaves.particle_model"
             .to_owned(),
         group_tag: tag.header.group_tag,
-        group_name: Some("particle_model".to_owned()),
+        group_name: Some("particle_model".into()),
         location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
     };
 
@@ -402,7 +410,7 @@ fn a_shipped_render_model_previews_on_its_own() {
         key: file_entry_key(&path),
         display_path: rel.to_owned(),
         group_tag: tag.header.group_tag,
-        group_name: Some("render_model".to_owned()),
+        group_name: Some("render_model".into()),
         location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
     };
     let data = crate::app::model_preview::load::load_model_preview(
@@ -461,7 +469,7 @@ fn every_shipped_particle_model_previews() {
                     key: file_entry_key(&path),
                     display_path: display.clone(),
                     group_tag: tag.header.group_tag,
-                    group_name: Some("particle_model".to_owned()),
+                    group_name: Some("particle_model".into()),
                     location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
                 };
                 checked += 1;
@@ -521,32 +529,31 @@ fn fixture(tags: &Path, game: &str, rel: &str) -> Option<Fixture> {
         return None;
     }
     let definitions = crate::core::test_kits::definitions();
+    let names = TagNameIndex::load_from_definitions(definitions);
+    // The group the file's extension names, as a scanned entry has: a
+    // `.model` opened as a render_model took a different load path.
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let group_tag = names
+        .group_tag_for(extension)
+        .unwrap_or_else(|| panic!("no group is named {extension}"));
     let entry = TagEntry {
         key: file_entry_key(&path),
         display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"mode"),
-        group_name: Some("render_model".to_owned()),
+        group_tag,
+        group_name: Some(crate::core::source::intern_group_name(extension)),
         location: TagEntryLocation::LooseFile(path.clone()),
     };
     let mut app = Baboon::for_test();
+    let source = TagSource::LooseFolder {
+        root: tags.to_path_buf(),
+        game: GameId::from_id(game),
+        definitions_root: definitions.to_path_buf(),
+    };
     app.install_loaded_source(LoadedSourceData {
         label: game.to_owned(),
-        source: TagSource::LooseFolder {
-            root: tags.to_path_buf(),
-            game: GameId::from_id(game),
-            definitions_root: definitions.to_path_buf(),
-        },
-        names: TagNameIndex::load_from_definitions(definitions),
+        names,
         game: GameId::from_id(game),
-        entries: vec![entry.clone()],
-        tree: TagTree::default(),
-        group_tree: TagTree::default(),
-        all_entries: vec![entry.clone()],
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
+        ..LoadedSourceData::for_test(source, vec![entry.clone()])
     });
     let preview = ModelPreviewState {
         active_tab: ModelTagPanelTab::ModelPreview,
@@ -791,7 +798,7 @@ fn overlays_landing_keep_the_variant_chosen() {
     fixture.state_mut().selected_variant = chosen;
     let state = fixture.state_mut();
     if let Some(Ok(data)) = &state.data {
-        state.region_selections = super::super::selection::compute_variant_selection(data, chosen);
+        state.region_selections = crate::app::model_preview::selection::compute_variant_selection(data, chosen);
     }
     // Its first permutation is not the one a variant gives it.
     let collision = RenderModelPreview {
@@ -802,21 +809,24 @@ fn overlays_landing_keep_the_variant_chosen() {
         ..Default::default()
     };
     let key = fixture.key.clone();
+    let shown = match &fixture.state().data {
+        Some(Ok(data)) => std::sync::Arc::clone(&data.preview),
+        _ => panic!("the warthog loads"),
+    };
     fixture.app.handle_model_overlays_built(
         stamp,
-        key,
+        &key,
         geometry_id,
-        Some(collision),
-        None,
         Vec::new(),
+        Some(MergedOverlays::for_test(&shown, Some(&collision), None)),
     );
     let state = fixture.state();
     let Some(Ok(data)) = &state.data else {
         panic!("still loaded")
     };
     assert_eq!(
-        super::super::selection::detect_active_variant(data, state),
-        Some(chosen)
+        crate::app::model_preview::selection::detect_active_variant(data, state),
+        crate::app::model_preview::selection::ActiveVariant::of(chosen)
     );
 }
 
@@ -840,10 +850,26 @@ fn a_crashing_feature_is_noted_and_its_half_merge_undone() {
     );
     assert!(preview.indices.is_empty(), "the half merge was left in");
     assert_eq!(notes.len(), 2);
+    // What was there before stays, and what the reader appended or rewrote
+    // before it crashed goes.
+    preview.vertices = vec![Default::default(); 2];
+    preview.indices = vec![0, 1, 0];
+    preview.bounds_max = [1.0; 3];
+    feature_into(&mut notes, "a held weapon", &mut preview, |preview| -> Option<()> {
+        preview.vertices.push(Default::default());
+        preview.indices.extend([2, 1, 0]);
+        preview.bounds_max = [9.0; 3];
+        preview.materials.push(Default::default());
+        panic!("half merged");
+    });
+    assert_eq!((preview.vertices.len(), preview.indices.as_slice()), (2, &[0, 1, 0][..]));
+    assert_eq!(preview.bounds_max, [1.0; 3], "the bounds the reader grew were kept");
+    assert!(preview.materials.is_empty(), "the reader's material was kept");
+    assert_eq!(notes.len(), 3);
     let kept = feature(&mut notes, "its functions", || Some(3));
     assert_eq!(
         (kept, notes.len()),
-        (Some(3), 2),
+        (Some(3), 3),
         "a reader that works is untouched"
     );
 }
@@ -861,9 +887,9 @@ fn a_scenario_with_an_unloadable_bsp_previews_with_a_note() {
         return;
     }
     // The scenario alone, so its BSP reference has nothing to find.
-    let root = std::env::temp_dir().join(format!("baboon-lone-scenario-{}", std::process::id()));
-    std::fs::create_dir_all(root.join("levels/multi/guardian")).unwrap();
-    std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
+    // Removed on drop too, so a failed assertion leaves nothing behind.
+    let guard = crate::app::loose_fixture::lone_tag_kit(&tags, rel);
+    let root = guard.to_path_buf();
     let source = TagSource::LooseFolder {
         root: root.clone(),
         game: Some(GameId::Halo3),
@@ -880,7 +906,7 @@ fn a_scenario_with_an_unloadable_bsp_previews_with_a_note() {
         key: rel.to_owned(),
         display_path: rel.to_owned(),
         group_tag: u32::from_be_bytes(*b"scnr"),
-        group_name: Some("scenario".to_owned()),
+        group_name: Some("scenario".into()),
         location: TagEntryLocation::LooseFile(root.join(rel)),
     };
     let tag = read_entry(&source, &entry).unwrap();
@@ -1015,54 +1041,18 @@ fn new_tag_for(game: &str, group: &str) -> TagFile {
     .unwrap_or_else(|error| panic!("{game}/{group}.json: {error:?}"))
 }
 
-/// A fresh Halo CE tag of `group` in its classic container.
-///
-/// `TagFile::new` only builds MCC containers, and a CE tag in one is not
-/// read as Halo CE by anything downstream. So this assembles the smallest
-/// classic file there is — the 64-byte header and an all-zero root struct —
-/// and reads it back the way a loose CE kit reads its tags.
-fn classic_ce_tag(group: &str) -> TagFile {
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let path = definitions.join("haloce_mcc").join(format!("{group}.json"));
-    let json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).expect("read the definition")).unwrap();
-    let root_block = json["block"].as_str().unwrap();
-    let root_struct = json["blocks"][root_block]["struct"].as_str().unwrap();
-    let size = json["structs"][root_struct]["size"].as_u64().unwrap() as usize;
-    let group_tag: [u8; 4] = json["tag"].as_str().unwrap().as_bytes().try_into().unwrap();
-    let version = json["version"].as_u64().unwrap() as u16;
-    let mut bytes = vec![0u8; 64];
-    bytes[36..40].copy_from_slice(&group_tag);
-    bytes[40..44].copy_from_slice(&u32::MAX.to_be_bytes());
-    bytes[56..58].copy_from_slice(&version.to_be_bytes());
-    bytes[60..64].copy_from_slice(b"blam");
-    bytes.resize(64 + size, 0);
-    let tag = crate::core::source::read_tag_from_bytes(
-        &bytes,
-        Some(GameId::HaloCe),
-        Some(&definitions),
-        u32::from_be_bytes(group_tag),
-    )
-    .unwrap_or_else(|error| panic!("a fresh classic {group}: {error:#}"));
-    assert_eq!(
-        blam_tags::game::Game::of(&tag),
-        blam_tags::game::Game::Halo1
-    );
-    tag
-}
-
 fn set(tag: &mut TagFile, path: &str, input: &str) {
     crate::core::document::apply::apply_field_edit(tag, path, input)
         .unwrap_or_else(|error| panic!("{path} = {input}: {error}"));
 }
 
-fn reference(tag: &mut TagFile, path: &str, group: &[u8; 4], name: &str) {
+fn reference(tag: &mut TagFile, path: &str, group: [u8; 4], name: &str) {
     let mut root = tag.root_mut();
     root.field_path_mut(path)
         .unwrap_or_else(|| panic!("{path} resolves"))
         .set(blam_tags::TagFieldData::TagReference(
             blam_tags::TagReferenceData {
-                group_tag_and_name: Some((u32::from_be_bytes(*group), name.to_owned())),
+                group_tag_and_name: Some((u32::from_be_bytes(group), name.to_owned())),
             },
         ))
         .unwrap_or_else(|error| panic!("{path}: {error:?}"));
@@ -1118,14 +1108,15 @@ fn gbxmodel() -> TagFile {
     tag
 }
 
+/// An entry for the file at `display_path`, whose display path is spelled
+/// as real entries spell tag paths, with `\`.
 fn entry(display_path: &str, tag: &TagFile, location: TagEntryLocation) -> TagEntry {
     TagEntry {
         key: format!("file:{display_path}"),
-        display_path: display_path.to_owned(),
+        display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
         group_tag: tag.header.group_tag,
-        group_name: display_path
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_owned()),
+        group_name: crate::core::tag_path::split_extension(display_path)
+            .map(|(_, extension)| crate::core::source::intern_group_name(extension)),
         location,
     }
 }
@@ -1152,48 +1143,6 @@ fn load(
     )
 }
 
-/// A fresh temporary tags folder, removed when dropped.
-struct LooseKit {
-    root: PathBuf,
-    game: &'static str,
-}
-
-impl LooseKit {
-    fn new(name: &str, game: &'static str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-preview-{name}-{}-{}",
-            std::process::id(),
-            NEXT_KIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root, game }
-    }
-
-    fn write(&self, relative: &str, tag: &TagFile) -> PathBuf {
-        let path = self.root.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, tag.write_to_bytes().expect("serialize the tag")).unwrap();
-        path
-    }
-
-    fn source(&self) -> TagSource {
-        TagSource::LooseFolder {
-            root: self.root.clone(),
-            game: GameId::from_id(self.game),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
-        }
-    }
-}
-
-impl Drop for LooseKit {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-static NEXT_KIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 fn assert_one_triangle(preview: &RenderModelPreview) {
     assert_eq!(preview.regions.len(), 1);
     assert_eq!(preview.regions[0].name, "body");
@@ -1211,7 +1160,7 @@ fn a_gbxmodel_previews_itself() {
     let tag = gbxmodel();
     let data = load(&tag, "objects/thing/thing.gbxmodel", None).expect("the gbxmodel previews");
     assert_eq!(data.source_key, "file:objects/thing/thing.gbxmodel");
-    assert_eq!(data.render_model_path, "objects/thing/thing.gbxmodel");
+    assert_eq!(data.render_model_path, "objects\\thing\\thing.gbxmodel");
     assert_eq!(
         crate::app::editor::render_model_reference(&data.render_model_path),
         Some((
@@ -1241,9 +1190,9 @@ fn an_empty_render_tag_is_refused() {
 /// loaded source — refusing without one, or without a reference.
 #[test]
 fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
-    let kit = LooseKit::new("ce-object", "haloce_mcc");
-    kit.write("objects/thing/thing.gbxmodel", &gbxmodel());
-    let source = kit.source();
+    let kit = LooseKit::new("preview-ce-object", "haloce_mcc");
+    kit.write_tag("objects/thing/thing.gbxmodel", &gbxmodel());
+    let source = kit.tag_source();
 
     let mut scenery = classic_ce_tag("scenery");
     assert_eq!(
@@ -1255,7 +1204,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
     reference(
         &mut scenery,
         "object/model",
-        b"mod2",
+        *b"mod2",
         "objects\\thing\\thing",
     );
     assert_eq!(
@@ -1282,7 +1231,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
     reference(
         &mut scenery,
         "object/model",
-        b"mod2",
+        *b"mod2",
         "objects\\thing\\missing",
     );
     let error = load(&scenery, "objects/thing/thing.scenery", Some(&source))
@@ -1298,8 +1247,8 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
 /// which of the steps on the way failed.
 #[test]
 fn a_model_resolves_its_render_model_in_the_loose_folder() {
-    let kit = LooseKit::new("h3-model", "halo3_mcc");
-    let source = kit.source();
+    let kit = LooseKit::new("preview-h3-model", "halo3_mcc");
+    let source = kit.tag_source();
     let mut model = new_tag_for("halo3_mcc", "model");
     assert_eq!(
         load(&model, "objects/thing/thing.model", Some(&source))
@@ -1328,7 +1277,7 @@ fn a_model_resolves_its_render_model_in_the_loose_folder() {
     assert!(error.ends_with("thing.render_model"), "{error}");
 
     // Present, but a fresh render_model has nothing to draw.
-    kit.write(
+    kit.write_tag(
         "objects/thing/thing.render_model",
         &new_tag_for("halo3_mcc", "render_model"),
     );
@@ -1411,33 +1360,24 @@ fn other_groups_take_the_paths_their_group_names() {
 #[test]
 fn a_gbxmodel_preview_loads_on_a_worker() {
     for edited in [false, true] {
-        let kit = LooseKit::new("worker", "haloce_mcc");
+        let kit = LooseKit::new("preview-worker", "haloce_mcc");
         let relative = "objects/thing/thing.gbxmodel";
-        let path = kit.write(relative, &gbxmodel());
+        let path = kit.write_tag(relative, &gbxmodel());
         let tag = gbxmodel();
         let entry = entry(relative, &tag, TagEntryLocation::LooseFile(path));
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "synthetic".to_owned(),
-            source: kit.source(),
             names: names(),
             game: Some(GameId::HaloCe),
-            entries: vec![entry.clone()],
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: vec![entry.clone()],
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(kit.tag_source(), vec![entry.clone()])
         });
         if edited {
             // Moved the triangle's apex: the worker must parse these bytes,
             // not the file.
             let mut document = TagDocument::clean(gbxmodel());
             set(
-                &mut document.tag,
+                document.tag_mut(),
                 "geometries[0]/parts[0]/uncompressed vertices[2]/position",
                 "0, 4, 5",
             );
@@ -1488,8 +1428,8 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         }
         let state = &app.views[app.model.kits[0].id].caches.model_previews[&entry.key];
         assert!(state.preview_load_id.is_none(), "the request is answered");
-        assert_eq!(state.render_model_path.as_deref(), Some(relative));
         let data = state.data.as_ref().unwrap().as_ref().expect("it loads");
+        assert_eq!(data.render_model_path, crate::core::tag_path::relative_tag_path(Path::new(relative)));
         assert_eq!(data.preview.vertices.len(), 3);
         let apex = if edited {
             [1.0, 4.0, 5.0]
@@ -1510,6 +1450,39 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         app.maybe_request_model_preview(0, &entry.key, &ctx);
         let state = &app.views[app.model.kits[0].id].caches.model_previews[&entry.key];
         assert!(state.preview_load_id.is_some(), "the level's load never started");
-        assert_eq!(state.loaded_detail_level, Some(0));
+        assert_eq!(state.loaded.detail_level, Some(0));
     }
+}
+
+#[test]
+fn loose_weapons_are_found_in_any_letter_case_as_tag_paths() {
+    // Removed on drop too, so a failed assertion leaves nothing behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("loose-weapons");
+    let root = guard.to_path_buf();
+    std::fs::create_dir_all(root.join("objects/weapons/rifle")).unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/Rifle.Weapon"), b"").unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/smg.weapon"), b"").unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/rifle.model"), b"").unwrap();
+    let mut found = loose_weapon_paths(&root);
+    std::fs::remove_dir_all(&root).ok();
+    found.sort();
+    assert_eq!(
+        found,
+        ["objects\\weapons\\rifle\\Rifle", "objects\\weapons\\rifle\\smg"]
+    );
+}
+
+#[test]
+fn a_particle_model_stem_drops_only_its_last_extension() {
+    let entry = |display_path: &str| TagEntry {
+        key: "k".to_owned(),
+        display_path: display_path.to_owned(),
+        group_tag: u32::from_be_bytes(*b"pmdf"),
+        group_name: Some("particle_model".into()),
+        location: TagEntryLocation::LooseFile(PathBuf::from("k")),
+    };
+    let stem = |path: &str| super::render_model::preview_tag_stem(&entry(path));
+    assert_eq!(stem("fx\\spark.v2.particle_model"), "spark.v2");
+    assert_eq!(stem("fx\\spark.particle_model"), "spark");
+    assert_eq!(stem(""), "particle_model");
 }

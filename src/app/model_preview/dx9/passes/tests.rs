@@ -1,4 +1,4 @@
-use super::super::super::functions::object_input;
+use crate::app::model_preview::functions::object_input;
 use super::*;
 use blam_tags::TagFunction;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ fn animation(kind: Dx9AnimationKind, period: f32, value: f32) -> Dx9Animation {
             )
             .unwrap(),
         ),
+        moves: Default::default(),
     }
 }
 
@@ -104,6 +105,30 @@ fn an_object_input_holds_still_at_what_a_whole_object_exports() {
 #[test]
 fn only_a_non_constant_function_moves() {
     assert!(!animation(Dx9AnimationKind::Value, 1.0, 0.5).moves());
+    // A ramp moves: as a transform at once, as a value by more than a step
+    // of the frame over its period.
+    let mut identity =
+        blam_tags::tag_function::H2Function::new(blam_tags::tag_function::FunctionType::Identity);
+    identity.set_clamp_range(0.0, 1.0).unwrap();
+    let ramp = Arc::new(
+        TagFunction::parse_encoded(
+            blam_tags::tag_function::FunctionEncoding::H2,
+            &identity.to_bytes(),
+        )
+        .unwrap(),
+    );
+    let ramping = |kind| Dx9Animation {
+        function: Arc::clone(&ramp),
+        ..animation(kind, 1.0, 0.0)
+    };
+    assert!(ramping(Dx9AnimationKind::Rotation).moves());
+    assert!(ramping(Dx9AnimationKind::Value).moves());
+    // Asked again, the kept answer stands, and a clone keeps it.
+    let value = ramping(Dx9AnimationKind::Value);
+    assert!(value.moves() && value.moves());
+    let cloned = value.clone();
+    assert_eq!(cloned.moves.get(), value.moves.get());
+    assert_eq!(cloned.moves.get(), Some(&true));
 }
 
 #[test]
@@ -113,17 +138,36 @@ fn normalization_faces_hold_their_own_direction() {
         let at = (size / 2 * size + size / 2) * 4;
         [rgba[at], rgba[at + 1], rgba[at + 2]]
     };
-    assert!(center(0, 33)[0] > 250, "+X");
-    assert!(center(3, 33)[1] < 5, "-Y");
-    assert!(center(4, 33)[2] > 250, "+Z");
-    assert!(center(5, 33)[2] < 5, "-Z");
+    // Each face's centre points along its own axis, in the cube map's
+    // order: +X, -X, +Y, -Y, +Z, -Z.
+    for (face, (axis, positive)) in [
+        (0, true),
+        (0, false),
+        (1, true),
+        (1, false),
+        (2, true),
+        (2, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rgb = center(face, 33);
+        if positive {
+            assert!(rgb[axis] > 250, "face {face}: {rgb:?}");
+        } else {
+            assert!(rgb[axis] < 5, "face {face}: {rgb:?}");
+        }
+        for other in (0..3).filter(|other| *other != axis) {
+            assert!(rgb[other].abs_diff(128) <= 1, "face {face}: {rgb:?}");
+        }
+    }
 }
 
 /// The dx9 pipeline is neutral: Halo CE's shaders hook into it through
 /// `PassAnimation` and `PassVisibility`, and its drawing through `Dx9Game`,
 /// which the renderer's game table picks.
 #[test]
-fn dx9_names_no_halo_ce() {
+fn dx9_names_no_game_of_its_own() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/model_preview/dx9");
     let mut files = vec![root.clone()];
     let mut naming = Vec::new();
@@ -165,10 +209,39 @@ fn dx9_names_no_halo_ce() {
                         && supers.split("::").all(|segment| segment == "super")
                         && supers.split("::").count() == depth + 1
                 });
-            if names_game {
+            // Halo CE's and Halo 2's own constants and register names go
+            // through `Dx9Binds`, not the shared binder (WP14b-17).
+            let names_own = [
+                concat!("halo", "_ce"),
+                concat!("ce_", "registers"),
+                concat!("decorator", "_fade"),
+                concat!("decorator", "_rigid"),
+                concat!("HALO_2_", "RIGID"),
+                concat!("halo_2_", "vertex_constants"),
+            ]
+            .iter()
+            .any(|name| line.contains(name));
+            if names_game || names_own {
                 naming.push(format!("{}:{}", path.display(), number + 1));
             }
         }
     }
     assert!(naming.is_empty(), "dx9 names Halo CE at {naming:?}");
+}
+
+/// A rigid transparent part sorts from where its node carries it in the
+/// frame, not where it rests (WP14-b-S3-02): node 1 moved two units back
+/// takes the part's point with it; a skinned part's shared point, and any
+/// point without bones, stays put.
+#[test]
+fn a_rigid_transparent_part_sorts_where_its_node_poses_it() {
+    use crate::app::model_preview::dx9::draw::posed_sort_point;
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 2.0], [0.0, 0.0, 1.0, 0.0]];
+    let bones: Vec<[f32; 4]> = identity.into_iter().chain(moved).collect();
+    let point = [0.5, 0.0, 1.0];
+    assert_eq!(posed_sort_point((point, Some(1)), Some(&bones)), [0.5, 2.0, 1.0]);
+    assert_eq!(posed_sort_point((point, Some(0)), Some(&bones)), point);
+    assert_eq!(posed_sort_point((point, None), Some(&bones)), point, "a skinned part rests");
+    assert_eq!(posed_sort_point((point, Some(1)), None), point, "no bones, no pose");
 }

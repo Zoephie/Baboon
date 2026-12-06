@@ -1,8 +1,9 @@
 //! The shared ring of cheap particles: stepping, spawning and building vertices.
 
-use super::super::super::{frame_steps, resume_point};
-use super::super::rules::PRE_ROLL;
-use super::super::sim::Random;
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::particles::rules::PRE_ROLL;
+use crate::app::model_preview::particles::sim::SimFrame;
+use crate::app::model_preview::common::random::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,
     spawn_input, spawn_transforms, turned_up,
@@ -16,9 +17,8 @@ use super::{
 use std::sync::Arc;
 
 /// The pool every emitter writes, as the card holds it.
-#[derive(Debug)]
 pub(crate) struct CheapField {
-    pub(super) time: Option<f32>,
+    pub(super) clock: SimClock,
     pub(super) particles: Vec<CheapParticle>,
     /// `spawn_offset`.
     pub(super) cursor: usize,
@@ -27,6 +27,35 @@ pub(crate) struct CheapField {
     random: Vec<Random>,
     /// Each kind of turbulence's `(u, v)` phase.
     pub(super) phases: Vec<[f32; 2]>,
+    /// Per-step working lists, kept so a frame's steps reuse them rather
+    /// than allocate their own; empty between steps and not part of the
+    /// field's state.
+    scratch: CheapScratch,
+}
+
+/// [`CheapField::advance`]'s and [`CheapField::update`]'s working lists.
+#[derive(Default)]
+struct CheapScratch {
+    /// Each emitter's onset, by the frame's clock.
+    onsets: Vec<f32>,
+    /// The emitters a step submitted, by index, and where.
+    submitted: Vec<(usize, CheapSubmission)>,
+    /// Each kind of turbulence's `(du_dp, dv_dp, phase)` for a step.
+    transforms: Vec<[f32; 4]>,
+}
+
+/// The field's state, as a derived `Debug` would print it: the scratch
+/// lists are left out, so the G-sim gate reads the same lines.
+impl std::fmt::Debug for CheapField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheapField")
+            .field("clock", &self.clock)
+            .field("particles", &self.particles)
+            .field("cursor", &self.cursor)
+            .field("random", &self.random)
+            .field("phases", &self.phases)
+            .finish()
+    }
 }
 
 impl Default for CheapField {
@@ -47,57 +76,65 @@ pub(crate) struct CheapVertex {
 impl CheapField {
     pub(super) fn fresh(emitters: usize) -> Self {
         Self {
-            time: None,
+            clock: SimClock::default(),
             particles: vec![EMPTY; MOST_PARTICLES],
             cursor: 0,
             random: (0..emitters)
                 .map(|at| Random((at as u32 + 1).wrapping_mul(977)))
                 .collect(),
             phases: Vec::new(),
+            scratch: CheapScratch::default(),
         }
     }
 
-    /// Run to `time` a frame at a time, as `c_player_view::render` (the 360's
+    /// Run to `to.time` a frame at a time, as `c_player_view::render` (the 360's
     /// 0x82729774) does: the emitters alive submitted (`shown` leaves out
     /// those under hidden regions), then `s_cheap_particle_system::update`'s
     /// `update_particles` and `spawn_particles`. A new field starts a
-    /// pre-roll short, so a held pose has particles in flight.
-    pub(crate) fn advance(
+    /// pre-roll short, so a held pose has particles in flight, and belongs
+    /// to `to.load` from then on: the next frame of the same load carries on
+    /// from it rather than starting again.
+    pub(crate) fn advance<'v>(
         &mut self,
         emitters: &[CheapEmitterAt],
         shown: &[bool],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
+        to: SimFrame<'_>,
     ) {
-        if self.random.len() != emitters.len() || self.time.is_none_or(|last| time < last) {
+        let SimFrame { bones, eye, time, load } = to;
+        if self.clock.needs_reset(time, load) {
             *self = Self::fresh(emitters.len());
-            self.time = Some(time - PRE_ROLL);
+            self.clock = SimClock::starting_at(time - PRE_ROLL, load);
         }
-        let (Some(now), Some(first)) = (self.time, emitters.first()) else {
+        let (Some(now), Some(first)) = (self.clock.last(), emitters.first()) else {
             return;
         };
+        // Every emitter runs by the global library ([`CheapLibrary`]).
         let library = Arc::clone(first.library());
         let mut now = resume_point(now, time, PRE_ROLL);
-        let scopes: Vec<Option<FunctionValues>> =
+        // Borrowed, per emitter: the frame owns these maps and outlives the step.
+        let scopes: Vec<Option<&FunctionValues>> =
             emitters.iter().map(|at| values(at.object)).collect();
         // By the frame's clock, which the steps trail.
-        let onset_of: Vec<f32> = emitters
-            .iter()
-            .zip(&scopes)
-            .map(|(at, scope)| onsets.of(at.object, &at.scale_by, scope.as_ref(), time))
-            .collect();
+        let mut onset_of = std::mem::take(&mut self.scratch.onsets);
+        onset_of.clear();
+        onset_of.extend(
+            emitters
+                .iter()
+                .zip(&scopes)
+                .map(|(at, scope)| onsets.of(at.object, &at.scale_by, *scope, time)),
+        );
+        let mut submitted = std::mem::take(&mut self.scratch.submitted);
         for dt in frame_steps(now, time) {
             now += dt;
-            let mut submitted = Vec::new();
+            submitted.clear();
             for (index, at) in emitters.iter().enumerate() {
                 if !shown.get(index).copied().unwrap_or(true) {
                     continue;
                 }
                 let Some(mut submission) =
-                    at.submission(scopes[index].as_ref(), bones, eye, now, onset_of[index])
+                    at.submission(scopes[index], bones, eye, now, onset_of[index])
                 else {
                     continue;
                 };
@@ -110,18 +147,21 @@ impl CheapField {
                 submitted.push((index, submission));
             }
             self.update(&library, dt);
-            for (index, submission) in submitted {
+            for &(index, submission) in &submitted {
                 self.spawn(
                     &emitters[index],
                     &submission,
-                    scopes[index].as_ref(),
+                    scopes[index],
                     now,
                     dt,
                     index,
                 );
             }
         }
-        self.time = Some(time);
+        submitted.clear();
+        self.scratch.submitted = submitted;
+        self.scratch.onsets = onset_of;
+        self.clock.record(time);
     }
 
     /// `update_particles` (Reach: the 360's 0x82DB3790; Halo 4: the 360's
@@ -131,20 +171,19 @@ impl CheapField {
     /// (which moves its place, not its velocity), at the shaders' step.
     pub(super) fn update(&mut self, library: &CheapLibrary, dt: f32) {
         self.phases.resize(library.turbulence.len(), [0.0; 2]);
-        let transforms: Vec<[f32; 4]> = library
-            .turbulence
-            .iter()
-            .zip(&mut self.phases)
-            .map(|(turbulence, phase)| {
+        let transforms = &mut self.scratch.transforms;
+        transforms.clear();
+        transforms.extend(library.turbulence.iter().zip(&mut self.phases).map(
+            |(turbulence, phase)| {
                 let [du_dt, dv_dt, du_dp, dv_dp] = turbulence.rates;
                 *phase = [frac(phase[0] + du_dt * dt), frac(phase[1] + dv_dt * dt)];
                 [du_dp, dv_dp, phase[0], phase[1]]
-            })
-            .collect();
+            },
+        ));
         let dt = dt.min(MOST_SHADER_STEP);
         for (index, particle) in self.particles.iter_mut().enumerate() {
             if particle.age.abs() < 1.0 {
-                update_particle(particle, index, library, &transforms, dt);
+                update_particle(particle, index, library, transforms, dt);
             }
         }
     }
@@ -191,15 +230,24 @@ impl CheapField {
     /// triangles each: facing along the velocity, stretched by its speed, or
     /// the screen; coloured by the type's colour, its fade and the packed
     /// lighting. There is no fog to scatter in.
+    #[cfg(test)]
     pub(crate) fn vertices(&self, library: &CheapLibrary, view: &ViewFrame) -> Vec<CheapVertex> {
         let mut vertices = Vec::new();
+        self.each_vertex(library, view, |vertex| vertices.push(vertex));
+        vertices
+    }
+
+    /// [`CheapField::vertices`], each handed to `emit` in order: the draw
+    /// builds its stream straight into a buffer it keeps between frames, as
+    /// the field can hold tens of thousands of corners.
+    pub(crate) fn each_vertex(&self, library: &CheapLibrary, view: &ViewFrame, mut emit: impl FnMut(CheapVertex)) {
         for (index, particle) in self.particles.iter().enumerate() {
             if particle.age.abs() > 1.0 {
                 continue;
             }
             let [kind, lighting, dx, dy] = particle.parameters;
-            let Some(found) = usize::try_from(kind)
-                .ok()
+            let Some(found) = library
+                .type_index(i32::from(kind))
                 .and_then(|kind| library.types.get(kind))
             else {
                 continue;
@@ -257,9 +305,10 @@ impl CheapField {
                 }
             };
             let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(corner);
-            vertices.extend([0, 1, 2, 2, 1, 3].map(|at| corners[at]));
+            for at in [0, 1, 2, 2, 1, 3] {
+                emit(corners[at]);
+            }
         }
-        vertices
     }
 }
 
@@ -273,7 +322,9 @@ pub(super) fn update_particle(
     transforms: &[[f32; 4]],
     dt: f32,
 ) {
-    let kind = usize::try_from(particle.parameters[0]).unwrap_or(usize::MAX);
+    let kind = library
+        .type_index(i32::from(particle.parameters[0]))
+        .unwrap_or(usize::MAX);
     let [drag, gravity, strength, place] = library.row(kind, PHYSICS);
     let (layer, transform) = if library.turbulence_per_type {
         turbulence_of(place)

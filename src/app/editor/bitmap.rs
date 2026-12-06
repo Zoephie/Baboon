@@ -1,27 +1,35 @@
 //! Bitmap panel, reimport paths, and preview image processing.
-//! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
 use super::bitmap_sprites::{
     SpriteCanvas, apply_selection, draw_sequence_sidebar, draw_sprite_view_options, frame_rect,
     paint_image_registration, paint_sprite_overlay, pan_to, playback_selection, selected_sprite,
     selection_rect, selection_summary, split_bitmap_page, tag_sequences,
 };
 use blam_tags::bitmap::BitmapDefinition;
+use std::fmt::Write as _;
 
-#[allow(clippy::too_many_arguments)]
+/// The bitmap tag a page draws: the document, its browser entry, the kit's
+/// names, and its (document id, edit revision) stamp, which keys the
+/// preview's decoded images.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct BitmapPage<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) stamp: (u64, u64),
+}
+
 pub(in crate::app) fn draw_bitmap_tag(
     ui: &mut Ui,
     ctx: &egui::Context,
-    tag: &TagFile,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    _color_popup: &mut Option<MaterialColorPopup>,
+    page: BitmapPage<'_>,
     preview: &mut BitmapPreviewState,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
-    stamp: (u64, u64),
 ) {
+    let BitmapPage { tag, entry, names, stamp } = page;
     if expert_mode {
         draw_tag_metadata(ui, tag, entry, names);
     }
@@ -38,11 +46,11 @@ pub(in crate::app) fn draw_bitmap_tag(
     match preview.active_tab {
         BitmapPanelTab::Fields => {
             ScrollArea::both()
-                .id_salt(("bitmap_fields_scroll", edit.view_scope, edit.tag_key))
+                .id_salt(("bitmap_fields_scroll", edit.view_scope))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
-                    draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                    draw_struct_fields(ui, tag.root(), 0, "", edit);
                 });
         }
         BitmapPanelTab::Texture => draw_bitmap_preview(ui, ctx, tag, entry, preview, stamp),
@@ -164,11 +172,19 @@ pub(in crate::app) fn draw_bitmap_preview(
     // this thread; turning them into pixels happens off it. Until the image
     // asked for lands, the one decoded before stays on screen, so stepping
     // images or playing a sequence across pages does not flash a spinner.
+    // A decode started before the tag was edited reads bytes that are no
+    // longer the tag's: drop it, and start again from the current bytes.
+    if preview.decoding.is_some() && preview.decoding_stamp != Some(stamp) {
+        preview.decoding = None;
+        preview.decoding_for = None;
+        preview.decoding_stamp = None;
+    }
     if let Some(receiver) = &preview.decoding {
         match receiver.try_recv() {
             Ok(result) => {
                 preview.decoded = Some(result);
                 preview.decoded_for = preview.decoding_for.take();
+                preview.decoded_stamp = preview.decoding_stamp.take();
                 preview.decoding = None;
                 preview.texture_dirty = true;
             }
@@ -176,12 +192,25 @@ pub(in crate::app) fn draw_bitmap_preview(
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 preview.decoded = Some(Err("The bitmap decode stopped unexpectedly".to_owned()));
                 preview.decoded_for = preview.decoding_for.take();
+                preview.decoded_stamp = preview.decoding_stamp.take();
                 preview.decoding = None;
             }
         }
     }
-    let wanted = (preview.image_index, preview.mip_index);
-    if preview.decoding.is_none() && (preview.decoded.is_none() || preview.decoded_for != Some(wanted)) {
+    let mut wanted = (preview.image_index, preview.mip_index);
+    if preview.decoding.is_none()
+        && (preview.decoded.is_none()
+            || preview.decoded_for != Some(wanted)
+            || preview.decoded_stamp != Some(stamp))
+    {
+        // The decode clamps an image past the end to the last one; ask for
+        // that image by its own index, so what is recorded as decoded is
+        // what was, and the selection doesn't stay on a page the tag lost
+        // (after an undo, or a reimport with fewer images).
+        if let Ok(bitmap) = Bitmap::new(tag) {
+            wanted.0 = clamp_image_index(wanted.0, bitmap.len());
+            preview.image_index = wanted.0;
+        }
         match extract_bitmap_level(tag, wanted.0, wanted.1) {
             Ok(level) => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -193,10 +222,12 @@ pub(in crate::app) fn draw_bitmap_preview(
                 );
                 preview.decoding = Some(receiver);
                 preview.decoding_for = Some(wanted);
+                preview.decoding_stamp = Some(stamp);
             }
             Err(error) => {
                 preview.decoded = Some(Err(error.to_string()));
                 preview.decoded_for = Some(wanted);
+                preview.decoded_stamp = Some(stamp);
             }
         }
     }
@@ -208,8 +239,73 @@ pub(in crate::app) fn draw_bitmap_preview(
         return;
     }
 
+    // A failed decode draws only its error below, without the image and mip
+    // steppers, which need a decoded image's counts. Offer a way to the other
+    // images and mips from the tag itself, or one bad image would trap the
+    // tab on it.
+    if matches!(preview.decoded, Some(Err(_))) {
+        draw_bitmap_error_selection(ui, tag, preview);
+    }
     let sprites = tag_sequences(preview, tag, stamp);
     draw_bitmap_preview_data(ui, ctx, &entry.key, preview, true, "Bitmap", sprites.as_deref());
+}
+
+/// `image` within a bitmap of `count` images: the last one when past the end.
+fn clamp_image_index(image: usize, count: usize) -> usize {
+    image.min(count.saturating_sub(1))
+}
+
+/// Image and mip steppers for a bitmap whose selected image failed to
+/// decode, counted from the tag rather than from a decode.
+fn draw_bitmap_error_selection(ui: &mut Ui, tag: &TagFile, preview: &mut BitmapPreviewState) {
+    let image_count = Bitmap::new(tag).map_or(0, |bitmap| bitmap.len());
+    let mip_count = Bitmap::new(tag)
+        .ok()
+        .and_then(|bitmap| bitmap.image(preview.image_index.min(image_count.saturating_sub(1))).map(|image| (image.mipmap_levels() as usize).max(1)))
+        .unwrap_or(1);
+    if image_count <= 1 && mip_count <= 1 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        if image_count > 1 {
+            if ui.add_enabled(preview.image_index > 0, egui::Button::new("◀")).clicked() {
+                step_bitmap_selection(preview, -1, 0, image_count, mip_count);
+            }
+            ui.label(format!("Image {} of {image_count}", preview.image_index.min(image_count - 1) + 1));
+            if ui.add_enabled(preview.image_index + 1 < image_count, egui::Button::new("▶")).clicked() {
+                step_bitmap_selection(preview, 1, 0, image_count, mip_count);
+            }
+        }
+        if mip_count > 1 {
+            if ui.add_enabled(preview.mip_index > 0, egui::Button::new("◀")).clicked() {
+                step_bitmap_selection(preview, 0, -1, image_count, mip_count);
+            }
+            ui.label(format!("Mip {} of {mip_count}", preview.mip_index.min(mip_count - 1) + 1));
+            if ui.add_enabled(preview.mip_index + 1 < mip_count, egui::Button::new("▶")).clicked() {
+                step_bitmap_selection(preview, 0, 1, image_count, mip_count);
+            }
+        }
+    });
+}
+
+/// Move the selected image or mip by one, within the counts. Changing image
+/// starts at its largest mip, as the decoded header's stepper does.
+fn step_bitmap_selection(
+    preview: &mut BitmapPreviewState,
+    image_step: isize,
+    mip_step: isize,
+    image_count: usize,
+    mip_count: usize,
+) {
+    if image_step != 0 {
+        preview.image_index = clamp_image_index(preview.image_index.saturating_add_signed(image_step), image_count);
+        preview.mip_index = 0;
+    } else {
+        preview.mip_index = preview
+            .mip_index
+            .saturating_add_signed(mip_step)
+            .min(mip_count.saturating_sub(1));
+    }
 }
 
 /// Render an already-decoded RGBA preview with the same controls and canvas as
@@ -245,12 +341,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     };
 
     if preview.texture_dirty || preview.texture.is_none() {
-        let rgba = filtered_bitmap_rgba(&data, preview);
-
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [data.width as usize, data.height as usize],
-            &rgba,
-        );
+        let image = filtered_bitmap_image(&data, preview);
         if let Some(texture) = preview.texture.as_mut() {
             texture.set(image, egui::TextureOptions::NEAREST);
         } else {
@@ -268,30 +359,10 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         .as_ref()
         .expect("a valid bitmap preview always uploads a texture")
         .clone();
-    if preview.show_checkerboard && preview.checker_texture.is_none() {
-        let texture_size = ALPHA_CHECKER_TILE_SIZE * 2;
-        let mut rgba = Vec::with_capacity(texture_size * texture_size * 4);
-        for y in 0..texture_size {
-            for x in 0..texture_size {
-                let white = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE) % 2 == 0;
-                rgba.extend_from_slice(if white {
-                    &ALPHA_CHECKER_LIGHT_RGBA
-                } else {
-                    &ALPHA_CHECKER_DARK_RGBA
-                });
-            }
-        }
-        preview.checker_texture = Some(ctx.load_texture(
-            format!("bitmap_checkerboard_{texture_key}"),
-            egui::ColorImage::from_rgba_unmultiplied([texture_size, texture_size], &rgba),
-            egui::TextureOptions::NEAREST_REPEAT,
-        ));
-    }
-    let checker_texture = preview.checker_texture.clone();
     let image_size = texture.size_vec2();
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
-    let mut picked: Option<Option<SpriteSelection>> = None;
+    let mut picked = SpritePick::Keep;
     let played = sprites.and_then(|definition| playback_selection(ui, preview, definition));
     let page = sprites.map(|_| split_bitmap_page(ui, preview));
     if let (Some(definition), Some((_, sidebar))) = (sprites, page) {
@@ -308,6 +379,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
 
         draw_model_preview_section_with_header_wrap(
             ui,
+            crate::app::model_preview::SectionKind::Bitmap,
             "Bitmap Preview",
             None,
             header_wrap_width,
@@ -333,36 +405,15 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                             preview.show_blue,
                             preview.show_alpha,
                         );
-                        let alpha_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_alpha,
-                            ButtonIcon::ChannelAlpha,
-                            "Alpha channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let blue_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_blue,
-                            ButtonIcon::ChannelBlue,
-                            "Blue channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let green_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_green,
-                            ButtonIcon::ChannelGreen,
-                            "Green channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let red_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_red,
-                            ButtonIcon::ChannelRed,
-                            "Red channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
+                        // Every toggle is drawn before any click is applied.
+                        let actions = BitmapChannel::TOOLBAR.map(|channel| {
+                            draw_bitmap_channel_toggle(ui, *channel.flag(preview), channel.icon(), channel.tooltip())
+                        });
                         ui.spacing_mut().item_spacing.x = previous_spacing;
 
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelAlpha, alpha_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelBlue, blue_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelGreen, green_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelRed, red_action);
+                        for (channel, action) in BitmapChannel::TOOLBAR.into_iter().zip(actions) {
+                            apply_bitmap_channel_action(preview, channel, action);
+                        }
                         preview.texture_dirty |= before
                             != (
                                 preview.show_red,
@@ -375,9 +426,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                 ModelPreviewSectionPart::Body => {
                     draw_bitmap_canvas_and_footer(
                         ui,
-                        &texture,
-                        checker_texture.as_ref(),
-                        image_size,
+                        CanvasImage { texture: &texture, image_size },
                         &data,
                         preview,
                         canvas.as_ref(),
@@ -399,11 +448,20 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     let image_count = data.image_count;
     preview.decoded = Some(Ok(data));
     if let Some(definition) = sprites {
-        if let Some(selection) = picked {
-            preview.sprite_playback = None;
-            apply_selection(preview, definition, selection, image_count);
-        } else if let Some(selection) = played {
-            apply_selection(preview, definition, Some(selection), image_count);
+        match picked {
+            SpritePick::Select(selection) => {
+                preview.sprite_playback = None;
+                apply_selection(preview, definition, Some(selection), image_count);
+            }
+            SpritePick::Clear => {
+                preview.sprite_playback = None;
+                apply_selection(preview, definition, None, image_count);
+            }
+            SpritePick::Keep => {
+                if let Some(selection) = played {
+                    apply_selection(preview, definition, Some(selection), image_count);
+                }
+            }
         }
     }
 }
@@ -571,7 +629,7 @@ fn draw_bitmap_index_control(
 ) -> usize {
     let mut next = selected.min(count.saturating_sub(1));
     ui.label(RichText::new(label).color(foundation_block_text()));
-    if foundation_header_stepper_clicked(ui, "<", next > 0) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Left, "Previous element", next > 0) {
         next -= 1;
     }
     let mut selected_text = egui::text::LayoutJob::default();
@@ -594,7 +652,8 @@ fn draw_bitmap_index_control(
             ..Default::default()
         },
     );
-    let (combo, wheel_delta) = combo_box_with_scroll(
+    let current = next;
+    let (_, wheeled) = combo_box_with_wheel_step(
         ui,
         crate::app::ui_kit::ValueComboBox::from_id_salt((id_salt, count))
             .selected_text(selected_text)
@@ -608,14 +667,12 @@ fn draw_bitmap_index_control(
                 }
             }
         },
+        |delta| combo_scroll_next_index(current, count, delta),
     );
-    if let Some(delta) = wheel_delta
-        && let Some(index) = combo_scroll_next_index(next, count, delta)
-    {
+    if let Some(index) = wheeled {
         next = index;
     }
-    let _ = combo;
-    if foundation_header_stepper_clicked(ui, ">", next + 1 < count) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Right, "Next element", next + 1 < count) {
         next += 1;
     }
     next
@@ -670,7 +727,7 @@ fn draw_bitmap_channel_toggle(
     let response = ui
         .scope(|ui| {
             if enabled {
-                let (active_fill, active_border) = bitmap_channel_active_colors(icon);
+                let (active_fill, active_border) = bitmap_channel_colors(icon);
                 let widgets = &mut ui.visuals_mut().widgets;
                 widgets.inactive.weak_bg_fill = active_fill;
                 widgets.hovered.weak_bg_fill = active_fill;
@@ -706,7 +763,7 @@ enum BitmapChannelAction {
 
 fn apply_bitmap_channel_action(
     preview: &mut BitmapPreviewState,
-    icon: ButtonIcon,
+    channel: BitmapChannel,
     action: BitmapChannelAction,
 ) {
     if action == BitmapChannelAction::None {
@@ -727,13 +784,7 @@ fn apply_bitmap_channel_action(
         }
         BitmapChannelAction::None | BitmapChannelAction::Toggle => {}
     }
-    let channel = match icon {
-        ButtonIcon::ChannelRed => &mut preview.show_red,
-        ButtonIcon::ChannelGreen => &mut preview.show_green,
-        ButtonIcon::ChannelBlue => &mut preview.show_blue,
-        ButtonIcon::ChannelAlpha => &mut preview.show_alpha,
-        _ => return,
-    };
+    let channel = channel.flag(preview);
     *channel = match action {
         BitmapChannelAction::Solo => true,
         BitmapChannelAction::Exclude => false,
@@ -742,8 +793,46 @@ fn apply_bitmap_channel_action(
     };
 }
 
-fn bitmap_channel_active_colors(icon: ButtonIcon) -> (Color32, Color32) {
-    bitmap_channel_colors(icon)
+/// One colour channel the preview can show or hide.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BitmapChannel {
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+impl BitmapChannel {
+    /// The toolbar's order, left to right.
+    const TOOLBAR: [Self; 4] = [Self::Alpha, Self::Blue, Self::Green, Self::Red];
+
+    fn icon(self) -> ButtonIcon {
+        match self {
+            Self::Red => ButtonIcon::ChannelRed,
+            Self::Green => ButtonIcon::ChannelGreen,
+            Self::Blue => ButtonIcon::ChannelBlue,
+            Self::Alpha => ButtonIcon::ChannelAlpha,
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Red => "Red channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Green => "Green channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Blue => "Blue channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Alpha => "Alpha channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+        }
+    }
+
+    /// Whether the preview shows this channel.
+    fn flag(self, preview: &mut BitmapPreviewState) -> &mut bool {
+        match self {
+            Self::Red => &mut preview.show_red,
+            Self::Green => &mut preview.show_green,
+            Self::Blue => &mut preview.show_blue,
+            Self::Alpha => &mut preview.show_alpha,
+        }
+    }
 }
 
 fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_selection: bool) {
@@ -792,18 +881,24 @@ fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_se
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The image a bitmap canvas shows: its texture, the checkerboard drawn
+/// under it, and its size in pixels.
+#[derive(Clone, Copy)]
+struct CanvasImage<'a> {
+    texture: &'a egui::TextureHandle,
+    image_size: Vec2,
+}
+
 fn draw_bitmap_canvas_and_footer(
     ui: &mut Ui,
-    texture: &egui::TextureHandle,
-    checker_texture: Option<&egui::TextureHandle>,
-    image_size: Vec2,
+    image: CanvasImage<'_>,
     data: &BitmapPreviewData,
     preview: &mut BitmapPreviewState,
     sprites: Option<&SpriteCanvas<'_>>,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     const FOOTER_HEIGHT: f32 = 32.0;
+    let CanvasImage { texture, image_size } = image;
 
     // Allocate the whole remaining area as a fixed canvas and handle pan/zoom
     // manually. Using a ScrollArea here causes the scroll wheel to both zoom
@@ -822,7 +917,7 @@ fn draw_bitmap_canvas_and_footer(
     {
         let fit_w = canvas_rect.width() / image_size.x;
         let fit_h = canvas_rect.height() / image_size.y;
-        fit_w.min(fit_h).min(1.0).max(0.001)
+        fit_w.min(fit_h).clamp(0.001, 1.0)
     } else {
         0.001
     };
@@ -912,21 +1007,8 @@ fn draw_bitmap_canvas_and_footer(
     let img_tl = canvas_rect.center() + preview.pan - draw_size * 0.5;
     let img_rect = egui::Rect::from_min_size(img_tl, draw_size);
     let clipped_img_rect = img_rect.intersect(canvas_rect);
-    if preview.show_checkerboard
-        && clipped_img_rect.is_positive()
-        && let Some(checker_texture) = checker_texture
-    {
-        let uv = egui::Rect::from_min_max(
-            egui::pos2(
-                clipped_img_rect.left() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-                clipped_img_rect.top() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-            ),
-            egui::pos2(
-                clipped_img_rect.right() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-                clipped_img_rect.bottom() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-            ),
-        );
-        painter.image(checker_texture.id(), clipped_img_rect, uv, Color32::WHITE);
+    if preview.show_checkerboard && clipped_img_rect.is_positive() {
+        paint_alpha_checker_tiles(painter, clipped_img_rect, egui::Pos2::ZERO);
     }
     painter.with_clip_rect(canvas_rect).image(
         texture.id(),
@@ -963,11 +1045,11 @@ fn draw_bitmap_canvas_and_footer(
         && let Some((sequence, sprite)) = hovered
     {
         preview.scroll_to_selection = true;
-        *picked = Some(Some(SpriteSelection {
+        *picked = SpritePick::Select(SpriteSelection {
             block: SequenceBlock::Processed,
             sequence,
             frame: Some(sprite),
-        }));
+        });
     }
 
     // Under-cursor pixel coordinate + RGBA readout (samples the original
@@ -982,7 +1064,7 @@ fn draw_bitmap_canvas_and_footer(
                 let (r, g, b, a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
                 let mut text = format!("({px}, {py})  R{r} G{g} B{b} A{a}");
                 if let Some((sequence, sprite)) = hovered {
-                    text.push_str(&format!("  ·  sequence {sequence}, sprite {sprite}"));
+                    let _ = write!(text, "  ·  sequence {sequence}, sprite {sprite}");
                 }
                 let font = egui::FontId::monospace(12.0);
                 let galley = painter.layout_no_wrap(text.clone(), font.clone(), text_dark());
@@ -1059,10 +1141,6 @@ fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPreviewData, selection: Op
     );
 }
 
-/// Field-aware diff of two same-group tags: walk both root structs in parallel
-/// (same layout → same field order) and collect every differing leaf value plus
-/// block element-count mismatches. Returns the diffs and whether the cap was hit.
-
 pub(in crate::app) fn build_bitmap_preview(
     tag: &TagFile,
     image_index: usize,
@@ -1110,9 +1188,35 @@ pub(in crate::app) fn extract_bitmap_level(
     let mip_count = (image.mipmap_levels() as usize).max(1);
     let mip = mip_index.min(mip_count - 1);
 
-    // Walk the face-0 mip chain to this level: offset = Σ smaller-level bytes,
-    // dims halve each step (floored at 1). Layout is `[face0_mips … faceN_mips]`,
-    // so face 0's chain starts at offset 0.
+    // A cube map keeps each level's six faces together, level after level
+    // (the engine's layout rule), so a level past the first is not where a
+    // single chain would put it: take face 0 of that level from the engine.
+    // A volume keeps every slice of a level before the next level, so its
+    // levels past the first are not where a single chain would put them
+    // either: take slice 0 of that level from the engine.
+    if image.is_cube() || image.is_volume() {
+        let level = mip as u32;
+        let bytes = (if image.is_cube() {
+            image.cube_face_level_bytes(level, 0)?
+        } else {
+            image.volume_level_bytes(level, 0)?
+        })
+        .to_vec();
+        return Ok(BitmapLevel {
+            format,
+            width: blam_tags::bitmap::format::mip_extent(base_width, level),
+            height: blam_tags::bitmap::format::mip_extent(base_height, level),
+            bytes,
+            palette: bitmap.p8_palette(),
+            image_count,
+            mip_count,
+            format_name: image.format_name().unwrap_or_else(|| format!("{format:?}")),
+            type_name: image.type_name().unwrap_or_else(|| "2D texture".to_owned()),
+        });
+    }
+    // Any other image is one mip chain per layer, and its first layer's
+    // chain starts at offset 0: walk it to this level, offset = the bytes of
+    // the larger levels, dims halving each step (floored at 1).
     let mut offset = 0usize;
     let (mut width, mut height) = (base_width, base_height);
     for _ in 0..mip {
@@ -1163,29 +1267,97 @@ pub(in crate::app) fn decode_bitmap_level(level: BitmapLevel) -> anyhow::Result<
     })
 }
 
+#[cfg(test)]
 pub(in crate::app) fn filtered_bitmap_rgba(
     data: &BitmapPreviewData,
     preview: &BitmapPreviewState,
 ) -> Vec<u8> {
-    let alpha_only =
-        !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha;
+    let filter = ChannelFilter::new(preview);
     let mut out = data.rgba.clone();
-    for pixel in out.chunks_exact_mut(4) {
-        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
-        if alpha_only {
-            pixel[0] = a;
-            pixel[1] = a;
-            pixel[2] = a;
-            pixel[3] = 255;
-        } else {
-            pixel[0] = if preview.show_red { r } else { 0 };
-            pixel[1] = if preview.show_green { g } else { 0 };
-            pixel[2] = if preview.show_blue { b } else { 0 };
-
-            pixel[3] = if preview.show_alpha { a } else { 255 };
-        }
+    for pixel in out.as_chunks_mut::<4>().0.iter_mut() {
+        *pixel = filter.apply(*pixel);
     }
     out
+}
+
+/// The preview image with its channel toggles applied, built in one pass
+/// straight into egui's pixels: no filtered copy of the RGBA first.
+fn filtered_bitmap_image(data: &BitmapPreviewData, preview: &BitmapPreviewState) -> egui::ColorImage {
+    let filter = ChannelFilter::new(preview);
+    let pixels = data
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| {
+            let [r, g, b, a] = filter.apply(*pixel);
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+        })
+        .collect();
+    egui::ColorImage::new([data.width as usize, data.height as usize], pixels)
+}
+
+/// Which channels the preview shows, as [`filtered_bitmap_rgba`] applies them
+/// to one pixel.
+#[derive(Clone, Copy)]
+struct ChannelFilter {
+    red: bool,
+    green: bool,
+    blue: bool,
+    alpha: bool,
+    alpha_only: bool,
+}
+
+impl ChannelFilter {
+    fn new(preview: &BitmapPreviewState) -> Self {
+        Self {
+            red: preview.show_red,
+            green: preview.show_green,
+            blue: preview.show_blue,
+            alpha: preview.show_alpha,
+            alpha_only: !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha,
+        }
+    }
+
+    fn apply(self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
+        if self.alpha_only {
+            [a, a, a, 255]
+        } else {
+            [
+                if self.red { r } else { 0 },
+                if self.green { g } else { 0 },
+                if self.blue { b } else { 0 },
+                if self.alpha { a } else { 255 },
+            ]
+        }
+    }
+}
+
+/// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
+pub(in crate::app) fn downscale_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    max: u32,
+) -> (Vec<u8>, usize, usize) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return (Vec::new(), 0, 0);
+    }
+    let scale = (max as f32 / w.max(h) as f32).min(1.0);
+    let nw = ((w as f32 * scale).round() as usize).max(1);
+    let nh = ((h as f32 * scale).round() as usize).max(1);
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        let sy = (y * h / nh).min(h - 1);
+        for x in 0..nw {
+            let sx = (x * w / nw).min(w - 1);
+            let si = (sy * w + sx) * 4;
+            let di = (y * nw + x) * 4;
+            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+        }
+    }
+    (out, nw, nh)
 }
 
 #[cfg(test)]
@@ -1195,6 +1367,55 @@ mod tests {
     use crate::app::editor::bitmap::build_bitmap_preview;
     use eframe::egui;
     use std::path::PathBuf;
+
+    /// An edit moves the document revision, and the selected image is read
+    /// again rather than the decode from before the edit staying on screen.
+    #[test]
+    fn an_edited_bitmap_is_decoded_again() {
+        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "bitmap")).unwrap();
+        let entry = TagEntry {
+            key: "bitmap_redecode_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".into()),
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from("test.bitmap")),
+        };
+        let mut preview = BitmapPreviewState {
+            decoded: Some(Ok(BitmapPreviewData {
+                width: 1, height: 1, image_count: 1, mip_count: 1,
+                format_name: "a8r8g8b8".to_owned(), type_name: "2D texture".to_owned(),
+                rgba: vec![255; 4],
+            })),
+            decoded_for: Some((0, 0)),
+            decoded_stamp: Some((1, 0)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            draw_bitmap_preview(ui, &ctx, &tag, &entry, &mut preview, (1, 1));
+        });
+        assert_eq!(preview.decoded_stamp, Some((1, 1)));
+        assert!(matches!(preview.decoded, Some(Err(_))), "the edited tag (now empty) was read again");
+    }
+
+    #[test]
+    fn an_image_past_the_end_is_asked_for_as_the_last_one() {
+        assert_eq!(clamp_image_index(3, 1), 0);
+        assert_eq!(clamp_image_index(1, 3), 1);
+        assert_eq!(clamp_image_index(5, 0), 0);
+    }
+
+    /// From an image that failed to decode, the steppers still move to the
+    /// others, and a new image starts at its largest mip.
+    #[test]
+    fn a_failed_image_can_be_stepped_away_from() {
+        let mut preview = BitmapPreviewState { image_index: 2, mip_index: 3, ..Default::default() };
+        step_bitmap_selection(&mut preview, -1, 0, 3, 5);
+        assert_eq!((preview.image_index, preview.mip_index), (1, 0));
+        step_bitmap_selection(&mut preview, 1, 0, 3, 5);
+        step_bitmap_selection(&mut preview, 1, 0, 3, 5);
+        assert_eq!(preview.image_index, 2, "stops at the last image");
+        step_bitmap_selection(&mut preview, 0, 1, 3, 5);
+        assert_eq!(preview.mip_index, 1);
+    }
 
     #[test]
     fn bitmap_header_extract_dispatches_the_engines_available_options() {
@@ -1212,7 +1433,7 @@ mod tests {
             Baboon::configure_context(&ctx);
             let entry = TagEntry {
                 key: "bitmap_header_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
-                group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".to_owned()),
+                group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".into()),
                 location: TagEntryLocation::LooseFile(PathBuf::from("ui/test.bitmap")),
             };
             let mut actions = Vec::new();
@@ -1260,7 +1481,7 @@ mod tests {
         let mut preview = BitmapPreviewState::default();
         apply_bitmap_channel_action(
             &mut preview,
-            ButtonIcon::ChannelBlue,
+            BitmapChannel::Blue,
             BitmapChannelAction::Solo,
         );
 
@@ -1272,14 +1493,16 @@ mod tests {
 
     #[test]
     fn excluding_a_channel_disables_it_and_enables_the_rest() {
-        let mut preview = BitmapPreviewState::default();
-        preview.show_red = false;
-        preview.show_green = false;
-        preview.show_blue = false;
-        preview.show_alpha = false;
+        let mut preview = BitmapPreviewState {
+            show_red: false,
+            show_green: false,
+            show_blue: false,
+            show_alpha: false,
+            ..Default::default()
+        };
         apply_bitmap_channel_action(
             &mut preview,
-            ButtonIcon::ChannelGreen,
+            BitmapChannel::Green,
             BitmapChannelAction::Exclude,
         );
 
@@ -1292,19 +1515,19 @@ mod tests {
     #[test]
     fn active_channel_fills_are_explicitly_forty_percent() {
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelRed)
+            bitmap_channel_colors(ButtonIcon::ChannelRed)
                 .0
                 .to_array(),
             [102, 0, 0, 102]
         );
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelGreen)
+            bitmap_channel_colors(ButtonIcon::ChannelGreen)
                 .0
                 .to_array(),
             [0, 102, 0, 102]
         );
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelBlue)
+            bitmap_channel_colors(ButtonIcon::ChannelBlue)
                 .0
                 .to_array(),
             [0, 0, 102, 102]
@@ -1333,18 +1556,8 @@ mod tests {
 
     /// An H3EK install, via `BLAM_TEST_H3EK` or the conventional Steam roots.
     fn h3ek_tags() -> Option<PathBuf> {
-        if let Ok(p) = std::env::var("BLAM_TEST_H3EK") {
-            let p = PathBuf::from(p);
-            return p.is_dir().then_some(p);
-        }
-        [
-            "C:/Program Files (x86)/Steam/steamapps/common/H3EK/tags",
-            "D:/SteamLibrary/steamapps/common/H3EK/tags",
-            "E:/SteamLibrary/steamapps/common/H3EK/tags",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_dir())
+        let tags = crate::core::test_kits::h3ek_tags();
+        tags.is_dir().then_some(tags)
     }
 
     #[test]
@@ -1370,7 +1583,7 @@ mod tests {
         // the third component to mean anything. A wrongly-signed decode puts
         // most texels well outside it.
         let mut inside = 0usize;
-        for px in preview.rgba.chunks_exact(4) {
+        for px in preview.rgba.as_chunks::<4>().0.iter() {
             let x = px[0] as f32 / 127.5 - 1.0;
             let y = px[1] as f32 / 127.5 - 1.0;
             // Slack absorbs the byte round-trip on an exactly-flat texel.
@@ -1389,7 +1602,7 @@ mod tests {
 
         // Z is derived per texel, so a constant blue plane means it was never
         // derived — the symptom that made extracted normal maps unusable.
-        let blues: Vec<u8> = preview.rgba.chunks_exact(4).map(|px| px[2]).collect();
+        let blues: Vec<u8> = preview.rgba.as_chunks::<4>().0.iter().map(|px| px[2]).collect();
         assert!(
             blues.iter().any(|&b| b != blues[0]),
             "blue channel is a constant {} — Z was not reconstructed",
@@ -1417,7 +1630,7 @@ mod tests {
             display_path: BUMP_TAG.to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
+            location: crate::core::source::TagEntryLocation::LooseFile(path),
         };
         let mut preview = crate::app::BitmapPreviewState::default();
         let ctx = egui::Context::default();
@@ -1451,9 +1664,6 @@ mod tests {
         );
     }
 
-    // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
-
     #[test]
     fn bitmap_channel_filter_supports_rgb_and_alpha_views() {
         let data = BitmapPreviewData {
@@ -1469,7 +1679,7 @@ mod tests {
         assert!(preview.show_checkerboard);
         assert!(preview.show_border);
         assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 255]);
-        apply_bitmap_channel_action(&mut preview, ButtonIcon::ChannelAlpha, BitmapChannelAction::Toggle);
+        apply_bitmap_channel_action(&mut preview, BitmapChannel::Alpha, BitmapChannelAction::Toggle);
         assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 40]);
         preview.show_green = false;
         preview.show_alpha = false;
@@ -1524,5 +1734,92 @@ mod tests {
         let error = bitmap_reimport_plan(GameId::Halo3, &data, rock).unwrap_err();
         assert!(error.contains("don't keep one"), "{error}");
         std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn downscale_rgba_caps_dimensions_and_preserves_corners() {
+        // 4×2 image, two colors per row; downscale to fit within 2px.
+        let red = [255u8, 0, 0, 255];
+        let blue = [0u8, 0, 255, 255];
+        let mut rgba = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                rgba.extend_from_slice(if x < 2 { &red } else { &blue });
+            }
+        }
+        let (out, w, h) = downscale_rgba(&rgba, 4, 2, 2);
+        assert_eq!((w, h), (2, 1), "scaled to fit within 2px, aspect kept");
+        assert_eq!(out.len(), w * h * 4);
+        // left sample is red, right sample is blue.
+        assert_eq!(&out[0..4], &red);
+        assert_eq!(&out[4..8], &blue);
+        // malformed input yields an empty image.
+        assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
+    }
+
+    /// One frame of the image-index control over `count` images at `selected`,
+    /// with the pointer at `pointer` and, when `wheel` is set, one notch down
+    /// the list. Returns the index the control gives back, whether the notch
+    /// was left in the input for the panel, and where it painted `0/ {count-1}`.
+    fn index_control_frame(
+        ctx: &egui::Context,
+        pointer: Option<egui::Pos2>,
+        wheel: bool,
+        selected: usize,
+        count: usize,
+    ) -> (usize, bool, Option<egui::Rect>) {
+        let mut events = Vec::new();
+        if let Some(pointer) = pointer {
+            events.push(egui::Event::PointerMoved(pointer));
+        }
+        if wheel {
+            events.push(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::Vec2::new(0.0, -1.0),
+                modifiers: Default::default(),
+            });
+        }
+        let (mut next, mut wheel_left) = (selected, false);
+        let output = crate::app::run_ui_test(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(400.0, 200.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::app::ui_kit::wheel::begin_wheel_gesture(ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        next = draw_bitmap_index_control(ui, "Image", "index_control_wheel", selected, count);
+                    });
+                    wheel_left = ui.input(|input| {
+                        input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    });
+                });
+                crate::app::ui_kit::wheel::end_wheel_gesture(ctx);
+            },
+        );
+        let shown = format!("{selected}/ {}", count.saturating_sub(1));
+        (next, wheel_left, crate::app::text_rect(&output, &shown))
+    }
+
+    /// A bitmap with one image leaves a wheel turned over its index control to
+    /// the panel: the control used to claim and swallow the gesture before it
+    /// knew it had nowhere to step (the audit's WP05a-S2-03). The same notch
+    /// over a three-image control steps it, the disagreeing case.
+    #[test]
+    fn a_single_image_index_control_leaves_the_wheel_to_the_panel() {
+        for (count, stepped, left) in [(1, 0, true), (3, 1, false)] {
+            let ctx = egui::Context::default();
+            let (_, _, shown) = index_control_frame(&ctx, None, false, 0, count);
+            let pointer = shown.expect("the control paints its index").center();
+            index_control_frame(&ctx, Some(pointer), false, 0, count);
+            let (next, wheel_left, _) = index_control_frame(&ctx, Some(pointer), true, 0, count);
+            assert_eq!(next, stepped, "{count} image(s): the notch stepped to the wrong index");
+            assert_eq!(wheel_left, left, "{count} image(s): the notch went to the wrong owner");
+        }
     }
 }

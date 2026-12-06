@@ -4,10 +4,10 @@
 
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::TagReader;
-use super::super::common::named_function::tag_function_at;
-use super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::core::shader_translate::SamplerKind;
 
 /// `global_z_near` and `global_z_far`, which the outline's depth is measured by.
 pub(crate) const GAME_NEAR: f32 = 0.0078125;
@@ -17,12 +17,16 @@ pub(crate) const GAME_FAR: f32 = 10240.0;
 /// clears to 254 and `(raw + 32) >> 6` takes to the last class.
 const NOTHING_CLASS: usize = 4;
 
+/// What a zeroed `vision_mode`'s divisors are floored at, so the shader gets
+/// numbers rather than infinities.
+const SMALLEST: f32 = 1e-4;
+
 /// `hud_camera_view`'s table by object type, and `game_team_is_friend` against
 /// the player. A preview has no scenario, so no team but the player's own is
 /// anyone's ally or enemy, and what has no `default team` of its own is on none.
 /// A creature is no unit: ODST's `creature_new` (tag_test 0x140AE8DF0) gives
 /// it the `default team` beside its own `flags`, which `object_get_team` reads.
-fn vision_class(object: &TagFile) -> usize {
+pub(in crate::app::model_preview) fn vision_class(object: &TagFile) -> usize {
     let root = object.root();
     let team = match &object.header.group_tag.to_be_bytes() {
         b"bipd" | b"gint" => root
@@ -68,7 +72,8 @@ impl H3Vision {
 
     /// `(radius + width) / speed + delay`: one sweep and its pause, in seconds.
     fn period(&self) -> f32 {
-        ((self.radius + self.width + self.delay * self.speed) / self.speed).max(0.01)
+        ((self.radius + self.width + self.delay * self.speed) / self.speed.max(SMALLEST))
+            .max(0.01)
     }
 
     /// `seconds` is how long it has been on.
@@ -80,18 +85,18 @@ impl H3Vision {
         } else {
             1.0 + turns.fract()
         };
-        let span = self.speed * self.delay + self.width + self.radius;
+        let span = (self.speed * self.delay + self.width + self.radius).max(SMALLEST);
         let reached = span * turns;
         let tinted =
             |color: [f32; 3], intensity: f32| color.map(|channel| channel * amount * intensity);
         let [red, green, blue] = tinted(self.color, self.intensity);
         let [ping_red, ping_green, ping_blue] = tinted(self.ping_color, self.ping_intensity);
         H3VisionConstants {
-            falloff: 8f32.powf(0.125) / self.radius,
+            falloff: 8f32.powf(0.125) / self.radius.max(SMALLEST),
             ping: [
                 reached - (reached / span).floor() * span,
                 reached.min(self.radius),
-                -1.0 / self.width,
+                -1.0 / self.width.max(SMALLEST),
             ],
             color: [red, green, blue, amount * self.alpha],
             ping_color: [ping_red, ping_green, ping_blue, self.dimming],
@@ -110,31 +115,41 @@ pub(in crate::app::model_preview) fn read_h3_vision(
     reader: &TagReader,
     object: &TagFile,
 ) -> Option<H3Vision> {
+    read_h3_vision_for_class(reader, vision_class(object))
+}
+
+/// `rasterizer_globals`' `vision_mode` for an object in `hud_camera_view`'s
+/// `class` (see [`vision_class`]). The settings come from the globals alone,
+/// so an attached object's screen effect that turns VISR on reads them with
+/// the main object's class, which the preview keeps for it.
+pub(in crate::app::model_preview) fn read_h3_vision_for_class(
+    reader: &TagReader,
+    class: usize,
+) -> Option<H3Vision> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = globals
         .root()
         .read_tag_ref_path("Vision Mode Settings")
         .filter(|path| !path.is_empty())?;
-    let tag = reader.load(&path, "vision_mode", b"vmdx").ok()?;
+    let tag = reader.load(&path, "vision_mode", *b"vmdx").ok()?;
     let root = tag.root();
-    let class = vision_class(object);
-    let real = |name: String| root.read_real(&name).unwrap_or(0.0);
+    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let mask = root
         .read_tag_ref_path("mask bitmap")
         .filter(|path| !path.is_empty())?;
     Some(H3Vision {
-        radius: real("on_foot_radius".into()),
-        speed: real("on_foot ping speed".into()),
-        width: real("on_foot ping width".into()),
-        delay: real("on_foot ping delay".into()),
+        radius: real("on_foot_radius"),
+        speed: real("on_foot ping speed"),
+        width: real("on_foot ping width"),
+        delay: real("on_foot ping delay"),
         color: color_of(root, &format!("default color {class}"))?,
         ping_color: color_of(root, &format!("ping color {class}"))?,
-        alpha: real(format!("alpha {class}")),
-        intensity: real(format!("intensity {class}")),
-        ping_intensity: real(format!("ping intensity {class}")),
-        dimming: real(format!("overlapping dimming factor {class}")),
+        alpha: real(&format!("alpha {class}")),
+        intensity: real(&format!("intensity {class}")),
+        ping_intensity: real(&format!("ping intensity {class}")),
+        dimming: real(&format!("overlapping dimming factor {class}")),
         mask: read_gen3_bitmap(reader, &mask, 0, SamplerKind::Texture2D),
     })
 }
@@ -165,7 +180,7 @@ pub(in crate::app::model_preview) fn read_h3_motion_blur(
     reader: &TagReader,
 ) -> Option<H3MotionBlur> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let root = globals.root();
     let real = |name: &str| root.read_real(name);
@@ -205,7 +220,7 @@ pub(crate) fn inverted(matrix: &[f32; 16]) -> Option<[f32; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
@@ -226,6 +241,23 @@ mod tests {
         }
     }
 
+    /// A zeroed `vision_mode` still hands the shader finite constants.
+    #[test]
+    fn a_zeroed_vision_mode_gives_finite_constants() {
+        let zeroed = H3Vision {
+            radius: 0.0,
+            speed: 0.0,
+            width: 0.0,
+            delay: 0.0,
+            ..vision()
+        };
+        for seconds in [0.0, 0.5, 10.0] {
+            let constants = zeroed.constants(1.0, seconds);
+            assert!(constants.falloff.is_finite());
+            assert!(constants.ping.iter().all(|value| value.is_finite()), "{constants:?}");
+        }
+    }
+
     /// A creature's team is its own `default team`, not a unit's: ODST's
     /// glowbug is on the player's, its lod banshee the covenant's.
     #[test]
@@ -235,7 +267,7 @@ mod tests {
         };
         let class = |path: &str| {
             let tag =
-                load_referenced_tag_from_source(&source, path, "creature", b"crea").expect(path);
+                load_referenced_tag_from_source(&source, path, "creature", *b"crea").expect(path);
             vision_class(&tag)
         };
         assert_eq!(
@@ -245,6 +277,31 @@ mod tests {
         assert_eq!(
             class("objects\\characters\\ambient_life\\lod_banshee\\lod_banshee"),
             0
+        );
+    }
+
+    /// VISR's settings need only the globals and the main object's class, not
+    /// the object that turned it on: an attachment's screen effect reads them
+    /// with the class the main object's load kept.
+    #[test]
+    fn vision_reads_from_the_globals_and_a_class_alone() {
+        let Some(source) = kit_source(GameId::Halo3Odst) else {
+            eprintln!("skipping: no ODST kit");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let glowbug = load_referenced_tag_from_source(
+            &source,
+            "objects\\levels\\multi\\guardian\\glowbug\\glowbug",
+            "creature",
+            *b"crea",
+        )
+        .expect("the glowbug");
+        let by_object = read_h3_vision(&reader, &glowbug).expect("the glowbug's VISR");
+        let by_class = read_h3_vision_for_class(&reader, vision_class(&glowbug)).expect("VISR by class");
+        assert_eq!(
+            (by_object.color, by_object.ping_color, by_object.intensity),
+            (by_class.color, by_class.ping_color, by_class.intensity)
         );
     }
 

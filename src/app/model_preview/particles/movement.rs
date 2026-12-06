@@ -1,6 +1,6 @@
 //! Movement controllers, read and run: physics, the collider, flocks and turbulence.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::property::{ParticleProperty, ParticleState};
 use super::rules::{GRAVITY, movement_parameter, movement_parameter_or};
 use super::seeds::SeedAllocator;
@@ -10,7 +10,8 @@ use super::{
 };
 use blam_tags::TagStruct;
 
-/// `set_shader_update_state`'s three, each off without a physics controller.
+/// A swarm's `update_particles_flocking` parameters: separation, cohesion and
+/// alignment (0 to 4), then the speed and acceleration limits (6 to 8).
 #[derive(Debug)]
 pub(in crate::app::model_preview) struct ParticleFlock {
     separation_distance: ParticleProperty,
@@ -60,7 +61,7 @@ pub(in crate::app::model_preview) fn read_collider_of(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let held = template.as_ref().map(|tag| tag.root());
     let collides = |holder: Option<TagStruct<'_>>| {
@@ -157,12 +158,7 @@ impl ParticleCollider {
         dt: f32,
     ) {
         for particle in particles.iter_mut().filter(|particle| !particle.resting) {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                rotation: particle.rotation,
-                ..state
-            };
+            let state = particle.state(state);
             let (elasticity, friction) =
                 (self.elasticity.scalar(&state), self.friction.scalar(&state));
             match bounce(
@@ -177,7 +173,12 @@ impl ParticleCollider {
                     particle.position = place;
                     particle.velocity = velocity;
                     particle.rotation_rate *= 1.0 - friction;
-                    particle.landed = plane.0[2] > 0.8;
+                    // Whether it came down on something it can stand on.
+                    // The preview's one surface is level ground, so every
+                    // hit is one. `plane` is in the particles' own frame,
+                    // and for a local system turned off upright its z says
+                    // nothing about the ground's slope.
+                    particle.landed = true;
                     if !particle.colliding {
                         hits.push((particle.id, place, velocity));
                         particle.colliding = true;
@@ -210,14 +211,7 @@ impl ParticlePhysics {
     /// `c_particle_controller::update_particles_physics`.
     pub(super) fn update(&self, particles: &mut [Particle], state: ParticleState, dt: f32) {
         for particle in particles.iter_mut().filter(|particle| !particle.resting) {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                system_seeds: particle.system_seeds,
-                emission_time: particle.emission_time,
-                rotation: particle.rotation,
-                ..state
-            };
+            let state = particle.state(state);
             let read = |property: &Option<ParticleProperty>| {
                 property.as_ref().map(|property| property.scalar(&state))
             };
@@ -251,19 +245,18 @@ impl ParticleFlock {
             .enumerate()
             .filter(|(_, particle)| !particle.on_card)
         {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                rotation: particle.rotation,
-                ..base
-            };
+            let state = particle.state(base);
             let distance_to = |other: &([f32; 3], [f32; 3])| {
                 let delta = minus(other.0, particle.position);
                 dot(delta, delta)
             };
             let others = places.iter().enumerate().filter(|(index, _)| *index != at);
             let neighbors = others.filter_map(|(_, neighbor)| neighbor.as_ref());
-            let neighbor = neighbors.min_by(|a, b| distance_to(a).total_cmp(&distance_to(b)));
+            // Each neighbour's distance worked out once, not twice per comparison.
+            let neighbor = neighbors
+                .map(|neighbor| (distance_to(neighbor), neighbor))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, neighbor)| neighbor);
             let mut force = [0.0; 3];
             let mut add =
                 |amount: [f32; 3]| force = std::array::from_fn(|axis| force[axis] + amount[axis]);
@@ -311,6 +304,7 @@ impl ParticleFlock {
     }
 }
 
+/// `set_shader_update_state`'s three, each off without a physics controller.
 #[derive(Debug)]
 pub(in crate::app::model_preview) struct ParticlePhysics {
     pub(super) gravity: Option<ParticleProperty>,
@@ -367,7 +361,7 @@ pub(super) fn read_turbulence(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let path = named(movement)
         .or_else(|| template.as_ref().and_then(|tag| named(tag.root())))
         .unwrap_or_else(|| DEFAULT_TURBULENCE.to_owned());

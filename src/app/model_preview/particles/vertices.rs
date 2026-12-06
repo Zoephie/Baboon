@@ -1,15 +1,55 @@
 //! CPU vertex building for Halo 2, Halo 3, ODST and Reach: billboards, frames and the per-system vertex pass.
 
+use super::emitter::Emitter;
 use super::look::{Billboard, ParticleLighting, ravi};
-use super::property::{ParticleState, lod_amount};
-use super::rules::particle_game_time;
-use super::shader::{ParticleCorner, frame_variant, particle_exposure};
-use super::sim::{RunningEmitter, emitter_frame, system_state};
+use super::property::ParticleState;
+use super::shader::{ParticleCorner, ParticleDraw, frame_variant, particle_exposure};
+use super::sim::{RunTerms, RunningEmitter, emitter_frame, resting_state};
 use super::system::ParticleSystem;
 use super::{
     FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
     probe_particle_light,
 };
+
+impl ParticleSystem {
+    /// What every emitter of a location at `origin` shares this frame, with
+    /// the eye at `eye`: only the system seeds are each running emitter's.
+    /// `run` is a child run's own effect A and lifetime, which the update
+    /// reads too: the same [`resting_state`] the update steps by.
+    pub(super) fn location_state(
+        &self,
+        (origin, run): ([f32; 3], Option<RunTerms>),
+        values: Option<&FunctionValues>,
+        eye: [f32; 3],
+        time: f32,
+        onset: f32,
+    ) -> ParticleState {
+        resting_state(self, values, run, (origin, eye), time, time - onset)
+    }
+
+    /// `running`'s state over `location`, and its emitter's frame at
+    /// `(origin, axes)`: `calc_matrix`, or none for what already lies in the
+    /// world.
+    pub(super) fn emitter_space(
+        &self,
+        emitter: &Emitter,
+        running: &RunningEmitter,
+        (origin, axes): ([f32; 3], [[f32; 3]; 3]),
+        location: ParticleState,
+    ) -> (ParticleState, [f32; 3], [[f32; 3]; 3]) {
+        let base = ParticleState {
+            // The emitter's frame reads them, as the step's does.
+            system_seeds: running.system_seeds,
+            ..location
+        };
+        let (offset, turned) = if self.world {
+            ([0.0; 3], crate::app::model_preview::common::math::IDENTITY3)
+        } else {
+            emitter_frame(emitter, origin, axes, &base)
+        };
+        (base, offset, turned)
+    }
+}
 
 /// `billboard_basis`.
 fn billboard(
@@ -152,18 +192,23 @@ fn sprite_uv(frame: [f32; 4], uv: [f32; 2], scroll: [f32; 2], scale: f32) -> [f3
 
 impl ParticleSystem {
     /// A location's quads, at the end of `vertices`.
-    #[allow(clippy::too_many_arguments)]
+    /// `draw.bones` is not read: `(origin, axes)` already stands posed.
     pub(super) fn vertices_at(
         &self,
         running: &[RunningEmitter],
-        (origin, axes, onset): ([f32; 3], [[f32; 3]; 3], f32),
-        values: Option<&FunctionValues>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        stops: f32,
+        (origin, axes, run): ([f32; 3], [[f32; 3]; 3], Option<RunTerms>),
+        draw: ParticleDraw<'_>,
         vertices: &mut Vec<ParticleCorner>,
     ) {
+        let ParticleDraw {
+            values,
+            view,
+            lighting,
+            time,
+            onset,
+            stops,
+            ..
+        } = draw;
         let system = self;
         let look = &*system.look;
         // Systems with their own material draw through it, from packed state.
@@ -183,28 +228,9 @@ impl ParticleSystem {
         } else {
             look.billboard
         };
+        let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
-            let base = ParticleState {
-                system_age: system.times.age(system.event, time - onset).unwrap_or(1.0),
-                game_time: particle_game_time(look.later_look, time),
-                effect_a: system_state(system, values, time, time - onset)
-                    .map_or(0.0, |state| state.effect_a),
-                effect_b: system_state(system, values, time, time - onset)
-                    .map_or(1.0, |state| state.effect_b),
-                location_seed: system.location_seed,
-                lod: {
-                    let away = minus(origin, view.eye);
-                    lod_amount(system.lod, dot(away, away).sqrt())
-                },
-                ..Default::default()
-            };
-            // `calc_matrix`, or none for what already lies in the world.
-            const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            let (offset, turned) = if system.world {
-                ([0.0; 3], IDENTITY)
-            } else {
-                emitter_frame(emitter, origin, axes, &base)
-            };
+            let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             for particle in &running.particles {
                 let state = particle.state(base);
                 let to_world = |vector: [f32; 3]| -> [f32; 3] {
@@ -388,7 +414,7 @@ impl ParticleSystem {
                             (0..3).map(|at| vector[at] * plane[at][axis]).sum()
                         })
                     };
-                    for triangle in mesh.chunks_exact(3) {
+                    for triangle in mesh.as_chunks::<3>().0.iter() {
                         // Backfaces cull among the transparents.
                         let turned_away = triangle.iter().all(|vertex| {
                             let normal = along([vertex.normal.i, vertex.normal.j, vertex.normal.k]);

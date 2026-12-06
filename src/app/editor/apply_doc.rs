@@ -5,14 +5,6 @@
 use super::*;
 
 impl Baboon {
-    /// Apply edits the UI collected to one open tag: the one entry every
-    /// UI-originated edit goes through, so each gets the same undo step, the
-    /// same read-only refusal, the same draft bookkeeping and the same
-    /// status line.
-    ///
-    /// `None` when nothing was applied: the tag is not open in `kit_index`,
-    /// or the kit is read-only (which says so on the status line when there
-    /// was something to refuse).
     /// Commit the changed drafts `which` names, in every kit, as their rows
     /// would have. Returns whether any did.
     pub(in crate::app) fn commit_drafts(&mut self, which: DraftFlush) -> bool {
@@ -25,13 +17,21 @@ impl Baboon {
                     Ok(ops) => {
                         self.apply_doc_ops(kit_index, &tag_key, "Edit", ops, UndoStep::Coalesce);
                     }
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
             }
         }
         committed
     }
 
+    /// Apply edits the UI collected to one open tag: the one entry every
+    /// UI-originated edit goes through, so each gets the same undo step, the
+    /// same read-only refusal, the same draft bookkeeping and the same
+    /// status line.
+    ///
+    /// `None` when nothing was applied: the tag is not open in `kit_index`,
+    /// or the kit is read-only (which says so on the status line when there
+    /// was something to refuse).
     pub(in crate::app) fn apply_doc_ops(
         &mut self,
         kit_index: usize,
@@ -50,17 +50,14 @@ impl Baboon {
             return None;
         }
         if !ops.is_empty() && let Err(error) = self.check_hud_ops(kit_index, tag_key, &ops) {
-            self.model.status = error;
+            self.model.error(error);
             return None;
         }
         if !ops.block_ops.is_empty() {
             let kit = &self.model.kits[kit_index];
             let source = kit.source.as_ref();
-            let root = source.and_then(|source| match &source.source {
-                TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-                _ => None,
-            });
-            let halo5 = kit.parsed_tags.get(tag_key)?.tag.is_halo5();
+            let root = source.and_then(|source| source.source.definitions_root());
+            let halo5 = kit.parsed_tags.get(tag_key)?.tag().is_halo5();
             ops.index_targets = Some(crate::core::index_targets::load(root, source.and_then(|source| source.game), halo5));
         }
         // Only retain operation data when an explicit string search needs its
@@ -70,9 +67,15 @@ impl Baboon {
             .map(|_| DeferredOps { string_list_ops: ops.string_list_ops.clone(), block_ops: ops.block_ops.clone(), ..Default::default() });
         let kit = &mut self.model.kits[kit_index];
         let kit_id = kit.id;
+        // The game this kit's tags are written for, from the kit's own source:
+        // the same place the read-only check and the index targets above get it.
+        // A typed reference's extension is resolved against it, so `foo.shader`
+        // in an H3 kit means H3's `rmsh` and not whichever game's `_meta.json`
+        // happened to be read first when the app started.
+        let game = kit.source.as_ref().and_then(|source| source.game);
         let view = &mut self.views[kit.id];
         let doc = kit.parsed_tags.get_mut(tag_key)?;
-        let applied = apply_deferred_ops(doc, ops, label);
+        let applied = apply_deferred_ops(doc, ops, label, game);
         if step == UndoStep::Own {
             doc.journal.end_edit_window();
         }
@@ -87,7 +90,7 @@ impl Baboon {
             preview.invalidate_load();
         }
         if let Some(status) = &applied.status {
-            self.model.status = status.clone();
+            self.model.info(status.clone());
         }
         if let Some(ops) = find_ops { self.track_selected_string_find_edits(kit_id, tag_key, &ops); }
         Some(applied)
@@ -123,7 +126,7 @@ mod tests {
 
     fn value(app: &Baboon) -> String {
         let doc = &app.model.kits[0].parsed_tags[KEY];
-        doc.tag
+        doc.tag()
             .root()
             .field_path(FIELD)
             .and_then(|field| field.value())
@@ -137,7 +140,7 @@ mod tests {
     fn undo_steps(app: &mut Baboon) -> usize {
         let doc = app.model.kits[0].parsed_tags.get_mut(KEY).unwrap();
         let mut steps = 0;
-        while doc.journal.undo(&doc.tag).is_some() {
+        while doc.journal_undo().is_some() {
             steps += 1;
         }
         steps
@@ -171,7 +174,7 @@ mod tests {
             git_tracked: false,
             id: "protected".to_owned(),
             name: "Protected".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
             root: PathBuf::from("/nowhere"),
             icon: None,
             tags_folder: None,
@@ -188,7 +191,7 @@ mod tests {
 
         assert!(applied.is_none());
         assert_eq!(value(&app), before, "the tag is unchanged");
-        assert!(app.model.status.contains("read-only"), "status: {}", app.model.status);
+        assert!(app.model.status.text().contains("read-only"), "status: {}", app.model.status);
         assert_eq!(undo_steps(&mut app), 0);
     }
 
@@ -251,7 +254,7 @@ mod tests {
         app.apply_doc_ops(0, KEY, "Block edit", add, UndoStep::Own);
         confirm(&mut app, opened, "9");
         assert_eq!(value(&app), "5", "nothing written");
-        assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("blocks changed"), "{}", app.model.status);
     }
 
     /// The same for a block delete waiting on its confirm: once the block has
@@ -269,7 +272,7 @@ mod tests {
             ..DeferredOps::default()
         };
         let regions = |app: &Baboon| {
-            app.model.kits[0].parsed_tags[KEY].tag.root().field_path("regions").and_then(|field| field.as_block()).map_or(0, |block| block.len())
+            app.model.kits[0].parsed_tags[KEY].tag().root().field_path("regions").and_then(|field| field.as_block()).map_or(0, |block| block.len())
         };
         let ask = |app: &mut Baboon| {
             let opened_at = Some(app.model.kits[0].parsed_tags[KEY].layout_stamp());
@@ -291,7 +294,7 @@ mod tests {
         app.commands.send(EditorCommand::ApplyBlockConfirm);
         app.apply_commands(&ctx);
         assert_eq!(regions(&app), 3, "nothing deleted");
-        assert!(app.model.status.contains("nothing was deleted"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("nothing was deleted"), "{}", app.model.status);
 
         ask(&mut app);
         app.commands.send(EditorCommand::ApplyBlockConfirm);

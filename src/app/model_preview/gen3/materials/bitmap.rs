@@ -1,30 +1,15 @@
 //! Decoding a gen3 bitmap tag into an image, with its stored mips.
 
-use super::super::super::{ResolveCaches, TagFile, TagReader, TextureImage, decode_image};
+use blam_tags::TagFile;
+use crate::app::model_preview::{load::TagReader, materials::{TextureImage, decode_image}};
 use super::{Image, ImageTexels, SamplerKind, elements};
+use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;
-
-/// A bitmap for a pass, and whether `curve` has the card decode it.
-pub(in crate::app::model_preview) fn gen3_image(
-    reader: &TagReader,
-    path: &str,
-    index: i16,
-    kind: SamplerKind,
-    caches: &mut ResolveCaches,
-) -> Option<Gen3Bitmap> {
-    let key = (path.to_owned(), index, kind as usize);
-    if let Some(found) = caches.gen3_images.get(&key) {
-        return found.clone();
-    }
-    let found = read_gen3_bitmap(reader, path, index, kind);
-    caches.gen3_images.insert(key, found.clone());
-    found
-}
 
 /// One image of a bitmap, what its texels mean, and its stored mips: none
 /// for a bitmap built without them, `None` where the levels it stores would
 /// not continue the image as decoded, so they are generated.
-pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<Vec<Image>>>);
+pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
 
 /// Levels past the top, as the tag stores them. None when `image` was not
 /// decoded at the tag's own size, since these would not continue it.
@@ -84,7 +69,7 @@ fn gen3_stored_mips(tag: &TagFile, index: usize, image: &Image) -> Option<Vec<Im
 /// one, and two_change_color reads its red and green.
 fn alpha_only(image: &mut Image) {
     let blacken = |rgba: &mut Vec<u8>| {
-        rgba.chunks_exact_mut(4)
+        rgba.as_chunks_mut::<4>().0.iter_mut()
             .for_each(|texel| texel[..3].fill(0))
     };
     match image {
@@ -97,7 +82,7 @@ fn alpha_only(image: &mut Image) {
 /// What an R8_UNORM texel samples as: (r, 0, 0, 1).
 fn red_only(image: &mut Image) {
     let keep_red = |rgba: &mut Vec<u8>| {
-        rgba.chunks_exact_mut(4).for_each(|texel| {
+        rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|texel| {
             texel[1] = 0;
             texel[2] = 0;
             texel[3] = 255;
@@ -110,13 +95,27 @@ fn red_only(image: &mut Image) {
     }
 }
 
+/// Image `index` of the bitmap at `path` for a pass, what its texels mean,
+/// and its stored mips: decoded once per load, however many materials,
+/// flares or volumes ask for it (`TagReader::gen3_bitmap`).
 pub(in crate::app::model_preview) fn read_gen3_bitmap(
     reader: &TagReader,
     path: &str,
     index: i16,
     kind: SamplerKind,
 ) -> Option<Gen3Bitmap> {
-    let tag = reader.load(path, "bitmap", b"bitm").ok();
+    reader.gen3_bitmap(path, index, kind as usize, || {
+        decode_gen3_bitmap(reader, path, index, kind)
+    })
+}
+
+fn decode_gen3_bitmap(
+    reader: &TagReader,
+    path: &str,
+    index: i16,
+    kind: SamplerKind,
+) -> Option<Gen3Bitmap> {
+    let tag = reader.load(path, "bitmap", *b"bitm").ok();
     // `render_method_submit`: an index past the last image takes the last.
     let images = tag
         .as_ref()
@@ -125,27 +124,21 @@ pub(in crate::app::model_preview) fn read_gen3_bitmap(
     let image = decode_image(reader, path, kind, index as usize);
     image.map(|mut image| {
         // `c_rasterizer_texture_ref::allocate`: xRGB and sRGB curves.
-        let curve = tag.as_ref().and_then(|tag| {
-            elements(tag.root(), "bitmaps*")
-                .get(index.max(0) as usize)?
-                .read_int_any("curve")
+        let stored = tag.as_ref().and_then(|tag| {
+            let bitmap = blam_tags::bitmap::Bitmap::new(tag).ok()?;
+            let image = bitmap.image(index.max(0) as usize)?;
+            Some((image.curve(), image.format().ok()))
         });
-        let format = tag.as_ref().and_then(|tag| {
-            blam_tags::bitmap::Bitmap::new(tag)
-                .ok()?
-                .image(index.max(0) as usize)?
-                .format()
-                .ok()
-        });
+        let curve = stored.map_or(BitmapCurve::Unknown, |(curve, _)| curve);
+        let format = stored.and_then(|(_, format)| format);
         let own_texels = reader.rules().gen3.texels;
         let texels = format.map_or(ImageTexels::Linear, |format| {
             if let Some(texels) = own_texels {
-                return texels(format, curve.unwrap_or(0));
+                return texels(format, curve);
             }
-            let srgb = if matches!(curve, None | Some(0)) {
-                ImageTexels::default_srgb(format)
-            } else {
-                matches!(curve, Some(1 | 5))
+            let srgb = match curve {
+                BitmapCurve::Unknown => format.is_default_srgb(),
+                curve => matches!(curve, BitmapCurve::XrgbGamma2 | BitmapCurve::Srgb),
             };
             ImageTexels::of(format, srgb)
         });
@@ -167,7 +160,7 @@ pub(in crate::app::model_preview) fn read_gen3_bitmap(
                 .chain(mips.iter_mut().flatten())
                 .for_each(red_only);
         }
-        (Arc::new(image), texels, mips.map(Arc::new))
+        (Arc::new(image), texels, mips.map(Arc::from))
     })
 }
 
@@ -188,12 +181,28 @@ mod tests {
             return;
         };
         let reader = TagReader::with_game_shaders(&source, true);
-        let mut caches = ResolveCaches::default();
-        let mut stored = |path: &str| {
-            let (_, _, mips) = gen3_image(&reader, path, 0, SamplerKind::Texture2D, &mut caches).unwrap();
+        let stored = |path: &str| {
+            let (_, _, mips) = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D).unwrap();
             mips.map(|mips| mips.len())
         };
         assert_eq!(stored("objects\\characters\\elite\\bitmaps\\newelitehead_diffuse"), Some(0));
         assert_eq!(stored("objects\\characters\\elite\\bitmaps\\elite_helmet_diffuse"), Some(8));
+    }
+
+    /// With `BLAM_TEST_H3EK`: two asks for one map, as a vehicle's headlight
+    /// flares make, hand back the one decode, which uploads as one texture.
+    #[test]
+    fn a_bitmap_read_twice_in_one_load_is_the_same_image() {
+        let Some(source) = kit_source(GameId::Halo3) else {
+            return;
+        };
+        let reader = TagReader::with_game_shaders(&source, true);
+        let path = "objects\\characters\\elite\\bitmaps\\newelitehead_diffuse";
+        let first = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D);
+        let second = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D);
+        let (Some((first, ..)), Some((second, ..))) = (first, second) else {
+            panic!("the elite's head diffuse reads");
+        };
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

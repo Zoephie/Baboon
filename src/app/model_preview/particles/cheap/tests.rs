@@ -1,9 +1,13 @@
-use super::super::super::{RenderModelPreviewMarker, load_referenced_tag_from_source};
-use super::super::sim::Random;
+use crate::app::{
+    model_preview::data::RenderModelPreviewMarker, export::load_referenced_tag_from_source,
+};
+use crate::app::model_preview::common::random::Random;
 use super::*;
+use crate::app::model_preview::particles::SimFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;
+use crate::app::model_preview::common::view::PartFollow;
 
 fn texels(width: usize, height: usize, texels: Vec<[f32; 4]>) -> CheapTexels {
     CheapTexels {
@@ -43,6 +47,7 @@ fn library(types: Vec<CheapType>, turbulence: [f32; 4]) -> CheapLibrary {
         }],
         render: None,
         turbulence_per_type: false,
+        type_offset: 0,
     }
 }
 
@@ -90,6 +95,7 @@ fn emitter(definition: CheapEmitterDefinition, times: Arc<EffectTimes>) -> Cheap
         times,
         event: 0,
         definition: Arc::new(definition),
+        follow: PartFollow::Turned,
     }
 }
 
@@ -196,21 +202,36 @@ fn the_distance_fade_runs_from_the_nearer_bound_by_manhattan_distance() {
 /// threshold, and no weight at all is type 0's whole.
 #[test]
 fn types_pick_by_cumulative_weights_and_step_between_indices() {
-    let (thresholds, steps) = type_thresholds([Some(5), Some(9), None, None], [0.5, 1.0, 0.0, 0.0]);
+    let (thresholds, steps) = type_thresholds([Some(5), Some(9), None, None], [0.5, 1.0, 0.0, 0.0], 0);
     assert_eq!(thresholds, [0.0, 0.5 / 1.5, 0.5 / 1.5, 0.5 / 1.5]);
     assert_eq!(steps, [5.0, 4.0, 0.0, 0.0]);
     // Sic: type 2 adds type 1's weight, though type 1 was not found.
-    let (thresholds, steps) = type_thresholds([Some(1), None, Some(3), None], [1.0, 3.0, 1.0, 0.0]);
+    let (thresholds, steps) = type_thresholds([Some(1), None, Some(3), None], [1.0, 3.0, 1.0, 0.0], 0);
     assert_eq!(thresholds, [0.0, 0.0, 1.5, 1.5]);
     assert_eq!(steps, [1.0, 0.0, 2.0, 0.0]);
-    let (thresholds, steps) = type_thresholds([Some(7), None, None, None], [0.0; 4]);
+    let (thresholds, steps) = type_thresholds([Some(7), None, None, None], [0.0; 4], 0);
     assert_eq!(
         (thresholds, steps),
         ([0.0; 4], [0.0; 4]),
         "no weight: type 0"
     );
-    let (_, steps) = type_thresholds([None, Some(4), None, None], [1.0, 1.0, 0.0, 0.0]);
+    let (_, steps) = type_thresholds([None, Some(4), None, None], [1.0, 1.0, 0.0, 0.0], 0);
     assert_eq!(steps, [0.0, 4.0, 0.0, 0.0], "a first type not found is 0");
+}
+
+/// Halo 4 keeps a type less 128 in its signed byte, so a type past 127
+/// survives the packing and indexes its own row again.
+#[test]
+fn a_halo_4_type_past_127_survives_its_signed_byte() {
+    let (_, steps) = type_thresholds([Some(150), None, None, None], [1.0, 0.0, 0.0, 0.0], 128);
+    assert_eq!(steps[0], 22.0);
+    let [packed, ..] = pack_sbyte4([steps[0], 0.0, 0.0, 0.0]);
+    let mut halo4 = library(vec![kind(0.0, 0.0, 0.0); 152], [0.0; 4]);
+    halo4.type_offset = 128;
+    assert_eq!(halo4.type_index(i32::from(packed)), Some(150));
+    let (_, steps) = type_thresholds([Some(150), None, None, None], [1.0, 0.0, 0.0, 0.0], 0);
+    let [packed, ..] = pack_sbyte4([steps[0], 0.0, 0.0, 0.0]);
+    assert_eq!(packed, 127, "Reach's byte holds no type past 127");
 }
 
 /// `spawn_params0`–`2`: rotation held to 0..1, the modifier to 0..2 and
@@ -234,7 +255,7 @@ fn spawn_parameters_clamp_and_invert_as_postprocess_does() {
         scale_modifier: 7.5,
         lighting: [0.0; 4],
     };
-    let [p0, p1, p2, ..] = tag.spawn_parameters(&["a".to_owned()]);
+    let [p0, p1, p2, ..] = tag.spawn_parameters(&["a".to_owned()], 0);
     assert_eq!(
         p0,
         [50.0, 0.25, 1.0, 508.0],
@@ -616,6 +637,158 @@ fn only_an_event_with_a_duration_submits_and_scales_as_asked() {
     );
 }
 
+/// WP19-a-S4-03: on a node turned a quarter about z and moved up, an
+/// emitter follows the node's place either way, but a `use parent position
+/// but world orientation` one keeps its forward and up unturned.
+#[test]
+fn a_world_oriented_emitter_does_not_turn_with_its_node() {
+    let bones: [[f32; 4]; 3] = [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 2.0],
+    ];
+    let mut at = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 1.0),
+    );
+    let turned = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!(turned.forward, [0.0, 1.0, 0.0]);
+    at.follow = PartFollow::World { anchor: None };
+    let kept = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!((kept.forward, kept.up), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    assert_eq!(kept.position, turned.position);
+    assert_eq!(kept.position, [0.0, 0.0, 2.0]);
+}
+
+/// WP19-a-S4-03: on a Reach object's own marker, a world-oriented emitter
+/// set one along x from its node's bind origin at the object's origin is
+/// one along x from where the node's origin goes, not where the node's turn
+/// would carry the marker (0, 1, 2).
+#[test]
+fn an_anchored_world_oriented_emitter_moves_by_its_node_origin_alone() {
+    let bones: [[f32; 4]; 3] = [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 2.0],
+    ];
+    let mut at = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 1.0),
+    );
+    at.position = [1.0, 0.0, 0.0];
+    at.follow = PartFollow::World {
+        anchor: Some([0.0; 3]),
+    };
+    let anchored = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!(anchored.position, [1.0, 0.0, 2.0]);
+    assert_eq!(anchored.forward, [1.0, 0.0, 0.0]);
+}
+
+/// The preview's steps read a tag's function values through the frame that owns them. They
+/// used to copy the map -- once per emitter list, once per particle system, once per strip
+/// field, every frame, keys and all (the audit's WP13a-03). This is the cheap emitter's share
+/// of that, and the two claims about it: a step allocates no map, and borrowing the frame's
+/// instead of copying it computes exactly what the copy used to.
+#[test]
+fn a_cheap_step_reads_the_function_values_without_copying_them() {
+    use crate::app::model_preview::functions::{
+        copied_function_values, function_value_copies, FunctionValues,
+    };
+
+    let mut one = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 100.0),
+    );
+    one.scale_by = "speed".to_owned();
+    // `A scales values`: without this the emitter reads the map and multiplies by 1.0, and a
+    // test that compares two maps would be comparing nothing.
+    one.scaled = true;
+    let all = vec![one];
+    let mut values = FunctionValues::new();
+    values.insert("speed".to_owned(), 2.0);
+
+    /// What the field holds, as far as a scale can reach it.
+    fn places(field: &CheapField) -> Vec<([f32; 3], [f32; 3], [i8; 4])> {
+        field
+            .particles
+            .iter()
+            .map(|p| (p.position, p.velocity, p.parameters))
+            .collect()
+    }
+
+    // Twenty frames, reading through the reference the step now asks for.
+    let mut field = CheapField::fresh(1);
+    field.clock.record(0.0);
+    let mut onsets = EffectOnsets::default();
+    let before = function_value_copies();
+    for frame in 1..=20 {
+        field.advance(
+            &all,
+            &[],
+            |object| (object == 0).then_some(&values),
+            &mut onsets,
+            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0, load: 0 },
+        );
+    }
+    let copies = function_value_copies() - before;
+    assert_eq!(
+        copies,
+        0,
+        "twenty frames of one emitter list copied {} function-value maps",
+        copies
+    );
+    assert!(
+        live(&field) > 0 && !places(&field).is_empty(),
+        "the fixture does not spawn, so the count above measures a step that ran nothing"
+    );
+
+    // The counter does count: twenty copies is what a frame of this list used to build, and
+    // the only way to ask for one now is not through `advance` -- handing it a closure that
+    // returns an owned map is a type error, which is why the shape cannot come back.
+    let before = function_value_copies();
+    for _ in 0..20 {
+        copied_function_values((true).then_some(&values));
+    }
+    assert_eq!(
+        function_value_copies() - before,
+        20,
+        "the copy counter does not count the copy the steps used to make"
+    );
+    assert_eq!(
+        copied_function_values(Some(&values)),
+        Some(values.clone()),
+        "and a copy is the same map, so what the steps compute did not move with the borrowing"
+    );
+
+    // And the value really is read: a map that says otherwise, said.
+    let mut other = FunctionValues::new();
+    other.insert("speed".to_owned(), 7.0);
+    let mut scaled = CheapField::fresh(1);
+    scaled.clock.record(0.0);
+    let mut onsets = EffectOnsets::default();
+    for frame in 1..=20 {
+        scaled.advance(
+            &all,
+            &[],
+            |object| (object == 0).then_some(&other),
+            &mut onsets,
+            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0, load: 0 },
+        );
+    }
+    assert_ne!(
+        places(&scaled),
+        places(&field),
+        "the scale read from the borrowed map makes no difference at all, which means the map \
+         is being ignored somewhere"
+    );
+}
+
 /// At most 200 emitters a frame spawn; the rest wait.
 #[test]
 fn no_more_than_200_emitters_spawn_a_frame() {
@@ -626,20 +799,49 @@ fn no_more_than_200_emitters_spawn_a_frame() {
     let count = |emitters: usize| {
         let all = vec![one.clone(); emitters];
         let mut field = CheapField::fresh(emitters);
-        field.time = Some(0.0);
+        field.clock.record(0.0);
         field.advance(
             &all,
             &[],
             |_| None,
             &mut EffectOnsets::default(),
-            None,
-            [0.0; 3],
-            1.0 / 60.0,
+            SimFrame { bones: None, eye: [0.0; 3], time: 1.0 / 60.0, load: 0 },
         );
         live(&field)
     };
     assert_eq!(count(200), 200, "a particle each at 60 a second");
     assert_eq!(count(250), 200);
+}
+
+/// A field started for a load carries on into that load's next frame:
+/// starting again there would replay the six second pre-roll every frame.
+/// Under any load but the clock's default 0, which the other tests run
+/// under and which hid this; another load does start again.
+#[test]
+fn a_new_field_keeps_its_load_and_carries_on_the_next_frame() {
+    let one = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 100.0),
+    );
+    let all = vec![one];
+    let mut onsets = EffectOnsets::default();
+    let mut field = CheapField::default();
+    let mut step = |field: &mut CheapField, time: f32, load: u64| {
+        field.advance(&all, &[], |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time, load });
+    };
+    step(&mut field, 0.0, 7);
+    assert!(live(&field) > 0, "the pre-roll spawned");
+    // A mark no step writes: the ring's last slot, dead past any age a
+    // spawn gives, far beyond where one emitter's spawns reach. A field
+    // started again empties it.
+    let last = MOST_PARTICLES - 1;
+    assert!(field.cursor < last);
+    field.particles[last].age = 5.0;
+    step(&mut field, 1.0 / 60.0, 7);
+    assert_eq!(field.particles[last].age, 5.0, "the same load's next frame carried on");
+    assert_eq!(field.clock.last(), Some(1.0 / 60.0));
+    step(&mut field, 2.0 / 60.0, 8);
+    assert_eq!(field.particles[last], EMPTY, "another load started again");
 }
 
 /// Facing the velocity, a quad stretches along it by its speed; facing
@@ -862,28 +1064,13 @@ fn kit_halo_4s_type_table_matches_the_shipped_type_texture() {
         &source,
         "fx\\cheap_particles\\global_type_texture",
         "bitmap",
-        b"bitm",
+        *b"bitm",
     )
     .unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
     let pixels = image.pixel_bytes().unwrap();
-    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
-    let mut checked = 0;
-    for (index, found) in library.types.iter().enumerate() {
-        for row in 0..5 {
-            let texel: [f32; 4] =
-                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(found.rows[row]) {
-                assert!(
-                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
-                    "type {index} row {row}: {texel:?} against {:?}",
-                    found.rows[row]
-                );
-            }
-            checked += 1;
-        }
-    }
+    let checked = assert_type_texture(&library, pixels);
     assert_eq!(checked, 760);
     assert!(
         library.render_texture().is_some(),
@@ -905,28 +1092,13 @@ fn kit_the_type_table_matches_the_shipped_type_texture() {
     .expect("the library");
     assert_eq!(library.types.len(), 60);
     let tag =
-        load_referenced_tag_from_source(&source, "globals\\global_type_texture", "bitmap", b"bitm")
+        load_referenced_tag_from_source(&source, "globals\\global_type_texture", "bitmap", *b"bitm")
             .unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
     assert_eq!((image.width(), image.height()), (256, 8));
     let pixels = image.pixel_bytes().unwrap();
-    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
-    let mut checked = 0;
-    for (index, found) in library.types.iter().enumerate() {
-        for row in 0..5 {
-            let texel: [f32; 4] =
-                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(found.rows[row]) {
-                assert!(
-                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
-                    "type {index} row {row}: {texel:?} against {:?}",
-                    found.rows[row]
-                );
-            }
-            checked += 1;
-        }
-    }
+    let checked = assert_type_texture(&library, pixels);
     assert_eq!(checked, 300);
     assert!(
         library
@@ -944,7 +1116,7 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
         return;
     };
     let path = "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire";
-    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", b"efsc").unwrap();
+    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", *b"efsc").unwrap();
     let marker = RenderModelPreviewMarker {
         name: "marker".to_owned(),
         node_index: 0,
@@ -959,6 +1131,7 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
                 axes: marker.axes,
                 position: marker.position,
                 node: marker.node_index,
+                bind: None,
             },
             0,
         )
@@ -1023,7 +1196,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
         return;
     };
     let path = "levels\\solo\\m45\\fx\\space_junk_huge";
-    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", b"efsc").unwrap();
+    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", *b"efsc").unwrap();
     let marker = RenderModelPreviewMarker {
         name: "marker".to_owned(),
         node_index: 0,
@@ -1038,6 +1211,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
                 axes: marker.axes,
                 position: marker.position,
                 node: marker.node_index,
+                bind: None,
             },
             0,
         )
@@ -1074,7 +1248,57 @@ fn half_to_f32(bits: u16) -> f32 {
     let mantissa = f32::from(bits & 0x3ff);
     sign * match exponent {
         0 => mantissa / 1024.0 * 2f32.powi(-14),
-        31 => f32::INFINITY,
+        // All ones is infinity with no mantissa, and NaN with one.
+        31 if mantissa == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+    }
+}
+
+#[test]
+fn a_half_reads_its_infinities_and_nans_apart() {
+    assert_eq!(half_to_f32(0x7C00), f32::INFINITY);
+    assert_eq!(half_to_f32(0xFC00), f32::NEG_INFINITY);
+    assert!(half_to_f32(0x7E00).is_nan());
+    assert_eq!(half_to_f32(0x3C00), 1.0);
+}
+
+/// That every row of every type of `library` is its compile in the type
+/// texture's half-float `pixels`, 256 types wide; how many rows it checked.
+fn assert_type_texture(library: &CheapLibrary, pixels: &[u8]) -> usize {
+    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
+    let mut checked = 0;
+    for (index, found) in library.types.iter().enumerate() {
+        for (row, wanted) in found.rows.iter().enumerate() {
+            let texel: [f32; 4] =
+                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
+            for (got, want) in texel.iter().zip(*wanted) {
+                assert!(
+                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
+                    "type {index} row {row}: {texel:?} against {wanted:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    checked
+}
+
+/// WP19-a-S4-04, with `BLAM_TEST_REACHEK` and `BLAM_TEST_H4EK`: the library
+/// every cheap particle runs by is the one the rasterizer globals name, read
+/// once through the cache an emitter's own lookup shares.
+#[test]
+fn kit_the_cheap_library_comes_from_the_rasterizer_globals() {
+    for (game, types) in [(GameId::HaloReach, 60), (GameId::Halo4, 152)] {
+        let Some(source) = kit_source(game) else {
+            continue;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let mut libraries = std::collections::HashMap::new();
+        let global = CheapLibrary::global(&reader, &mut libraries).expect("the global library");
+        assert_eq!(global.types.len(), types, "{game:?}");
+        assert_eq!(libraries.len(), 1, "{game:?}: read once");
+        let again = CheapLibrary::global(&reader, &mut libraries).expect("the global library");
+        assert!(Arc::ptr_eq(&global, &again), "{game:?}: the cached one");
     }
 }

@@ -52,13 +52,24 @@ fn autoscrolled(inner: egui::ScrollArea, ui: &Ui, id: egui::Id) -> egui::ScrollA
 
 /// Keep egui's sizing and virtualization, adding scoped keyboard scrolling
 /// and registering each viewport with the shared middle-click controller.
-pub(in crate::app) struct KeyboardScrollArea { inner: egui::ScrollArea, axes: egui::Vec2b, salt: egui::IdSalt }
+pub(in crate::app) struct KeyboardScrollArea {
+    inner: egui::ScrollArea,
+    axes: egui::Vec2b,
+    salt: egui::IdSalt,
+}
 
 impl KeyboardScrollArea {
-    pub fn vertical() -> Self { Self { inner: egui::ScrollArea::vertical(), axes: egui::Vec2b::new(false, true), salt: egui::IdSalt::new("scroll_area") } }
-    pub fn horizontal() -> Self { Self { inner: egui::ScrollArea::horizontal(), axes: egui::Vec2b::new(true, false), salt: egui::IdSalt::new("scroll_area") } }
-    pub fn both() -> Self { Self { inner: egui::ScrollArea::both(), axes: egui::Vec2b::TRUE, salt: egui::IdSalt::new("scroll_area") } }
-    pub fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self { self.salt = egui::IdSalt::new(salt); self.inner = self.inner.id_salt(self.salt); self }
+    fn new(inner: egui::ScrollArea, axes: egui::Vec2b) -> Self {
+        Self { inner, axes, salt: egui::IdSalt::new("scroll_area") }
+    }
+    pub fn vertical() -> Self { Self::new(egui::ScrollArea::vertical(), egui::Vec2b::new(false, true)) }
+    pub fn horizontal() -> Self { Self::new(egui::ScrollArea::horizontal(), egui::Vec2b::new(true, false)) }
+    pub fn both() -> Self { Self::new(egui::ScrollArea::both(), egui::Vec2b::TRUE) }
+    pub fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self {
+        self.salt = egui::IdSalt::new(salt);
+        self.inner = self.inner.id_salt(self.salt);
+        self
+    }
     pub fn auto_shrink(mut self, value: impl Into<egui::Vec2b>) -> Self { self.inner = self.inner.auto_shrink(value); self }
     pub fn max_height(mut self, value: f32) -> Self { self.inner = self.inner.max_height(value); self }
     pub fn min_scrolled_height(mut self, value: f32) -> Self { self.inner = self.inner.min_scrolled_height(value); self }
@@ -71,11 +82,16 @@ impl KeyboardScrollArea {
         self.show_viewport(ui, |ui, _| contents(ui))
     }
 
-    pub fn show_viewport<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, egui::Rect) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    pub fn show_viewport<R>(
+        self,
+        ui: &mut Ui,
+        contents: impl FnOnce(&mut Ui, egui::Rect) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
         let id = ui.make_persistent_id(self.salt);
         let area_bounds = ui.available_rect_before_wrap();
         let output = autoscrolled(self.inner, ui, id).show_viewport(ui, |ui, viewport| {
-            let mut bounds = egui::Rect::from_min_size(ui.max_rect().min + viewport.min.to_vec2(), viewport.size()).intersect(ui.clip_rect());
+            let mut bounds = egui::Rect::from_min_size(ui.max_rect().min + viewport.min.to_vec2(), viewport.size())
+                .intersect(ui.clip_rect());
             bounds.max.x = (bounds.max.x + ui.spacing().scroll.allocated_width()).min(area_bounds.right());
             let result = contents(ui, viewport);
             if self.axes.y { keyboard_scroll(ui, id, viewport, ui.min_size().y, bounds); }
@@ -96,7 +112,10 @@ impl KeyboardScrollArea {
             let clip = ui.clip_rect();
             let viewport = egui::Rect::from_min_size(egui::pos2(0.0, clip.top() - origin), clip.size());
             let result = contents(ui, rows);
-            if self.axes.y { keyboard_scroll(ui, id, viewport, (total as f32 * stride - spacing).max(0.0), clip.intersect(area_bounds)); }
+            if self.axes.y {
+                let content_height = (total as f32 * stride - spacing).max(0.0);
+                keyboard_scroll(ui, id, viewport, content_height, clip.intersect(area_bounds));
+            }
             result
         });
         super::autoscroll::register(ui, id, &output, self.axes);
@@ -136,9 +155,7 @@ mod tests {
         };
         let panes = frame(Vec::new());
         let at = panes[1].0.center();
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-        };
+        let button = |pressed| crate::app::loose_fixture::primary(at, pressed);
         frame(vec![egui::Event::PointerMoved(at), button(true)]);
         frame(vec![button(false)]);
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -191,9 +208,7 @@ mod tests {
             (field, inner_rect, inner_offset, outer_offset)
         };
         let (field, inner, _, _) = frame(Vec::new());
-        let click = |at, pressed| egui::Event::PointerButton {
-            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-        };
+        let click = |at, pressed| crate::app::loose_fixture::primary(at, pressed);
         frame(vec![egui::Event::PointerMoved(field.center()), click(field.center(), true)]);
         frame(vec![click(field.center(), false)]);
         frame(vec![egui::Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);

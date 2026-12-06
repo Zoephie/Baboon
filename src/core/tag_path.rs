@@ -27,22 +27,92 @@ pub(crate) fn parent(path: &str) -> Option<&str> {
 
 /// Whether `path` is the folder `folder` or beneath it: `objects\props`
 /// holds `objects\props\crate` but not `objects\props_old`. Letter case
-/// counts, so callers compare lowercased keys.
+/// counts, so callers compare lowercased keys. An empty `folder` holds only
+/// the empty path, not the whole tags folder: a caller that means the top of
+/// the tags folder tests for it first.
 pub(crate) fn is_within(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
+}
+
+/// What follows `folder` in `path` when `path` is that folder or beneath it,
+/// ignoring ASCII letter case and comparing whole segments: in
+/// `objects\Props\crate`, `objects\props` leaves `crate`, and
+/// `objects\prop` leaves nothing. `Some("")` when `path` is the folder
+/// itself. For names whose case a source does not keep consistent, such as a
+/// cache's against the browser's spelling of the same folder.
+pub(crate) fn strip_folder_ignore_case<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let folder = folder.trim_end_matches(SEPARATOR);
+    let head = path.get(..folder.len())?;
+    if !head.eq_ignore_ascii_case(folder) {
+        return None;
+    }
+    let rest = &path[folder.len()..];
+    if rest.is_empty() {
+        Some(rest)
+    } else if folder.is_empty() {
+        Some(path)
+    } else {
+        rest.strip_prefix(SEPARATOR)
+    }
 }
 
 /// Whether `path` stays inside the folder it is relative to, on every host:
 /// no `.` or `..` segment, nothing that names a drive (`C:`) or starts at a
 /// root, and no `/`, which macOS and Linux would split on. Everything that
 /// turns a typed or read tag path into a file to write checks this first.
+///
+/// Each segment must also be a name Windows can create: none of `<>"|?*`,
+/// no control characters, no trailing `.` or space, and no device name
+/// (`CON`, `NUL`, `COM1`, ...) with or without an extension, which opens the
+/// device instead of a file.
 pub(crate) fn stays_inside(path: &str) -> bool {
     !path.starts_with(SEPARATOR)
         && !path.starts_with('/')
         && segments(path).all(|segment| {
             let trimmed = segment.trim();
-            trimmed != "." && trimmed != ".." && !segment.contains([':', '/'])
+            trimmed != "." && trimmed != ".." && !segment.contains([':', '/']) && segment_is_portable(segment)
         })
+}
+
+/// Whether Windows can create a file or folder named `segment`.
+fn segment_is_portable(segment: &str) -> bool {
+    // `:` and `/` are refused before this, with the other path rules, and
+    // `\` separates segments, so none of them reaches here.
+    if segment.ends_with(['.', ' '])
+        || segment.chars().any(|c| c.is_control() || is_windows_invalid_file_char(c))
+    {
+        return false;
+    }
+    !is_windows_device_name(segment)
+}
+
+/// Whether Windows refuses `c` anywhere in a file name: the path separators,
+/// the drive colon and the wildcard and redirection characters. Control
+/// characters are refused too, and callers that care check them apart.
+pub(crate) fn is_windows_invalid_file_char(c: char) -> bool {
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+}
+
+/// Whether Windows reserves `name` for a device (`CON`, `NUL`, `COM1`, ...,
+/// with or without an extension): the engine's rule, under the name the app
+/// already calls it by.
+pub(crate) use blam_tags::paths::is_windows_reserved_name as is_windows_device_name;
+
+/// `value` after `prefix`, when it starts with it in any ASCII letter case,
+/// as tag paths and the containers' package paths are compared. `None`, not
+/// a panic, when `prefix`'s length falls inside one of `value`'s characters.
+pub(crate) fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+/// A tag path as two spellings of one tag compare: `\` separators, ASCII
+/// letter case folded. `Objects/Props\Crate` and `objects\props\crate`
+/// are the same. For comparing; never written.
+pub(crate) fn comparable(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
 }
 
 /// A tag path's last segment: `objects\props\crate` is `crate`.
@@ -106,6 +176,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_spellings_of_one_tag_compare_the_same() {
+        assert_eq!(comparable("Objects/Props\\Crate"), "objects\\props\\crate");
+        assert_eq!(comparable("objects\\props\\crate"), comparable("OBJECTS/PROPS/CRATE"));
+        assert_ne!(comparable("objects\\props\\crate"), comparable("objects\\props\\crates"));
+    }
+
+    #[test]
+    fn a_folder_strips_whole_segments_whatever_their_case() {
+        assert_eq!(strip_folder_ignore_case("objects\\Props\\crate", "objects\\props"), Some("crate"));
+        assert_eq!(strip_folder_ignore_case("objects\\props\\crate", "OBJECTS\\PROPS\\"), Some("crate"));
+        assert_eq!(strip_folder_ignore_case("objects\\props", "objects\\props"), Some(""));
+        assert_eq!(strip_folder_ignore_case("objects\\props_old\\crate", "objects\\props"), None);
+        assert_eq!(strip_folder_ignore_case("objects", "objects\\props"), None);
+        assert_eq!(strip_folder_ignore_case("objects\\crate", ""), Some("objects\\crate"));
+    }
+
+    #[test]
     fn a_path_that_climbs_names_a_drive_or_starts_at_a_root_leaves_its_folder() {
         assert!(stays_inside("objects\\weapons\\rifle.weapon"));
         assert!(stays_inside("sky_1.0.weapon"));
@@ -121,6 +208,28 @@ mod tests {
             "objects/../evil",
         ] {
             assert!(!stays_inside(escaping), "{escaping}");
+        }
+    }
+
+    /// The device names in any case, before the first dot and ignoring
+    /// trailing spaces there; names that only start like one are not.
+    #[test]
+    fn windows_device_names_are_told_apart_from_names_that_start_like_one() {
+        for device in ["CON", "con.json", "Nul .txt", "lpt9", "COM1.weapon", "aux"] {
+            assert!(is_windows_device_name(device), "{device}");
+        }
+        for name in ["console", "com0", "com10", "lpt", "nul_box", "x.con"] {
+            assert!(!is_windows_device_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_windows_cannot_create_or_that_opens_a_device_is_refused() {
+        for bad in [r"objects\con", r"objects\NUL.weapon", r"com1\x", "lpt9.bitmap", r"a\b?.weapon", r"trailing.\x", r"space \x", "a*b"] {
+            assert!(!stays_inside(bad), "{bad}");
+        }
+        for good in [r"objects\console.weapon", r"com10\x", r"conduit\nul_box.scenery", "lpt0.bitmap"] {
+            assert!(stays_inside(good), "{good}");
         }
     }
 

@@ -3,7 +3,7 @@
 
 use super::recents::{RecentAction, draw_recent_folders_menu};
 use super::*;
-use crate::app::shell::frame::wheel_scroll_tab_bar;
+use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
 
 
 fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::Response {
@@ -12,7 +12,7 @@ fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "Home"));
     let fill = if active { left_panel() } else if response.hovered() { context_menu_hover() }
         else { Color32::TRANSPARENT };
-    crate::app::shell::frame::paint_connected_tab(ui, rect, fill, active, active && workspace_has_focus(ui.ctx()));
+    crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, active, active && workspace_has_focus(ui.ctx()));
     paint_button_icon_at(ui, ButtonIcon::Home,
         egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)), text_dark());
     response
@@ -32,7 +32,6 @@ enum LoadKind {
 pub(in crate::app) struct TileParts<'a> {
     pub(in crate::app) views: &'a mut KitViews,
     pub(in crate::app) shell: &'a mut ShellFeature,
-    pub(in crate::app) browser: &'a mut BrowserFeature,
     pub(in crate::app) chimp: &'a mut ChimpFeature,
     pub(in crate::app) editor: &'a mut EditorFeature,
     pub(in crate::app) kit_tools: &'a KitsFeature,
@@ -47,7 +46,6 @@ macro_rules! tile_parts {
         $crate::app::shell::kit_tiles::TileParts {
             views: &mut $app.views,
             shell: &mut $app.shell,
-            browser: &mut $app.browser,
             chimp: &mut $app.chimp,
             editor: &mut $app.editor,
             kit_tools: &$app.kit_tools,
@@ -217,9 +215,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     ui,
                     kit_index,
                     &mut parts.views[kit_id],
-                    parts.browser,
-                    banner,
-                    parts.shell.blender_icon.as_ref(),
+                    banner.as_ref(),
                     parts.audio.language.as_deref(),
                 );
             };
@@ -291,7 +287,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                 else { self.tab_bg_color(ui.visuals(), tiles, tile_id, state) };
             let focused = workspace_has_focus(ui.ctx()) && matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(kit))
                 if *kit == self.cx.model.kits[self.cx.model.active].id);
-            crate::app::shell::frame::paint_connected_tab(ui, rect, fill, state.active, focused);
+            crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, state.active, focused);
             if !state.active && self.inactive_dividers.contains(&tile_id) {
                 ui.painter().vline(rect.right() - 0.5, (rect.top() + 5.0)..=(rect.bottom() - 5.0),
                     Stroke::new(1.0, grid_line()));
@@ -312,8 +308,10 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     .on_hover_cursor(egui::CursorIcon::Default);
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                 paint_close_control(ui, &close);
-                if (close.clicked() || response.middle_clicked()) && self.on_tab_close(tiles, tile_id) {
-                    tiles.remove(tile_id);
+                // Only queues the close request: the unsaved-changes prompt
+                // decides whether the kit, and its tile, go.
+                if close.clicked() || response.middle_clicked() {
+                    self.on_tab_close(tiles, tile_id);
                 }
             }
         }
@@ -419,7 +417,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                 .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config));
         let fill = if response.hovered() || popup.is_open() { context_menu_hover() }
             else { Color32::TRANSPARENT };
-        crate::app::shell::frame::paint_connected_tab(ui, rect, fill, false, false);
+        crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, false, false);
         paint_button_icon_at(ui, ButtonIcon::AddWorkspace,
             egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)), text_dark());
         let home = self.parts.shell.home_groups.contains(&group);
@@ -537,7 +535,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
 fn is_campaign_evolved(kit: &Kit) -> bool {
     kit.source
         .as_ref()
-        .is_some_and(|source| matches!(&source.source, TagSource::IoStoreContainerSet { .. }))
+        .is_some_and(|source| source.source.is_container_set())
 }
 
 /// Draw every open kit as a tiled workspace. Dragging a game tab against a
@@ -565,7 +563,7 @@ pub(in crate::app) fn draw_kit_tiles(
     if super::tab_selection::with_tab_neighbour_selection(kit_tree, |tree| tree.ui(&mut behavior, ui)) {
         ui.ctx().request_repaint();
     }
-    crate::app::shell::frame::paint_kit_split_grips(ui, kit_tree);
+    crate::app::shell::frame::tab_paint::paint_kit_split_grips(ui, kit_tree);
     behavior.parts.shell.home_groups.retain(|id| matches!(kit_tree.tiles.get(*id),
         Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))))
         && Some(*id) == behavior.primary_group);
@@ -583,7 +581,7 @@ pub(in crate::app) fn draw_kit_tiles(
     } = behavior;
 
     for kit_id in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::CloseKit(kit_id)));
+        cx.send(AppAction::Close(PendingCloseAction::Kit(kit_id)));
     }
     if let Some(kit) = load_target { cx.send(AppAction::FocusKit(kit)); }
     if let Some(action) = recent_action {
@@ -768,12 +766,7 @@ mod tests {
         };
         let over_left = egui::pos2(200.0, 300.0);
         let over_right = egui::pos2(600.0, 300.0);
-        let press = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let press = |pos, pressed| crate::app::loose_fixture::primary(pos, pressed);
 
         frame(&mut app, Vec::new());
         for _ in 0..3 {
@@ -837,12 +830,7 @@ mod tests {
         };
         // On the first tab's label, in the tab bar above both panes.
         let on_first_tab = egui::pos2(90.0, 20.0);
-        let press = |pressed| egui::Event::PointerButton {
-            pos: on_first_tab,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let press = |pressed| crate::app::loose_fixture::primary(on_first_tab, pressed);
 
         frame(&mut app, Vec::new());
         for _ in 0..3 {
@@ -859,6 +847,11 @@ mod tests {
     #[test]
     fn a_restored_session_shows_the_kit_it_focuses() {
         let (mut app, kits) = tabbed_kits(2);
+        // The focused kit's load landed: one that failed is not focused.
+        let loaded = crate::app::loose_fixture::LooseKit::new("restored-focus", "halo3_mcc");
+        app.model.active = 0;
+        loaded.install(&mut app);
+        app.model.active = 1;
         app.shell.restoring_kits.insert(kits[0]);
         app.shell.restored_active_kit = Some(kits[0]);
 

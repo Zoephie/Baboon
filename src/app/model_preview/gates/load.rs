@@ -1,12 +1,16 @@
 //! G-load: each object of [`LOAD_SET`] loads to what it did before.
 
 use super::*;
+use crate::app::model_preview::harness::kit::try_kit_preview_with;
+
+/// A game, whose kit [`kit_root`](crate::app::model_preview::harness::kit::kit_root)
+/// finds, and its objects by path, group and tag.
+pub(in crate::app::model_preview) type LoadGate = (GameId, &'static [(&'static str, &'static str, &'static [u8; 4])]);
 
 /// The objects each game loads: a biped, weapons and vehicles, chosen to reach
 /// as many of the preview's features as one load can.
-pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str, &[u8; 4])])] = &[
+pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
     (
-        "BLAM_TEST_HCEEK",
         GameId::HaloCe,
         &[
             ("characters\\cyborg\\cyborg", "biped", b"bipd"),
@@ -17,7 +21,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
         ],
     ),
     (
-        "BLAM_TEST_H2EK",
         GameId::Halo2,
         &[
             (
@@ -36,7 +39,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
         ],
     ),
     (
-        "BLAM_TEST_H3EK",
         GameId::Halo3,
         &[
             (
@@ -60,7 +62,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
         ],
     ),
     (
-        "BLAM_TEST_ODSTEK",
         GameId::Halo3Odst,
         &[
             ("objects\\characters\\odst\\odst", "biped", b"bipd"),
@@ -83,7 +84,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
         ],
     ),
     (
-        "BLAM_TEST_HREK",
         GameId::HaloReach,
         &[
             ("objects\\characters\\spartans\\spartans", "biped", b"bipd"),
@@ -111,7 +111,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
         ],
     ),
     (
-        "BLAM_TEST_H4EK",
         GameId::Halo4,
         &[
             (
@@ -144,30 +143,11 @@ pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str
 ];
 
 /// A line per field of the preview, and for each game's group of fields a line
-/// per field in it, named `group.field`, as though the group's fields were the
-/// preview's own (as they were before they were grouped).
-fn preview_lines(out: &mut String, preview: &super::super::RenderModelPreview) {
-    let groups: [(&str, &dyn std::fmt::Debug); 6] = [
-        ("preview.h2", &preview.h2),
-        ("preview.gen3", &preview.gen3),
-        ("preview.h3", &preview.h3),
-        ("preview.reach", &preview.reach),
-        ("preview.h4", &preview.h4),
-        ("preview.ce", &preview.ce),
-    ];
-    let mut top = String::new();
-    field_lines(&mut top, "preview", preview);
-    let count = top.lines().count();
-    for (at, row) in top.lines().enumerate() {
-        let name = row.split(' ').next().unwrap_or_default();
-        match groups.iter().find(|(group, _)| *group == name) {
-            Some((group, value)) => inline_field_lines(out, group, *value, at + 1 == count),
-            None => {
-                out.push_str(row);
-                out.push('\n');
-            }
-        }
-    }
+/// per field in it, named `preview.group.field`, as though the group's fields
+/// were the preview's own (as they were before they were grouped).
+fn preview_lines(out: &mut String, preview: &crate::app::model_preview::data::RenderModelPreview) {
+    const GROUPS: [&str; 6] = ["h2", "gen3", "h3", "reach", "h4", "ce"];
+    field_lines_grouped(out, "preview", preview, &GROUPS);
 }
 
 /// What a load produced, without the ids that count loads.
@@ -221,15 +201,25 @@ fn gate_load() {
         return;
     };
     let mut failures = Vec::new();
-    for (variable, game, objects) in LOAD_SET {
-        let Ok(root) = std::env::var(variable) else {
-            eprintln!("skipping {game:?}: {variable} is not set");
+    for (game, objects) in LOAD_SET {
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
             continue;
         };
         let mut snapshot = String::new();
+        // An object that will not load is reported with the rest, and keeps
+        // its game from blessing half a set.
+        let mut unloaded = Vec::new();
         for (path, extension, group) in *objects {
+            eprintln!("{game:?} {path}.{extension}: loading");
             let started = std::time::Instant::now();
-            let data = kit_preview(&root, *game, path, extension, group);
+            let settings = crate::app::model_preview::load::PreviewLoadSettings::default();
+            let data = match try_kit_preview_with(&root, *game, path, extension, **group, &settings) {
+                Ok(data) => data,
+                Err(error) => {
+                    unloaded.push(format!("{game:?} {path}: {error}"));
+                    continue;
+                }
+            };
             let loaded = started.elapsed();
             // Each line names its object, so a report says whose field moved.
             let object = path.rsplit('\\').next().unwrap_or(path);
@@ -241,6 +231,10 @@ fn gate_load() {
                 started.elapsed() - loaded
             );
         }
+        if !unloaded.is_empty() {
+            failures.extend(unloaded);
+            continue;
+        }
         if let Err(report) =
             bless_or_compare(&dir.join("load"), &format!("{game:?}.txt"), &snapshot)
         {
@@ -248,4 +242,61 @@ fn gate_load() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Objects the flag-name gate loads beside [`LOAD_SET`], for names only
+/// newer tag layouts carry: they stay out of the load gate's snapshots.
+/// Halo 4's fuel rod bolt carries a tracer saved after `tracerAppearanceFlags`
+/// gained `can render low res`; the banshee's tracers predate it.
+const FLAG_ONLY_SET: &[LoadGate] = &[(
+    GameId::Halo4,
+    &[(
+        "objects\\weapons\\support_high\\storm_fuel_rod_cannon\\projectiles\\flak_bolt",
+        "projectile",
+        b"proj",
+    )],
+)];
+
+/// Every flag name the preview's loaders read from a field over the objects
+/// of [`LOAD_SET`] and [`FLAG_ONLY_SET`] is in that field's list in at least
+/// one of them. A misspelt or stale name in product code reads unset forever
+/// without an error, which the option gate's own table cannot see.
+#[test]
+fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
+    use crate::app::model_preview::common::fields::name_reads;
+    let mut resolved = std::collections::BTreeSet::new();
+    let mut unresolved = std::collections::BTreeMap::new();
+    let mut loaded = 0;
+    for (game, objects) in LOAD_SET.iter().chain(FLAG_ONLY_SET) {
+        let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
+            continue;
+        };
+        for (path, extension, group) in *objects {
+            let (_, read) = name_reads::recording(|| kit_preview(&root, *game, path, extension, **group));
+            loaded += 1;
+            for (field, option, found) in read {
+                if found {
+                    resolved.insert((field, option));
+                } else {
+                    unresolved
+                        .entry((field, option))
+                        .or_insert_with(|| format!("{game:?} {path}"));
+                }
+            }
+        }
+    }
+    if loaded == 0 {
+        eprintln!("skipping: no editing kit is set");
+        return;
+    }
+    let stale: Vec<String> = unresolved
+        .iter()
+        .filter(|(key, _)| !resolved.contains(*key))
+        .map(|((field, option), first)| format!("{field} / {option} (first in {first})"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "flag names no loaded object's field lists:\n{}",
+        stale.join("\n")
+    );
 }

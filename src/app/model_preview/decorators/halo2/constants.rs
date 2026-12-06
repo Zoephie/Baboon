@@ -8,11 +8,11 @@
 /// `SCALE = clamp(c53.y − distance · c53.x, c53.z, c53.w)`, held at 1 as no
 /// fade; and `c203` to `c207` a model's own, set per placement.
 pub(in crate::app::model_preview) fn halo_2_vertex_constants(
-    frame: &super::super::super::ModelGpuFrame,
-) -> Vec<[f32; 4]> {
-    use super::super::super::gen3::pipeline::view_projection;
-    use super::super::super::{eye_position, unrotate_view_vector};
-    let mut constants = vec![[0.0; 4]; HALO_2_CONSTANTS];
+    frame: &crate::app::model_preview::frame::ModelGpuFrame,
+) -> [[f32; 4]; HALO_2_CONSTANTS] {
+    use crate::app::model_preview::gen3::pipeline::view_projection;
+    use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
+    let mut constants = [[0.0; 4]; HALO_2_CONSTANTS];
     let columns = view_projection(&frame.camera);
     for (row, constant) in constants.iter_mut().take(4).enumerate() {
         *constant = std::array::from_fn(|column| columns[column * 4 + row]);

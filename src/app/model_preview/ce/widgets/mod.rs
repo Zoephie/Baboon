@@ -1,21 +1,35 @@
-//! Halo CE's widgets beyond antennas: `light_volume` (`mgs2`), drawn by
-//! `light_volume_render` as a row of screen-facing sprites along a marker.
-//! Read from the Xbox 360 build's symbols; what tool's postprocess
-//! (`sub_5251C0`) fills in for the game is filled in here.
+//! Halo CE's widgets beyond antennas: light volumes (`light_volume`),
+//! lightning (`lightning`) and glows (`glow`), each read from an object's
+//! `widgets` block and drawn as screen-facing sprites.
 
-use super::super::ce::random::CeRandom;
-use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};
-use super::super::common::fields::{
+use super::random::CeRandom;
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use crate::app::model_preview::common::fields::{
     elements, function_slot, function_slot_of, has_flag, object_block,
 };
-use super::super::common::image::Image;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::materials::decode_image;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
+use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::{cross, dot, nonzero_unit};
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
+
+/// The paths of `object`'s widgets of `group`, in the order its `widgets`
+/// block lists them, empty references left out.
+fn ce_widget_paths(object: &blam_tags::TagFile, group: [u8; 4]) -> Vec<String> {
+    let Some(block) = object_block(object, "widgets") else {
+        return Vec::new();
+    };
+    let group = u32::from_be_bytes(group);
+    elements(block, "widgets")
+        .iter()
+        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
+        .filter(|(kind, path)| *kind == group && !path.is_empty())
+        .map(|(_, path)| path)
+        .collect()
+}
 
 pub(in crate::app::model_preview) mod light_volume;
 pub(in crate::app::model_preview) use light_volume::*;

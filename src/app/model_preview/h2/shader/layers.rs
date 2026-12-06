@@ -1,7 +1,7 @@
 //! Halo 2's names for the dx9 layers: each layer's `layer` option in a
 //! shader template, and the implementation an object draws on it.
 
-use super::super::super::dx9::passes::Dx9Layer;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
 
 impl Dx9Layer {
     /// The tag's `layer` option.

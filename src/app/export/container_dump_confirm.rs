@@ -27,16 +27,13 @@ impl Dialog for ContainerDumpConfirm {
             Some(_) => "Extract this folder's tags?",
             None => "Extract every shipped tag?",
         };
-        egui::Window::new(title)
+        WindowHeader::new(title).icon(ButtonIcon::Export).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("container_dump_confirm"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 520.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::Export, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(
                     RichText::new(match &folder {
                         Some(label) => {

@@ -2,10 +2,11 @@
 //! collapsible with a Reset in its header, and each shown only when the
 //! object has something for it.
 
-use super::super::super::editor::fields::{BoxPart, draw_resettable_box};
-use super::super::{
-    ModelPreviewData, ModelPreviewState, ModelRegionSelection, compute_variant_selection,
-    default_permutation, frame, is_model_physics_overlay_region, reset_model_preview_selection,
+use crate::app::editor::fields::{BoxPart, draw_resettable_box};
+use crate::app::model_preview::{
+    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
+    selection::{compute_variant_selection, default_permutation, is_model_physics_overlay_region, reset_model_preview_selection},
+    frame,
 };
 use super::rows::CardRows;
 use super::setup::draw_scenario_setup;
@@ -24,7 +25,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     materials: bool,
     variant_actions: &mut dyn FnMut(&mut Ui, &mut ModelPreviewState),
 ) {
-    let own = super::super::load::rules(data.preview.game).object_controls;
+    let own = crate::app::model_preview::load::rules(data.preview.game).object_controls;
     if !data.scenario_bsps.is_empty() {
         let changed = !state.scenario_bsp_selection.is_empty();
         if setup_section(ui, "Structure BSPs", changed, |ui, part| {
@@ -76,16 +77,16 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     let (events, sliders) = data
         .object_functions
         .as_ref()
-        .map(|functions| super::super::functions::function_names(functions, &shader_inputs))
+        .map(|functions| crate::app::model_preview::functions::function_names(functions, &shader_inputs))
         .unwrap_or_default();
     let key = data.geometry_id;
-    super::super::functions::settle_event_effects(&events, key, &mut state.function_inputs);
+    crate::app::model_preview::functions::settle_event_effects(&events, key, &mut state.function_inputs);
     if !events.is_empty() || (own.effects.has)(data) {
-        let changed = held_inputs(state, key, &events, true) || (own.effects.changed)(data, state);
+        let changed = held_inputs(state, key, &events) || (own.effects.changed)(data, state);
         if setup_section(ui, "Effects", changed, |ui, part| {
             if part == BoxPart::Body {
                 let mut rows = CardRows::default();
-                super::super::functions::draw_event_effects(
+                crate::app::model_preview::functions::draw_event_effects(
                     ui,
                     &mut rows,
                     &events,
@@ -97,13 +98,12 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 }
             }
         }) {
-            release_inputs(state, key, &events, true);
+            release_inputs(state, key, &events);
             (own.effects.reset)(data, state);
         }
     }
     if !sliders.is_empty() || (own.functions.has)(data) {
-        let changed =
-            held_inputs(state, key, &events, false) || (own.functions.changed)(data, state);
+        let changed = held_inputs(state, key, &sliders) || (own.functions.changed)(data, state);
         if setup_section(ui, "Object Functions", changed, |ui, part| {
             if part != BoxPart::Body {
                 return;
@@ -113,9 +113,11 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 .as_ref()
                 .filter(|_| !sliders.is_empty())
             {
-                let time = ui.input(|input| input.time) as f32;
+                // The viewport's own clock, so the card shows what the frame
+                // draws however long the session has run.
+                let time = frame::preview_clock(ui);
                 let values = frame::object_function_values(data, &state.function_inputs, time);
-                super::super::functions::draw_function_controls(
+                crate::app::model_preview::functions::draw_function_controls(
                     ui,
                     functions,
                     &sliders,
@@ -129,16 +131,12 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 (own.functions.draw)(ui, data, state);
             }
         }) {
-            release_inputs(state, key, &events, false);
+            release_inputs(state, key, &sliders);
             (own.functions.reset)(data, state);
         }
     }
 }
 
-/// A card titled `title`, boxed like a tag block and open until collapsed,
-/// with a Reset at the right of its header that is enabled when `changed`;
-/// `contents` draws its other header controls and its body. Whether Reset
-/// was pressed.
 /// The Materials card: room for the Material Editor, which the tag pane
 /// draws there once its own drawing is done. Open, the editor is; closed,
 /// it lets go of the shaders it holds that have no unsaved edits. Only for a
@@ -153,9 +151,9 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
         return;
     }
     let mut slot = None;
-    let open = super::super::super::editor::fields::draw_foundation_box_opened(
+    let open = crate::app::editor::fields::draw_foundation_box_opened(
         ui,
-        "Materials".to_owned(),
+        "Materials",
         ("model_setup_section", "Materials"),
         Some(state.material_editor.is_some()),
         |ui, part| {
@@ -164,10 +162,10 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
                 // before it has drawn.
                 let height = state
                     .material_content_height
-                    .unwrap_or(super::super::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
+                    .unwrap_or(crate::app::model_preview::material_editor::MATERIAL_SLOT_PICKER_HEIGHT);
                 let size = eframe::egui::vec2(ui.available_width(), height);
                 let (rect, _) = ui.allocate_exact_size(size, eframe::egui::Sense::hover());
-                slot = Some(super::super::material_editor::MaterialSlot {
+                slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
                     rect,
                     clip: ui.clip_rect(),
                     layer: ui.layer_id(),
@@ -197,6 +195,10 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
     }
 }
 
+/// A card titled `title`, boxed like a tag block and open until collapsed,
+/// with a Reset at the right of its header that is enabled when `changed`;
+/// `contents` draws its other header controls and its body. Whether Reset
+/// was pressed.
 pub(in crate::app::model_preview) fn setup_section(
     ui: &mut Ui,
     title: &str,
@@ -252,28 +254,15 @@ fn reset_weapons(data: &ModelPreviewData, state: &mut ModelPreviewState) {
     }
 }
 
-/// Whether the panel holds any of the object's inputs: its event effects'
-/// (`events_only`) or the rest.
-pub(in crate::app::model_preview) fn held_inputs(
-    state: &ModelPreviewState,
-    key: u64,
-    events: &[&str],
-    events_only: bool,
-) -> bool {
-    state
-        .function_inputs
-        .keys()
-        .any(|(at, name)| *at == key && events.contains(&name.as_str()) == events_only)
+/// Whether the panel holds any of the object's inputs that a card shows as
+/// `rows` (its event effects, or its sliders) off its rest. A name only an
+/// earlier load read, carried through a reload, has no row and counts for
+/// neither card, so a Reset is never lit for nothing the card shows.
+pub(in crate::app::model_preview) fn held_inputs(state: &ModelPreviewState, key: u64, rows: &[&str]) -> bool {
+    state.function_inputs.names_of(key).any(|name| rows.contains(&name))
 }
 
 /// Lets go of the inputs [`held_inputs`] finds.
-pub(in crate::app::model_preview) fn release_inputs(
-    state: &mut ModelPreviewState,
-    key: u64,
-    events: &[&str],
-    events_only: bool,
-) {
-    state
-        .function_inputs
-        .retain(|(at, name), _| *at != key || events.contains(&name.as_str()) != events_only);
+pub(in crate::app::model_preview) fn release_inputs(state: &mut ModelPreviewState, key: u64, rows: &[&str]) {
+    state.function_inputs.retain_of(key, |name| !rows.contains(&name));
 }

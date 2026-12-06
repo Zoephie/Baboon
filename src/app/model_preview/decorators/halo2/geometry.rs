@@ -6,15 +6,16 @@
 //! Solid and Textured, they face the way that shader would turn them for an
 //! eye looking along +Y.
 
-use super::super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::super::h2::H2MaterialLook;
-use super::super::super::h2::shader::decorator_stage::DecoratorSlot;
-use super::super::super::{
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use crate::app::model_preview::common::math::{cross, perpendicular};
+use crate::app::model_preview::h2::H2MaterialLook;
+use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+use crate::app::model_preview::data::{
     RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
-use super::super::bake::{PERMUTATION, type_name};
-use super::super::stream::DecoratorStreamVertex;
+use crate::app::model_preview::decorators::bake::{PERMUTATION, type_name};
+use crate::app::model_preview::decorators::stream::DecoratorStreamVertex;
 use super::{ClassKind, Halo2Set, Permutation, Plate, Record, Sprite, WHOLE_IMAGE};
 
 /// Shader references' group.
@@ -72,22 +73,28 @@ fn slot_of(kind: ClassKind) -> DecoratorSlot {
 /// on its own its tint is white and its lightmap colour mid-grey, which the
 /// decorator pixel shaders' doubling (`2 · T0 · D0`) leaves the texture's
 /// own colour.
+/// A placement's own tint outside a level, where nothing sets one.
+const OWN_TINT: f32 = 1.0;
+
 fn placement_color(permutation: &Permutation, record: &Record, light: f32) -> [f32; 3] {
     let along = f32::from(record.tint) / 7.0;
     let [first, second] = permutation.tints;
     let (base_tint, lightmap_tint) = (permutation.base_map_tint, permutation.lightmap_tint);
     std::array::from_fn(|channel| {
         let tint = (1.0 - along) * first[channel] + second[channel] * along;
-        let base = tint * (base_tint + (1.0 - base_tint));
+        // The base map tint blends the placement's own tint, white on its
+        // own, toward the permutation's.
+        let base = tint * (OWN_TINT * base_tint + (1.0 - base_tint));
         let lightmap = LIGHTMAP_COLOR * light * lightmap_tint + (1.0 - lightmap_tint) * 0.5;
         base * lightmap
     })
 }
 
 /// A colour as a vertex's `D3DCOLOR` holds it (`sub_4B7E50`): each channel
-/// cut to a byte, and no alpha.
-fn vertex_color(color: [f32; 3]) -> [f32; 4] {
-    let [r, g, b] = color.map(|channel| ((channel * 255.0) as i32 as u8) as f32 / 255.0);
+/// cut to a byte, and no alpha. A tint over 1 holds at the brightest byte
+/// rather than wrapping round to a dark one.
+pub(super) fn vertex_color(color: [f32; 3]) -> [f32; 4] {
+    let [r, g, b] = color.map(|channel| f32::from((channel * 255.0) as u8) / 255.0);
     [r, g, b, 0.0]
 }
 
@@ -304,7 +311,7 @@ fn model(
     let turn = |[x, y, z]: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|axis| forward[axis] * x + left[axis] * y + up[axis] * z)
     };
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0.iter() {
         if triangle
             .iter()
             .any(|&index| index as usize >= set.vertices.len())
@@ -418,7 +425,17 @@ fn quad(
                     axis,
                 },
             };
-            *corner = built.vertex(position, cross(across, upward), [u, v], stream);
+            // Screen-facing and axis-rotating quads face the eye, so their
+            // normal points back toward it (-Y). The game's decorator vertex
+            // shader reads no normal for these classes; this one only feeds
+            // the preview's own shading without game shaders, and matches
+            // what the Halo CE quads here use. A cross quad keeps the side
+            // its plane is wound to.
+            let normal = match kind {
+                ClassKind::ScreenFacingQuad | ClassKind::AxisRotatingQuad => cross(upward, across),
+                _ => cross(across, upward),
+            };
+            *corner = built.vertex(position, normal, [u, v], stream);
         }
         for face in [QUAD, [QUAD[0], QUAD[2], QUAD[1], QUAD[3], QUAD[5], QUAD[4]]] {
             built.indices.extend(face.map(|at| corners[at as usize]));
@@ -469,27 +486,6 @@ fn decal(
     for face in [QUAD, [QUAD[0], QUAD[2], QUAD[1], QUAD[3], QUAD[5], QUAD[4]]] {
         built.indices.extend(face.map(|at| corners[at as usize]));
     }
-}
-
-/// `perpendicular3d` [inferred]: the vector's turn about whichever axis it
-/// lies least along.
-fn perpendicular([x, y, z]: [f32; 3]) -> [f32; 3] {
-    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
-    if ax <= ay && ax <= az {
-        [0.0, -z, y]
-    } else if ay <= ax && ay <= az {
-        [-z, 0.0, x]
-    } else {
-        [y, -x, 0.0]
-    }
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn normalized(vector: [f32; 3]) -> [f32; 3] {

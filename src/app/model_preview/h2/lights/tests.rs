@@ -1,6 +1,7 @@
-use super::super::super::effects::EffectTimes;
+use crate::app::model_preview::effects::EffectTimes;
 use super::*;
 use std::sync::Arc;
+use crate::app::model_preview::common::flares::CoronaRotation;
 
 /// What every kind of attachment reads for its `scale by`: full with no
 /// name, the object's value, and with none an idle object's input.
@@ -42,6 +43,38 @@ fn view() -> ViewFrame {
     }
 }
 
+/// `at`'s sprites with no bones, at time and onset 0, from [`view`].
+fn sprites_of(
+    at: &H2FlareAt,
+    values: Option<&FunctionValues>,
+    change_colors: &[[f32; 3]; 4],
+    occlusion: [f32; 2],
+) -> Vec<FlareSprite> {
+    let view = view();
+    let draw = AttachmentDraw {
+        values,
+        change_colors,
+        bones: None,
+        view: &view,
+        time: 0.0,
+        onset: 0.0,
+    };
+    let mut sprites = vec![FlareSprite {
+        center: [9.0; 3],
+        extent: [1.0; 2],
+        rotation: 0.0,
+        color: [1.0; 3],
+        alpha: 1.0,
+        image: 0,
+        highlight: None,
+        tint: None,
+        depth_tested: false,
+    }];
+    // Cleared, not appended to: a slot's list carries the last frame's.
+    at.sprites(draw, occlusion, &mut sprites);
+    sprites
+}
+
 fn reflection(flags: ReflectionFlags) -> H2Reflection {
     H2Reflection {
         flags,
@@ -75,7 +108,7 @@ fn flare(flags: FlareFlags, reflections: Vec<H2Reflection>) -> H2FlareAt {
             occlusion_offset: OcclusionOffset::None,
             inner_scale: Some(0.5),
             corona_scale: [2.0, 3.0],
-            rotation_function: 0,
+            rotation_function: CoronaRotation::None,
             rotation_scale: 0.0,
             reflections,
             brightness: None,
@@ -98,15 +131,7 @@ fn a_function_runs_a_reflection_between_its_bounds() {
         FlareFlags::default(),
         vec![reflection(ReflectionFlags::default())],
     );
-    let sprites = at.sprites(
-        Some(&values(0.5)),
-        &[[1.0; 3]; 4],
-        None,
-        &view(),
-        0.0,
-        0.0,
-        [1.0, 1.0],
-    );
+    let sprites = sprites_of(&at, Some(&values(0.5)), &[[1.0; 3]; 4], [1.0, 1.0]);
     assert!((sprites[0].alpha - 0.75).abs() < 1e-5);
     assert!(
         (sprites[0].extent[0] - 0.4).abs() < 1e-5,
@@ -124,15 +149,7 @@ fn scale_by_marker_takes_the_upper_bounds_and_the_markers_scale() {
         },
         vec![reflection(ReflectionFlags::default())],
     );
-    let sprites = at.sprites(
-        Some(&values(0.0)),
-        &[[1.0; 3]; 4],
-        None,
-        &view(),
-        0.0,
-        0.0,
-        [1.0, 1.0],
-    );
+    let sprites = sprites_of(&at, Some(&values(0.0)), &[[1.0; 3]; 4], [1.0, 1.0]);
     assert!((sprites[0].alpha - 1.0).abs() < 1e-5);
     assert!((sprites[0].extent[1] - 2.7).abs() < 1e-5);
 }
@@ -148,13 +165,13 @@ fn only_some_reflections_ignore_inner_occlusion() {
         vec![reflection(ReflectionFlags::default()), reflection(kept)],
     );
     at.scale_by.clear();
-    let sprites = at.sprites(None, &[[1.0; 3]; 4], None, &view(), 0.0, 0.0, [0.0, 0.5]);
+    let sprites = sprites_of(&at, None, &[[1.0; 3]; 4], [0.0, 0.5]);
     assert_eq!(
         sprites.len(),
         0,
         "with the chained test all hidden nothing draws"
     );
-    let sprites = at.sprites(None, &[[1.0; 3]; 4], None, &view(), 0.0, 0.0, [0.25, 0.5]);
+    let sprites = sprites_of(&at, None, &[[1.0; 3]; 4], [0.25, 0.5]);
     assert!((sprites[0].alpha - 0.25).abs() < 1e-5);
     assert!(
         (sprites[1].alpha - 0.5).abs() < 1e-5,
@@ -177,14 +194,14 @@ fn a_change_color_tints_unless_a_reflection_ignores_it() {
     at.scale_by.clear();
     at.change_color = Some(1);
     let colors = [[1.0; 3], [0.5, 0.5, 0.5], [1.0; 3], [1.0; 3]];
-    let sprites = at.sprites(None, &colors, None, &view(), 0.0, 0.0, [1.0, 1.0]);
+    let sprites = sprites_of(&at, None, &colors, [1.0, 1.0]);
     assert_eq!(sprites[0].color, [0.5, 0.25, 0.125]);
     assert_eq!(sprites[1].color, [1.0, 0.5, 0.25]);
 }
 
 fn light() -> H2Light {
     H2Light {
-        interpolation: 0,
+        interpolation: RgbInterpolation::default(),
         size: [1.0, 1.0],
         specular: [[0.0; 3]; 2],
         diffuse: [[0.0, 0.0, 0.0], [1.0, 0.5, 0.25]],
@@ -221,15 +238,7 @@ fn a_light_tints_its_flare_by_its_own_color_and_no_change_color() {
     at.light = Some(light());
     at.change_color = Some(0);
     let colors = [[0.0; 3]; 4];
-    let sprites = at.sprites(
-        Some(&values(0.5)),
-        &colors,
-        None,
-        &view(),
-        0.0,
-        0.0,
-        [1.0, 1.0],
-    );
+    let sprites = sprites_of(&at, Some(&values(0.5)), &colors, [1.0, 1.0]);
     assert_eq!(sprites[0].color, [0.5, 0.125, 0.03125]);
 }
 
@@ -242,15 +251,7 @@ fn a_light_with_no_color_or_size_is_out() {
     at.light = Some(light());
     let none = [[1.0; 3]; 4];
     assert!(
-        at.sprites(
-            Some(&values(0.0)),
-            &none,
-            None,
-            &view(),
-            0.0,
-            0.0,
-            [1.0, 1.0]
-        )
+        sprites_of(&at, Some(&values(0.0)), &none, [1.0, 1.0])
         .is_empty()
     );
     at.light = Some(H2Light {
@@ -258,15 +259,7 @@ fn a_light_with_no_color_or_size_is_out() {
         ..light()
     });
     assert!(
-        at.sprites(
-            Some(&values(1.0)),
-            &none,
-            None,
-            &view(),
-            0.0,
-            0.0,
-            [1.0, 1.0]
-        )
+        sprites_of(&at, Some(&values(1.0)), &none, [1.0, 1.0])
         .is_empty()
     );
 }
@@ -282,15 +275,7 @@ fn a_light_ignores_its_markers_scale() {
     );
     at.light = Some(light());
     let none = [[1.0; 3]; 4];
-    let sprites = at.sprites(
-        Some(&values(0.5)),
-        &none,
-        None,
-        &view(),
-        0.0,
-        0.0,
-        [1.0, 1.0],
-    );
+    let sprites = sprites_of(&at, Some(&values(0.5)), &none, [1.0, 1.0]);
     assert!(
         (sprites[0].extent[1] - 0.9).abs() < 1e-5,
         "0.3 by the corona's 3"
@@ -450,7 +435,7 @@ fn gel_at(rows: &H2GelRows, point: [f32; 3]) -> [f32; 4] {
 fn a_frustum_projects_its_gel_from_a_point_behind_the_near_plane() {
     let frustum = gel_frustum();
     let (forward, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-    let rows = frustum.rows([2.0, 0.0, 0.0], forward, up, 1.0);
+    let rows = frustum.rows([2.0, 0.0, 0.0], forward, up, 1.0).unwrap();
     let behind = 0.3 / frustum.half_view.tan();
     assert!((rows.apex[0] - (2.0 - behind)).abs() < 1e-5);
     let ahead = |distance: f32| [2.0 - behind + distance, 0.0, 0.0];
@@ -474,4 +459,56 @@ fn a_frustum_projects_its_gel_from_a_point_behind_the_near_plane() {
     // The near edge takes a surface past it and leaves one behind it.
     assert!(gel_at(&rows, ahead(behind + 0.1))[3] > 0.5);
     assert!(gel_at(&rows, ahead(behind - 0.1))[3] < 0.5);
+}
+
+/// Falloff and cutoff at one distance (both left at 0, say) leave nothing to
+/// divide by: the light is out, rather than infinite rows reaching the pass.
+#[test]
+fn a_frustum_with_no_falloff_span_lights_nothing() {
+    let mut frustum = gel_frustum();
+    frustum.cutoff = frustum.falloff;
+    let (forward, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    assert!(frustum.rows([0.0; 3], forward, up, 1.0).is_none());
+    assert!(gel_frustum().rows([0.0; 3], forward, up, 0.0).is_none());
+}
+
+#[test]
+fn a_distant_flare_halfway_through_its_cone_draws_at_half_brightness() {
+    let sprite_alpha = |forward: [f32; 3]| {
+        let mut at = flare(
+            FlareFlags::default(),
+            vec![reflection(ReflectionFlags::default())],
+        );
+        at.position = [10.0, 0.0, 0.0];
+        at.forward = forward;
+        let mut tag = (*at.flare).clone();
+        // Fully on at cos 0.9, off at cos 0.5.
+        tag.cones = [0.9, 0.5];
+        at.flare = Arc::new(tag);
+        sprites_of(&at, Some(&values(1.0)), &[[1.0; 3]; 4], [1.0, 1.0])
+        .first()
+        .map_or(0.0, |sprite| sprite.alpha)
+    };
+    let full = sprite_alpha([-1.0, 0.0, 0.0]);
+    // Turned so the eye sits at cos 0.7 off its axis: halfway through the cone.
+    let half = sprite_alpha([-0.7, 0.51f32.sqrt(), 0.0]);
+    assert!(full > 0.0);
+    assert!((half / full - 0.5).abs() < 1e-3, "{half} of {full}");
+}
+
+/// WP15-03: a corona turns by the `rotation function` option it names, not
+/// a number: `translation` turns a flare off to the side, `none` never does.
+#[test]
+fn a_corona_turns_by_its_named_rotation_function() {
+    let view = ViewFrame {
+        eye: [0.0; 3],
+        forward: [1.0, 0.0, 0.0],
+        right: [0.0, -1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let to_light = [5.0, -2.0, 0.0];
+    let forward = [-1.0, 0.0, 0.0];
+    let turn = |function| super::flares::corona_rotation(function, 1.0, to_light, forward, &view);
+    assert_eq!(turn(CoronaRotation::None), 0.0);
+    assert_ne!(turn(CoronaRotation::Translation), 0.0);
 }

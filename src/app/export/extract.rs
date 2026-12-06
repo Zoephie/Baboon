@@ -15,30 +15,19 @@ impl Baboon {
     /// expensive half of the job.
     pub(in crate::app) fn begin_dump_tag_references(&mut self, key: &str, _ctx: egui::Context) {
         let Some(source) = self.model.source() else {
-            self.model.status = "No tag source is loaded".to_owned();
+            self.model.warning("No tag source is loaded");
             return;
         };
         let Some(index) = source.reverse_dependencies.as_ref() else {
-            self.model.status = "Build the reference index first — Tools ▸ Build/Rebuild Reference Index"
-                .to_owned();
+            self.model.warning("Build the reference index first — Tools ▸ Build/Rebuild Reference Index");
             return;
         };
         let Some(root) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "That tag is no longer in the source".to_owned();
+            self.model.warning("That tag is no longer in the source");
             return;
         };
-        // Built once over the whole entry set. `children_of_entry` rebuilds this
-        // per call, which is fine for one hop and quadratic inside a recursion.
-        let mut by_dependency_key: HashMap<String, TagEntry> = HashMap::new();
-        for entry in source.full_entry_set() {
-            if let Some(rel) = dependency_entry_reference_path(entry, self.model.names()) {
-                by_dependency_key
-                    .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
-                    .or_insert_with(|| entry.clone());
-            }
-        }
-        let report = tag_reference_tree_text(index, &by_dependency_key, &root);
-
+        // Asked first: the lookup below walks the whole entry set, which is
+        // wasted on a Cancel.
         let default_name = format!("{}-references.txt", tag_file_stem(&root));
         let Some(output) = rfd::FileDialog::new()
             .set_title("Dump Tag References")
@@ -48,60 +37,54 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = match fs::write(&output, report) {
-            Ok(()) => format!("Wrote {}", output.display()),
-            Err(error) => format!("Could not write {}: {error}", output.display()),
-        };
+        // Built once over the whole entry set, borrowing rather than cloning
+        // each entry. `children_of_entry` rebuilds this per call, which is
+        // fine for one hop and quadratic inside a recursion.
+        let mut by_dependency_key: HashMap<String, &TagEntry> = HashMap::new();
+        for entry in source.full_entry_set() {
+            let rel = dependency_entry_reference_path(entry, self.model.names());
+            by_dependency_key
+                .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
+                .or_insert(entry);
+        }
+        let report = tag_reference_tree_text(index, &by_dependency_key, &root);
+        self.model.set_status(match fs::write(&output, report) {
+            Ok(()) => Status::info(format!("Wrote {}", output.display())),
+            Err(error) => Status::error(format!("Could not write {}: {error}", output.display())),
+        });
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_export_json(&mut self, key: String, ctx: egui::Context) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let default_name = format!("{}.json", tag_file_stem(&entry));
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Dump Tag JSON")
-            .set_file_name(&default_name)
-            .save_file()
-        else {
-            return;
-        };
-        self.model.status = format!("Dumping JSON for {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            export_tag_json(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_export_json(&mut self, key: &str, ctx: &egui::Context) {
+        self.spawn_entry_export(
+            key,
+            |entry| Picker::SaveFile { title: "Dump Tag JSON", name: format!("{}.json", tag_file_stem(entry)) },
+            |entry| format!("Dumping JSON for {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                export_tag_json(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_export_loaded_folder_json(
         &mut self,
-        keys: Vec<String>,
-        ctx: egui::Context,
+        keys: &[String],
+        ctx: &egui::Context,
     ) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, &keys);
-        if entries.is_empty() {
-            self.model.status = "No loaded tags found in folder".to_owned();
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Dump Folder JSON")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Dumping {} loaded tag(s) to JSON", entries.len());
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            export_tag_json_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_folder_export(
+            keys,
+            "No loaded tags found in folder",
+            "Dump Folder JSON",
+            |count| format!("Dumping {count} loaded tag(s) to JSON"),
+            ctx,
+            move |source, entries, output| {
+                export_tag_json_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -109,16 +92,16 @@ impl Baboon {
     pub(in crate::app) fn begin_export_loose_folder_json(
         &mut self,
         rel_path: PathBuf,
-        label: String,
-        ctx: egui::Context,
+        label: &str,
+        ctx: &egui::Context,
     ) {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source_data.source else {
+        if !source_data.source.is_loose_folder() {
             return;
-        };
-        let root = root.clone();
+        }
+        let source = source_data.source.clone();
         let names = source_data.names.clone();
         let Some(output) = rfd::FileDialog::new()
             .set_title("Dump Folder JSON")
@@ -126,51 +109,40 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Dumping JSON for folder {label}");
+        self.model.info(format!("Dumping JSON for folder {label}"));
         let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            export_loose_folder_json(&root, &rel_path, &names, &output)
+        spawn_export(&tx, ctx, move || {
+            export_loose_folder_json(&source, &rel_path, &names, &output)
                 .map_err(|e| e.to_string())
         });
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_raw(&mut self, key: String, ctx: egui::Context) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Raw Tag")
-            .set_file_name(tag_file_name(&entry).as_str())
-            .save_file()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting raw tag {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_raw_tag(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_extract_raw(&mut self, key: &str, ctx: &egui::Context) {
+        self.spawn_entry_export(
+            key,
+            |entry| Picker::SaveFile { title: "Extract Raw Tag", name: tag_file_name(entry) },
+            |entry| format!("Extracting raw tag {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_raw_tag(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_bitmap(&mut self, key: String, ctx: egui::Context) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Bitmap Images")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting bitmap {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_bitmap_images(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_extract_bitmap(&mut self, key: &str, ctx: &egui::Context) {
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Bitmap Images" },
+            |entry| format!("Extracting bitmap {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_bitmap_images(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Recovers the color plates of `keys` into a folder the user picks,
@@ -178,16 +150,16 @@ impl Baboon {
     /// each tag's folder under it; a single tag lands in it directly.
     pub(in crate::app) fn begin_extract_bitmap_sources(
         &mut self,
-        keys: Vec<String>,
+        keys: &[String],
         folder: bool,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let entries = entries_for_keys(source_data, &keys);
+        let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No bitmap tags found".to_owned();
+            self.model.warning("No bitmap tags found");
             return;
         }
         let source = source_data.source.clone();
@@ -198,12 +170,12 @@ impl Baboon {
         let Some(output) = dialog.pick_folder() else {
             return;
         };
-        self.model.status = match entries.as_slice() {
+        self.model.info(match entries.as_slice() {
             [entry] if !folder => format!("Extracting bitmap source for {}", entry.display_path),
             entries => format!("Extracting {} bitmap source(s)", entries.len()),
-        };
+        });
         let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
+        spawn_export(&tx, ctx, move || {
             match entries.as_slice() {
                 [entry] if !folder => extract_bitmap_source(&source, entry, &output),
                 entries => extract_bitmap_sources(&source, entries, &output),
@@ -214,108 +186,68 @@ impl Baboon {
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_bitmap_folder(&mut self, keys: Vec<String>, ctx: egui::Context) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, &keys);
-        if entries.is_empty() {
-            self.model.status = "No bitmap tags found in folder".to_owned();
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract All Bitmaps")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting {} bitmap tag(s)", entries.len());
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_bitmap_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_extract_bitmap_folder(&mut self, keys: &[String], ctx: &egui::Context) {
+        self.spawn_folder_export(
+            keys,
+            "No bitmap tags found in folder",
+            "Extract All Bitmaps",
+            |count| format!("Extracting {count} bitmap tag(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_bitmap_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Extract one or more browser-selected `.sound` tags without opening
     /// them. Loose kits retain the sound pane's automatic `data[_lang]` layout;
     /// container sounds have no editing-kit data root and therefore retain
     /// their existing folder picker behavior.
-    pub(in crate::app) fn begin_extract_sounds(&mut self, keys: Vec<String>, all_languages: bool) {
+    pub(in crate::app) fn begin_extract_sounds(&mut self, keys: &[String], all_languages: bool, ctx: &egui::Context) {
         let entries: Vec<TagEntry> = keys
             .iter()
             .filter_map(|key| self.model.entry_for_key(key).cloned())
             .filter(|entry| crate::app::editor::is_sound_group(entry.group_tag))
             .collect();
         if entries.is_empty() {
-            self.model.status = "No loaded sound tags found".to_owned();
+            self.model.warning("No loaded sound tags found");
             return;
         }
 
         let source_kind = self.model.source().map(|source| source.source.clone());
         match source_kind {
             Some(TagSource::LooseFolder { root, .. }) => {
-                let game = self.model.source().and_then(|source| source.game.clone());
+                let game = self.model.source().and_then(|source| source.game);
                 let selected_language = self.audio.language.clone();
-                let shared_fmod_banks = matches!(
-                    game,
-                    Some(GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach)
-                )
-                .then(|| {
-                    blam_tags::audio::SoundBanks::open_pc_language(
-                        &root,
-                        Some("__baboon_shared_bank_only__"),
-                    )
-                    .ok()
-                })
-                .flatten();
                 let Some(layout) = self.model.kit_layout_for(self.model.active) else {
-                    self.model.status = "Could not resolve the editing kit's data folder".to_owned();
+                    self.model.error("Could not resolve the editing kit's data folder");
                     return;
                 };
-                let mut items = Vec::new();
-                let mut read_errors = 0usize;
-                for entry in &entries {
-                    let abs = match &entry.location {
-                        TagEntryLocation::LooseFile(path) => path.clone(),
-                        _ => continue,
-                    };
-                    match crate::core::source::read_entry(
-                        self.model.source()
-                            .map(|source| &source.source)
-                            .expect("source exists"),
-                        entry,
-                    ) {
-                        Ok(tag) => items.extend(crate::app::editor::browser_sound_extract_items(
-                            &tag,
-                            &abs,
+                let source = self.model.source().map(|source| source.source.clone()).expect("source exists");
+                // Every selected tag is read to find its audio: on a worker,
+                // so a large selection doesn't hold the frame.
+                let stamp = self.model.kit_stamp();
+                self.model.info(format!("Reading {} sound tag(s)", entries.len()));
+                spawn_worker(
+                    &self.tx,
+                    ctx,
+                    move || WorkerMessage::SoundExtractBuilt {
+                        stamp,
+                        result: loose_sound_extract_request(
+                            &source,
+                            &entries,
                             &layout,
                             game,
                             selected_language.as_deref(),
                             all_languages,
-                            shared_fmod_banks.as_ref(),
-                        )),
-                        Err(_) => read_errors += 1,
-                    }
-                }
-                if items.is_empty() {
-                    self.model.status = if read_errors > 0 {
-                        format!("Could not read {read_errors} sound tag(s)")
-                    } else {
-                        "The selected sound tags contain no extractable audio".to_owned()
-                    };
-                    return;
-                }
-                let count = entries.len();
-                self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
-                    items,
-                    tags_root: Some(root),
-                    label: if all_languages {
-                        format!("{count} sound tag(s), all available languages")
-                    } else {
-                        format!("{count} sound tag(s)")
+                            root,
+                        ),
                     },
-                });
+                    move |panic| WorkerMessage::SoundExtractBuilt {
+                        stamp,
+                        result: Err(Status::error(format!("Could not read the sound tags: {panic}"))),
+                    },
+                );
             }
             Some(TagSource::IoStoreContainerSet { root, .. }) => {
                 let Some(base) = rfd::FileDialog::new()
@@ -342,7 +274,7 @@ impl Baboon {
                         vec![binding.language_to_show(selected_language.as_deref())]
                     };
                     let tag_base = if multiple {
-                        base.join(std::path::Path::new(&entry.display_path).with_extension(""))
+                        base.join(ce_sound_folder(&entry.display_path))
                     } else {
                         base.clone()
                     };
@@ -369,19 +301,35 @@ impl Baboon {
                     }
                 }
                 if items.is_empty() {
-                    self.model.status = "The selected sound tags have no audio bound".to_owned();
+                    self.model.warning("The selected sound tags have no audio bound");
                     return;
                 }
                 self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
+                    skipped: 0,
                     items,
                     tags_root: None,
                     label: format!("{} sound tag(s)", entries.len()),
                 });
             }
             _ => {
-                self.model.status =
-                    "Sound extraction requires an editing-kit or container source".to_owned();
+                self.model.warning("Sound extraction requires an editing-kit or container source");
             }
+        }
+    }
+
+    /// A worker's sound extract request, queued for the audio layer if its
+    /// kit is still the one it was read from; its status otherwise.
+    pub(in crate::app) fn handle_sound_extract_built(
+        &mut self,
+        stamp: KitStamp,
+        result: Result<crate::app::export::sound_extract::ExtractRequest, Status>,
+    ) {
+        if self.model.resolve_stamp(stamp).is_none() {
+            return;
+        }
+        match result {
+            Ok(request) => self.export.pending_sound_extract = Some(request),
+            Err(status) => self.model.set_status(status),
         }
     }
 
@@ -394,7 +342,7 @@ impl Baboon {
     /// scoped twin below carries no such gate, because it is bounded and aimed.
     pub(in crate::app) fn begin_extract_all_container_tags(&mut self, _ctx: egui::Context) {
         if !self.model.prefs.expert_mode {
-            self.model.status = "Extracting all tags requires Expert mode".to_owned();
+            self.model.warning("Extracting all tags requires Expert mode");
             return;
         }
         self.raise_container_dump_confirm(ContainerDumpScope::AllShipped, "Extract All Tags");
@@ -416,14 +364,14 @@ impl Baboon {
     /// destination, and keep that destination out of the game's own Paks folder.
     pub(in crate::app) fn raise_container_dump_confirm(&mut self, scope: ContainerDumpScope, dialog_title: &str) {
         if self.export.container_dump_job.is_some() {
-            self.model.status = "An extraction is already running".to_owned();
+            self.model.warning("An extraction is already running");
             return;
         }
         let Some(source_data) = self.model.source() else {
             return;
         };
         let TagSource::IoStoreContainerSet { root, .. } = &source_data.source else {
-            self.model.status = "Extracting tags needs a Campaign Evolved container".to_owned();
+            self.model.warning("Extracting tags needs a Campaign Evolved container");
             return;
         };
         let root = root.clone();
@@ -431,14 +379,14 @@ impl Baboon {
         // set — there is no background scan to wait on first.
         let total = container_dump_entries(&source_data.entries, &scope).len();
         if total == 0 {
-            self.model.status = match &scope {
+            self.model.warning(match &scope {
                 ContainerDumpScope::AllShipped => {
                     "This workspace has no container tags to extract".to_owned()
                 }
                 ContainerDumpScope::Folder { label, .. } => {
                     format!("{label} has no shipped tags to extract")
                 }
-            };
+            });
             return;
         }
         let Some(output) = rfd::FileDialog::new().set_title(dialog_title).pick_folder() else {
@@ -446,12 +394,12 @@ impl Baboon {
         };
         // Files landing in the game's own Paks folder would be found by the next
         // mount and are a nuisance to unpick by hand.
-        if output.starts_with(&root) {
-            self.model.status = format!(
+        if crate::core::tag_key::path_within(&output, &root) {
+            self.model.warning(format!(
                 "Choose a folder outside {} — extracting into the game's own Paks folder would \
                  leave the extracted tags beside its containers",
                 root.display()
-            );
+            ));
             return;
         }
         self.dialogs.open(ContainerDumpConfirm {
@@ -467,11 +415,11 @@ impl Baboon {
         &mut self,
         kit: KitId,
         output: PathBuf,
-        scope: ContainerDumpScope,
-        ctx: egui::Context,
+        scope: &ContainerDumpScope,
+        ctx: &egui::Context,
     ) {
         if self.export.container_dump_job.is_some() {
-            self.model.status = "An extraction is already running".to_owned();
+            self.model.warning("An extraction is already running");
             return;
         }
         let Some(index) = self.model.kit_index(kit) else {
@@ -483,23 +431,23 @@ impl Baboon {
         // Cloning the source is cheap: the mounted archives are behind `Arc`, so
         // this shares them rather than re-mapping the containers.
         let source = source_data.source.clone();
-        // Re-resolved rather than carried over from the confirmation: the user
-        // can edit the workspace while a modeless confirm is up, so this is the
-        // set as it stands at the moment the run actually starts.
-        let entries: Vec<TagEntry> = container_dump_entries(&source_data.entries, &scope)
+        // The scope's captured keys (or every shipped tag), resolved against
+        // the entries as they stand now: the user can edit the workspace while
+        // a modeless confirm is up, and a tag gone since must not be read.
+        let entries: Vec<TagEntry> = container_dump_entries(&source_data.entries, scope)
             .into_iter()
             .cloned()
             .collect();
         let total = entries.len();
         if total == 0 {
-            self.model.status = match &scope {
+            self.model.warning(match &scope {
                 ContainerDumpScope::AllShipped => {
                     "This workspace has no container tags to extract".to_owned()
                 }
                 ContainerDumpScope::Folder { label, .. } => {
                     format!("{label} has no shipped tags to extract")
                 }
-            };
+            });
             return;
         }
         let stamp = KitStamp {
@@ -515,10 +463,10 @@ impl Baboon {
             started: std::time::Instant::now(),
             cancel: cancel.clone(),
         });
-        self.model.status = format!("Extracting {total} tag(s) to {}", output.display());
+        self.model.info(format!("Extracting {total} tag(s) to {}", output.display()));
         let tx = self.tx.clone();
         let worker_ctx = ctx.clone();
-        spawn_worker(&self.tx, &ctx, move || {
+        spawn_worker(&self.tx, ctx, move || {
             let progress_tx = tx.clone();
             let progress_ctx = worker_ctx;
             let progress = move |done: usize, total: usize| {
@@ -527,7 +475,8 @@ impl Baboon {
                 progress_ctx.request_repaint();
             };
             // This reads memory-mapped `.ucas` partitions across several
-            // threads; a panic in there ends the job, not the application.
+            // threads; a panic reading one tag is that tag's failure, and one
+            // anywhere else ends the job, not the application.
             let result = dump_shipped_container_tags(&source, &entries, &output, &cancel, &progress)
                 .map_err(|error| error.to_string());
             WorkerMessage::ContainerDumpFinished { stamp, result }
@@ -559,155 +508,116 @@ impl Baboon {
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_geometry(
         &mut self,
-        key: String,
+        key: &str,
         target: blam_tags::game::Game,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Geometry")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting geometry from {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_geometry_for_entry(&source, &entry, &output, target)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Geometry" },
+            |entry| format!("Extracting geometry from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_geometry_for_entry(source, entry, output, target)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_import_info(&mut self, key: String, ctx: egui::Context) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Import Info")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting import info from {}", entry.display_path);
-        let tx = self.tx.clone();
-        let is_model = entry.group_tag == u32::from_be_bytes(*b"hlmt");
-        spawn_export(&tx, &ctx, move || {
-            if is_model {
-                extract_import_info_for_model_entry(&source, &entry, &output)
-            } else {
-                extract_import_info_for_entry(&source, &entry, &output)
-            }
-            .map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_extract_import_info(&mut self, key: &str, ctx: &egui::Context) {
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Import Info" },
+            |entry| format!("Extracting import info from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                let is_model = entry.group_tag == u32::from_be_bytes(*b"hlmt");
+                if is_model {
+                    extract_import_info_for_model_entry(source, entry, output)
+                } else {
+                    extract_import_info_for_entry(source, entry, output)
+                }
+                .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_animation(
         &mut self,
-        key: String,
+        key: &str,
         target: blam_tags::game::Game,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Animations")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting animations from {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_animations_for_entry(&source, &entry, &output, target)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Animations" },
+            |entry| format!("Extracting animations from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_animations_for_entry(source, entry, output, target)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_material_shader_sources(
         &mut self,
-        key: String,
-        ctx: egui::Context,
+        key: &str,
+        ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Source Shaders")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting source shaders from {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_material_shader_sources(&source, &entry, &output)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Source Shaders" },
+            |entry| format!("Extracting source shaders from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_material_shader_sources(source, entry, output)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_material_shader_source_folder(
         &mut self,
-        keys: Vec<String>,
-        ctx: egui::Context,
+        keys: &[String],
+        ctx: &egui::Context,
     ) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, &keys);
-        if entries.is_empty() {
-            self.model.status = "No material shaders found in folder".to_owned();
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Material Shader Sources")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!(
-            "Extracting source shaders from {} material shader(s)",
-            entries.len()
+        self.spawn_folder_export(
+            keys,
+            "No material shaders found in folder",
+            "Extract Material Shader Sources",
+            |count| format!("Extracting source shaders from {count} material shader(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_material_shader_source_entries(source, entries, output).map_err(|e| e.to_string())
+            },
         );
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_material_shader_source_entries(&source, &entries, &output)
-                .map_err(|e| e.to_string())
-        });
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_scenario_scripts(&mut self, key: String, ctx: egui::Context) {
+    pub(in crate::app) fn begin_extract_scenario_scripts(&mut self, key: &str, ctx: &egui::Context) {
         if !self.model.active_game_is_campaign_evolved() {
-            self.model.status = "Script extraction is only available for Campaign Evolved".to_owned();
+            self.model.warning("Script extraction is only available for Campaign Evolved");
             return;
         }
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Scripts")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting scripts from {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_scenario_scripts(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Scripts" },
+            |entry| format!("Extracting scripts from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_scenario_scripts(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Replace a scenario's `source files` block from a folder of `.hsc` files.
@@ -722,15 +632,15 @@ impl Baboon {
             return;
         }
         if !self.model.active_game_is_campaign_evolved() {
-            self.model.status = "Script import is only available for Campaign Evolved".to_owned();
+            self.model.warning("Script import is only available for Campaign Evolved");
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the browser".to_owned();
+            self.model.warning("Tag is no longer in the browser");
             return;
         };
         if !is_scenario_group(entry.group_tag) {
-            self.model.status = "Script import is only available for scenario tags".to_owned();
+            self.model.warning("Script import is only available for scenario tags");
             return;
         }
         let Some(folder) = rfd::FileDialog::new()
@@ -742,101 +652,141 @@ impl Baboon {
 
         if !self.model.kits[self.model.active].parsed_tags.contains_key(key) {
             let Some(source) = self.model.source().map(|source| source.source.clone()) else {
-                self.model.status = "No tag source is loaded".to_owned();
+                self.model.warning("No tag source is loaded");
                 return;
             };
-            self.model.status = format!("Loading {}", entry.display_path);
+            self.model.info(format!("Loading {}", entry.display_path));
             match read_entry(&source, &entry) {
-                Ok(tag) => {
-                    self.model.kits[self.model.active]
-                        .parsed_tags
-                        .insert(key.to_owned(), TagDocument::clean(tag));
-                }
+                Ok(tag) => self.insert_read_document(self.model.active, key, tag),
                 Err(error) => {
-                    self.model.status = format!("Could not load {}: {error:#}", entry.display_path);
+                    self.model.error(format!("Could not load {}: {error:#}", entry.display_path));
                     return;
                 }
             }
         }
 
         let Some(document) = self.model.kits[self.model.active].parsed_tags.get_mut(key) else {
-            self.model.status = "Load the tag before importing scripts".to_owned();
+            self.model.warning("Load the tag before importing scripts");
             return;
         };
-        match replace_scenario_scripts(&mut document.tag, &folder) {
+        match replace_scenario_scripts(document.tag_mut(), &folder) {
             Ok(message) => {
                 document.dirty.touch();
                 self.kit_and_view(self.model.active).open_tag_pane(key);
                 self.model.kits[self.model.active].selected_key = Some(key.to_owned());
-                self.model.status = format!("{message} (unsaved)");
+                self.model.info(format!("{message} (unsaved)"));
             }
             // A failed read leaves the block untouched — `replace_scenario_scripts`
             // reads the whole folder before it clears anything.
-            Err(error) => self.model.status = format!("Could not import scripts: {error:#}"),
+            Err(error) => self.model.error(format!("Could not import scripts: {error:#}")),
         }
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_extract_hlsl_include_source(&mut self, key: String, ctx: egui::Context) {
-        let Some((source, entry)) = self.model.export_context(&key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract HLSL Include")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.status = format!("Extracting HLSL include from {}", entry.display_path);
-        let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_hlsl_include_source(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+    pub(in crate::app) fn begin_extract_hlsl_include_source(&mut self, key: &str, ctx: &egui::Context) {
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract HLSL Include" },
+            |entry| format!("Extracting HLSL include from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_hlsl_include_source(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_hlsl_include_folder(
         &mut self,
-        keys: Vec<String>,
-        ctx: egui::Context,
+        keys: &[String],
+        ctx: &egui::Context,
+    ) {
+        self.spawn_folder_export(
+            keys,
+            "No HLSL includes found in folder",
+            "Extract HLSL Includes",
+            |count| format!("Extracting {count} HLSL include(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_hlsl_include_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
+    }
+}
+
+/// Where a single-tag export asks to write: a file it suggests a name for, or
+/// a folder.
+enum Picker {
+    SaveFile { title: &'static str, name: String },
+    Folder { title: &'static str },
+}
+
+impl Picker {
+    /// Ask the user; `None` when they cancel.
+    fn pick(self) -> Option<PathBuf> {
+        match self {
+            Picker::SaveFile { title, name } => rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name(&name)
+                .save_file(),
+            Picker::Folder { title } => rfd::FileDialog::new().set_title(title).pick_folder(),
+        }
+    }
+}
+
+impl Baboon {
+    /// Export the tag at `key`: ask where with `picker`, say `status`, then run
+    /// `job` off the UI thread with its own copies of the source and entry.
+    fn spawn_entry_export(
+        &mut self,
+        key: &str,
+        picker: impl FnOnce(&TagEntry) -> Picker,
+        status: impl FnOnce(&TagEntry) -> String,
+        ctx: &egui::Context,
+        job: impl FnOnce(&TagSource, &TagEntry, &Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some((source, entry)) = self.model.export_context(key) else {
+            return;
+        };
+        let Some(output) = picker(&entry).pick() else {
+            return;
+        };
+        self.model.info(status(&entry));
+        let tx = self.tx.clone();
+        spawn_export(&tx, ctx, move || job(&source, &entry, &output));
+    }
+
+    /// [`Self::spawn_entry_export`] for the tags at `keys` (a folder in the
+    /// browser): warn with `empty` when none survive, ask for a folder titled
+    /// `title`, say `status` with the count, then run `job` over them off the
+    /// UI thread.
+    fn spawn_folder_export(
+        &mut self,
+        keys: &[String],
+        empty: &'static str,
+        title: &'static str,
+        status: impl FnOnce(usize) -> String,
+        ctx: &egui::Context,
+        job: impl FnOnce(&TagSource, &[TagEntry], &Path) -> Result<String, String> + Send + 'static,
     ) {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let entries = entries_for_keys(source_data, &keys);
+        let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No HLSL includes found in folder".to_owned();
+            self.model.warning(empty);
             return;
         }
         let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract HLSL Includes")
-            .pick_folder()
-        else {
+        let Some(output) = (Picker::Folder { title }).pick() else {
             return;
         };
-        self.model.status = format!("Extracting {} HLSL include(s)", entries.len());
+        self.model.info(status(entries.len()));
         let tx = self.tx.clone();
-        spawn_export(&tx, &ctx, move || {
-            extract_hlsl_include_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+        spawn_export(&tx, ctx, move || job(&source, &entries, &output));
     }
-
-
-}
-
-/// Create the directory a mod's files are about to be written into.
-///
-/// This is what creates the game's `~mods` on a first export: the default
-/// destination is inside it, and nothing else in the app makes it.
-pub(in crate::app) fn ensure_export_directory(output: &Path) -> Result<(), String> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
 }
 
 /// The entries an extraction covers, resolved by one function so the count shown
@@ -870,6 +820,77 @@ pub(in crate::app) fn container_dump_entries<'a>(
         .collect()
 }
 
+impl Model {
+    pub(in crate::app) fn export_context(&self, key: &str) -> Option<(TagSource, TagEntry)> {
+        let source = self.source()?.source.clone();
+        let entry = self.entry_for_key(key)?.clone();
+        Some((source, entry))
+    }
+}
+
+/// The extract request for the loose sound tags `entries`, each read from
+/// `source` for the audio it lists: run on a worker. A status saying why
+/// when nothing can be extracted; the label counts the tags that could not
+/// be read when some could.
+pub(in crate::app) fn loose_sound_extract_request(
+    source: &TagSource,
+    entries: &[TagEntry],
+    layout: &crate::core::source::KitLayout,
+    game: Option<GameId>,
+    selected_language: Option<&str>,
+    all_languages: bool,
+    tags_root: PathBuf,
+) -> Result<crate::app::export::sound_extract::ExtractRequest, Status> {
+    let mut items = Vec::new();
+    let mut read_errors = 0usize;
+    for entry in entries {
+        let TagEntryLocation::LooseFile(abs) = &entry.location else { continue };
+        match crate::core::source::read_entry(source, entry) {
+            Ok(tag) => items.extend(crate::app::editor::browser_sound_extract_items(
+                &tag,
+                abs,
+                layout,
+                game,
+                selected_language,
+                all_languages,
+            )),
+            Err(_) => read_errors += 1,
+        }
+    }
+    if items.is_empty() {
+        return Err(if read_errors > 0 {
+            Status::error(format!("Could not read {read_errors} sound tag(s)"))
+        } else {
+            Status::warning("The selected sound tags contain no extractable audio")
+        });
+    }
+    let count = entries.len();
+    let mut label = if all_languages {
+        format!("{count} sound tag(s), all available languages")
+    } else {
+        format!("{count} sound tag(s)")
+    };
+    // Some tags extracting does not make the rest readable: say how many
+    // were left out.
+    if read_errors > 0 {
+        let _ = write!(label, " \u{b7} {read_errors} could not be read");
+    }
+    Ok(crate::app::export::sound_extract::ExtractRequest { skipped: 0, items, tags_root: Some(tags_root), label })
+}
+
+/// The folder a Campaign Evolved sound's files go in, under the extract's own.
+///
+/// Container display paths use `\` and never came from a file system, so they
+/// are split the way the container dump splits them: a `..` or a drive would
+/// otherwise reach outside the folder the user picked, and on macOS and Linux
+/// the whole path would be one folder name. A path with nothing usable left
+/// becomes one sanitized name.
+fn ce_sound_folder(display_path: &str) -> PathBuf {
+    blam_tags::paths::contained_path(display_path)
+        .map(|relative| relative.with_extension(""))
+        .unwrap_or_else(|_| PathBuf::from(crate::app::export::sound_extract::sanitize_component(display_path)))
+}
+
 #[cfg(test)]
 mod tests {
     //! Right-click → Extract tags to folder, on a Campaign Evolved container.
@@ -884,13 +905,55 @@ mod tests {
 
     use super::*;
 
+    /// Extract Sounds reads the selected loose tags on a worker through
+    /// `loose_sound_extract_request`: a tag that can't be read is counted in
+    /// the status, and a selection with nothing readable queues nothing.
+    #[test]
+    fn a_sound_extract_with_nothing_readable_says_why() {
+        let root = crate::core::test_kits::unique_temp_dir("sound-extract-unreadable");
+        let tags = root.join("tags");
+        std::fs::create_dir_all(&tags).unwrap();
+        let missing = tags.join("missing.sound");
+        let source = TagSource::LooseFolder {
+            root: tags.clone(),
+            game: Some(GameId::Halo3),
+            definitions_root: locate_definitions_root(),
+        };
+        let entry = TagEntry {
+            key: "file:missing.sound".to_owned(),
+            display_path: "missing.sound".to_owned(),
+            group_tag: u32::from_be_bytes(*b"snd!"),
+            group_name: Some("sound".into()),
+            location: TagEntryLocation::LooseFile(missing),
+        };
+        let layout = crate::core::source::KitLayout::from_tags_folder(&tags).unwrap();
+        let build = |entries: &[TagEntry]| {
+            loose_sound_extract_request(&source, entries, &layout, Some(GameId::Halo3), None, false, tags.clone())
+        };
+        let unreadable = build(std::slice::from_ref(&entry)).err().expect("nothing to extract");
+        assert_eq!(unreadable.text(), "Could not read 1 sound tag(s)");
+        let empty = build(&[]).err().expect("nothing to extract");
+        assert_eq!(empty.text(), "The selected sound tags contain no extractable audio");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_ce_sound_folder_splits_its_path_and_stays_inside_the_extract() {
+        assert_eq!(
+            ce_sound_folder(r"sound\weapons\rifle_1.5.sound"),
+            Path::new("sound").join("weapons").join("rifle_1.5")
+        );
+        let escaped = ce_sound_folder(r"..\..\outside.sound");
+        assert!(escaped.components().all(|part| matches!(part, std::path::Component::Normal(_))), "{}", escaped.display());
+    }
+
     /// A mounted container tag, as the browser would have indexed it.
     fn container_entry(path: &str) -> TagEntry {
         TagEntry {
             key: format!("ublock:pakchunk0:{path}"),
             display_path: format!("{path}.bitmap"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: format!("Tags/{path}-bitmap.ubulk"),
@@ -905,7 +968,7 @@ mod tests {
             key: format!("ublock:new:{path}"),
             display_path: format!("{path}.bitmap"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Derived {
                     group: "bitmap".to_owned(),
@@ -1088,13 +1151,5 @@ mod tests {
                 "objects/vehicles/ghost/ghost.bitmap",
             ],
         );
-    }
-}
-
-impl Model {
-    pub(in crate::app) fn export_context(&self, key: &str) -> Option<(TagSource, TagEntry)> {
-        let source = self.source()?.source.clone();
-        let entry = self.entry_for_key(key)?.clone();
-        Some((source, entry))
     }
 }

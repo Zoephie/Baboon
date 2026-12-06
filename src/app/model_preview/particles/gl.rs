@@ -1,10 +1,13 @@
 //! The particle program H2 and the gen3 games draw their particles with: its GLSL, vertex floats and sprite maps.
 
-use super::super::gen3::pipeline::probe_particle_light;
-use super::super::gen3::shaders::Gen3Blend;
-use super::super::gl::buffer::slice_bytes;
-use super::super::gl::glsl::{VIEW_DEPTH, fill};
-use super::super::{ModelGpuCamera, clip_position, gen3, link_pass_program, scene_depth_terms};
+use crate::app::model_preview::gen3::pipeline::probe_particle_light;
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes};
+use crate::app::model_preview::gl::glsl::{VIEW_DEPTH, fill};
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, clip_position, scene_depth_terms}, gen3,
+    renderer::link_pass_program,
+};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
 
@@ -60,11 +63,15 @@ fn particle_fragment() -> String {
     )
 }
 
+/// A vertex's floats as the particle program takes them.
 const PARTICLE_FLOATS: usize = 24;
 
-/// A run of vertices as the particle program takes them.
 /// A gen3 sprite shader's base, alpha, palette and second maps, each with
 /// its own sampler.
+///
+/// # Safety
+///
+/// `gl` must be current; the textures it makes are the caller's to delete.
 pub(in crate::app::model_preview) unsafe fn sprite_maps(
     gl: &glow::Context,
     look: &particles::SpriteShader,
@@ -79,10 +86,22 @@ pub(in crate::app::model_preview) unsafe fn sprite_maps(
     .map(|(map, sampler)| {
         map.as_ref().and_then(|(image, texels, mips)| unsafe {
             crate::app::model_preview::gl::texture::upload_image_linear(
-                gl, image, *texels, mips.as_deref().map(Vec::as_slice), sampler,
+                gl, image, *texels, mips.as_deref(), sampler,
             )
         })
     })
+}
+
+/// How far, in half the screen, a corner's distortion leans toward `reach`:
+/// the two clip positions' difference after the divide. A point at or behind
+/// the eye has no place on the screen, so the lean there is none rather than
+/// a division by zero or a flip through the eye.
+fn screen_lean([a, b, d]: [f32; 3], [x, y, _, w]: [f32; 4]) -> [f32; 2] {
+    const NEAREST: f32 = 1e-6;
+    if d <= NEAREST || w <= NEAREST {
+        return [0.0; 2];
+    }
+    [(x / w - a / d) * 0.5, (y / w - b / d) * 0.5]
 }
 
 pub(in crate::app::model_preview) fn particle_floats(
@@ -98,8 +117,7 @@ pub(in crate::app::model_preview) fn particle_floats(
             let [o, p, q] = vertex.extra;
             let lean = vertex.lean.map(|side| {
                 let reach: [f32; 3] = std::array::from_fn(|axis| vertex.place[axis] + side[axis]);
-                let [x, y, _, w] = clip_position(camera, reach);
-                [(x / w - a / d) * 0.5, (y / w - b / d) * 0.5]
+                screen_lean([a, b, d], clip_position(camera, reach))
             });
             let [[r, s], [t, u]] = lean;
             let [v, w, x] = vertex.normal;
@@ -141,19 +159,46 @@ pub(in crate::app::model_preview) struct ParticleGl {
     unit_particle_alpha: Option<glow::NativeUniformLocation>,
 }
 
+/// The maps a particle draw binds: its four stages' (units 0, 1, 2 and 4),
+/// the map an unmapped stage samples, and the scene's depth for the soft
+/// fade (unit 3), none where the game has no depth copy.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ParticleMaps {
+    pub(in crate::app::model_preview) stages: [Option<glow::NativeTexture>; 4],
+    pub(in crate::app::model_preview) no_map: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) depth: Option<glow::NativeTexture>,
+}
+
+/// The light a particle draw is lit and exposed by: Halo 3's lighting
+/// constants and the area screen effects' exposure `stops`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ParticleLight<'a> {
+    pub(in crate::app::model_preview) lighting: &'a [[f32; 4]; 10],
+    pub(in crate::app::model_preview) stops: f32,
+}
+
 impl ParticleGl {
+    /// Draws the particles.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current on this thread, and the program, buffers and
+    /// textures this holds made in it and alive.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
         look: &particles::SpriteShader,
         vertices: &[[f32; PARTICLE_FLOATS]],
-        textures: [Option<glow::NativeTexture>; 4],
-        no_map: Option<glow::NativeTexture>,
-        depth: Option<glow::NativeTexture>,
+        maps: ParticleMaps,
         camera: &ModelGpuCamera,
-        lighting: &[[f32; 4]; 10],
-        stops: f32,
+        light: ParticleLight<'_>,
     ) {
+        let ParticleMaps {
+            stages: textures,
+            no_map,
+            depth,
+        } = maps;
+        let ParticleLight { lighting, stops } = light;
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.vertex_array));
@@ -243,32 +288,24 @@ impl ParticleGl {
     }
 }
 
+/// The particle draw for the linked `main` program, or why it was not made.
+///
+/// # Safety
+///
+/// `gl` must be current on this thread and `main` linked in it; what it makes
+/// is the caller's to delete in the same context.
 pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,
-) -> Option<ParticleGl> {
+) -> Result<ParticleGl, String> {
     unsafe {
         let program = link_pass_program(gl, main, PARTICLE_VERTEX, &particle_fragment())
-            .map_err(|error| eprintln!("model preview: {error}"))
-            .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        let stride = (PARTICLE_FLOATS * size_of::<f32>()) as i32;
-        let mut offset = 0;
-        for (attribute, size) in [4, 2, 2, 2, 4, 3, 4, 3].into_iter().enumerate() {
-            gl.enable_vertex_attrib_array(attribute as u32);
-            gl.vertex_attrib_pointer_f32(
-                attribute as u32,
-                size,
-                glow::FLOAT,
-                false,
-                stride,
-                offset,
-            );
-            offset += size * size_of::<f32>() as i32;
-        }
+            .map_err(|error| format!("particles not drawn: {error}"))?;
+        let FloatStream {
+            vertex_array,
+            buffer,
+        } = FloatStream::new(gl, program, &[4, 2, 2, 2, 4, 3, 4, 3])
+            .ok_or("particles not drawn: their vertex stream was not made")?;
         gl.use_program(Some(program));
         for (unit, name) in ["u_base", "u_alpha", "u_palette", "u_scene_depth", "u_base2"]
             .into_iter()
@@ -276,7 +313,7 @@ pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
         {
             gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), unit as i32);
         }
-        Some(ParticleGl {
+        Ok(ParticleGl {
             program,
             vertex_array,
             buffer,
@@ -322,5 +359,15 @@ mod tests {
             "particle",
             &[("vert", PARTICLE_VERTEX), ("frag", &particle_fragment())],
         );
+    }
+
+    /// A distortion corner leans by the clip positions' difference in front
+    /// of the eye, and not at all at or behind it.
+    #[test]
+    fn a_lean_through_the_eye_is_none() {
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, 1.0]), [0.5, 0.25]);
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, 0.0]), [0.0; 2]);
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, -2.0]), [0.0; 2]);
+        assert_eq!(screen_lean([0.0, 0.0, -1.0], [1.0, 0.5, 0.0, 1.0]), [0.0; 2]);
     }
 }

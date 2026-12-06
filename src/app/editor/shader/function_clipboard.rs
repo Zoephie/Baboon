@@ -94,8 +94,8 @@ fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Result
     let (function, keeps) = function_for_row(&copied.function, &target.function, target.color_types)?;
     let mut view = target.clone();
     view.function = function;
-    view.input_name = copied.input_name.clone();
-    view.range_name = copied.range_name.clone();
+    view.input_name.clone_from(&copied.input_name);
+    view.range_name.clone_from(&copied.range_name);
     view.time_period_in_seconds = copied.time_period;
     let batch = push_function_edit(paths, &FunctionSnapshot::from_view(target), &view);
     let ops = DeferredOps {
@@ -119,41 +119,43 @@ fn paste_into_new_function(
     create: &ShaderContextAction,
 ) -> Result<(ShaderContextAction, PasteKeeps), &'static str> {
     const UNREADABLE: &str = "This row's starting function couldn't be read";
-    let adapt = |default: &[u8]| {
-        let default = TagFunction::parse(default).map_err(|_| UNREADABLE)?;
+    // A row's starting function is read in its own game's format: Halo 2's
+    // is the classic byte block, which the Halo 3+ parse refuses.
+    let adapt_parsed = |default: Option<TagFunction>| {
+        let default = default.ok_or(UNREADABLE)?;
         function_for_row(&copied.function, &default, ColorTypeChoices::All)
     };
-    let adapt_hex = |hex: &str| adapt(&decode_hex(hex).map_err(|_| UNREADABLE)?);
+    let adapt = |default: &[u8]| adapt_parsed(TagFunction::parse(default).ok());
     match create {
         ShaderContextAction::AnimatedParameter(op) => {
-            let (function, keeps) = adapt_hex(&op.initial_function_hex)?;
+            let (function, keeps) = adapt(&op.initial_function)?;
             let mut op = op.clone();
-            op.initial_function_hex = encode_hex(&function.to_bytes());
+            op.initial_function = function.to_bytes();
             op.wrapper_fields = copied.wrapper_fields();
             Ok((ShaderContextAction::AnimatedParameter(op), keeps))
         }
         ShaderContextAction::ParameterOp(op) if op.animated_parameters.len() == 1 => {
-            let (function, keeps) = adapt_hex(&op.animated_parameters[0].initial_function_hex)?;
+            let (function, keeps) = adapt(&op.animated_parameters[0].initial_function)?;
             let mut op = op.clone();
-            op.animated_parameters[0].initial_function_hex = encode_hex(&function.to_bytes());
+            op.animated_parameters[0].initial_function = function.to_bytes();
             op.animated_parameters[0].wrapper_fields = copied.wrapper_fields();
             Ok((ShaderContextAction::ParameterOp(op), keeps))
         }
         ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
-            animation_type_index,
+            parameter_type,
+            animation_type,
             initial_function_data,
             ..
         }) => {
-            let (function, keeps) = adapt(initial_function_data)?;
+            let (function, keeps) = adapt_parsed(crate::app::editor::h2_tag_function(initial_function_data))?;
             Ok((
                 ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
-                    parameter_type_index: *parameter_type_index,
-                    animation_type_index: *animation_type_index,
+                    parameter_type: *parameter_type,
+                    animation_type: *animation_type,
                     initial_function_data: function.to_bytes(),
                     wrapper_fields: copied.wrapper_fields(),
                 }),
@@ -177,15 +179,17 @@ enum PasteTarget<'a> {
     /// The row takes no function, or can't be changed: no Paste.
     None,
     Function(&'a FunctionView),
-    Create(&'a ShaderContextAction),
+    /// The row's way of creating a function, built into an action only when
+    /// a paste is asked for.
+    Create(ShaderFunctionCreate<'a>),
 }
 
 impl<'a> RowFunctionClipboard<'a> {
-    /// `create` is the row's "add function" action, when it has no function
-    /// yet; `restructurable` whether adding one is allowed.
-    pub(in crate::app) fn for_row(
+    /// `create` is how the row gains a function, when it has none yet;
+    /// `restructurable` whether adding one is allowed.
+    pub(in crate::app::editor::shader) fn for_row(
         row: &'a ShaderGridRow,
-        create: Option<&'a ShaderContextAction>,
+        create: Option<ShaderFunctionCreate<'a>>,
         editable: bool,
         restructurable: bool,
     ) -> Self {
@@ -207,13 +211,13 @@ impl<'a> RowFunctionClipboard<'a> {
     /// queue and what stays, or why it can't.
     fn paste(&self, copied: Option<&CopiedFunction>) -> Result<(DeferredOps, PasteKeeps), &'static str> {
         let copied = copied.ok_or("Copy a function first")?;
-        let pasted = match self.target {
-            PasteTarget::None => return Err("This function is read-only"),
+        
+        match self.target {
+            PasteTarget::None => Err("This function is read-only"),
             PasteTarget::Function(view) => paste_onto_function(copied, view),
-            PasteTarget::Create(create) => paste_into_new_function(copied, create)
+            PasteTarget::Create(create) => paste_into_new_function(copied, &create.action())
                 .map(|(action, keeps)| (shader_context_action_ops(&action), keeps)),
-        };
-        pasted
+        }
     }
 
     /// Copy Function and Paste Function, for a context menu.
@@ -234,7 +238,12 @@ impl<'a> RowFunctionClipboard<'a> {
             return;
         }
         let copied = ui.data(|data| data.get_temp::<CopiedFunction>(function_clipboard_id()));
-        let paste = self.paste(copied.as_ref());
+        let shape = ui.data(|data| data.get_temp::<TagFunction>(function_shape_clipboard_id()));
+        let paste = if copied_function_is_current(copied.as_ref(), shape.as_ref()) {
+            self.paste(copied.as_ref())
+        } else {
+            Err("The last copy was a graph's shape: use Paste Shape, or Copy Function again")
+        };
         let hover = match &paste {
             Err(reason) => *reason,
             Ok((_, PasteKeeps::Nothing)) => "Replace this row's function with the copied one, input, range and time period included",
@@ -255,16 +264,46 @@ impl<'a> RowFunctionClipboard<'a> {
     }
 }
 
+/// Whether the whole-function copy is still the latest copy. Copy Function
+/// fills both clipboards, but the graph's Copy Shape fills only the shape one;
+/// after a later Copy Shape of something else, Paste Function would paste an
+/// older function than Paste Shape, from two clipboards that had drifted
+/// apart. The last copy wins: the function copy counts only while the shape
+/// clipboard still holds its graph.
+fn copied_function_is_current(copied: Option<&CopiedFunction>, shape: Option<&TagFunction>) -> bool {
+    match (copied, shape) {
+        (Some(copied), Some(shape)) => copied.function.to_bytes() == shape.to_bytes(),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn scalar(value: f32) -> TagFunction {
-        TagFunction::parse(&decode_hex(&constant_function_hex(value)).unwrap()).unwrap()
+        TagFunction::parse(&constant_function_data(value)).unwrap()
+    }
+
+    /// A later Copy Shape of another graph makes the whole-function copy stale:
+    /// Paste Function then refuses rather than pasting an older function than
+    /// Paste Shape would.
+    #[test]
+    fn a_later_shape_copy_retires_the_function_copy() {
+        let view_of = |function: TagFunction| CopiedFunction {
+            function,
+            input_name: String::new(),
+            range_name: String::new(),
+            time_period: 0.0,
+        };
+        let copied = view_of(scalar(1.0));
+        assert!(copied_function_is_current(Some(&copied), Some(&scalar(1.0))), "Copy Function fills both");
+        assert!(!copied_function_is_current(Some(&copied), Some(&scalar(2.0))), "a later Copy Shape left it current");
+        assert!(copied_function_is_current(Some(&copied), None));
     }
 
     fn color(r: f32, g: f32, b: f32) -> TagFunction {
-        TagFunction::parse(&decode_hex(&constant_color_function_hex(r, g, b, 1.0)).unwrap()).unwrap()
+        TagFunction::parse(&constant_color_function_data(r, g, b, 1.0)).unwrap()
     }
 
     fn view(function: TagFunction, edit: Option<FunctionEditPaths>) -> FunctionView {
@@ -319,7 +358,10 @@ mod tests {
         assert_eq!(written(&paths.input_name), Some("time"));
         assert_eq!(written(&paths.range_name), Some("flicker"));
         assert_eq!(written(&paths.time_period), Some("2.5"));
-        assert_eq!(written(&paths.parameter_type), None, "the row keeps its output");
+        assert!(
+            !ops.pending.iter().any(|edit| edit.path.ends_with("/type")),
+            "the row keeps its output"
+        );
 
         assert_eq!(paste_onto_function(&copied, &view(scalar(1.0), None)).err(), Some("This function is read-only"), "no write paths");
     }
@@ -331,15 +373,15 @@ mod tests {
         let copied = CopiedFunction::of(&copied_view);
         let create = ShaderContextAction::AnimatedParameter(ShaderOp {
             animated_block_path: "render_method/parameters[0]/animated parameters".to_owned(),
-            output_type_index: 1,
-            initial_function_hex: constant_function_hex(1.0),
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color),
+            initial_function: constant_function_data(1.0),
             wrapper_fields: Vec::new(),
         });
         let (action, keeps) = paste_into_new_function(&copied, &create).unwrap();
         assert_eq!(keeps, PasteKeeps::Nothing);
         let ShaderContextAction::AnimatedParameter(op) = action else { panic!("an animated parameter") };
-        assert_eq!(op.initial_function_hex, encode_hex(&scalar(0.25).to_bytes()));
-        assert_eq!(op.output_type_index, 1, "the row's own output");
+        assert_eq!(op.initial_function, scalar(0.25).to_bytes());
+        assert_eq!(op.output, FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color), "the row's own output");
         let fields: Vec<_> = op.wrapper_fields.iter().map(|field| (field.field.as_str(), field.input.as_str())).collect();
         assert_eq!(fields, [("input name", "time")], "empty range and period are left out");
     }
@@ -353,8 +395,9 @@ mod tests {
         assert_eq!(paste_into_new_function(&copied, &unsupported).err(), Some("This row can't take a pasted function"));
         let unreadable = ShaderContextAction::AnimatedParameter(ShaderOp {
             animated_block_path: "render_method/parameters[0]/animated parameters".to_owned(),
-            output_type_index: 1,
-            initial_function_hex: "zz".to_owned(),
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color),
+            // Not a function: two bytes no format reads.
+            initial_function: vec![0xAB, 0xCD],
             wrapper_fields: Vec::new(),
         });
         assert_eq!(paste_into_new_function(&copied, &unreadable).err(), Some("This row's starting function couldn't be read"));
@@ -367,7 +410,7 @@ mod tests {
         let row = |function: Option<FunctionView>| ShaderGridRow {
             label: "row".to_owned(),
             default_cell: None,
-            value_cell: ShaderGridCell { text: String::new(), value_kind: "value", color: None },
+            value_cell: ShaderGridCell { text: String::new(), color: None, value: None },
             parameter_type: None,
             is_overridden: true,
             function,
@@ -376,6 +419,9 @@ mod tests {
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         };
         let plain = row(None);
         let clipboard = RowFunctionClipboard::for_row(&plain, None, true, true);

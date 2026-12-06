@@ -1,5 +1,4 @@
 //! Shared Foundation-styled controls, cells, and resource presentation.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
@@ -46,7 +45,7 @@ pub(in crate::app) fn value_stepper(
 /// Whether `response`'s widget gave up keyboard focus, reported on one pass
 /// only.
 ///
-/// egui 0.36 reports [`egui::Response::lost_focus`] for two passes after the
+/// egui (0.36 and later) reports [`egui::Response::lost_focus`] for two passes after the
 /// widget last had focus at the start of one, so that a focus taken after the
 /// widget was drawn still reaches it on the next pass. Every caller here acts
 /// on the loss — commits an edit, resolves a path — and must act once, so
@@ -86,11 +85,37 @@ pub(in crate::app) fn paint_findable_text(
     color: Color32,
     kind: FindTargetKind,
 ) {
-    if !findable_text_has_match(ui, text, kind) {
-        ui.painter().text(pos, anchor, text, font_id, color);
+    paint_findable_shown_text(ui, pos, anchor, ShownText { full: text, shown: text }, font_id, color, kind);
+}
+
+/// A cell's text: all of it, which Find matches, and the part the cell has
+/// room to show.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ShownText<'a> {
+    pub(in crate::app) full: &'a str,
+    pub(in crate::app) shown: &'a str,
+}
+
+/// [`paint_findable_text`] for a cell that shows `shown`, a cut-down
+/// [`truncate_for_cell`] of `full`. Find matched `full`, so its matches are
+/// found there and clipped to what is shown: a match in the cut-off tail
+/// paints nothing, and the current match still shows when it starts in view.
+pub(in crate::app) fn paint_findable_shown_text(
+    ui: &Ui,
+    pos: egui::Pos2,
+    anchor: Align2,
+    text: ShownText<'_>,
+    font_id: FontId,
+    color: Color32,
+    kind: FindTargetKind,
+) {
+    let ShownText { full, shown } = text;
+    let Some(highlight) = findable_highlight_data(ui, full, shown, kind) else {
+        ui.painter().text(pos, anchor, shown, font_id, color);
         return;
-    }
-    let galley = findable_galley(ui, text, font_id, color, kind);
+    };
+    let job = findable_layout_job_from(shown, Some(highlight), font_id, color);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let rect = anchor.anchor_size(pos, galley.size());
     ui.painter().galley(rect.min, galley, color);
 }
@@ -115,57 +140,92 @@ pub(super) fn findable_wrapped_galley(
 }
 
 /// Return whether the current Foundation cell has a rendered match of `kind`.
+///
+/// The same answer [`findable_highlight_data`] gives for an untruncated cell,
+/// without collecting the match ranges.
 pub(in crate::app) fn findable_text_has_match(ui: &Ui, text: &str, kind: FindTargetKind) -> bool {
-    findable_highlight_data(ui, text, kind).is_some()
+    let Some(snapshot) = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
+    }) else {
+        return false;
+    };
+    let in_matching_cell = ui
+        .data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id()))
+        .is_some_and(|cell| snapshot.matching_cells.contains(&cell.tag_key, &cell.field_path, kind));
+    in_matching_cell
+        && crate::app::search::find::find_text_has_match(text, &snapshot.query, snapshot.match_case, snapshot.whole_word)
 }
 
 /// Build highlighted widget text only when the current cell contains a Find match.
 pub(in crate::app) fn highlighted_widget_text(
     ui: &Ui,
     text: &str,
-    text_style: TextStyle,
+    text_style: &TextStyle,
     color: Color32,
     kind: FindTargetKind,
 ) -> Option<egui::WidgetText> {
-    findable_text_has_match(ui, text, kind).then(|| {
-        let font_id = ui.style().text_styles[&text_style].clone();
-        findable_layout_job(ui, text, font_id, color, kind).into()
-    })
+    // One look-up of the matches, used for the answer and the layout both.
+    let highlight = findable_highlight_data(ui, text, text, kind)?;
+    let font_id = ui.style().text_styles[text_style].clone();
+    Some(findable_layout_job_from(text, Some(highlight), font_id, color).into())
 }
 
+/// The ranges of `text` that match Find, and the one that is the current match.
+type HighlightRanges = (Vec<std::ops::Range<usize>>, Option<std::ops::Range<usize>>);
+
+/// The matches to paint in `shown`, which is `full` or a truncation of it:
+/// its leading characters, then `…`.
 fn findable_highlight_data(
     ui: &Ui,
-    text: &str,
+    full: &str,
+    shown: &str,
     kind: FindTargetKind,
-) -> Option<(Vec<std::ops::Range<usize>>, Option<std::ops::Range<usize>>)> {
+) -> Option<HighlightRanges> {
     let snapshot = ui.data(|data| {
         data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
     })?;
     let cell = ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id()))?;
     if !snapshot
         .matching_cells
-        .contains(&(cell.tag_key.clone(), cell.field_path.clone(), kind))
+        .contains(&cell.tag_key, &cell.field_path, kind)
     {
         return None;
     }
     let ranges = find_text_ranges(
-        text,
+        full,
         &snapshot.query,
         snapshot.match_case,
         snapshot.whole_word,
     );
+    let active = snapshot.active.as_ref().and_then(|active| {
+        (*active.tag_key == *cell.tag_key
+            && *active.field_path == *cell.field_path
+            && active.kind == kind)
+            .then_some(active)
+            .filter(|active| *active.text == *full)
+            .map(|active| active.range.clone())
+    });
+    clip_highlight_to_shown(full, shown, (ranges, active))
+}
+
+/// Matches found in `full`, kept to the part of it `shown` displays. `shown`
+/// is `full` itself or a prefix of it followed by `…`; anything else shows no
+/// matches, as its byte offsets would not line up.
+fn clip_highlight_to_shown(full: &str, shown: &str, (ranges, active): HighlightRanges) -> Option<HighlightRanges> {
+    let visible = if shown == full {
+        full.len()
+    } else {
+        match shown.strip_suffix('\u{2026}') {
+            Some(prefix) if full.starts_with(prefix) => prefix.len(),
+            _ => return None,
+        }
+    };
+    let clip = |range: std::ops::Range<usize>| (range.start < visible).then(|| range.start..range.end.min(visible));
+    let ranges: Vec<_> = ranges.into_iter().filter_map(clip).collect();
     if ranges.is_empty() {
         return None;
     }
-    let active = snapshot.active.as_ref().and_then(|active| {
-        (active.tag_key == cell.tag_key
-            && active.field_path == cell.field_path
-            && active.kind == kind)
-            .then_some(active)
-            .filter(|active| *active.text == *text)
-            .map(|active| active.range.clone())
-    });
-    Some((ranges, active))
+    Some((ranges, active.and_then(clip)))
 }
 
 fn findable_layout_job(
@@ -175,7 +235,17 @@ fn findable_layout_job(
     color: Color32,
     kind: FindTargetKind,
 ) -> egui::text::LayoutJob {
-    let Some((ranges, active)) = findable_highlight_data(ui, text, kind) else {
+    findable_layout_job_from(text, findable_highlight_data(ui, text, text, kind), font_id, color)
+}
+
+/// `text` laid out with `highlight`'s matches marked, ranges into `text`.
+fn findable_layout_job_from(
+    text: &str,
+    highlight: Option<HighlightRanges>,
+    font_id: FontId,
+    color: Color32,
+) -> egui::text::LayoutJob {
+    let Some((ranges, active)) = highlight else {
         let mut job = egui::text::LayoutJob::default();
         job.append(
             text,
@@ -265,25 +335,31 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
             help_cue(),
         );
     }
-    paint_findable_text(
+    paint_findable_shown_text(
         ui,
         rect.left_center() + Vec2::new(gutter, 0.0),
         Align2::LEFT_CENTER,
-        &shown,
+        ShownText { full: text, shown: &shown },
         FontId::proportional(12.5),
         field_label(),
         FindTargetKind::Label,
     );
     // Hovering the name (or the cue) shows the field documentation (prefixed with
     // the full name when the displayed label was truncated).
-    let tip = match (help, truncated) {
-        (Some(help), true) => Some(format!("{text}\n\n{help}")),
-        (Some(help), false) => Some(help.to_owned()),
-        (None, true) => Some(text.to_owned()),
-        (None, false) => None,
-    };
-    if let Some(tip) = tip {
-        response.on_hover_text(tip);
+    // Built only while the pointer is over the cell, not for every documented row.
+    if response.hovered() {
+        match (help, truncated) {
+            (Some(help), true) => {
+                response.on_hover_text(format!("{text}\n\n{help}"));
+            }
+            (Some(help), false) => {
+                response.on_hover_text(help);
+            }
+            (None, true) => {
+                response.on_hover_text(text);
+            }
+            (None, false) => {}
+        }
     }
 }
 
@@ -292,7 +368,8 @@ pub(in crate::app) fn foundation_input_cell(ui: &mut Ui, text: &str, width: f32)
 }
 
 /// Like [`foundation_input_cell`] but with an explicit text color and an
-/// optional hover tooltip override (used to flag missing tag references in red).
+/// optional hover tooltip override (the Halo 3 function editor's read-only
+/// variable picker uses both to show a muted variable and why).
 pub(in crate::app) fn foundation_input_cell_colored(
     ui: &mut Ui,
     mut text: &str,
@@ -326,11 +403,12 @@ pub(in crate::app) fn foundation_value_cell_with_warning(
     editable: bool, warning: Option<&str>,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-    let fill = warning.map(|_| unapplied_value_fill());
+    let state = if warning.is_some() { InputState::Warning } else { InputState::Normal };
+    let style = ValueBoxStyle { state, ..ValueBoxStyle::new(Some(id), text_dark(), VALUE_PADDING) };
     let response = if editable {
-        foundation_value_text_filled(ui, rect, text, Some(id), text_dark(), VALUE_PADDING, fill, None)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled(ui, rect, &mut text.as_str(), Some(id), text_dark(), VALUE_PADDING, fill, None)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     };
     if let Some(warning) = warning {
         response.on_hover_text(RichText::new(warning).color(unapplied_value_text()))
@@ -361,12 +439,13 @@ pub(in crate::app) fn foundation_value_cell_with_error_and_corners(
     corners: egui::CornerRadius,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-    let fill = invalid.then(invalid_value_fill);
+    let state = if invalid { InputState::Invalid } else { InputState::Normal };
     let color = if invalid { invalid_value_text() } else { text_dark() };
+    let style = ValueBoxStyle { state, corners, ..ValueBoxStyle::new(Some(id), color, VALUE_PADDING) };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, fill, None, false, corners)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, fill, None, false, corners)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     }
 }
 
@@ -377,16 +456,49 @@ pub(in crate::app) fn foundation_string_id_value_cell(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), Sense::hover());
     let invalid = invalid && !text.is_empty();
     let color = if invalid { invalid_value_text() } else { text_dark() };
-    let fill = invalid.then(invalid_value_fill);
+    let state = if invalid { InputState::Invalid } else { InputState::Normal };
+    let style =
+        ValueBoxStyle { state, string_id_placeholder: true, ..ValueBoxStyle::new(Some(id), color, VALUE_PADDING) };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, fill, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, fill, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     }
 }
 
 /// Space between a value box's left edge and its text.
 const VALUE_PADDING: f32 = 4.0;
+
+/// How a value box looks: its widget id, text colour and left padding, its
+/// input state, the note at its right edge, the NONE an empty string id
+/// shows, and its corners.
+#[derive(Clone, Copy)]
+struct ValueBoxStyle<'a> {
+    id: Option<egui::Id>,
+    color: Color32,
+    left_padding: f32,
+    state: InputState,
+    /// Drawn small at the box's right edge, in the state's colour.
+    status: Option<&'a str>,
+    /// An empty box shows NONE, as an unset string id does.
+    string_id_placeholder: bool,
+    corners: egui::CornerRadius,
+}
+
+impl ValueBoxStyle<'_> {
+    /// A plain box: normal state, no note, no placeholder, the shared corners.
+    fn new(id: Option<egui::Id>, color: Color32, left_padding: f32) -> Self {
+        Self {
+            id,
+            color,
+            left_padding,
+            state: InputState::Normal,
+            status: None,
+            string_id_placeholder: false,
+            corners: crate::app::ui_kit::INPUT_CORNER_RADIUS,
+        }
+    }
+}
 
 /// The one value box every editable and read-only value cell draws: the same
 /// border, font, padding and find highlighting either way. A read-only box is
@@ -400,60 +512,25 @@ fn foundation_value_text(
     color: Color32,
     left_padding: f32,
 ) -> egui::Response {
-    foundation_value_text_filled(ui, rect, text, id, color, left_padding, None, None)
-}
-
-fn foundation_value_text_filled(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    fill: Option<Color32>,
-    status: Option<&str>,
-) -> egui::Response {
-    foundation_value_text_filled_with_placeholder(ui, rect, text, id, color, left_padding, fill, status, false, crate::app::ui_kit::INPUT_CORNER_RADIUS)
-}
-
-fn foundation_value_text_filled_with_placeholder(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    fill: Option<Color32>,
-    status: Option<&str>,
-    string_id_placeholder: bool,
-    corners: egui::CornerRadius,
-) -> egui::Response {
-    foundation_value_text_box(ui, rect, text, id, color, left_padding, fill, status, string_id_placeholder, corners, None)
+    foundation_value_text_box(ui, rect, text, ValueBoxStyle::new(id, color, left_padding), None)
 }
 
 fn foundation_value_text_box(
     ui: &mut Ui,
     rect: egui::Rect,
     text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    fill: Option<Color32>,
-    status: Option<&str>,
-    string_id_placeholder: bool,
-    corners: egui::CornerRadius,
+    style: ValueBoxStyle<'_>,
     show: Option<ShowTextEdit<'_>>,
 ) -> egui::Response {
+    let ValueBoxStyle { id, color, left_padding, state, status, string_id_placeholder, corners } = style;
     crate::app::ui_kit::read_only_input_scope(ui, !text.is_mutable(), |ui| {
         // Fade the whole box, preserving validation hues and selectable text.
+        // The state comes from the caller, not from its fill colour: a theme
+        // may give a warning and an error the same background.
         let read_only = !text.is_mutable();
-        let invalid = fill == Some(invalid_value_fill());
-        let unapplied = fill == Some(unapplied_value_fill());
-        let status_color = if unapplied { unapplied_value_text() } else { invalid_value_text() };
-        let state = if invalid { InputState::Invalid } else if unapplied { InputState::Warning } else { InputState::Normal };
+        let status_color = if state == InputState::Warning { unapplied_value_text() } else { invalid_value_text() };
         let appearance = input_appearance(ui, state, read_only, false);
-        let fill = fill.unwrap_or(appearance.fill);
-        ui.painter().rect_filled(rect, corners, fill);
+        ui.painter().rect_filled(rect, corners, appearance.fill);
         let font_id = ui.style().text_styles[&TextStyle::Monospace].clone();
         let status = status.map(|status| ui.painter().layout_no_wrap(status.to_owned(), FontId::proportional(11.0), status_color));
         let right_padding = 4.0 + status.as_ref().map_or(0.0, |galley| galley.size().x + 8.0);
@@ -462,7 +539,6 @@ fn foundation_value_text_box(
         };
         // A frame of our own, so egui doesn't draw a different one for a buffer
         // it can't change; egui ignores `.margin()` once a frame is given.
-        let showing_placeholder = string_id_placeholder && text.as_str().is_empty();
         let mut edit = crate::app::ui_kit::singleline_text_edit(text)
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: left_padding as i8,
@@ -475,14 +551,9 @@ fn foundation_value_text_box(
             .vertical_align(egui::Align::Center)
             .clip_text(true)
             .layouter(&mut layouter);
-        if string_id_placeholder { edit = edit.hint_text(placeholder_text("NONE")); }
         if let Some(id) = id {
             edit = edit.id(id);
         }
-        // egui forces hint text to the UI's weak-text colour, so scope that colour
-        // to this input to keep NONE at exactly half the normal text opacity.
-        let previous_weak = ui.visuals().weak_text_color;
-        if showing_placeholder { ui.visuals_mut().weak_text_color = Some(text_dark().gamma_multiply(0.5)); }
         let response = match show {
             // Laid out as `put` lays out a widget.
             Some(show) => {
@@ -492,7 +563,20 @@ fn foundation_value_text_box(
             }
             None => ui.put(rect, edit),
         };
-        if showing_placeholder { ui.visuals_mut().weak_text_color = previous_weak; }
+        // NONE is painted here rather than as egui's hint: egui draws a hint in
+        // the UI's weak-text colour, and setting that for one box copied the
+        // whole style, every frame, for every unset string id on screen.
+        // Read again: a box typed into this frame is no longer empty.
+        if string_id_placeholder && text.as_str().is_empty() {
+            let hint = placeholder_text("NONE");
+            ui.painter().with_clip_rect(rect.shrink(1.0)).text(
+                egui::pos2(rect.left() + left_padding, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                hint.text(),
+                font_id.clone(),
+                text_dark().gamma_multiply(0.5),
+            );
+        }
         let appearance = input_appearance(ui, state, read_only, response.has_focus());
         ui.painter().rect_stroke(rect, corners, appearance.stroke, egui::StrokeKind::Inside);
         if let Some(status) = status {
@@ -504,14 +588,13 @@ fn foundation_value_text_box(
     })
 }
 
-fn tag_reference_value_width(available: f32) -> f32 {
-    available.min(520.0).max(300.0)
-}
+/// Room a tag reference row keeps beside its value for the action buttons.
+const REFERENCE_ACTIONS_WIDTH: f32 = 260.0;
 
-pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui, _depth: usize) -> f32 {
-    let available =
-        (ui.available_width() - FOUNDATION_LABEL_WIDTH - 260.0).clamp(220.0, 760.0);
-    tag_reference_value_width(available)
+/// The width of a tag reference row's value box: what the row leaves after
+/// its label and actions, kept between 300 and 520.
+pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui) -> f32 {
+    (ui.available_width() - FOUNDATION_LABEL_WIDTH - REFERENCE_ACTIONS_WIDTH).clamp(300.0, 520.0)
 }
 
 fn tag_reference_icon_footprint() -> f32 {
@@ -528,27 +611,40 @@ fn paint_tag_reference_icon(ui: &Ui, rect: egui::Rect, icon: TagIcon) {
         .paint_at(ui, icon_rect);
 }
 
+/// A tag reference's box: its width, its group's icon, and whether the tag
+/// it names is missing on disk.
+#[derive(Clone, Copy)]
+pub(super) struct TagReferenceBox {
+    pub(super) width: f32,
+    pub(super) icon: TagIcon,
+    pub(super) missing: bool,
+}
+
 pub(super) fn foundation_tag_reference_input_cell_colored(
     ui: &mut Ui,
     mut text: &str,
-    width: f32,
+    reference: TagReferenceBox,
     color: Color32,
     hover: Option<&str>,
-    icon: TagIcon,
-    missing: bool,
     show_hover_text: bool,
 ) -> egui::Response {
+    let TagReferenceBox { width, icon, missing } = reference;
     crate::app::ui_kit::read_only_input_scope(ui, true, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-        let response = foundation_value_text_filled(
+        let response = foundation_value_text_box(
             ui,
             rect,
             &mut text,
+            ValueBoxStyle {
+                state: if missing { InputState::Invalid } else { InputState::Normal },
+                status: missing.then_some("missing"),
+                ..ValueBoxStyle::new(
+                    None,
+                    if missing { invalid_value_text() } else { color },
+                    tag_reference_icon_footprint(),
+                )
+            },
             None,
-            if missing { invalid_value_text() } else { color },
-            tag_reference_icon_footprint(),
-            missing.then(invalid_value_fill),
-            missing.then_some("missing"),
         );
         paint_tag_reference_icon(ui, rect, icon);
         if response.hovered() && show_hover_text {
@@ -558,23 +654,39 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
     })
 }
 
-/// A tag reference's text box, with `completion`'s list under it when the
-/// [`Offer`] holds. Returns the box's response and the row picked from the
-/// list.
+/// What a tag reference box completes from, built only while the box has
+/// focus: the list can open only then, and building it (the groups the field
+/// takes, the text before this frame's typing) for every reference row on
+/// screen, every frame, was work no row used.
+pub(super) struct LazyCompletion<'f, 'c> {
+    /// The draft held a change before this frame (see [`Offer`]).
+    pub(super) changed: bool,
+    /// The list's source, when the kit has one.
+    pub(super) build: &'f dyn Fn() -> Option<TagPathCompletion<'c>>,
+}
+
+/// A tag reference's text box, with `completion`'s list under it while the
+/// box has focus and the [`Offer`] holds. Returns the box's response and the
+/// row picked from the list.
 pub(super) fn foundation_tag_reference_text_edit_cell(
     ui: &mut Ui,
     text: &mut String,
-    width: f32,
+    reference: TagReferenceBox,
     id: egui::Id,
-    icon: TagIcon,
-    missing: bool,
     rejected: Option<(&str, &str)>,
-    completion: Option<(&TagPathCompletion<'_>, &Offer)>,
+    completion: Option<LazyCompletion<'_, '_>>,
 ) -> (egui::Response, Option<Picked>) {
+    let TagReferenceBox { width, icon, missing } = reference;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+    // The frame focus leaves is drawn with the list too, so it records the
+    // list closed.
+    let focused = ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id));
+    let completion = completion
+        .filter(|_| focused)
+        .and_then(|lazy| Some(((lazy.build)()?, Offer::new(lazy.changed, text))));
     let mut picked = None;
     let picked_slot = &mut picked;
-    let mut show = completion.map(|(completion, offer)| {
+    let mut show = completion.as_ref().map(|(completion, offer)| {
         move |ui: &mut Ui, edit: egui::TextEdit<'_>| {
             let (output, row) = completion.show(ui, id, edit, offer);
             *picked_slot = row;
@@ -585,16 +697,17 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
         ui,
         rect,
         text,
-        Some(id),
-        if missing && rejected.is_none() { invalid_value_text() } else { text_dark() },
-        tag_reference_icon_footprint(),
-        if rejected.is_some() { Some(unapplied_value_fill()) } else { missing.then(invalid_value_fill) },
-        if let Some((label, _)) = rejected { Some(label) } else { missing.then_some("missing") },
-        false,
-        crate::app::ui_kit::INPUT_CORNER_RADIUS,
+        ValueBoxStyle {
+            state: if rejected.is_some() { InputState::Warning } else if missing { InputState::Invalid } else { InputState::Normal },
+            status: if let Some((label, _)) = rejected { Some(label) } else { missing.then_some("missing") },
+            ..ValueBoxStyle::new(
+                Some(id),
+                if missing && rejected.is_none() { invalid_value_text() } else { text_dark() },
+                tag_reference_icon_footprint(),
+            )
+        },
         show.as_mut().map(|show| show as ShowTextEdit<'_>),
     );
-    drop(show);
     paint_tag_reference_icon(ui, rect, icon);
     let response = if let Some((_, reason)) = rejected {
         response.on_hover_text(format!("{reason}\nThis text was not applied. Saving keeps the last accepted reference.\nCorrect the value, or press Esc in this field to restore the accepted value."))
@@ -614,83 +727,44 @@ pub(in crate::app) fn foundation_value_width(ui: &Ui, value: &str, available: f3
     (text_width + 2.0 * VALUE_PADDING + 2.0).max(180.0).min(available.max(1.0))
 }
 
-pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, Vec<(u32, String)>)> {
+/// A flags value's bits and its option names, borrowed from the value (block
+/// flags carry no names of their own).
+pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(u32, String)])> {
     match value {
-        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names.clone())),
-
-        TagFieldData::WordFlags { value, names } => Some((*value as u64, names.clone())),
-        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names.clone())),
-        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::WordBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, Vec::new())),
+        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::WordFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::LongFlags { value, names } => Some((u64::from(*value), names)),
+        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::WordBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::LongBlockFlags(value) => Some((u64::from(*value), &[])),
         _ => None,
     }
 }
 
+/// The read-only boxes of a multi-part value no other row draws: a rectangle and
+/// a plane. Points, vectors, quaternions and euler angles draw through
+/// [`foundation_editable_component_parts`] and bounds through
+/// [`foundation_bounds_values`], editable or not, before a row gets here.
 pub(in crate::app) fn foundation_value_parts(
     value: &TagFieldData,
 ) -> Option<Vec<(String, String)>> {
-    let pair = |a: &str, av: String, b: &str, bv: String| {
-        Some(vec![(a.to_owned(), av), (b.to_owned(), bv)])
-    };
-    let triple = |a: &str, av: String, b: &str, bv: String, c: &str, cv: String| {
-        Some(vec![
-            (a.to_owned(), av),
-            (b.to_owned(), bv),
-            (c.to_owned(), cv),
-        ])
+    let parts = |parts: &[(&str, String)]| {
+        Some(parts.iter().map(|(label, value)| ((*label).to_owned(), value.clone())).collect())
     };
     match value {
-        TagFieldData::Point2d(p) => pair("x", p.x.to_string(), "y", p.y.to_string()),
-        TagFieldData::Rectangle2d(r) => Some(vec![
-            ("top".to_owned(), r.top.to_string()),
-            ("left".to_owned(), r.left.to_string()),
-            ("bottom".to_owned(), r.bottom.to_string()),
-            ("right".to_owned(), r.right.to_string()),
+        TagFieldData::Rectangle2d(r) => parts(&[
+            ("top", r.top.to_string()),
+            ("left", r.left.to_string()),
+            ("bottom", r.bottom.to_string()),
+            ("right", r.right.to_string()),
         ]),
-        TagFieldData::RealPoint2d(p) => pair("x", fmt_real(p.x), "y", fmt_real(p.y)),
-        TagFieldData::RealPoint3d(p) => {
-            triple("x", fmt_real(p.x), "y", fmt_real(p.y), "z", fmt_real(p.z))
-        }
-        TagFieldData::RealVector2d(v) => pair("i", fmt_real(v.i), "j", fmt_real(v.j)),
-        TagFieldData::RealVector3d(v) => {
-            triple("i", fmt_real(v.i), "j", fmt_real(v.j), "k", fmt_real(v.k))
-        }
-        TagFieldData::RealQuaternion(q) => Some(vec![
-            ("i".to_owned(), fmt_real(q.i)),
-            ("j".to_owned(), fmt_real(q.j)),
-            ("k".to_owned(), fmt_real(q.k)),
-            ("w".to_owned(), fmt_real(q.w)),
+        TagFieldData::RealPlane2d(p) => parts(&[("i", fmt_real(p.i)), ("j", fmt_real(p.j)), ("d", fmt_real(p.d))]),
+        TagFieldData::RealPlane3d(p) => parts(&[
+            ("i", fmt_real(p.i)),
+            ("j", fmt_real(p.j)),
+            ("k", fmt_real(p.k)),
+            ("d", fmt_real(p.d)),
         ]),
-        // Angles, so `fmt_angle` like every other angle-typed value. This path
-        // draws the read-only copy of a field the editable path renders with
-        // `foundation_editable_component_parts`; the two used to disagree, so a
-        // euler field in a read-only tag showed radians while the same field in
-        // a loose one showed degrees.
-        TagFieldData::RealEulerAngles2d(e) => {
-            pair("yaw", fmt_angle(e.yaw), "pitch", fmt_angle(e.pitch))
-        }
-        TagFieldData::RealEulerAngles3d(e) => Some(vec![
-            ("yaw".to_owned(), fmt_angle(e.yaw)),
-            ("pitch".to_owned(), fmt_angle(e.pitch)),
-            ("roll".to_owned(), fmt_angle(e.roll)),
-        ]),
-        TagFieldData::RealPlane2d(p) => {
-            triple("i", fmt_real(p.i), "j", fmt_real(p.j), "d", fmt_real(p.d))
-        }
-        TagFieldData::RealPlane3d(p) => Some(vec![
-            ("i".to_owned(), fmt_real(p.i)),
-            ("j".to_owned(), fmt_real(p.j)),
-            ("k".to_owned(), fmt_real(p.k)),
-            ("d".to_owned(), fmt_real(p.d)),
-        ]),
-        TagFieldData::ShortIntegerBounds(b) => {
-            pair("low", b.lower.to_string(), "high", b.upper.to_string())
-        }
-        TagFieldData::AngleBounds(b) => pair("low", fmt_angle(b.lower), "high", fmt_angle(b.upper)),
-        TagFieldData::RealBounds(b) | TagFieldData::FractionBounds(b) => {
-            pair("low", fmt_real(b.lower), "high", fmt_real(b.upper))
-        }
         _ => None,
     }
 }
@@ -755,6 +829,7 @@ pub(in crate::app) fn foundation_editable_component_parts(
 /// Export a block's elements as tab-separated rows (header = leaf scalar field
 /// names; one row per element). Nested block/struct fields are omitted (flat
 /// export). Tabs/newlines in values are flattened to spaces so columns align.
+/// Cells hold [`editable_value_text`], so Paste TSV reads them back.
 pub(in crate::app) fn block_to_tsv(block: &TagBlock<'_>, names: &TagNameIndex) -> String {
     elements_to_tsv(block.len(), names, |index| block.element(index))
 }
@@ -777,12 +852,9 @@ fn elements_to_tsv<'a>(
     let Some(first) = get(0) else {
         return String::new();
     };
-    let is_leaf = |field: &TagField<'_>| {
-        field.as_block().is_none() && field.as_struct().is_none() && field.value().is_some()
-    };
     let columns: Vec<String> = first
         .fields()
-        .filter(is_leaf)
+        .filter(is_tsv_leaf)
         .map(|field| clean_field_name(field.name()))
         .collect();
     if columns.is_empty() {
@@ -794,11 +866,11 @@ fn elements_to_tsv<'a>(
         if let Some(element) = get(index) {
             let cells: Vec<String> = element
                 .fields()
-                .filter(is_leaf)
+                .filter(is_tsv_leaf)
                 .filter_map(|field| {
-                    field.value().map(|value| {
-                        format_foundation_scalar_value(names, &value).replace(['\t', '\n'], " ")
-                    })
+                    field
+                        .value()
+                        .map(|value| tsv_cell(&editable_value_text(names, &field, &value)))
                 })
                 .collect();
             out.push_str(&cells.join("\t"));
@@ -807,20 +879,97 @@ fn elements_to_tsv<'a>(
     out
 }
 
-/// Leaf scalar columns of a block element as `(clean name, full stored name)`
+/// Whether a field is a column of Copy Block as TSV and of Paste TSV: a
+/// scalar value the editor shows. Export and import share it so they can't
+/// drift; a hidden value (a `custom` marker) would only export as text the
+/// paste then refuses.
+fn is_tsv_leaf(field: &TagField<'_>) -> bool {
+    field.as_block().is_none()
+        && field.as_struct().is_none()
+        && field.value().is_some_and(|value| !is_hidden_value(&value))
+}
+
+/// One TSV cell: tabs and line breaks become spaces. A bare carriage return
+/// counts as a line break too, since spreadsheets and the TSV paste both read
+/// it as the end of a row.
+fn tsv_cell(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Leaf scalar columns of a block element as `(clean name, path segment)`
 /// pairs — the inverse of [`block_to_tsv`]'s header, used by TSV import to map a
 /// pasted column header back to the field path segment to write.
+///
+/// The segment is the resolvable `name#ordinal` the editor itself writes. The
+/// stored name alone resolves to the first sibling of that name, and a name
+/// whose markup reads as path grammar (`[range]`, `#help`) can fail to resolve.
 pub(in crate::app) fn block_leaf_columns(block: &TagBlock<'_>) -> Vec<(String, String)> {
     let Some(first) = block.element(0) else {
         return Vec::new();
     };
     first
         .fields()
-        .filter(|field| {
-            field.as_block().is_none() && field.as_struct().is_none() && field.value().is_some()
+        .filter(is_tsv_leaf)
+        .map(|field| {
+            (
+                clean_field_name(field.name()),
+                crate::core::document::value::append_field_path_for("", &field),
+            )
         })
-        .map(|field| (clean_field_name(field.name()), field.name().to_owned()))
         .collect()
+}
+
+/// A value as the text its row's edit box would hold, which is what the field's
+/// parser reads back. Copy Block as TSV writes this so a copied block pastes
+/// back into the same values: the read-only summary forms (`1 (name)`,
+/// `0x0003 [a, b]`, `x=1, y=2`, `data [N bytes]`) are for reading, and the edit
+/// parser refuses every one of them.
+///
+/// An enum is written by option name when that name reads back as the same
+/// option (two options can share a name), else by its index. Types no row can
+/// edit fall back to the summary text.
+pub(in crate::app) fn editable_value_text(
+    names: &TagNameIndex,
+    field: &TagField<'_>,
+    value: &TagFieldData,
+) -> String {
+    if let Some(parts) = foundation_editable_component_parts(value) {
+        let texts = parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+        return components_input(&texts);
+    }
+    if let Some((lower, upper)) = foundation_bounds_values(value) {
+        return bounds_input(&lower, &upper);
+    }
+    if let Some(parts) = color_channel_parts(value) {
+        let texts = parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+        return components_input(&texts);
+    }
+    match value {
+        TagFieldData::CharEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::ShortEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::LongEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::ByteFlags { value: mask, .. } => format!("0x{mask:02X}"),
+        TagFieldData::WordFlags { value: mask, .. } => format!("0x{mask:04X}"),
+        TagFieldData::LongFlags { value: mask, .. } => format!("0x{:08X}", *mask),
+        TagFieldData::ByteBlockFlags(mask) => format!("0x{mask:02X}"),
+        TagFieldData::WordBlockFlags(mask) => format!("0x{mask:04X}"),
+        TagFieldData::LongBlockFlags(mask) => format!("0x{:08X}", *mask),
+        TagFieldData::Data(bytes) => crate::core::document::value::encode_hex(bytes),
+        // Strings as stored: the summary quotes them, and trimming quotes off
+        // would also eat any the string itself starts or ends with.
+        TagFieldData::String(text) | TagFieldData::LongString(text) => text.clone(),
+        _ => format_foundation_scalar_value(names, value),
+    }
+}
+
+/// An enum cell: the option's name when it parses back to `index`, else the
+/// index itself.
+fn enum_text(field: &TagField<'_>, index: i64, name: Option<&str>) -> String {
+    name.filter(|name| {
+        crate::core::document::value::parse_enum_value(field, name).ok() == Some(index as i32)
+    })
+    .map(str::to_owned)
+    .unwrap_or_else(|| index.to_string())
 }
 
 pub(in crate::app) fn format_foundation_scalar_value(
@@ -859,6 +1008,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
             fmt_real(c.saturation),
             fmt_real(c.value)
         ),
+        // A string is its own text: the display form quotes it, and taking
+        // those quotes off again would take the string's own leading and
+        // trailing quotes with them, which an edit then wrote back.
+        TagFieldData::String(text) | TagFieldData::LongString(text) => text.clone(),
         _ => trim_formatted_value(&format_value(names, value, false)),
     }
 }
@@ -866,7 +1019,11 @@ pub(in crate::app) fn format_foundation_scalar_value(
 /// A real value as editable text.
 ///
 /// The shortest decimal that reads back as the same `f32`, which is both tidy
-/// (`0.3`, `70`, `50000`) and lossless. It used to truncate to two decimals — and
+/// (`0.3`, `70`, `50000`) and lossless, with one exception: `-0.0` is shown as
+/// `0`, which reads back as `+0.0` when typed. A row with several boxes writes
+/// an untouched box as the stored component, not its text
+/// (`committed_component`), so an untouched `-0.0` beside an edited box stays
+/// `-0.0`. It used to truncate to two decimals — and
 /// because this same text seeds the edit box, committing a field wrote the
 /// truncation back: anything under 0.01 displayed as `0` and became `0` the moment
 /// it was touched.
@@ -892,13 +1049,15 @@ const ANGLE_SIGNIFICANT_DIGITS: i32 = 6;
 /// `0.01 degrees` field read as `0` (0.000175 rad, below the old two-decimal
 /// display) and, worse, made a `0.15` typed into a box labelled degrees mean
 /// 0.15 *radians* — 8.59°, fifty-seven times what was asked for. So degrees are
-/// the default, and [`crate::core::format::angles_in_degrees`] turns them off for
+/// the default, and [`crate::core::format::set_angles_in_degrees`] turns them off for
 /// anyone who wants to see what is actually stored.
 ///
 /// Degrees are rounded to six significant digits rather than round-tripped
 /// exactly, because the conversion itself is inexact: 20° stored is
 /// `0.34906584`, which comes back as 19.999998. Six digits shows that as `20`,
-/// and repeated edits are stable. **Radians get no such rounding** — nothing is
+/// and repeated edits are stable; an untouched box of a multi-box angle row is
+/// written back as the stored radians, not this text, so editing one angle leaves
+/// its siblings' bytes alone. **Radians get no such rounding** — nothing is
 /// converted, so the shortest decimal that reads back as the same `f32` is both
 /// exact and stable, and rounding 0.15 rad to six digits of *radians* would be
 /// a precision loss with nothing to buy it.
@@ -914,9 +1073,18 @@ pub(in crate::app) fn fmt_angle(radians: f32) -> String {
         return "0".to_owned();
     }
     // Enough decimals to leave six significant digits, whatever the magnitude:
-    // 1440.00 for a big one, 0.00001 for a small one.
+    // 1440.00 for a big one, 0.000123456 for a small one. Below 1e-4 degrees
+    // that would take more than nine decimals, so the text turns scientific
+    // (1.23456e-6), which still keeps six digits and parses back.
     let exponent = degrees.abs().log10().floor() as i32;
-    let decimals = (ANGLE_SIGNIFICANT_DIGITS - 1 - exponent).clamp(0, 9) as usize;
+    if exponent < -4 {
+        let precision = (ANGLE_SIGNIFICANT_DIGITS - 1) as usize;
+        let text = format!("{degrees:.precision$e}");
+        let Some((mantissa, power)) = text.split_once('e') else { return text; };
+        let mantissa = if mantissa.contains('.') { mantissa.trim_end_matches('0').trim_end_matches('.') } else { mantissa };
+        return format!("{mantissa}e{power}");
+    }
+    let decimals = (ANGLE_SIGNIFICANT_DIGITS - 1 - exponent).max(0) as usize;
     let mut text = format!("{degrees:.decimals$}");
     if text.contains('.') {
         while text.ends_with('0') {
@@ -940,12 +1108,10 @@ pub(in crate::app) fn draw_resource(
     ui: &mut Ui,
     name: &str,
     resource: TagResource<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldScope { depth, .. } = scope;
     let kind = match resource.kind() {
         TagResourceKind::Null => "null",
         TagResourceKind::Exploded => "exploded",
@@ -953,16 +1119,15 @@ pub(in crate::app) fn draw_resource(
     };
     draw_foundation_bar(
         ui,
-        format!("{}    pageable resource ({kind})", clean_field_name(name)),
+        &format!("{}    pageable resource ({kind})", clean_field_name(name)),
         depth,
         false,
         |ui| {
             draw_foundation_text_row(
                 ui,
                 "inline bytes",
-                &hex_bytes(resource.inline_bytes()),
+                &crate::core::format::hex_bytes(resource.inline_bytes()),
                 "bytes",
-                depth + 1,
             );
             if let Some(payload) = resource.exploded_payload() {
                 draw_foundation_text_row(
@@ -970,7 +1135,6 @@ pub(in crate::app) fn draw_resource(
                     "exploded payload",
                     &format!("{} bytes", payload.len()),
                     "bytes",
-                    depth + 1,
                 );
             }
             if let Some(payload) = resource.xsync_payload() {
@@ -979,7 +1143,6 @@ pub(in crate::app) fn draw_resource(
                     "xsync payload",
                     &format!("{} bytes", payload.len()),
                     "bytes",
-                    depth + 1,
                 );
             }
             if resource.xsync_state().is_some() {
@@ -988,7 +1151,6 @@ pub(in crate::app) fn draw_resource(
                     "hydration",
                     "hydrated from XSync state",
                     "xsync",
-                    depth + 1,
                 );
             }
             if let Some(nested) = resource.as_struct() {
@@ -996,10 +1158,7 @@ pub(in crate::app) fn draw_resource(
                 draw_struct_fields_inline(
                     ui,
                     nested,
-                    names,
-                    depth + 1,
-                    expert_mode,
-                    path_prefix,
+                    FieldScope { depth: depth + 1, ..scope },
                     edit,
                 );
             }
@@ -1007,142 +1166,11 @@ pub(in crate::app) fn draw_resource(
     );
 }
 
-/// Keep the popup's outer frame exactly as wide as its selector button.
-pub(in crate::app) fn picker_popup_width(ui: &mut Ui, response: &egui::Response) {
-    let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
-    ui.set_width((response.rect.width() - margin).max(1.0));
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-}
-
-/// Shared search field for entry pickers, with an inline clear control.
-pub(in crate::app) fn picker_search_field(
-    ui: &mut Ui,
-    filter: &mut String,
-    hint: &str,
-    just_opened: bool,
-) -> bool {
-    let search = ui.add(
-        crate::app::ui_kit::singleline_text_edit(filter)
-            .hint_text(placeholder_text(hint))
-            .desired_width(ui.available_width())
-            .min_size(Vec2::new(0.0, BUTTON_HEIGHT))
-            .margin(egui::Margin {
-                left: 4,
-                right: 28,
-                top: 2,
-                bottom: 2,
-            }),
-    );
-    let mut changed = search.changed();
-    if just_opened {
-        search.request_focus();
-    }
-    if !filter.is_empty() {
-        // egui 0.36's response rect already includes the text edit's margin.
-        let field_rect = search.rect;
-        let clear = search_clear_control(ui, field_rect, search.id.with("clear_search"));
-        if clear.clicked() {
-            filter.clear();
-            search.request_focus();
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// Give results their own height budget instead of the popup's remembered
-/// height. This lets a filtered popup grow again as the search is cleared.
-pub(in crate::app) fn picker_results<R>(
-    ui: &mut Ui,
-    max_height: f32,
-    filter_changed: bool,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let height = max_height.min((ui.ctx().content_rect().height() - 80.0).max(32.0));
-    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        let mut scroll = ScrollArea::vertical()
-            .id_salt("picker_results")
-            .auto_shrink([false, true])
-            .max_height(height);
-        if filter_changed {
-            scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show(ui, |ui| {
-            style_list_menu(ui);
-            ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), add_contents).inner
-        }).inner
-    })
-    .inner
-}
-
-/// Shared picker button with a muted total beside the dropdown arrow: `…`
-/// while `count` is not yet known.
-pub(in crate::app) fn picker_button(
-    ui: &mut Ui,
-    popup_id: egui::Id,
-    label: &str,
-    count: Option<usize>,
-    width: f32,
-    foreground: Color32,
-    enabled: bool,
-) -> egui::Response {
-    let response = ui
-        .scope(|ui| {
-            if !enabled {
-                ui.disable();
-            }
-            crate::app::ui_kit::with_open_dropdown_visuals(ui, Some(popup_id), |ui| {
-                ui.add_sized(Vec2::new(width, BUTTON_HEIGHT), egui::Button::new(""))
-            })
-        })
-        .inner;
-    let foreground = if !enabled || !ui.is_enabled() {
-        ui.visuals().widgets.noninteractive.fg_stroke.color
-    } else {
-        foreground
-    };
-    let count_label = count.map_or_else(|| "(…)".to_owned(), |count| format!("({count})"));
-    let count_font = TextStyle::Small.resolve(ui.style());
-    let count_width = ui
-        .painter()
-        .layout_no_wrap(count_label.clone(), count_font.clone(), foreground)
-        .size()
-        .x;
-    ui.painter().text(
-        response.rect.left_center() + Vec2::new(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        truncate_for_cell(label, response.rect.width() - 42.0 - count_width),
-        TextStyle::Button.resolve(ui.style()),
-        foreground,
-    );
-    let arrow_rect = egui::Rect::from_center_size(
-        egui::pos2(response.rect.right() - 12.0, response.rect.center().y),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, ButtonIcon::Down, arrow_rect, foreground);
-    let count_pos = egui::pos2(arrow_rect.left() - 5.0, response.rect.center().y);
-    ui.painter().text(
-        count_pos,
-        Align2::RIGHT_CENTER,
-        count_label,
-        count_font,
-        foreground.gamma_multiply(0.5),
-    );
-    ui.interact(
-        egui::Rect::from_center_size(
-            count_pos - egui::vec2(count_width * 0.5, 0.0),
-            Vec2::new(count_width, response.rect.height()),
-        ),
-        popup_id.with("entry_count"),
-        Sense::hover(),
-    )
-    .on_hover_text(count.map_or_else(
-        || "Not listed yet".to_owned(),
-        |count| format!("{count} entries"),
-    ));
-    response
-}
+// The searchable picker and its parts live in `ui_kit::picker`; re-exported
+// here for the field editors and the windows that name them from `editor`.
+pub(in crate::app) use crate::app::ui_kit::picker::{
+    PickerButton, PickerSearch, picker_popup, picker_results, picker_search_field, searchable_picker,
+};
 
 /// The same edge-aligned, muted clear control for custom search pills and pickers.
 pub(in crate::app) fn search_clear_control(
@@ -1170,11 +1198,116 @@ pub(in crate::app) fn search_clear_control_at(
     clear
 }
 
+/// Shared flags-list geometry; the containing editor chooses the panel width.
+pub(in crate::app) const FLAG_OPTION_HEIGHT: f32 = 21.0;
+
+pub(in crate::app) fn flag_panel_height(options: usize, show_raw: bool) -> f32 {
+    if options == 0 { 32.0 }
+    else { 12.0 + FLAG_OPTION_HEIGHT * options as f32 + if show_raw { 24.0 } else { 0.0 } }
+}
+
+pub(in crate::app) fn paint_flag_panel(ui: &Ui, rect: egui::Rect) {
+    ui.painter().rect_filled(rect, INPUT_CORNER_RADIUS, flag_panel());
+    ui.painter().rect_stroke(rect, INPUT_CORNER_RADIUS,
+        Stroke::new(1.0, flag_panel_edge()), egui::StrokeKind::Inside);
+}
+
+/// One option in a flags panel: its label, the help its tooltip adds,
+/// whether its bit is set, and whether it can be toggled.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FlagOption<'a> {
+    pub(in crate::app) label: &'a str,
+    pub(in crate::app) help: Option<&'a str>,
+    pub(in crate::app) checked: bool,
+    pub(in crate::app) enabled: bool,
+}
+
+pub(in crate::app) fn draw_flag_option(
+    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>,
+) -> egui::Response {
+    draw_findable_flag_option(ui, panel, index, id, option, FindTargetKind::Value)
+}
+
+/// [`draw_flag_option`], its label found as Find's `kind`: a tag field's
+/// option is [`FindTargetKind::FlagOption`] with its bit, which Find records
+/// for that option alone. The current match brings its option into view
+/// once, when it becomes current.
+pub(in crate::app) fn draw_findable_flag_option(
+    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>, kind: FindTargetKind,
+) -> egui::Response {
+    let FlagOption { label, help, checked, enabled } = option;
+    let row = egui::Rect::from_min_size(
+        panel.left_top() + Vec2::new(8.0, 6.0 + index as f32 * FLAG_OPTION_HEIGHT),
+        Vec2::new((panel.width() - 16.0).max(0.0), FLAG_OPTION_HEIGHT),
+    );
+    let enabled = enabled && ui.is_enabled();
+    let response = ui.interact(row, id, if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label));
+    if response.hovered() {
+        ui.painter().rect_filled(row, 0.0, foundation_flag_hover());
+        response.clone().on_hover_text(match help {
+            Some(help) => format!("{label}\n\n{help}"),
+            None => label.to_owned(),
+        });
+    }
+    let checkbox = egui::Rect::from_min_size(row.left_top() + Vec2::new(0.0, 2.5), Vec2::splat(16.0));
+    let mut checkbox_ui = ui.new_child(egui::UiBuilder::new().max_rect(checkbox));
+    if !enabled { checkbox_ui.disable(); }
+    paint_checkbox_at(&checkbox_ui, checkbox, checked, response.hovered() || response.has_focus());
+    // Matches are found in the whole label, which Find matched, and clipped
+    // to the part the row has room for.
+    let shown = truncate_for_cell(label, row.width() - 24.0);
+    paint_findable_shown_text(ui, row.left_center() + Vec2::new(20.0, 0.0), Align2::LEFT_CENTER,
+        ShownText { full: label, shown: &shown }, FontId::proportional(12.5), flag_text(), kind);
+    if matches!(kind, FindTargetKind::FlagOption(_)) {
+        scroll_to_current_find_match(ui, row, label, kind);
+    }
+    response
+}
+
+/// Bring `rect` into view when the current Find match is `kind` in the cell
+/// being drawn, with text `text`, and it has not been brought into view
+/// since it became current. Find's jump scrolls to the top of the field;
+/// a flag option further down its list would stay out of view.
+fn scroll_to_current_find_match(ui: &Ui, rect: egui::Rect, text: &str, kind: FindTargetKind) {
+    let Some(snapshot) = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
+    }) else {
+        return;
+    };
+    let Some(active) = snapshot.active.as_ref() else { return };
+    let Some(cell) = ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id())) else {
+        return;
+    };
+    if active.kind != kind
+        || *active.tag_key != *cell.tag_key
+        || *active.field_path != *cell.field_path
+        || *active.text != *text
+    {
+        return;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&active.tag_key, &active.field_path, active.kind, &active.range).hash(&mut hasher);
+    let current = hasher.finish();
+    let seen_id = egui::Id::unique("find_flag_option_scrolled");
+    if ui.data(|data| data.get_temp::<u64>(seen_id)) == Some(current) {
+        return;
+    }
+    ui.data_mut(|data| data.insert_temp(seen_id, current));
+    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+}
+
 #[cfg(test)]
 mod tests {
     /// The Sound Player's Speed draws a value cell and its stepper under one
     /// id. With the cell's tooltip up, egui names that tooltip `id.with(0)`,
     /// which the down arrow once shared, and the debug build stopped.
+    ///
+    /// The test fails only through that stop: egui checks a widget changing
+    /// layers only with debug assertions, and a release build lets the last
+    /// widget win. So it runs only where it can fail.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_value_cells_tooltip_does_not_clash_with_its_stepper() {
         let ctx = egui::Context::default();
@@ -1201,25 +1334,6 @@ mod tests {
     }
 
     #[test]
-    fn searchable_picker_rows_fill_the_list_width() {
-        let ctx = egui::Context::default();
-        ctx.set_global_style(foundation_style());
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            ui.set_width(320.0);
-            picker_results(ui, 180.0, false, |ui| {
-                let available = ui.available_width();
-                for (selected, label) in [(false, "<None>"), (true, "0. minor"), (false, "1. another entry")] {
-                    let row = ui.selectable_label(selected, label);
-                    assert!((row.rect.width() - available).abs() < 1.0,
-                        "{label}: row width {} must fill list width {available}", row.rect.width());
-                    assert!(row.rect.height() >= 28.0, "pickers share the standard menu row height");
-                }
-                assert_eq!(ui.visuals().widgets.hovered.weak_bg_fill, context_menu_hover());
-            });
-        });
-    }
-
-    #[test]
     fn standard_inputs_and_tag_values_share_rounded_frames_and_validation_states() {
         for dark in [false, true] {
             for state in [InputState::Normal, InputState::Invalid, InputState::Warning] {
@@ -1241,12 +1355,8 @@ mod tests {
                         tag_rect = rect;
                         let tag_id = egui::Id::unique("shared_tag_input");
                         if focused { ui.memory_mut(|memory| memory.request_focus(tag_id)); }
-                        let fill = match state {
-                            InputState::Normal => None,
-                            InputState::Invalid => Some(invalid_value_fill()),
-                            InputState::Warning => Some(unapplied_value_fill()),
-                        };
-                        foundation_value_text_filled(ui, rect, &mut value, Some(tag_id), text_dark(), 4.0, fill, None);
+                        foundation_value_text_box(ui, rect, &mut value,
+                            ValueBoxStyle { state, ..ValueBoxStyle::new(Some(tag_id), text_dark(), 4.0) }, None);
                         expected_stroke = match state {
                             InputState::Invalid => invalid_value_stroke(),
                             InputState::Warning => Stroke::new(1.0, unapplied_value_text()),
@@ -1307,6 +1417,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_truncated_label_keeps_the_matches_it_shows_and_drops_the_hidden_tail() {
+        let full = "projectile damage scale";
+        let shown = "projectile da\u{2026}";
+        // A match wholly in view, one cut by the ellipsis, one past it.
+        let found = (vec![0..10, 11..17, 18..23], Some(11..17));
+        let (ranges, active) = clip_highlight_to_shown(full, shown, found).expect("visible matches remain");
+        assert_eq!(ranges, vec![0..10, 11..13]);
+        assert_eq!(active, Some(11..13), "the current match shows while it starts in view");
+        assert!(clip_highlight_to_shown(full, shown, (std::iter::once(18..23).collect::<Vec<_>>(), None)).is_none(), "a match only in the tail paints nothing");
+        assert_eq!(clip_highlight_to_shown(full, full, (std::iter::once(18..23).collect::<Vec<_>>(), None)), Some((std::iter::once(18..23).collect::<Vec<_>>(), None)));
+    }
+
+    /// A reference box builds what it completes from only while it has
+    /// focus, and then every frame it is drawn.
+    #[test]
+    fn a_reference_box_builds_its_completion_only_while_focused() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("reference");
+        let built = std::cell::Cell::new(0);
+        let build = || {
+            built.set(built.get() + 1);
+            None
+        };
+        let draw = |ctx: &egui::Context| {
+            let _ = crate::app::run_ui_test(ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut value = "objects\\a.weapon".to_owned();
+                    let _ = foundation_tag_reference_text_edit_cell(
+                        ui,
+                        &mut value,
+                        TagReferenceBox { width: 320.0, icon: tag_icon(None, None), missing: false },
+                        id,
+                        None,
+                        Some(LazyCompletion { changed: true, build: &build }),
+                    );
+                });
+            });
+        };
+        draw(&ctx);
+        draw(&ctx);
+        assert_eq!(built.get(), 0, "an unfocused box builds nothing");
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        draw(&ctx);
+        draw(&ctx);
+        assert!(built.get() >= 1, "a focused box builds its completion");
+    }
+
+    #[test]
     fn editable_tag_reference_icons_stay_inside_the_input() {
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
@@ -1324,10 +1482,8 @@ mod tests {
                         rect = foundation_tag_reference_text_edit_cell(
                             ui,
                             &mut value,
-                            320.0,
+                            TagReferenceBox { width: 320.0, icon, missing: false },
                             egui::Id::unique("reference"),
-                            icon,
-                            false,
                             None,
                             None,
                         )
@@ -1420,7 +1576,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Named components, and each one shown in degrees: euler angles are stored
     /// in radians, and the editor edits degrees like every other Halo tool.
@@ -1461,7 +1616,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Angle-typed fields hold radians and are edited in degrees, as Guerilla
     /// presents them and as their own `:degrees` field names say.
@@ -1480,7 +1634,7 @@ mod tests {
 
         // Typing 0.15 means 0.15 degrees, not 0.15 radians.
         let angle = root.field("angle").unwrap();
-        let TagFieldData::Angle(stored) = parse_gui_field_value(&angle, "0.15").unwrap() else {
+        let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&angle, "0.15", None).unwrap() else {
             panic!("expected an angle");
         };
         assert!(
@@ -1504,7 +1658,7 @@ mod tests {
         // Bounds are two angles, and get the same treatment.
         let bounds = root.field("angle bounds").unwrap();
         let TagFieldData::AngleBounds(stored) =
-            parse_gui_field_value(&bounds, "0.05..0.5").unwrap()
+            parse_gui_field_value_in_game(&bounds, "0.05..0.5", None).unwrap()
         else {
             panic!("expected angle bounds");
         };
@@ -1537,7 +1691,7 @@ mod tests {
 
         // 0.15 typed now means 0.15 radians, stored verbatim.
         let angle = root.field("angle").unwrap();
-        let TagFieldData::Angle(stored) = parse_gui_field_value(&angle, "0.15").unwrap() else {
+        let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&angle, "0.15", None).unwrap() else {
             panic!("expected an angle");
         };
         assert_eq!(stored, 0.15, "radians mode must store what was typed");
@@ -1549,7 +1703,7 @@ mod tests {
         );
 
         let bounds = root.field("angle bounds").unwrap();
-        let TagFieldData::AngleBounds(stored) = parse_gui_field_value(&bounds, "0.25..2").unwrap()
+        let TagFieldData::AngleBounds(stored) = parse_gui_field_value_in_game(&bounds, "0.25..2", None).unwrap()
         else {
             panic!("expected angle bounds");
         };
@@ -1580,7 +1734,7 @@ mod tests {
         let mut value = 0.34906584f32;
         for step in 0..8 {
             let shown = format_foundation_scalar_value(&names, &TagFieldData::Angle(value));
-            let TagFieldData::Angle(reparsed) = parse_gui_field_value(&angle, &shown).unwrap()
+            let TagFieldData::Angle(reparsed) = parse_gui_field_value_in_game(&angle, &shown, None).unwrap()
             else {
                 panic!("expected an angle");
             };
@@ -1590,35 +1744,6 @@ mod tests {
             );
             value = reparsed;
         }
-    }
-
-    /// Euler angles are angles, so they follow the unit too — in both the
-    /// editable and the read-only renderer, which used to disagree.
-    #[test]
-    fn euler_angles_follow_the_unit_in_both_renderers() {
-        use crate::app::editor::fields::{foundation_editable_component_parts, foundation_value_parts};
-        let euler = TagFieldData::RealEulerAngles3d(blam_tags::math::RealEulerAngles3d {
-            yaw: std::f32::consts::FRAC_PI_2,
-            pitch: 0.0,
-            roll: 0.0,
-        });
-
-        {
-            let _units = crate::core::format::AngleUnitGuard::set(true);
-            let editable = foundation_editable_component_parts(&euler).unwrap();
-            let read_only = foundation_value_parts(&euler).unwrap();
-            assert_eq!(editable[0].1, "90", "half pi is 90 degrees");
-            assert_eq!(
-                read_only, editable,
-                "a read-only euler field used to show radians while an editable one showed degrees"
-            );
-        }
-
-        let _units = crate::core::format::AngleUnitGuard::set(false);
-        let editable = foundation_editable_component_parts(&euler).unwrap();
-        let read_only = foundation_value_parts(&euler).unwrap();
-        assert!(editable[0].1.starts_with("1.57"), "{editable:?}");
-        assert_eq!(read_only, editable);
     }
 
     /// Editing an angle repeatedly must not walk it: degrees are shown to six
@@ -1633,9 +1758,9 @@ mod tests {
         let names = TagNameIndex::default();
 
         for typed in [
-            "0.01", "0.15", "20", "45", "70", "360", "1440", "-90", "8.59437",
+            "0.01", "0.15", "20", "45", "70", "360", "1440", "-90", "8.59437", "0.000123456", "1.23456e-6",
         ] {
-            let TagFieldData::Angle(stored) = parse_gui_field_value(&field, typed).unwrap() else {
+            let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&field, typed, None).unwrap() else {
                 panic!("expected an angle");
             };
             let shown = format_foundation_scalar_value(&names, &TagFieldData::Angle(stored));
@@ -1643,7 +1768,7 @@ mod tests {
 
             // And again, from what was shown — the fixed point that matters when a
             // field is opened, committed, reopened and committed again.
-            let TagFieldData::Angle(second) = parse_gui_field_value(&field, &shown).unwrap() else {
+            let TagFieldData::Angle(second) = parse_gui_field_value_in_game(&field, &shown, None).unwrap() else {
                 panic!("expected an angle");
             };
             assert_eq!(
@@ -1666,7 +1791,7 @@ mod tests {
         let names = TagNameIndex::default();
 
         let real = root.field("real").unwrap();
-        let TagFieldData::Real(stored) = parse_gui_field_value(&real, "0.15").unwrap() else {
+        let TagFieldData::Real(stored) = parse_gui_field_value_in_game(&real, "0.15", None).unwrap() else {
             panic!("expected a real");
         };
         assert_eq!(stored, 0.15);
@@ -1676,7 +1801,7 @@ mod tests {
         );
 
         let bounds = root.field("real bounds").unwrap();
-        let TagFieldData::RealBounds(stored) = parse_gui_field_value(&bounds, "0.05..0.5").unwrap()
+        let TagFieldData::RealBounds(stored) = parse_gui_field_value_in_game(&bounds, "0.05..0.5", None).unwrap()
         else {
             panic!("expected real bounds");
         };
@@ -1707,44 +1832,20 @@ mod tests {
     }
 
     #[test]
-    fn supported_scenario_schemas_define_object_rotation_as_euler_angles() {
-        fn has_object_rotation(value: &serde_json::Value) -> bool {
-            match value {
-                serde_json::Value::Object(object) => {
-                    (object.get("name").and_then(serde_json::Value::as_str) == Some("rotation")
-                        && object.get("type").and_then(serde_json::Value::as_str)
-                            == Some("real_euler_angles_3d"))
-                        || object.values().any(has_object_rotation)
-                }
-                serde_json::Value::Array(values) => values.iter().any(has_object_rotation),
-                _ => false,
-            }
-        }
+    fn a_strings_own_quotes_survive_its_edit_text() {
+        let names = TagNameIndex::default();
+        let value = TagFieldData::String(r#"say "hi""#.to_owned());
+        assert_eq!(super::format_foundation_scalar_value(&names, &value), r#"say "hi""#);
+    }
 
-        for game in [
-            "haloce_mcc",
-            "halo2_mcc",
-            "halo2amp_mcc",
-            "halo3_mcc",
-            "halo3odst_mcc",
-            "haloreach_mcc",
-            "halo4_mcc",
-            "haloce_evolved",
-        ] {
-            let path = test_definition_path(&format!("{game}/scenario.json"));
-            let value: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert!(
-                has_object_rotation(&value),
-                "{} has no real_euler_angles_3d object rotation",
-                path.display()
-            );
-        }
+    #[test]
+    fn a_tsv_cell_holds_no_tab_or_line_break_of_any_kind() {
+        assert_eq!(super::tsv_cell("a\tb\r\nc\rd\ne"), "a b  c d e");
     }
 
     #[test]
     fn block_to_tsv_exports_header_and_one_row_per_element() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         for name in ["alpha", "beta"] {
             apply_model_variant_ops(
@@ -1770,6 +1871,71 @@ mod tests {
             "header should include the `name` column"
         );
         assert!(tsv.contains("alpha") && tsv.contains("beta"));
+    }
+
+    /// Copy Block as TSV and Paste TSV are inverses: every cell an enum, flags,
+    /// color, bounds, point or vector column copies parses back, through the
+    /// paste's own parser, into the value it was copied from.
+    #[test]
+    fn a_copied_block_pastes_back_into_the_same_values() {
+        use blam_tags::math::{RealBounds, RealPoint3d, RealRgbColor, RealVector3d};
+        const BLOCKS: [&str; 2] = ["generic light definitions", "generic light instances"];
+        let fresh = || {
+            let mut tag =
+                TagFile::new(test_definition_path("halo3_mcc/scenario_structure_lighting_info.json")).unwrap();
+            for block in BLOCKS {
+                tag.root_mut().field_path_mut(block).unwrap().as_block_mut().unwrap().add_element();
+            }
+            tag
+        };
+        let mut source = fresh();
+        let set = |tag: &mut TagFile, path: &str, value: TagFieldData| {
+            tag.root_mut()
+                .field_path_mut(path)
+                .unwrap_or_else(|| panic!("no {path}"))
+                .set(value)
+                .unwrap();
+        };
+        set(&mut source, "generic light definitions[0]/type", TagFieldData::ShortEnum { value: 1, name: None });
+        set(&mut source, "generic light definitions[0]/flags", TagFieldData::WordFlags { value: 3, names: Vec::new() });
+        set(&mut source, "generic light definitions[0]/color",
+            TagFieldData::RealRgbColor(RealRgbColor { red: 0.5, green: 0.25, blue: 1.0 }));
+        set(&mut source, "generic light definitions[0]/intensity", TagFieldData::Real(0.3));
+        set(&mut source, "generic light definitions[0]/near attenuation bounds",
+            TagFieldData::RealBounds(RealBounds { lower: 1.5, upper: 4.0 }));
+        set(&mut source, "generic light instances[0]/origin",
+            TagFieldData::RealPoint3d(RealPoint3d { x: 1.0, y: -2.5, z: 3.0 }));
+        set(&mut source, "generic light instances[0]/forward",
+            TagFieldData::RealVector3d(RealVector3d { i: 0.0, j: 1.0, k: 0.0 }));
+
+        let names = TagNameIndex::default();
+        for block_name in BLOCKS {
+            let block = source.root().field_path(block_name).unwrap().as_block().unwrap();
+            let tsv = super::block_to_tsv(&block, &names);
+            let mut lines = tsv.lines();
+            let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+            let row: Vec<&str> = lines.next().unwrap().split('\t').collect();
+            let columns = super::block_leaf_columns(&block);
+            assert_eq!(header.len(), columns.len());
+
+            let mut target = fresh();
+            for ((name, segment), cell) in columns.iter().zip(&row) {
+                let path = format!("{block_name}[0]/{segment}");
+                let parsed = {
+                    let root = target.root();
+                    let field = root.field_path(&path).unwrap_or_else(|| panic!("no {path}"));
+                    crate::core::document::value::parse_gui_field_value_in_game(&field, cell, None)
+                        .unwrap_or_else(|error| panic!("{name} = {cell:?} does not paste: {error}"))
+                };
+                set(&mut target, &path, parsed);
+            }
+            let pasted = target.root().field_path(block_name).unwrap().as_block().unwrap();
+            assert_eq!(super::block_to_tsv(&pasted, &names), tsv, "{block_name} changed on the way back");
+        }
+        let definitions = source.root().field_path(BLOCKS[0]).unwrap().as_block().unwrap();
+        let copied = super::block_to_tsv(&definitions, &names);
+        assert!(copied.contains("\t0x0003\t"), "flags copy as their bare mask: {copied}");
+        assert!(copied.contains("0.5, 0.25, 1"), "colors copy as their channels: {copied}");
     }
 
     /// Two text boxes drawn in `order`, driven through `steps` of input, one
@@ -1827,7 +1993,7 @@ mod tests {
 
     /// Typing into one text box and then clicking straight into another
     /// reports the first box's loss exactly once, whichever is drawn first.
-    /// egui 0.36 gives focus to the clicked box on the press but takes it
+    /// egui (0.36 and later) gives focus to the clicked box on the press but takes it
     /// from the first only on the click, so a first box drawn earlier learns
     /// of the loss a frame late; requiring that it had focus at the start of
     /// that frame dropped the loss, and with it the edit.
@@ -1867,122 +2033,4 @@ mod tests {
         elsewhere.extend([Vec::new(), Vec::new(), Vec::new()]);
         assert_eq!(losses_of_a(["a", "b"], &elsewhere), 1);
     }
-
-    /// How far a scroll area scrolled under a mouse wheel turned while a drag
-    /// from outside it is held over it.
-    fn scroll_while_dragging(take_wheel: bool, payload: bool, edge: bool) -> f32 {
-        let ctx = egui::Context::default();
-        ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
-        let mut time = 0.0;
-        let mut offset = 0.0;
-        let mut frame = |events: Vec<egui::Event>, offset: &mut f32| {
-            time += 1.0 / 60.0;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
-                time: Some(time),
-                events,
-                ..Default::default()
-            };
-            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    // The drag starts above the scroll area, as one from the
-                    // browser starts outside the editor.
-                    let (_, source) = ui.allocate_exact_size(egui::vec2(100.0, 60.0), egui::Sense::drag());
-                    if payload { source.dnd_set_drag_payload(7_u32); }
-                    let output = crate::app::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        if take_wheel {
-                            scroll_during_drag(ui);
-                        }
-                        for row in 0..200 {
-                            ui.label(format!("row {row}"));
-                        }
-                    });
-                    *offset = output.state.clamped_offset().y;
-                });
-            });
-        };
-        let source = egui::pos2(50.0, 30.0);
-        let over = egui::pos2(300.0, if edge { 350.0 } else { 200.0 });
-        for _ in 0..3 {
-            frame(vec![egui::Event::PointerMoved(source)], &mut offset);
-        }
-        frame(
-            vec![egui::Event::PointerButton { pos: source, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
-            &mut offset,
-        );
-        for step in 1..=6 {
-            frame(vec![egui::Event::PointerMoved(source + (over - source) * step as f32 / 6.0)], &mut offset);
-        }
-        for _ in 0..10 {
-            frame(
-                if edge { Vec::new() } else { vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -40.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: egui::Modifiers::NONE,
-                }] },
-                &mut offset,
-            );
-        }
-        offset
-    }
-
-    /// The wheel scrolls the tag editor while a tag is dragged over it. egui
-    /// 0.36 stopped scroll areas taking the wheel during any drag, so a field
-    /// below the fold couldn't be reached to drop on.
-    #[test]
-    fn the_wheel_scrolls_while_a_tag_is_dragged() {
-        assert_eq!(scroll_while_dragging(false, true, false), 0.0, "control: egui ignores the wheel mid-drag");
-        assert!(scroll_while_dragging(true, true, false) > 0.0, "the editor takes it");
-    }
-
-    #[test]
-    fn edge_scrolling_requires_dragged_content_rather_than_a_window_or_control() {
-        assert_eq!(scroll_while_dragging(true, false, true), 0.0,
-            "moving a window or control near the edge must not scroll the pane");
-        assert!(scroll_while_dragging(true, true, true) > 0.0,
-            "dragging content to the edge still scrolls");
-    }
-}
-
-/// Shared flags-list geometry; the containing editor chooses the panel width.
-pub(in crate::app) const FLAG_OPTION_HEIGHT: f32 = 21.0;
-
-pub(in crate::app) fn flag_panel_height(options: usize, show_raw: bool) -> f32 {
-    if options == 0 { 32.0 }
-    else { 12.0 + FLAG_OPTION_HEIGHT * options as f32 + if show_raw { 24.0 } else { 0.0 } }
-}
-
-pub(in crate::app) fn paint_flag_panel(ui: &Ui, rect: egui::Rect) {
-    ui.painter().rect_filled(rect, INPUT_CORNER_RADIUS, flag_panel());
-    ui.painter().rect_stroke(rect, INPUT_CORNER_RADIUS,
-        Stroke::new(1.0, flag_panel_edge()), egui::StrokeKind::Inside);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn draw_flag_option(
-    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id,
-    label: &str, help: Option<&str>, checked: bool, enabled: bool,
-) -> egui::Response {
-    let row = egui::Rect::from_min_size(
-        panel.left_top() + Vec2::new(8.0, 6.0 + index as f32 * FLAG_OPTION_HEIGHT),
-        Vec2::new((panel.width() - 16.0).max(0.0), FLAG_OPTION_HEIGHT),
-    );
-    let enabled = enabled && ui.is_enabled();
-    let response = ui.interact(row, id, if enabled { Sense::click() } else { Sense::hover() });
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label));
-    if response.hovered() {
-        ui.painter().rect_filled(row, 0.0, foundation_flag_hover());
-        response.clone().on_hover_text(match help {
-            Some(help) => format!("{label}\n\n{help}"),
-            None => label.to_owned(),
-        });
-    }
-    let checkbox = egui::Rect::from_min_size(row.left_top() + Vec2::new(0.0, 2.5), Vec2::splat(16.0));
-    let mut checkbox_ui = ui.new_child(egui::UiBuilder::new().max_rect(checkbox));
-    if !enabled { checkbox_ui.disable(); }
-    paint_checkbox_at(&checkbox_ui, checkbox, checked, response.hovered() || response.has_focus());
-    paint_findable_text(ui, row.left_center() + Vec2::new(20.0, 0.0), Align2::LEFT_CENTER,
-        &truncate_for_cell(label, row.width() - 24.0), FontId::proportional(12.5), flag_text(), FindTargetKind::Value);
-    response
 }

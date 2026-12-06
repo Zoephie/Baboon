@@ -1,5 +1,4 @@
-//! Field-value indexing, searching, and TSV header mapping.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
+//! Field-value indexing and searching.
 
 use super::*;
 
@@ -8,35 +7,51 @@ impl Baboon {
     pub(in crate::app) fn handle_field_value_search_finished(
         &mut self,
         stamp: KitStamp,
-        query: String,
-        result: Result<Vec<FieldValueMatch>, String>,
-    ) -> bool {
+        request: u64,
+        query: &str,
+        result: Result<FieldValueSearch, String>,
+    ) {
         self.search.field_value_searching = false;
+        // There is one results window: a query opened there after this search
+        // started is newer, and these results must not replace it.
+        if self
+            .dialogs
+            .get::<QueryResultsWindow>()
+            .is_some_and(|window| window.shows_newer_than(request))
+        {
+            self.model.warning(format!("Field search for \"{query}\" finished after a newer query; its results were dropped."));
+            return;
+        }
         // The results name tags in the kit the search ran in, which may not be
         // the one focused by the time they arrive.
         if self.model.resolve_stamp(stamp).is_none() {
-            return true;
+            // The status still says the search is running; it is not, and
+            // its results are gone.
+            self.model.warning(format!(
+                "Field search for \"{query}\" was dropped: the tags changed while it ran. Search again."
+            ));
+            return;
         }
         match result {
-            Ok(matches) => {
-                let entries: Vec<TagEntry> = matches.iter().map(|m| m.entry.clone()).collect();
-                let annotations: Vec<String> = matches.iter().map(|m| m.label.clone()).collect();
-                let note = entries
-                    .is_empty()
-                    .then(|| format!("No tag field values contain \"{query}\"."));
-                self.model.status = format!("Field search for \"{query}\": {} match(es)", entries.len());
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: stamp.kit,
-                    title: format!("Field value '{query}' ({})", entries.len()),
-                    entries,
-                    annotations,
-                    note,
-                    ref_target: None,
-                }));
+            Ok(FieldValueSearch { matches, unreadable }) => {
+                let (entries, annotations): (Vec<TagEntry>, Vec<String>) =
+                    matches.into_iter().map(|m| (m.entry, m.label)).unzip();
+                let note = with_unreadable_count(field_search_note(query, entries.len()), unreadable);
+                self.model.info(format!("Field search for \"{query}\": {} match(es)", entries.len()));
+                self.dialogs.open(QueryResultsWindow::for_request(
+                    TagQueryResults {
+                        kit: stamp.kit,
+                        title: format!("Field value '{query}' ({})", entries.len()),
+                        entries,
+                        annotations,
+                        note,
+                        ref_target: None,
+                    },
+                    request,
+                ));
             }
-            Err(error) => self.model.status = format!("Field search failed: {error}"),
+            Err(error) => self.model.error(format!("Field search failed: {error}")),
         }
-        false
     }
 
     /// Applies `WorkerMessage::FieldIndexBuilt` when its source generation is current.
@@ -44,14 +59,14 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         blobs: Result<Vec<(String, String)>, String>,
-    ) -> bool {
-        // Only one build runs at a time, so a stale one ending means nothing
-        // is building now; still marked building, the index was never built
-        // again.
+    ) {
+        // A stale build ending clears its own building mark, so the index
+        // can build again, and touches nothing else: a newer build may be
+        // running or already installed.
         if self.model.resolve_stamp(stamp).is_none()
             && let Some(kit_index) = self.model.resolve_kit(stamp.kit)
         {
-            self.model.kits[kit_index].field_index.invalidate();
+            self.model.kits[kit_index].field_index.build_ended(stamp.generation);
         }
         if let Some(kit_index) = self.model.resolve_stamp(stamp) {
             match blobs {
@@ -61,27 +76,58 @@ impl Baboon {
                 Err(error) => {
                     // Not building and not ready, so the next search tries
                     // again rather than waiting on a build that ended.
+                    self.model.kits[kit_index].field_index.build_ended(stamp.generation);
                     self.model.kits[kit_index].field_index.invalidate();
-                    self.model.status = error;
+                    self.model.error(error);
                 }
             }
         }
-        false
     }
+}
+
+/// The most matches a field-value search lists.
+const FIELD_SEARCH_CAP: usize = 1000;
+
+/// The results window's note: none found, or that the list stopped at the
+/// cap. A capped list otherwise reads as exactly that many matches.
+fn field_search_note(query: &str, found: usize) -> Option<String> {
+    if found == 0 {
+        Some(format!("No tag field values contain \"{query}\"."))
+    } else if found >= FIELD_SEARCH_CAP {
+        Some(format!(
+            "Showing the first {FIELD_SEARCH_CAP} matches; there may be more. Narrow the search or add a group filter."
+        ))
+    } else {
+        None
+    }
+}
+
+/// `note` with how many tags could not be read added, when any could not:
+/// "none found" is only true of the tags that were read.
+fn with_unreadable_count(note: Option<String>, unreadable: usize) -> Option<String> {
+    if unreadable == 0 {
+        return note;
+    }
+    let unread = format!("{unreadable} {} could not be read.", if unreadable == 1 { "tag" } else { "tags" });
+    Some(match note {
+        Some(note) => format!("{note} {unread}"),
+        None => unread,
+    })
 }
 
 pub(in crate::app) fn run_field_value_search(
     source: &TagSource,
     entries: &[TagEntry],
     query_lower: &str,
-) -> Result<Vec<FieldValueMatch>, String> {
-    const MATCH_CAP: usize = 1000;
+) -> FieldValueSearch {
     let mut matches = Vec::new();
+    let mut unreadable = 0;
     for entry in entries {
-        if matches.len() >= MATCH_CAP {
+        if matches.len() >= FIELD_SEARCH_CAP {
             break;
         }
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
+            unreadable += 1;
             continue;
         };
         if let Some((field_path, value)) = first_field_value_match(&tag.root(), query_lower, "") {
@@ -91,23 +137,7 @@ pub(in crate::app) fn run_field_value_search(
             });
         }
     }
-    Ok(matches)
-}
-
-pub(in crate::app) fn map_tsv_header_to_fields(
-    header_line: &str,
-    columns: &[(String, String)],
-) -> Vec<Option<String>> {
-    header_line
-        .split('\t')
-        .map(|raw| {
-            let clean = raw.trim();
-            columns
-                .iter()
-                .find(|(col_clean, _)| col_clean.eq_ignore_ascii_case(clean))
-                .map(|(_, full)| full.clone())
-        })
-        .collect()
+    FieldValueSearch { matches, unreadable }
 }
 
 pub(in crate::app) fn build_field_value_index(
@@ -116,11 +146,11 @@ pub(in crate::app) fn build_field_value_index(
 ) -> Vec<(String, String)> {
     let mut blobs = Vec::new();
     for entry in entries {
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
             continue;
         };
         let mut blob = String::new();
-        collect_searchable_text(&tag.root(), &mut blob, 0);
+        collect_searchable_text(&tag.root(), &mut blob);
         if !blob.is_empty() {
             blobs.push((entry.key.clone(), blob));
         }
@@ -128,46 +158,21 @@ pub(in crate::app) fn build_field_value_index(
     blobs
 }
 
-pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut String, depth: usize) {
-    const CAP: usize = 4000;
-    if blob.len() >= CAP || depth > 32 {
-        return;
-    }
-    for field in element.fields() {
-        if blob.len() >= CAP {
-            return;
+/// Every searchable value under `element`, lowercased, joined into `blob`.
+/// Nothing is cut short: the index answers every field search once it is
+/// built, so a cap here made later searches miss whatever a large tag (a
+/// scenario, a long string list) holds past it, while the live search before
+/// the index existed found it. The depth guard only stops a malformed tag
+/// from recursing without end; real tags nest far less.
+pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut String) {
+    let _ = crate::app::references::visit_fields(*element, None, &mut |field, _| {
+        if let Some(text) = field_searchable_text(field.value())
+            && !text.is_empty()
+        {
+            append_searchable_text(blob, &text);
         }
-        if let Some(elements) = container_elements(&field) {
-            for (_, child) in elements {
-                collect_searchable_text(&child, blob, depth + 1);
-                if blob.len() >= CAP {
-                    return;
-                }
-            }
-            continue;
-        }
-        if let Some(nested) = field.as_struct() {
-            collect_searchable_text(&nested, blob, depth + 1);
-            continue;
-        }
-        let Some(text) = field_searchable_text(field.value()) else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        append_searchable_text(blob, &text);
-    }
-}
-
-/// A block's or an array's elements with their indices; `None` for any other
-/// field. Arrays hold fields like any block does, and the search skipped them.
-fn container_elements<'a>(field: &TagField<'a>) -> Option<Vec<(usize, TagStruct<'a>)>> {
-    if let Some(block) = field.as_block() {
-        return Some((0..block.len()).filter_map(|i| Some((i, block.element(i)?))).collect());
-    }
-    let array = field.as_array()?;
-    Some((0..array.len()).filter_map(|i| Some((i, array.element(i)?))).collect())
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 pub(in crate::app) fn append_searchable_text(blob: &mut String, text: &str) {
@@ -177,43 +182,30 @@ pub(in crate::app) fn append_searchable_text(blob: &mut String, text: &str) {
     blob.push_str(&text.to_ascii_lowercase());
 }
 
+/// The first field under `element` whose searchable text holds
+/// `query_lower`: its breadcrumb path below `path`, and the text.
 pub(in crate::app) fn first_field_value_match(
     element: &TagStruct,
     query_lower: &str,
     path: &str,
 ) -> Option<(String, String)> {
-    for field in element.fields() {
-        let clean = clean_field_name(field.name());
-        let field_path = if path.is_empty() {
-            clean.clone()
-        } else {
-            format!("{path}/{clean}")
-        };
-        if let Some(elements) = container_elements(&field) {
-            for (index, child) in elements {
-                if let Some(hit) =
-                    first_field_value_match(&child, query_lower, &format!("{field_path}[{index}]"))
-                {
-                    return Some(hit);
-                }
+    let mut walked = path.to_owned();
+    let mut hit = None;
+    let _ = crate::app::references::visit_fields(
+        *element,
+        Some((&mut walked, crate::app::references::FieldSegment::Clean)),
+        &mut |field, field_path| {
+            if let Some(text) = field_searchable_text(field.value())
+                && !text.is_empty()
+                && text.to_ascii_lowercase().contains(query_lower)
+            {
+                hit = Some((field_path.unwrap_or_default().to_owned(), text));
+                return std::ops::ControlFlow::Break(());
             }
-            continue;
-        }
-        if let Some(nested) = field.as_struct() {
-            if let Some(hit) = first_field_value_match(&nested, query_lower, &field_path) {
-                return Some(hit);
-            }
-            continue;
-        }
-        let Some(text) = field_searchable_text(field.value()) else {
-            continue;
-        };
-        if text.is_empty() || !text.to_ascii_lowercase().contains(query_lower) {
-            continue;
-        }
-        return Some((field_path, text));
-    }
-    None
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    hit
 }
 
 pub(in crate::app) fn field_searchable_text(value: Option<TagFieldData>) -> Option<String> {
@@ -221,9 +213,13 @@ pub(in crate::app) fn field_searchable_text(value: Option<TagFieldData>) -> Opti
         TagFieldData::String(s) | TagFieldData::LongString(s) => Some(s),
         TagFieldData::StringId(d) | TagFieldData::OldStringId(d) => Some(d.string),
         TagFieldData::TagReference(r) => r.group_tag_and_name.map(|(_, path)| path),
+        // An option is searched and shown by the name the editor shows, not
+        // the stored one with its `#help`, `!` or `{alias}` markup.
         TagFieldData::CharEnum { name, .. }
         | TagFieldData::ShortEnum { name, .. }
-        | TagFieldData::LongEnum { name, .. } => name,
+        | TagFieldData::LongEnum { name, .. } => {
+            name.map(|name| blam_tags::option_display_name(&name).into_owned())
+        }
         _ => None,
     }
 }
@@ -242,13 +238,11 @@ impl Baboon {
     /// Run a field-value search for the current query. If the in-memory index is
     /// ready it answers instantly from cache; otherwise it kicks off a live
     /// background scan (correct, slower) and builds the index for next time.
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_field_value_search(
         &mut self,
         query: &str,
         group: &str,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let display = query.trim().to_owned();
         if display.is_empty() {
@@ -263,34 +257,32 @@ impl Baboon {
             .field_index
             .is_ready_for(stamp.generation)
         {
-            // Over-fetch when group-filtering so the cap applies post-filter.
-            let raw_cap = if group_filter.is_empty() { 1000 } else { 8000 };
-            let hits = self.model.kits[self.model.active]
-                .field_index
-                .query(&query_lower, raw_cap);
+            // The group filter runs inside the query, before its cap, as the
+            // live search filters before it reads: capping first could leave
+            // the wanted group's tags behind thousands of others.
+            let model = &self.model;
+            let hits = model.kits[model.active].field_index.query_where(
+                &query_lower,
+                FIELD_SEARCH_CAP,
+                |key| {
+                    model.entry_for_key(key).is_some_and(|entry| {
+                        group_filter.is_empty() || model.group_label_matches(entry.group_tag, &group_filter)
+                    })
+                },
+            );
             let mut entries = Vec::new();
             let mut annotations = Vec::new();
             for (key, snippet) in hits {
-                if let Some(entry) = self.model.entry_for_key(&key).cloned() {
-                    if !group_filter.is_empty()
-                        && !self.model.group_label_matches(entry.group_tag, &group_filter)
-                    {
-                        continue;
-                    }
+                if let Some(entry) = model.entry_for_key(&key).cloned() {
                     entries.push(entry);
                     annotations.push(snippet);
-                    if entries.len() >= 1000 {
-                        break;
-                    }
                 }
             }
-            let note = entries
-                .is_empty()
-                .then(|| format!("No tag field values contain \"{display}\"."));
-            self.model.status = format!(
+            let note = field_search_note(&display, entries.len());
+            self.model.info(format!(
                 "Field search for \"{display}\": {} match(es) (indexed)",
                 entries.len()
-            );
+            ));
             self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
                 kit: self.model.active_kit_id(),
                 title: format!("Field value '{display}' ({})", entries.len()),
@@ -305,36 +297,47 @@ impl Baboon {
         if self.model.source().is_none() {
             return;
         }
-        let base_entries: Vec<TagEntry> = {
-            let source = self.model.source().expect("checked");
-            if source.all_entries.is_empty() {
-                source.entries.clone()
-            } else {
-                source.all_entries.clone()
+        // A loose folder mid-scan lists only the folders browsed so far:
+        // searching those would report "none found" for the rest.
+        let base_entries = match self.model.shared_listing_entries() {
+            Ok(entries) => entries,
+            Err(note) => {
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
+                    format!("Field value '{display}'"),
+                    note,
+                )));
+                return;
             }
         };
-        let entries: Vec<TagEntry> = if group_filter.is_empty() {
+        let entries: Arc<Vec<TagEntry>> = if group_filter.is_empty() {
             base_entries
         } else {
-            base_entries
-                .into_iter()
-                .filter(|entry| self.model.group_label_matches(entry.group_tag, &group_filter))
-                .collect()
+            Arc::new(
+                base_entries
+                    .iter()
+                    .filter(|entry| self.model.group_label_matches(entry.group_tag, &group_filter))
+                    .cloned()
+                    .collect(),
+            )
         };
         let tag_source = self.model.source().expect("checked").source.clone();
         self.search.field_value_searching = true;
-        self.model.status = format!("Searching field values for \"{display}\"…");
+        self.model.info(format!("Searching field values for \"{display}\"…"));
         let panic_query = display.clone();
+        let request = next_query_request();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::FieldValueSearchFinished {
                 stamp,
+                request,
                 query: display,
-                result: run_field_value_search(&tag_source, &entries, &query_lower),
+                result: Ok(run_field_value_search(&tag_source, &entries, &query_lower)),
             },
             move |error| WorkerMessage::FieldValueSearchFinished {
                 stamp,
+                request,
                 query: panic_query,
                 result: Err(error),
             },
@@ -345,9 +348,7 @@ impl Baboon {
 
     /// Build the in-memory searchable-text index in the background (idempotent —
     /// skips if already ready for this generation or already building).
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
-    pub(in crate::app) fn begin_build_field_index(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_build_field_index(&mut self, ctx: &egui::Context) {
         let stamp = self.model.kit_stamp();
         if self.model.kits[self.model.active]
             .field_index
@@ -359,18 +360,18 @@ impl Baboon {
         let Some(source) = self.model.source() else {
             return;
         };
-        let entries: Vec<TagEntry> = if source.all_entries.is_empty() {
-            source.entries.clone()
-        } else {
-            source.all_entries.clone()
-        };
         let tag_source = source.source.clone();
-        self.model.kits[self.model.active].field_index.mark_building();
+        // An index of a part-scanned loose folder would be marked ready and
+        // answer for the whole kit; wait for the full entry set.
+        let Ok(entries) = self.model.shared_listing_entries() else {
+            return;
+        };
+        self.model.kits[self.model.active].field_index.mark_building(stamp.generation);
         // A build that panicked used to leave the index building forever, and
         // a building index is never started again.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::FieldIndexBuilt {
                 stamp,
                 blobs: Ok(build_field_value_index(&tag_source, &entries)),
@@ -390,9 +391,7 @@ impl Model {
         if format_group_tag(group_tag).to_ascii_lowercase() == filter_lower {
             return true;
         }
-        self.names()
-            .name_for(group_tag)
-            .or_else(|| group_tag_to_extension(group_tag))
+        crate::app::references::group_extension(self.names(), group_tag)
             .unwrap_or_default()
             .to_ascii_lowercase()
             .contains(filter_lower)
@@ -403,6 +402,15 @@ impl Model {
 mod tests {
     use super::*;
     use crate::core::document::apply::apply_model_variant_ops;
+
+    /// A list stopped at the cap says so, rather than reading as exactly
+    /// that many matches.
+    #[test]
+    fn a_capped_field_search_says_there_may_be_more() {
+        assert!(field_search_note("x", 0).is_some_and(|note| note.contains("No tag field values")));
+        assert_eq!(field_search_note("x", 5), None);
+        assert!(field_search_note("x", FIELD_SEARCH_CAP).is_some_and(|note| note.contains("may be more")));
+    }
 
     /// Results belong to the kit the search ran in. They were tagged with the
     /// kit focused when they arrived, so switching workspace mid-search gave
@@ -419,7 +427,7 @@ mod tests {
         app.push_kit(Kit::empty(other, TagNameIndex::default()));
         app.model.active = 1;
 
-        app.handle_field_value_search_finished(stamp, "grass".to_owned(), Ok(Vec::new()));
+        app.handle_field_value_search_finished(stamp, next_query_request(), "grass", Ok(FieldValueSearch { matches: Vec::new(), unreadable: 0 }));
 
         let results = app
             .dialogs
@@ -427,6 +435,53 @@ mod tests {
             .expect("results")
             .results;
         assert_eq!(results.kit, searched);
+    }
+
+    /// There is one results window. A field search that answers after a
+    /// newer query opened there must not replace that query's results.
+    #[test]
+    fn a_field_search_overtaken_by_a_newer_query_is_dropped() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let stamp = KitStamp { kit, generation: app.model.kits[0].generation };
+        let request = next_query_request();
+        app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+            kit,
+            title: "References to x".to_owned(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: None,
+            ref_target: None,
+        }));
+
+        app.handle_field_value_search_finished(stamp, request, "grass", Ok(FieldValueSearch { matches: Vec::new(), unreadable: 0 }));
+
+        let title = app.dialogs.get::<QueryResultsWindow>().map(|window| window.results.title.clone());
+        assert_eq!(title.as_deref(), Some("References to x"));
+    }
+
+    /// A tag that cannot be read is counted, and the note says so: "none
+    /// found" is only true of the tags that were read.
+    #[test]
+    fn a_field_search_counts_the_tags_it_could_not_read() {
+        use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
+        let path = std::path::PathBuf::from("/nowhere/tags/a.sound");
+        let source = TagSource::SingleFile { path: path.clone() };
+        let entry = TagEntry {
+            key: "file:/nowhere/tags/a.sound".to_owned(),
+            display_path: "a.sound".to_owned(),
+            group_tag: u32::from_be_bytes(*b"snd!"),
+            group_name: Some("sound".into()),
+            location: TagEntryLocation::LooseFile(path),
+        };
+        let search = run_field_value_search(&source, &[entry], "grass");
+        assert!(search.matches.is_empty());
+        assert_eq!(search.unreadable, 1);
+        assert_eq!(
+            with_unreadable_count(field_search_note("grass", 0), search.unreadable).as_deref(),
+            Some("No tag field values contain \"grass\". 1 tag could not be read.")
+        );
+        assert_eq!(with_unreadable_count(None, 0), None);
     }
 
     #[test]
@@ -459,7 +514,7 @@ mod tests {
         .unwrap();
 
         let mut blob = String::new();
-        collect_searchable_text(&tag.root(), &mut blob, 0);
+        collect_searchable_text(&tag.root(), &mut blob);
         assert!(blob.contains("needle"), "{blob}");
         assert_eq!(
             first_field_value_match(&tag.root(), "needle", ""),
@@ -481,6 +536,15 @@ mod tests {
             .as_deref(),
             Some("alert")
         );
+        assert_eq!(
+            field_searchable_text(Some(TagFieldData::ShortEnum {
+                value: 1,
+                name: Some("alert#the help text".to_owned()),
+            }))
+            .as_deref(),
+            Some("alert"),
+            "an option's markup is not searchable text"
+        );
         // Numbers / padding carry no searchable text.
         assert_eq!(
             field_searchable_text(Some(TagFieldData::LongInteger(42))),
@@ -489,9 +553,36 @@ mod tests {
         assert_eq!(field_searchable_text(None), None);
     }
 
+    /// The index holds a large tag's text whole: a value far past the first
+    /// few kilobytes is found by an indexed search as by a live one.
+    #[test]
+    fn the_index_keeps_text_past_the_first_kilobytes_of_a_tag() {
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
+        let mut dirty = Dirty::default();
+        // Long names, as the block holds at most 64 variants.
+        let mut ops: Vec<ModelVariantOp> = (0..40)
+            .map(|index| ModelVariantOp::Create {
+                name: format!("filler_variant_{index:04}_{}", "x".repeat(100)),
+                regions: Vec::new(),
+            })
+            .collect();
+        ops.push(ModelVariantOp::Create {
+            name: "needle".to_owned(),
+            regions: Vec::new(),
+        });
+        apply_model_variant_ops(&mut tag, ops, &mut dirty);
+
+        let mut blob = String::new();
+        collect_searchable_text(&tag.root(), &mut blob);
+
+        assert!(blob.len() > 4000, "the fixture is larger than the old cap");
+        assert!(first_field_value_match(&tag.root(), "needle", "").is_some());
+        assert!(blob.contains("needle"), "the indexed text matches the live search");
+    }
+
     #[test]
     fn first_match_finds_a_string_id_value_and_path() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         apply_model_variant_ops(
             &mut tag,

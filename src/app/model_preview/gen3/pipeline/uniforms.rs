@@ -1,35 +1,83 @@
 //! What a pass's uniforms read: the frame's values, the view and node matrices, and the slot's uploaded maps.
 
-use super::super::super::{
-    HashMap, ModelGpuCamera, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, eye_position,
-    rotate_view_vector, unrotate_view_vector,
+use std::collections::HashMap;
+use crate::app::model_preview::{
+    common::camera::{ModelGpuCamera, eye_position, rotate_view_vector, unrotate_view_vector},
+    frame::ModelGpuFrame, renderer::RenderCore, data::RenderModelPreviewBatch,
 };
-use super::super::render::Gen3Game;
+use crate::app::model_preview::gen3::render::Gen3Game;
 use super::lighting::{
-    DOMINANT_DIRECTION, DOMINANT_INTENSITY, EXPOSURE, dominant_light, frame_probe,
+    DOMINANT_DIRECTION, DOMINANT_INTENSITY, H3_RENDER_EXPOSURE, dominant_light, frame_probe,
     lighting_constants,
 };
 use super::{
-    Gen3Animated, Gen3Material, Gen3State, Gen3Value, ImageTexels, Scalar, Type,
-    upload_image_linear,
+    Gen3Animated, Gen3Material, Gen3ShieldSettings, Gen3State, Gen3Value, ImageTexels, Scalar,
+    Type, upload_image_linear,
 };
 use crate::app::model_preview::common::image::Image;
 use eframe::glow;
 use eframe::glow::HasContext as _;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Uploaded textures of a geometry, by material then name.
+/// What a material texture is made from: the image, its mips, its texels and its sampler.
+type TextureKey = (usize, Option<usize>, ImageTexels, Option<crate::app::model_preview::common::image::Sampler>);
+
 #[derive(Default)]
 pub(in crate::app::model_preview) struct Gen3SlotTextures {
     id: Option<u64>,
     pub(super) materials: Vec<HashMap<String, glow::NativeTexture>>,
     /// The textures `materials` bind, by the image, mips, texels and sampler
     /// each was made from, kept across uploads (see `TexturePool`).
-    pool: crate::app::model_preview::renderer::TexturePool<(usize, Option<usize>, ImageTexels, Option<crate::app::model_preview::common::image::Sampler>), Arc<Image>>,
+    pool: crate::app::model_preview::renderer::TexturePool<TextureKey, Arc<Image>>,
     /// The shield's noise, by uniform.
     pub(super) shield: HashMap<String, glow::NativeTexture>,
+    /// The noise of each object's own shield override other than the one
+    /// `shield` holds, by the settings' address, then by uniform.
+    shield_overrides: Vec<(usize, HashMap<String, glow::NativeTexture>)>,
     /// Each of the game's own object lights' gels, of `id`.
     pub(in crate::app::model_preview) gels: Vec<Option<glow::NativeTexture>>,
+}
+
+impl Gen3SlotTextures {
+    /// Every map held, deleted, for a slot whose preview closed.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(in crate::app::model_preview) unsafe fn release(&mut self, gl: &glow::Context) {
+        self.id = None;
+        // The materials' textures are the pool's.
+        self.materials.clear();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            self.pool.begin();
+            self.pool.finish(gl);
+            let owned = self
+                .gels
+                .drain(..)
+                .flatten()
+                .chain(self.shield.drain().map(|(_, texture)| texture))
+                .chain(self.shield_overrides.drain(..).flat_map(|(_, maps)| maps.into_values()));
+            for texture in owned {
+                gl.delete_texture(texture);
+            }
+        }
+    }
+
+    /// The noise of `settings`, where it is an object's own set other than
+    /// the one [`Self::shield`] holds.
+    pub(super) fn shield_override(
+        &self,
+        settings: &Gen3ShieldSettings,
+    ) -> Option<&HashMap<String, glow::NativeTexture>> {
+        let key = std::ptr::from_ref(settings) as usize;
+        self.shield_overrides
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, maps)| maps)
+    }
 }
 
 /// `clip_position` as the matrix `mul(position, View_Projection)` wants: GLSL's
@@ -99,7 +147,12 @@ pub(in crate::app::model_preview) fn frame_value(
         .or_else(|| name.strip_prefix("v_lighting_constant_"))
         .and_then(|index| index.parse::<usize>().ok())
     {
-        return floats(lighting_constants(&frame_probe(frame))[index]);
+        // The index is the kit shader's, so one past the ten rows is unset
+        // rather than a panic.
+        return lighting_constants(&frame_probe(frame))
+            .get(index)
+            .copied()
+            .and_then(floats);
     }
     let eye = eye_position(&frame.camera);
     match name {
@@ -120,8 +173,8 @@ pub(in crate::app::model_preview) fn frame_value(
         "Camera_Position_PS" => floats([eye[0], eye[1], eye[2], 0.0]),
         // `setup_render_target_globals_with_exposure`, at the default
         // `camera_fx_settings`' stops.
-        "g_exposure" => floats([EXPOSURE, 128.0, 1.0, 1.0]),
-        "g_alt_exposure" => floats([1.0, EXPOSURE, 0.0, 0.0]),
+        "g_exposure" => floats([H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
+        "g_alt_exposure" => floats([1.0, H3_RENDER_EXPOSURE, 0.0, 0.0]),
         // `compute_scattering` skips the atmosphere below zero.
         "v_atmosphere_constant_1" => floats([0.0, 0.0, 0.0, -1.0]),
         "dynamic_environment_blend" => floats([1.0, 0.0, 0.0, 0.0]),
@@ -183,6 +236,10 @@ pub(in crate::app::model_preview) fn camera_to_world(frame: &ModelGpuFrame) -> [
 }
 
 /// A translated uniform's value, by its type.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn set_value(
     gl: &glow::Context,
     location: Option<&glow::NativeUniformLocation>,
@@ -212,9 +269,15 @@ pub(in crate::app::model_preview) unsafe fn set_value(
             (Type::Array(element, Some(length)), Gen3Value::FloatArray(rows))
                 if **element == Type::Vector(Scalar::Float, 4) =>
             {
-                let mut data = rows.clone();
-                data.resize(*length, [0.0; 4]);
-                gl.uniform_4_f32_slice(location, data.as_flattened());
+                // Uploaded in place when it fills the array; only a short one
+                // is copied, to pad it out.
+                if let Some(rows) = rows.get(..*length) {
+                    gl.uniform_4_f32_slice(location, rows.as_flattened());
+                } else {
+                    let mut data = rows.clone();
+                    data.resize(*length, [0.0; 4]);
+                    gl.uniform_4_f32_slice(location, data.as_flattened());
+                }
             }
             _ => {}
         }
@@ -222,6 +285,9 @@ pub(in crate::app::model_preview) unsafe fn set_value(
 }
 
 impl Gen3State {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn upload(
         &mut self,
         core: &mut RenderCore,
@@ -244,6 +310,11 @@ impl Gen3State {
             for (_, texture) in uploaded.shield.drain() {
                 gl.delete_texture(texture);
             }
+            for (_, maps) in uploaded.shield_overrides.drain(..) {
+                for (_, texture) in maps {
+                    gl.delete_texture(texture);
+                }
+            }
             let shields = frame.textures.iter().flat_map(|textures| textures.iter());
             let global = shields
                 .filter_map(|texture| texture.gen3.as_ref()?.shield.as_ref())
@@ -256,7 +327,7 @@ impl Gen3State {
                     gl,
                     &texture.image,
                     texture.texels,
-                    texture.mips.as_deref().map(Vec::as_slice),
+                    texture.mips.as_deref(),
                     texture.sampler,
                 ) {
                     uploaded.shield.insert(texture.uniform.clone(), found);
@@ -268,11 +339,44 @@ impl Gen3State {
                         gl,
                         &texture.image,
                         texture.texels,
-                        texture.mips.as_deref().map(Vec::as_slice),
+                        texture.mips.as_deref(),
                         texture.sampler,
                     ) {
                         uploaded.shield.insert(texture.uniform.clone(), found);
                     }
+                }
+            }
+            // Where each object takes its own settings (Halo 3's and ODST's
+            // shield), the noise of every other set it may bind: an object's
+            // own override, or the global settings beside the opened
+            // object's override.
+            if let Some(shields) = game.object_shields(frame) {
+                let address = |settings: &Gen3ShieldSettings| std::ptr::from_ref(settings) as usize;
+                let main = settings.map(address);
+                let others = shields
+                    .iter()
+                    .filter_map(|shield| shield.settings.as_deref())
+                    .chain(global.map(|shield| &*shield.settings));
+                for other in others {
+                    let key = address(other);
+                    if main == Some(key) || uploaded.shield_overrides.iter().any(|(known, _)| *known == key) {
+                        continue;
+                    }
+                    let maps = other
+                        .textures
+                        .iter()
+                        .filter_map(|texture| {
+                            let found = upload_image_linear(
+                                gl,
+                                &texture.image,
+                                texture.texels,
+                                texture.mips.as_deref(),
+                                texture.sampler,
+                            )?;
+                            Some((texture.uniform.clone(), found))
+                        })
+                        .collect();
+                    uploaded.shield_overrides.push((key, maps));
                 }
             }
             uploaded.gels = game
@@ -299,7 +403,7 @@ impl Gen3State {
                     for texture in &material.textures {
                         let image = &texture.image;
                         if let Some(uploaded) =
-                            upload(image, texture.texels, texture.mips.as_deref().map(Vec::as_slice), texture.sampler)
+                            upload(image, texture.texels, texture.mips.as_deref(), texture.sampler)
                         {
                             map.insert(texture.uniform.clone(), uploaded);
                         }
@@ -319,14 +423,15 @@ impl Gen3State {
     }
 
     /// The uploaded name for `uniform` on this draw, a chosen image if it
-    /// animates.
-    pub(super) fn uploaded_key(
+    /// animates. Borrowed for a still map, the usual case, so a draw builds
+    /// no name per texture.
+    pub(super) fn uploaded_key<'u>(
         &self,
         frame: &ModelGpuFrame,
         batch: &RenderModelPreviewBatch,
         material: &Gen3Material,
-        uniform: &str,
-    ) -> String {
+        uniform: &'u str,
+    ) -> Cow<'u, str> {
         let count = material
             .textures
             .iter()
@@ -343,20 +448,23 @@ impl Gen3State {
             && let Some(index) =
                 extension.frame(uniform, frame.function_values_of(object), frame.time, owner)
         {
-            return frame_key(uniform, index);
+            return Cow::Owned(frame_key(uniform, index));
         }
         let animation = material.animations.iter().find(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == uniform
         });
         match animation.filter(|_| count > 0) {
-            Some(animation) => frame_key(
+            Some(animation) => Cow::Owned(frame_key(
                 uniform,
                 animation.frame(count, frame.time, owner, frame.function_values_of(object)),
-            ),
-            None => uniform.to_owned(),
+            )),
+            None => Cow::Borrowed(uniform),
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn nodes(
         &self,
         gl: &glow::Context,
@@ -364,12 +472,13 @@ impl Gen3State {
         location: Option<&glow::NativeUniformLocation>,
         ty: &Type,
     ) {
-        let Type::Array(_, Some(nodes)) = ty else {
+        let Type::Array(element, Some(nodes)) = ty else {
             return;
         };
-        let Type::Array(element, _) = ty else {
+        // A zero-length array has no node to hold the spare.
+        if *nodes == 0 {
             return;
-        };
+        }
         let rows = match &**element {
             Type::Array(_, Some(rows)) => *rows,
             _ => 3,

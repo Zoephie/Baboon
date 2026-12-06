@@ -1,10 +1,17 @@
 name: Release
 
+# A versioned release builds when its tag is pushed. The rolling `dev` release
+# builds only once CI has passed on a push to `main`, and builds exactly the
+# commit CI tested: publishing on the push itself shipped commits whose tests
+# failed.
 on:
   push:
-    branches: [main]
     tags:
       - 'v*'
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 env:
@@ -14,14 +21,23 @@ env:
   # an old CMake; allow the runners' modern CMake (4.x) to configure it.
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
+# Every dev build shares one group, so a newer passing commit replaces an older
+# one still building; tagged releases each have their own.
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+  group: release-${{ github.event_name == 'workflow_run' && 'dev' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
 
 jobs:
   build:
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.os }}
+    # A CI run counts only when it passed, on a push (a pull request from a
+    # branch of the same name must not publish), in this repository.
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +58,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # The commit CI passed on, not the branch tip, which may have moved.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           submodules: recursive
 
       - uses: dtolnay/rust-toolchain@stable
@@ -66,16 +84,23 @@ jobs:
           # libopus is NOT needed — it's vendored + statically compiled.
           sudo apt-get install -y libxkbcommon-dev libasound2-dev libxcb1-dev
 
+      # Only the app ships, so only the app is built (the helper binaries
+      # that regenerate the bundled databases are not). `--locked` builds the
+      # committed Cargo.lock rather than whatever resolves today.
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --locked --bin Baboon
 
       - name: Stage artifact
         shell: bash
         run: |
           mkdir -p staging/${{ matrix.artifact }}
           cp target/release/${{ matrix.binary }} staging/${{ matrix.artifact }}/
-          cp -r definitions staging/${{ matrix.artifact }}/
-          cp -r docs staging/${{ matrix.artifact }}/
+          # build.rs mirrors definitions/ and docs/ beside the binary with
+          # only the files the app reads (no submodule .git, no planning
+          # notes), and the app runs against those copies in development too.
+          # Shipping the same copies keeps the two layouts identical.
+          cp -r target/release/definitions staging/${{ matrix.artifact }}/
+          cp -r target/release/docs staging/${{ matrix.artifact }}/
           cp README.md staging/${{ matrix.artifact }}/
 
       - name: Archive (tar.gz)
@@ -102,7 +127,7 @@ jobs:
     name: Publish
     needs: build
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_run'
     permissions:
       contents: write
     steps:
@@ -125,19 +150,40 @@ jobs:
           files: artifacts/*
           fail_on_unmatched_files: true
 
+      # Updated in place rather than deleted and made again: deleting first
+      # left a window with no dev release at all, and a failed create left none
+      # until the next push. The tag moves to the tested commit, the archives
+      # are replaced by name, and the release's target and notes are edited.
       - name: Dev rolling release
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          gh release delete dev --yes --cleanup-tag 2>/dev/null || true
-          gh release create dev artifacts/* \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "Development Build" \
-            --notes "Rolling build from \`main\`. Updated on every push.
+          NOTES="Rolling build from \`main\`. Updated on every push that passes CI.
 
-          Commit: [\`${GITHUB_SHA::7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})
+          Commit: [\`${SHA::7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${SHA})
           Built: $(date -u +'%Y-%m-%d %H:%M UTC')
 
           > These builds are unsigned. macOS users may need \`xattr -d com.apple.quarantine\` on the binary; Windows users will see a SmartScreen warning."
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/dev" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/dev" \
+              -f sha="$SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref=refs/tags/dev -f sha="$SHA" >/dev/null
+          fi
+          if gh release view dev >/dev/null 2>&1; then
+            gh release upload dev artifacts/* --clobber
+            gh release edit dev \
+              --target "$SHA" \
+              --prerelease \
+              --title "Development Build" \
+              --notes "$NOTES"
+          else
+            gh release create dev artifacts/* \
+              --target "$SHA" \
+              --prerelease \
+              --title "Development Build" \
+              --notes "$NOTES"
+          fi

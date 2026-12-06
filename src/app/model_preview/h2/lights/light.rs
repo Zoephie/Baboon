@@ -1,6 +1,6 @@
 //! Halo 2's sphere and frustum (gel) lights: read, and lit for a frame.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::flares::{H2Flare, H2FlareAt, read_h2_flare};
 use super::place::{
     BRIGHTEST, FIELD_OF_VIEW, NEAR_EDGE_BIAS, NEAR_EDGE_DIVISOR, light_value, scale_function,
@@ -8,7 +8,7 @@ use super::place::{
 };
 use super::{
     Dx9Layer, Dx9Light, FunctionValues, H2EffectLight, Image, SamplerKind, UNSET, attached, cross,
-    decode_image, has_flag, posed_on, rgb_colors_interpolate, rgb_interpolation_flags,
+    decode_image, has_flag, posed_on, rgb_colors_interpolate, RgbInterpolation,
 };
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// What `sub_8ED2A0` works a `light` out from, for the flare it submits.
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview::h2) struct H2Light {
-    pub(super) interpolation: i128,
+    pub(super) interpolation: RgbInterpolation,
     pub(super) size: [f32; 2],
     pub(super) specular: [[f32; 3]; 2],
     pub(super) diffuse: [[f32; 3]; 2],
@@ -98,14 +98,23 @@ pub(in crate::app::model_preview) fn light_can_shine(root: TagStruct<'_>) -> boo
             .is_some_and(|field| field.enum_is("lightmaps only"))
 }
 
+/// A light read.
+pub(super) struct ReadLight {
+    pub(super) light: H2Light,
+    /// Whether it lights the model on the sphere path.
+    pub(super) lights_model: bool,
+    pub(super) frustum: Option<H2Frustum>,
+    pub(super) flare: Option<Arc<H2Flare>>,
+}
+
 /// `sub_8EB720`, and what tool's postprocess gives a tag for the game: the
 /// light, whether it lights the model on the sphere path, and its flare. `None`
 /// for a light the game makes nothing of in a third person view.
 pub(super) fn read_h2_light(
     reader: &TagReader,
     path: &str,
-) -> Option<(H2Light, bool, Option<H2Frustum>, Option<Arc<H2Flare>>)> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+) -> Option<ReadLight> {
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     let flag = |option: &str| has_flag(root, "flags", option);
     if !light_can_shine(root) {
@@ -150,10 +159,10 @@ pub(super) fn read_h2_light(
         .filter(|radius| *radius != 0.0);
     let saturate = |colors: [[f32; 3]; 2]| colors.map(|color| color.map(|c| c.clamp(0.0, 1.0)));
     let light = H2Light {
-        interpolation: rgb_interpolation_flags(
-            has_flag(root, "interpolation flags", "blend in hsv"),
-            has_flag(root, "interpolation flags", "...more colors"),
-        ),
+        interpolation: RgbInterpolation {
+            hsv: has_flag(root, "interpolation flags", "blend in hsv"),
+            long_way: has_flag(root, "interpolation flags", "...more colors"),
+        },
         size,
         specular: saturate(specular),
         diffuse: saturate(diffuse),
@@ -180,7 +189,12 @@ pub(super) fn read_h2_light(
     };
     let lights_model = kind("sphere") && lit;
     let frustum = lit.then(|| read_h2_frustum(reader, root)).flatten();
-    Some((light, lights_model, frustum, flare))
+    Some(ReadLight {
+        light,
+        lights_model,
+        frustum,
+        flare,
+    })
 }
 
 /// The shape `sub_8EB100` and `sub_8E84F0` read from a frustum `light`, with
@@ -261,6 +275,37 @@ impl H2Light {
         }
         (brightness * 2.0).clamp(0.0, BRIGHTEST)
     }
+
+    /// What `sub_947870` takes from the light at `value`: its diffuse and
+    /// specular colors scaled by its brightness, and its size. None while
+    /// the light is out.
+    fn shine(&self, value: f32, time: f32) -> Option<Shine> {
+        let diffuse = self.diffuse_at(value, time)?;
+        let specular =
+            rgb_colors_interpolate(self.interpolation, self.specular[0], self.specular[1], value);
+        let brightness = self.shining(value, time);
+        let size = (1.0 - value) * self.size[0] + value * self.size[1];
+        Some(Shine {
+            color: diffuse.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            specular: specular.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            size,
+        })
+    }
+
+    /// Whether a light of this, made by `effect` if an effect made it,
+    /// changes with nothing but time.
+    fn animates(&self, effect: Option<&H2EffectLight>) -> bool {
+        self.color_animation.is_some()
+            || self.brightness_animation.is_some()
+            || effect.is_some_and(H2EffectLight::moves)
+    }
+}
+
+/// [`H2Light::shine`]'s colors and size.
+struct Shine {
+    color: [f32; 3],
+    specular: [f32; 3],
+    size: f32,
 }
 
 impl H2PointLight {
@@ -276,7 +321,7 @@ impl H2PointLight {
 
     /// Whether it changes with nothing but time.
     pub(crate) fn animates(&self) -> bool {
-        self.light.color_animation.is_some() || self.light.brightness_animation.is_some()
+        self.light.animates(self.effect.as_ref())
     }
 
     /// What `sub_947870` hands the passes this frame, if the light is on.
@@ -297,15 +342,11 @@ impl H2PointLight {
             onset,
         )?;
         let light = &self.light;
-        let diffuse = light.diffuse_at(value, time)?;
-        let specular = rgb_colors_interpolate(
-            light.interpolation,
-            light.specular[0],
-            light.specular[1],
-            value,
-        );
-        let brightness = light.shining(value, time);
-        let size = (1.0 - value) * light.size[0] + value * light.size[1];
+        let Shine {
+            color,
+            specular,
+            size,
+        } = light.shine(value, time)?;
         let radius = (light.radius * size).max(light.specular_radius * size);
         if radius <= UNSET {
             return None;
@@ -313,8 +354,8 @@ impl H2PointLight {
         let (position, _) = posed_on(self.node, self.position, [1.0, 0.0, 0.0], bones);
         Some(Dx9Light {
             position,
-            color: diffuse.map(|channel| (channel * brightness).min(BRIGHTEST)),
-            specular: specular.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            color,
+            specular,
             radius,
         })
     }
@@ -323,16 +364,21 @@ impl H2PointLight {
 impl H2Frustum {
     /// `sub_8E84F0` and `sub_946960` at `size`, for a marker's `position`.
     /// `falloff geometry` directional; gel animation rests at no offset.
+    /// None with no distance between falloff and cutoff, which the rows
+    /// divide by: the light reaches nothing then.
     pub(super) fn rows(
         &self,
         position: [f32; 3],
         forward: [f32; 3],
         up: [f32; 3],
         size: f32,
-    ) -> H2GelRows {
+    ) -> Option<H2GelRows> {
         let tan_x = self.half_view.tan();
         let tan_y = tan_x * self.stretch;
         let (falloff, cutoff) = (self.falloff * size, self.cutoff * size);
+        if cutoff <= falloff {
+            return None;
+        }
         let behind = self.near_width / tan_x * 0.5;
         let apex = std::array::from_fn(|axis| position[axis] - forward[axis] * behind);
         let left = cross(forward, up);
@@ -341,7 +387,7 @@ impl H2Frustum {
         let along = |axis: usize| (forward[axis] + up[axis] / tan_y) * scale * 0.5;
         let reach = forward.map(|axis| axis * scale);
         let edge = (cutoff - falloff) * 0.5 / NEAR_EDGE_DIVISOR;
-        H2GelRows {
+        Some(H2GelRows {
             apex,
             rows: [
                 [across(0), across(1), across(2), 0.0],
@@ -354,7 +400,7 @@ impl H2Frustum {
                     edge * scale * (behind + NEAR_EDGE_BIAS) + 0.5,
                 ],
             ],
-        }
+        })
     }
 }
 
@@ -364,7 +410,7 @@ impl H2GelLight {
     }
 
     pub(crate) fn animates(&self) -> bool {
-        self.light.brightness_animation.is_some() || self.light.color_animation.is_some()
+        self.light.animates(self.effect.as_ref())
     }
 
     pub(crate) fn gel(&self) -> Option<&Arc<Image>> {
@@ -387,21 +433,14 @@ impl H2GelLight {
             time,
             onset,
         )?;
-        let light = &self.light;
-        let diffuse = light.diffuse_at(value, time)?;
-        let size = (1.0 - value) * light.size[0] + value * light.size[1];
-        let brightness = light.shining(value, time);
+        let Shine {
+            color,
+            specular,
+            size,
+        } = self.light.shine(value, time)?;
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
         let (_, up) = posed_on(self.node, self.position, self.up, bones);
-        let rows = self.frustum.rows(position, forward, up, size);
-        let color = diffuse.map(|channel| (channel * brightness).min(BRIGHTEST));
-        let specular = rgb_colors_interpolate(
-            light.interpolation,
-            light.specular[0],
-            light.specular[1],
-            value,
-        );
-        let specular = specular.map(|channel| (channel * brightness).min(BRIGHTEST));
+        let rows = self.frustum.rows(position, forward, up, size)?;
         Some((
             Dx9Light {
                 position: rows.apex,
@@ -443,4 +482,19 @@ pub(crate) fn overbrighten(light: &Dx9Light) -> (Dx9Light, usize) {
     (dimmed, draws)
 }
 
-attached!(H2PointLight, H2GelLight, H2FlareAt);
+attached!(H2PointLight, H2GelLight);
+
+impl crate::app::model_preview::common::attached::Attached for H2FlareAt {
+    fn only_under(&self) -> Option<&(String, String)> {
+        self.only_under.as_ref()
+    }
+
+    fn on_attached(mut self, name: &str) -> Self {
+        crate::app::model_preview::effects::adopt_event_function(name, &mut self.scale_by, &mut self.object);
+        if let Some(super::flares::H2FlareEffect::Part(part)) = &mut self.effect {
+            part.on_attached(name);
+        }
+        crate::app::model_preview::common::attached::rename_region(&mut self.only_under, name);
+        self
+    }
+}

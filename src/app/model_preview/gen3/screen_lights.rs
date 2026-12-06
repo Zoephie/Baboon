@@ -6,11 +6,16 @@ use super::pipeline::Gen3Program;
 use super::shaders::Gen3Pass;
 use super::state::Gen3State;
 use eframe::glow::{self, HasContext as _};
+use crate::app::model_preview::common::math::{Rows, rows4_inverse, rows_product};
 
 impl Gen3State {
     /// Ready the screen lights over `accumulation`, `size` of it: its depth
     /// copied for the passes to read, then no depth test or culling, adding
     /// one to one into its colour alone, through the empty vertex array.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn begin_screen_lights(
         &mut self,
         gl: &glow::Context,
@@ -36,6 +41,10 @@ impl Gen3State {
     /// Bind each of `pass`'s textures that `texture` answers for to its own
     /// unit, in the pass's order; one it does not answer for keeps its unit
     /// and is left unset.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn bind_screen_light_textures(
         gl: &glow::Context,
         pass: &Gen3Pass,
@@ -55,6 +64,10 @@ impl Gen3State {
     }
 
     /// The scene's state again once the lights are drawn.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn end_screen_lights(gl: &glow::Context) {
         unsafe {
             gl.active_texture(glow::TEXTURE0);
@@ -65,42 +78,7 @@ impl Gen3State {
     }
 }
 
-type Matrix = [[f32; 4]; 4];
-
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| (0..4).map(|at| a[row][at] * b[at][column]).sum())
-    })
-}
-
-/// Gauss-Jordan with partial pivoting; none for a singular matrix.
-fn inverse(matrix: &Matrix) -> Option<Matrix> {
-    let mut left = *matrix;
-    let mut right: Matrix =
-        std::array::from_fn(|row| std::array::from_fn(|column| f32::from(u8::from(row == column))));
-    for column in 0..4 {
-        let pivot =
-            (column..4).max_by(|a, b| left[*a][column].abs().total_cmp(&left[*b][column].abs()))?;
-        if left[pivot][column].abs() < 1e-12 {
-            return None;
-        }
-        left.swap(column, pivot);
-        right.swap(column, pivot);
-        let scale = 1.0 / left[column][column];
-        for at in 0..4 {
-            left[column][at] *= scale;
-            right[column][at] *= scale;
-        }
-        for row in (0..4).filter(|row| *row != column) {
-            let factor = left[row][column];
-            for at in 0..4 {
-                left[row][at] -= factor * left[column][at];
-                right[row][at] -= factor * right[column][at];
-            }
-        }
-    }
-    Some(right)
-}
+type Matrix = Rows<4>;
 
 /// `screen_to_relative_world`: a pixel and its stored depth to the world, less
 /// `origin`, as the game's pixel-to-world matrix times a translation. Built
@@ -127,9 +105,9 @@ pub(in crate::app::model_preview) fn screen_to_relative_world(
         [0.0, 0.0, 1.0, -z],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    Some(multiply(
-        &translate,
-        &multiply(&inverse(&clip)?, &pixel_to_ndc),
+    Some(rows_product(
+        translate,
+        rows_product(rows4_inverse(&clip)?, pixel_to_ndc),
     ))
 }
 
@@ -145,14 +123,14 @@ mod tests {
             [1.0, 0.0, 3.0, 0.5],
             [0.0, 0.25, 0.0, 1.0],
         ];
-        let product = multiply(&matrix, &inverse(&matrix).unwrap());
+        let product = rows_product(matrix, rows4_inverse(&matrix).unwrap());
         for (row, values) in product.iter().enumerate() {
             for (column, value) in values.iter().enumerate() {
                 let identity = f32::from(u8::from(row == column));
                 assert!((value - identity).abs() < 1e-5, "{product:?}");
             }
         }
-        assert!(inverse(&[[0.0; 4]; 4]).is_none());
+        assert!(rows4_inverse(&[[0.0; 4]; 4]).is_none());
     }
 
     #[test]

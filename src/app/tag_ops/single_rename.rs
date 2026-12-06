@@ -3,13 +3,15 @@
 //! The windows that use it own their state and what applying does.
 
 use super::*;
-use crate::app::browser::bulk_rename::{
-    RenameIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
-    references_to_fix_title, rename_table_header, rename_table_row, template,
+use crate::app::browser::bulk_rename::template;
+use crate::app::ui_kit::review_rows::{
+    RowIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
+    RenameCells, references_to_fix_title, rename_table_header, rename_table_row,
 };
 
-/// Referring tags: display path and tag group.
-pub(in crate::app) type ReferenceRows = Vec<(String, u32)>;
+/// Referring tags: display path, borrowed from the window's state, and tag
+/// group.
+pub(in crate::app) type ReferenceRows<'a> = Vec<(&'a str, u32)>;
 
 /// What one Rename window shows.
 pub(in crate::app) struct SingleRename<'a> {
@@ -23,10 +25,10 @@ pub(in crate::app) struct SingleRename<'a> {
     /// The current name, without an extension.
     pub current: &'a str,
     /// Where it is now, shown when hovering the original name.
-    pub location: String,
+    pub location: std::borrow::Cow<'a, str>,
     /// The tag's extension, shown after the name in the table; none for a folder.
     pub extension: Option<&'a str>,
-    pub icon: RenameIcon,
+    pub icon: RowIcon,
     pub game: Option<GameId>,
     /// "Tag names" or "Folder names", for validation messages.
     pub noun: &'a str,
@@ -34,10 +36,12 @@ pub(in crate::app) struct SingleRename<'a> {
     pub error: Option<&'a str>,
     /// Text about what the rename does, under the table: a sentence, and
     /// optionally a smaller detail.
-    pub notes: Option<(String, Option<String>)>,
+    /// Borrowed where the text is fixed, as most of it is: the window
+    /// builds this every frame it draws.
+    pub notes: Option<(std::borrow::Cow<'a, str>, Option<&'a str>)>,
     /// The known referring tags (display path, tag group) and a note about
     /// the list, or `None` to leave the references box out.
-    pub references: Option<(ReferenceRows, Vec<String>)>,
+    pub references: Option<(ReferenceRows<'a>, Vec<String>)>,
     /// The scripts with paths to fix, listed after the referring tags.
     pub scripts: ScriptRows,
     pub apply_hover: &'a str,
@@ -58,6 +62,8 @@ pub(in crate::app) struct SingleRenameResponse {
 }
 
 /// Draw a Rename window's contents, header to footer.
+// `SingleRename` is a bundle of `&mut` borrows, moved in for the call.
+#[allow(clippy::needless_pass_by_value)]
 pub(in crate::app) fn draw_single_rename(
     cx: &Ctx,
     ui: &mut Ui,
@@ -65,13 +71,9 @@ pub(in crate::app) fn draw_single_rename(
     rename: SingleRename,
 ) -> SingleRenameResponse {
     let mut result = SingleRenameResponse::default();
-    if crate::app::search::draw_icon_window_header_with_help(
-        ui,
-        "Rename",
-        ButtonIcon::Rename,
-        open,
-        ("About Renaming", rename.field_id.with("about")),
-    ) {
+    if WindowHeader::new("Rename").icon(ButtonIcon::Rename).close(open)
+        .help("About Renaming", rename.field_id.with("about")).no_gap().draw(ui)
+    {
         cx.send(crate::app::help::HelpCommand::ShowDocSection(
             crate::app::help::RENAMING_HELP_SECTION,
         ));
@@ -156,17 +158,14 @@ pub(in crate::app) fn draw_single_rename(
                 column,
                 rename.icon,
                 rename.game,
-                &original,
-                &rename.location,
-                &renamed,
-                color,
+                RenameCells { original: &original, original_hover: &rename.location, renamed: &renamed, color },
             );
         });
         if let Some((note, detail)) = &rename.notes {
             ui.add_space(10.0);
-            ui.label(RichText::new(note).color(text_dark()));
+            ui.label(RichText::new(note.as_ref()).color(text_dark()));
             if let Some(detail) = detail {
-                ui.label(RichText::new(detail).small().color(subtle_dark()));
+                ui.label(RichText::new(*detail).small().color(subtle_dark()));
             }
         }
         if let Some((rows, notes)) = &rename.references {

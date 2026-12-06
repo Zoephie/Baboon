@@ -154,19 +154,22 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "target-language",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "compress_more|compress_most",
@@ -176,19 +179,22 @@
           "values": [
             "compress_more",
             "compress_most"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "audio-configuration",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -205,7 +211,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -222,7 +229,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "target-language",
@@ -246,13 +254,15 @@
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -281,7 +291,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -310,7 +321,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -327,7 +339,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "target-language",
@@ -357,13 +370,15 @@
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -380,7 +395,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "target-language",
@@ -398,13 +414,15 @@
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -427,7 +445,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -450,7 +469,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -473,19 +493,22 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -508,19 +531,22 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -543,19 +569,22 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument.",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -584,7 +613,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -619,7 +649,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -654,7 +685,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "sound-config",
@@ -666,13 +698,15 @@
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "???",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "???",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -707,7 +741,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -730,7 +765,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -753,7 +789,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -776,7 +813,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "target-language",
@@ -800,13 +838,15 @@
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -1354,13 +1394,15 @@
           "name": "downmix",
           "type": "optional_string",
           "description": "Down mix the adpcm sample (downmix). This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "bank:suffix-where-suffix-is-a-fmod-bank-suffix",
           "type": "optional_string",
           "description": "Specify the fmod soundbank that should contain this sound. This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -1386,13 +1428,15 @@
           "name": "downmix",
           "type": "optional_string",
           "description": "Down mix the adpcm sample (downmix). This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "bank:suffix-where-suffix-is-a-fmod-bank-suffix",
           "type": "optional_string",
           "description": "Specify the fmod soundbank that should contain this sound. This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -1418,7 +1462,8 @@
           "name": "downmix",
           "type": "optional_string",
           "description": "Down mix the adpcm sample (downmix). This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "type",
@@ -1430,7 +1475,8 @@
           "name": "bank:suffix-where-suffix-is-a-fmod-bank-suffix",
           "type": "optional_string",
           "description": "Specify the fmod soundbank that should contain this sound. This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -1720,19 +1766,22 @@
           "name": "scenario",
           "type": "path_tag",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "append",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "sound-configuration",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "platform",
@@ -1741,7 +1790,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -1764,19 +1814,22 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         },
         {
           "name": "dedicated-server",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         },
         {
           "name": "use-fmod-data",
           "type": "optional_string",
           "description": "??? This is an optional argument",
-          "required": false
+          "required": false,
+          "keyword": true
         }
       ]
     },
@@ -1799,7 +1852,8 @@
           "required": false,
           "values": [
             "pc"
-          ]
+          ],
+          "keyword": true
         }
       ]
     },
@@ -2326,21 +2380,28 @@
       "args": [
         {
           "name": "debug",
-          "type": "string",
-          "description": "Argument documented by the command syntax.",
-          "required": false
+          "type": "enum",
+          "description": "Compile with debug information: passed as -debug. This is an optional argument",
+          "required": false,
+          "values": [
+            "-debug"
+          ],
+          "keyword": true
         },
         {
           "name": "pdb-path",
           "type": "string",
-          "description": "Argument documented by the command syntax.",
-          "required": false
+          "description": "Where the debug symbols go: passed as -pdb-path=<path>. This is an optional argument",
+          "required": false,
+          "prefix": "-pdb-path=",
+          "keyword": true
         },
         {
           "name": "platform",
           "type": "string",
           "description": "Argument documented by the command syntax.",
-          "required": true
+          "required": true,
+          "keyword": true
         }
       ]
     }

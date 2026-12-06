@@ -1,11 +1,14 @@
-//! Light volume widgets: their frames, read and posed.
+//! Light volume widgets (`mgs2`): their frames, read and posed, drawn by
+//! `light_volume_render` as a row of screen-facing sprites along a marker.
+//! Read from the Xbox 360 build's symbols; what tool's postprocess
+//! (`sub_5251C0`) fills in for the game is filled in here.
 
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::{
     AntennaQuad, Image, SamplerKind, ViewFrame, argb, decode_image, dot, elements,
-    function_slot_of, has_flag, object_block, posed_on, rgb_colors_interpolate,
-    rgb_interpolation_flags,
+    function_slot_of, has_flag, posed_on, rgb_colors_interpolate,
+    RgbInterpolation,
 };
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
@@ -38,7 +41,7 @@ pub(crate) struct CeLightVolume {
     brightness: [f32; 2],
     source: Option<usize>,
     count: usize,
-    interpolation: i128,
+    interpolation: RgbInterpolation,
     /// `light_volume_interpolate_frames` lerps the first frame with itself,
     /// so the first is the one that draws.
     frame: LightVolumeFrame,
@@ -81,7 +84,7 @@ fn read_light_volume(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeLightVolume> {
-    let tag = reader.load(path, "light_volume", b"mgs2").ok()?;
+    let tag = reader.load(path, "light_volume", *b"mgs2").ok()?;
     let root = tag.root();
     let frame = read_frame(*elements(root, "frames").first()?);
     let count = root.read_int_any("count").unwrap_or(0).max(0) as usize;
@@ -99,12 +102,12 @@ fn read_light_volume(
         .filter(|path| !path.is_empty())
     {
         Some(map) => {
-            let bitmap = reader.load(&map, "bitmap", b"bitm").ok()?;
+            let bitmap = reader.load(&map, "bitmap", *b"bitm").ok()?;
             let sequence = root.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
             let index = sequence_first_image(&bitmap, sequence);
             Arc::new(decode_image(reader, &map, SamplerKind::Texture2D, index)?)
         }
-        None => super::super::super::materials::read_glow(reader)?,
+        None => crate::app::model_preview::materials::read_glow(reader)?,
     };
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let mut brightness = [
@@ -124,10 +127,10 @@ fn read_light_volume(
         brightness,
         source: source_slot,
         count,
-        interpolation: rgb_interpolation_flags(
-            has_flag(root, "flags", "interpolate color in hsv"),
-            has_flag(root, "flags", "...more colors"),
-        ),
+        interpolation: RgbInterpolation {
+            hsv: has_flag(root, "flags", "interpolate color in hsv"),
+            long_way: has_flag(root, "flags", "...more colors"),
+        },
         frame,
         image,
     })
@@ -140,19 +143,13 @@ pub(in crate::app::model_preview) fn read_ce_light_volumes(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeLightVolume> {
-    let Some(block) = object_block(object, "widgets") else {
-        return Vec::new();
-    };
-    let group = u32::from_be_bytes(*b"mgs2");
-    elements(block, "widgets")
-        .iter()
-        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
-        .filter(|(kind, path)| *kind == group && !path.is_empty())
-        .filter_map(|(_, path)| read_light_volume(reader, &path, owner, markers))
+    super::ce_widget_paths(object, *b"mgs2")
+        .into_iter()
+        .filter_map(|path| read_light_volume(reader, &path, owner, markers))
         .collect()
 }
 
-impl super::super::functions::ReadsOutputs for CeLightVolume {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLightVolume {
     fn object(&self) -> u8 {
         self.object
     }
@@ -172,7 +169,7 @@ impl CeLightVolume {
     pub(crate) fn quads(
         &self,
         outputs: &[f32; 4],
-        active: &[bool; 4],
+        active: [bool; 4],
         bones: Option<&[[f32; 4]]>,
         view: &ViewFrame,
     ) -> Vec<AntennaQuad> {

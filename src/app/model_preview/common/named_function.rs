@@ -25,6 +25,12 @@ impl NamedFunction {
     }
 }
 
+/// The function under `holder`'s struct `name`, at its `function` field:
+/// how Halo 2's light volumes and liquids hold theirs.
+pub(in crate::app::model_preview) fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
+    tag_function_at(&holder.descend(name)?, "function")
+}
+
 /// The `mapping_function` `name` under `holder`, as the engine's function:
 /// a later engine's blob, a Halo 2 byte block, or Halo 2's laid-out fields.
 pub(in crate::app::model_preview) fn tag_function_at(
@@ -58,4 +64,16 @@ fn laid_out_function(mapping: TagStruct<'_>) -> Option<TagFunction> {
         bytes.extend(value.read_real("Value")?.to_le_bytes());
     }
     crate::app::editor::function_editor::h2_tag_function(&bytes)
+}
+
+/// What tool's `c_function_definition_editor` makes of a fixed value: a
+/// Halo 2 function of type `kind`, clamped to `value` at both ends.
+pub(in crate::app::model_preview) fn clamped_function(
+    kind: blam_tags::tag_function::FunctionType,
+    value: f32,
+) -> Option<TagFunction> {
+    use blam_tags::tag_function::{FunctionEncoding, H2Function};
+    let mut function = H2Function::new(kind);
+    function.set_clamp_range(value, value).ok()?;
+    TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()
 }

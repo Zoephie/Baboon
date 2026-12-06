@@ -1,10 +1,10 @@
 //! Reading a light volume definition, and the volumes on an object's markers.
 
-use super::super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::lod::{DistanceVolumeLod, max_profile_count, precompiles};
 use super::property::{Gen3VolumeProperty, Gen3VolumeState, SEEDS, VolumeProperties, volume_seeds};
 use super::{
-    EffectTimes, Extension, FIXED_EXPOSURE, Gen3Bitmap, Gen3Blend, MarkerFrame, Sampler,
+    EffectTimes, Extension, FIXED_EXPOSURE, Gen3Bitmap, Gen3Blend, MarkerFrame, PartFollow, Sampler,
     SamplerKind, elements, for_each_attached_part, has_flag, inline_real, part_frame,
     read_gen3_bitmap, read_h3_definition, read_part_placement, resolve_embedded_method,
     stops_alt_exposure,
@@ -36,7 +36,7 @@ pub(crate) struct Gen3VolumeDefinition {
     /// None for Reach's `circular`, which samples no map.
     pub(super) bitmap: Option<Gen3Bitmap>,
     pub(super) sampler: Option<Sampler>,
-    pub(super) sort_layer: i32,
+    pub(super) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
     /// Reach's and Halo 4's: its own colour, exposure and level of detail.
     pub(super) own_terms: bool,
     /// Reach's `albedo` `circular`: `center_offset` and `falloff`.
@@ -134,8 +134,9 @@ pub(crate) struct Gen3LightVolumeAt {
     pub(super) node: usize,
     pub(super) position: [f32; 3],
     pub(super) forward: [f32; 3],
-    /// `use parent position but world orientation`: its forward does not turn.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward still ([`PartFollow`]).
+    pub(super) follow: PartFollow,
     pub(super) only_under: Option<(String, String)>,
     pub(super) scale_by: String,
     /// `secondary scale`, the effect's `b`.
@@ -146,7 +147,7 @@ pub(crate) struct Gen3LightVolumeAt {
     pub(crate) definition: Arc<Gen3VolumeDefinition>,
 }
 
-pub(super) fn read_definition(
+pub(in crate::app::model_preview) fn read_definition(
     reader: &TagReader,
     element: TagStruct<'_>,
 ) -> Option<Gen3VolumeDefinition> {
@@ -183,24 +184,28 @@ pub(super) fn read_definition(
     let (bitmap, sampler) = if circular.is_some() {
         (None, None)
     } else {
-        let parameters = elements(shader, "parameters");
-        let base = parameters.iter().find(|parameter| {
-            parameter.read_string_id("parameter name").as_deref() == Some("base_map")
-        })?;
-        let map = base
-            .read_tag_ref_path("bitmap")
-            .filter(|path| !path.is_empty())?;
+        // The resolved method first: it also holds a map the shader leaves
+        // at its option's default, which its own parameters don't list.
         let baked = resolved.as_ref().and_then(|resolved| {
-            super::super::super::super::gen3::materials::read_resolved_map(
+            crate::app::model_preview::gen3::materials::read_resolved_map(
                 reader, resolved, "base_map",
             )
         });
         match baked {
             Some((bitmap, sampler)) => (Some(bitmap), Some(sampler)),
-            None => (
-                Some(read_gen3_bitmap(reader, &map, 0, SamplerKind::Texture2D)?),
-                None,
-            ),
+            None => {
+                let parameters = elements(shader, "parameters");
+                let base = parameters.iter().find(|parameter| {
+                    parameter.read_string_id("parameter name").as_deref() == Some("base_map")
+                })?;
+                let map = base
+                    .read_tag_ref_path("bitmap")
+                    .filter(|path| !path.is_empty())?;
+                (
+                    Some(read_gen3_bitmap(reader, &map, 0, SamplerKind::Texture2D)?),
+                    None,
+                )
+            }
         }
     };
     let blend = definition.blend(&options);
@@ -223,7 +228,7 @@ pub(super) fn read_definition(
         blend,
         sampler,
         bitmap,
-        sort_layer: super::super::super::super::particles::gen3_sort_layer(shader),
+        sort_layer: crate::app::model_preview::particles::gen3_sort_layer(shader),
         own_terms,
         circular,
         depth_fade,
@@ -243,7 +248,7 @@ pub(super) fn read_definition(
 /// game's reader resolves the material, which only its drawing reads.
 pub(in crate::app::model_preview) fn read_material_definition(
     element: TagStruct<'_>,
-    sort_layer: i32,
+    sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
     material: (Box<dyn Extension>, u32),
 ) -> Option<Gen3VolumeDefinition> {
     let flagged = |wanted: &str| has_flag(element, "flags", wanted);
@@ -282,7 +287,7 @@ pub(in crate::app::model_preview) fn read_h3_light_volumes(
         if part.group != volume_group {
             return;
         }
-        let Ok(tag) = reader.load(&part.path, "light_volume_system", b"ltvl") else {
+        let Ok(tag) = reader.load(&part.path, "light_volume_system", *b"ltvl") else {
             return;
         };
         let (offset, yaw, pitch) = read_part_placement(part.part);
@@ -292,14 +297,14 @@ pub(in crate::app::model_preview) fn read_h3_light_volumes(
             };
             for marker in &part.effect.locations(markers, &part.marker, &frame) {
                 let (place, node) = frame(marker);
-                let (place, node) = part.placed(place, node);
+                let (place, node, follow) = part.placed(place, node);
                 let place = part_frame(&place, offset, yaw, pitch);
                 volumes.push(Gen3LightVolumeAt {
                     object: owner,
                     node,
                     position: place.position,
                     forward: place.axes[0],
-                    world_oriented: part.world_oriented,
+                    follow,
                     only_under: marker.only_under.clone(),
                     scale_by: part.effect.scale_by.clone(),
                     secondary_by: part.effect.secondary_by.clone(),

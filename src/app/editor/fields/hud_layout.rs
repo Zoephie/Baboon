@@ -33,17 +33,26 @@ fn documentation<'a>(
         })
 }
 
+/// A collapsible section the HUD layout draws over some of a struct's
+/// fields: its title, the ordinals of the fields it holds, and the
+/// documentation it shows.
+#[derive(Clone, Copy)]
+struct HudSection<'a> {
+    title: &'a str,
+    ordinals: &'a [usize],
+    doc: Option<&'a HudDoc<'a>>,
+}
+
 fn section(
     ui: &mut Ui,
     st: TagStruct<'_>,
-    title: &str,
-    path: &str,
-    ordinals: &[usize],
-    doc: Option<&HudDoc<'_>>,
-    depth: usize,
+    scope: FieldScope<'_>,
+    section: HudSection<'_>,
     edit: &mut FieldEditContext<'_>,
     contents: impl FnOnce(&mut Ui, &mut FieldEditContext<'_>),
 ) {
+    let FieldScope { depth, path_prefix: path, .. } = scope;
+    let HudSection { title, ordinals, doc } = section;
     let mut anchors = st
         .fields_all()
         .filter(|field| ordinals.contains(&field.ordinal()))
@@ -69,8 +78,8 @@ fn section(
     };
     draw_foundation_group(
         ui,
-        title.to_owned(),
-        ("hud_section", strip_element_indices(path), title),
+        title,
+        ("hud_section", blam_tags::field_path::strip_indices(path, true), title),
         depth,
         default_open,
         open,
@@ -92,16 +101,7 @@ fn body_documentation(
         return;
     }
     mark_find_render_cell(ui, edit.tag_key, &doc_path);
-    if ui
-        .data(|data| data.get_temp::<String>(field_jump_target_id()))
-        .as_deref()
-        == Some(doc_path.as_str())
-    {
-        ui.scroll_to_cursor(Some(egui::Align::Center));
-        ui.data_mut(|data| {
-            data.remove::<String>(field_jump_target_id());
-        });
-    }
+    consume_field_jump(ui, edit, &doc_path, 28.0);
     Frame::NONE
         .fill(foundation_documentation_bg())
         .inner_margin(egui::Margin::same(20))
@@ -134,12 +134,10 @@ fn subheading(
 pub(super) fn draw_hud_struct(
     ui: &mut Ui,
     st: TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
+    let FieldScope { depth, path_prefix: path, .. } = scope;
     if !is_h2_hud_function_tag(edit.game, edit.group_tag) {
         return false;
     }
@@ -165,27 +163,21 @@ pub(super) fn draw_hud_struct(
             section(
                 ui,
                 st,
-                "Widget States",
-                path,
-                &flags,
-                doc.as_ref(),
-                depth,
+                scope,
+                HudSection { title: "Widget States", ordinals: &flags, doc: doc.as_ref() },
                 edit,
                 |ui, edit| {
                     body_documentation(ui, path, doc.as_ref(), edit);
                     draw_selected_fields(
                         ui,
                         &st,
-                        names,
-                        depth + 1,
-                        expert_mode,
-                        path,
+                        FieldScope { depth: depth + 1, ..scope },
                         edit,
                         &flags,
                     );
                 },
             );
-            draw_selected_fields(ui, &st, names, depth, expert_mode, path, edit, &remaining);
+            draw_selected_fields(ui, &st, scope, edit, &remaining);
             true
         }
         "hud_widget_effect_block_struct" => {
@@ -214,7 +206,7 @@ pub(super) fn draw_hud_struct(
                     ui, doc.title, doc.body, depth, path, doc.index, edit,
                 );
             }
-            draw_selected_fields(ui, &st, names, depth, expert_mode, path, edit, &remaining);
+            draw_selected_fields(ui, &st, scope, edit, &remaining);
             for (title, old_title, slots, axes) in [
                 (
                     "Scale",
@@ -234,11 +226,8 @@ pub(super) fn draw_hud_struct(
                 section(
                     ui,
                     st,
-                    title,
-                    path,
-                    slots,
-                    doc.as_ref(),
-                    depth,
+                    scope,
+                    HudSection { title, ordinals: slots, doc: doc.as_ref() },
                     edit,
                     |ui, edit| {
                         body_documentation(ui, path, doc.as_ref(), edit);
@@ -258,10 +247,7 @@ pub(super) fn draw_hud_struct(
                             draw_selected_fields(
                                 ui,
                                 &st,
-                                names,
-                                depth + 1,
-                                expert_mode,
-                                path,
+                                FieldScope { depth: depth + 1, ..scope },
                                 edit,
                                 &[*ordinal],
                             );

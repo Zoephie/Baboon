@@ -7,6 +7,7 @@
 
 use super::*;
 use std::marker::PhantomData;
+use crate::app::shell::spawn_background;
 
 /// How many decoded thumbnails are held at once.
 ///
@@ -39,6 +40,15 @@ pub(in crate::app) const DEFAULT_CELL: f32 = 96.0;
 pub(in crate::app) const CELL_CAPTION: f32 = 30.0;
 pub(in crate::app) const CELL_GAP: f32 = 8.0;
 
+/// The edge a hover preview asks its thumbnail to be decoded at.
+pub(in crate::app) const HOVER_THUMBNAIL_EDGE: u32 = 256;
+
+/// The edge a grid cell `cell` points wide asks its thumbnail to be decoded
+/// at: twice the cell, so it stays sharp on a high-DPI display.
+pub(in crate::app) fn cell_thumbnail_edge(cell: f32) -> u32 {
+    ((cell * 2.0).round() as u32).max(MIN_CELL as u32)
+}
+
 /// A bounded, least-recently-drawn thumbnail cache.
 ///
 /// `None` is cached as well as `Some`: a bitmap that fails to decode — an empty
@@ -50,11 +60,23 @@ pub(in crate::app) struct ThumbnailCache {
     pub(in crate::app) entries: HashMap<String, Thumbnail>,
     /// Monotonic draw counter; `Thumbnail::used` is a stamp from it.
     clock: u64,
+    /// The egui pass a grid last drew in, and the clock when that pass began.
+    /// Thumbnails used since then are on screen and never evicted: with more
+    /// visible cells than the cap, evicting them made the grid re-decode
+    /// forever and never settle. `None` until a grid draws: a cache filled
+    /// outside any pass (a worker's batch, a test) protects nothing.
+    frame: u64,
+    frame_start: Option<u64>,
 }
 
 pub(in crate::app) struct Thumbnail {
     texture: Option<egui::TextureHandle>,
     used: u64,
+    /// The edge it was asked to be decoded at (`u32::MAX` for one that could
+    /// not be made, which no size will fix). Cached by key alone, a
+    /// thumbnail decoded for a small cell was drawn soft in a large one, or
+    /// in a hover preview, until it happened to be evicted.
+    edge: u32,
     /// The loose file's modified time when this was decoded; `None` for tags
     /// that live in a pak or cache, which do not change underneath.
     modified: Option<std::time::SystemTime>,
@@ -66,28 +88,80 @@ fn loose_tag_modified(key: &str) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// A cached thumbnail: made, or tried and failed (done, so not loading).
+#[derive(Clone)]
+pub(in crate::app) enum CachedThumbnail {
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+impl CachedThumbnail {
+    pub(in crate::app) fn texture(self) -> Option<egui::TextureHandle> {
+        match self {
+            Self::Ready(texture) => Some(texture),
+            Self::Failed => None,
+        }
+    }
+}
+
 impl ThumbnailCache {
-    pub(in crate::app) fn get(&mut self, key: &str) -> Option<Option<egui::TextureHandle>> {
+    /// The thumbnail cached for `key`; `None` when nothing is cached yet.
+    pub(in crate::app) fn get(&mut self, key: &str) -> Option<CachedThumbnail> {
         self.clock += 1;
         let clock = self.clock;
         let thumbnail = self.entries.get_mut(key)?;
         thumbnail.used = clock;
-        Some(thumbnail.texture.clone())
+        Some(thumbnail.texture.clone().map_or(CachedThumbnail::Failed, CachedThumbnail::Ready))
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn contains(&self, key: &str) -> bool {
         self.entries.contains_key(key)
     }
 
+    /// Whether the cached thumbnail for `key` will do at `edge`: there is one,
+    /// and it was decoded at least that large (or cannot be made at all).
+    pub(in crate::app) fn covers(&self, key: &str, edge: u32) -> bool {
+        self.entries.get(key).is_some_and(|thumbnail| thumbnail.texture.is_none() || thumbnail.edge >= edge)
+    }
+
+    /// Cache `texture` for `key` as if it were decoded just now, from the
+    /// file as it is.
+    #[cfg(test)]
     pub(in crate::app) fn insert(&mut self, key: String, texture: Option<egui::TextureHandle>) {
+        let modified = loose_tag_modified(&key);
+        self.insert_at(key, texture, u32::MAX, modified);
+    }
+
+    /// Note that drawing is in egui pass `frame`, so what it uses from here
+    /// on counts as on screen.
+    pub(in crate::app) fn mark_frame(&mut self, frame: u64) {
+        if frame != self.frame || self.frame_start.is_none() {
+            self.frame = frame;
+            self.frame_start = Some(self.clock);
+        }
+    }
+
+
+    /// Cache `texture` for `key`, decoded for `edge` from the file as it was
+    /// at `modified`. That time is read before the decode, not here: a save
+    /// landing while the worker decoded would otherwise store the stale
+    /// thumbnail under the new time, and `revalidate` would never drop it.
+    pub(in crate::app) fn insert_at(
+        &mut self,
+        key: String,
+        texture: Option<egui::TextureHandle>,
+        edge: u32,
+        modified: Option<std::time::SystemTime>,
+    ) {
         self.clock += 1;
         let used = self.clock;
-        let modified = loose_tag_modified(&key);
         self.entries.insert(
             key,
             Thumbnail {
                 texture,
                 used,
+                edge,
                 modified,
             },
         );
@@ -97,9 +171,13 @@ impl ThumbnailCache {
     }
 
     fn evict_oldest(&mut self) {
+        // Only what was not drawn in the latest pass. When everything was,
+        // the cache stays over the cap for as long as that many are shown.
+        let frame_start = self.frame_start.unwrap_or(u64::MAX);
         let mut by_age: Vec<(u64, String)> = self
             .entries
             .iter()
+            .filter(|(_, thumbnail)| thumbnail.used <= frame_start)
             .map(|(key, thumbnail)| (thumbnail.used, key.clone()))
             .collect();
         by_age.sort_unstable_by_key(|(used, _)| *used);
@@ -113,11 +191,55 @@ impl ThumbnailCache {
     /// was decoded. The libraries used to clear everything on any generation
     /// bump (a save elsewhere, a rename, the periodic refresh noticing one
     /// file) and re-read and re-decode every visible thumbnail.
+    ///
+    /// Only the listing half runs here; the file times are read by
+    /// [`drop_modified_thumbnails`] off the UI thread in the app, since a cache
+    /// holds up to 512 entries and each would be a stat.
+    #[cfg(test)]
     pub(in crate::app) fn revalidate(&mut self, still_listed: impl Fn(&str) -> bool) {
-        self.entries.retain(|key, thumbnail| {
-            still_listed(key) && loose_tag_modified(key) == thumbnail.modified
-        });
+        self.forget_unlisted(still_listed);
+        self.entries.retain(|key, thumbnail| loose_tag_modified(key) == thumbnail.modified);
     }
+
+    /// Drop the thumbnails whose tag is no longer listed. Touches no file.
+    pub(in crate::app) fn forget_unlisted(&mut self, still_listed: impl Fn(&str) -> bool) {
+        self.entries.retain(|key, _| still_listed(key));
+    }
+}
+
+/// Drop the cached thumbnails of loose files modified since they were
+/// decoded. Meant for a worker: the file times are read with the lock
+/// released, and an entry is removed only if it still holds the time that
+/// was checked, so a fresh decode stored meanwhile is kept. Returns whether
+/// anything was dropped.
+pub(in crate::app) fn drop_modified_thumbnails(thumbnails: &Mutex<ThumbnailCache>) -> bool {
+    let decoded: Vec<(String, Option<std::time::SystemTime>)> = match thumbnails.lock() {
+        Ok(cache) => cache
+            .entries
+            .iter()
+            .filter(|(key, _)| file_key_path(key).is_some())
+            .map(|(key, thumbnail)| (key.clone(), thumbnail.modified))
+            .collect(),
+        Err(_) => return false,
+    };
+    let stale: Vec<(String, Option<std::time::SystemTime>)> = decoded
+        .into_iter()
+        .filter(|(key, modified)| loose_tag_modified(key) != *modified)
+        .collect();
+    if stale.is_empty() {
+        return false;
+    }
+    let Ok(mut cache) = thumbnails.lock() else {
+        return false;
+    };
+    let mut dropped = false;
+    for (key, modified) in stale {
+        if cache.entries.get(&key).is_some_and(|thumbnail| thumbnail.modified == modified) {
+            cache.entries.remove(&key);
+            dropped = true;
+        }
+    }
+    dropped
 }
 
 /// A bitmap decoded small enough to draw in a grid cell.
@@ -139,13 +261,6 @@ pub(in crate::app) struct ThumbnailImage {
 pub(in crate::app) fn grid_columns(usable: f32, cell: f32) -> usize {
     (((usable + CELL_GAP) / (cell + CELL_GAP)).floor() as usize).max(1)
 }
-/// How many decoded thumbnails are held at once.
-
-/// Decode jobs allowed to run at once.
-
-/// A bounded, least-recently-drawn thumbnail cache.
-
-/// How many `cell`-wide thumbnails fit across `usable` points.
 
 /// One kind of tag a thumbnail library lists, and how it draws them.
 pub(in crate::app) trait ThumbnailSource: Sized + 'static {
@@ -165,6 +280,8 @@ pub(in crate::app) trait ThumbnailSource: Sized + 'static {
     /// The one item a cell's right-click menu offers. Choosing it sends
     /// [`CellAction::MenuAction`].
     const MENU_ITEM: &'static str;
+    /// The icon leading [`Self::MENU_ITEM`], if it has one.
+    const MENU_ICON: Option<ButtonIcon>;
     /// Which library this is, for the commands its cells send.
     const LIBRARY: Library;
     /// Why a worker sent no thumbnail, when it panicked.
@@ -188,6 +305,7 @@ pub(in crate::app) trait ThumbnailSource: Sized + 'static {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
     ) -> WorkerMessage;
 }
 
@@ -210,6 +328,8 @@ pub(in crate::app) struct ThumbnailLibrary<S> {
     /// Keys with a job running, so a cell is not queued twice while its
     /// thread works.
     pub(in crate::app) pending: HashSet<String>,
+    /// The edge each pending job was asked for, recorded with its result.
+    pending_edges: HashMap<String, u32>,
     /// Set once the "scan the whole kit" request has gone out, so the library
     /// does not ask again every frame it is drawn.
     requested_scan: bool,
@@ -227,6 +347,7 @@ impl<S> Default for ThumbnailLibrary<S> {
             matched_for: None,
             thumbnails: Arc::default(),
             pending: HashSet::new(),
+            pending_edges: HashMap::new(),
             requested_scan: false,
             source: PhantomData,
         }
@@ -243,9 +364,8 @@ impl<S> ThumbnailLibrary<S> {
     }
 }
 
-/// What a grid cell asked for this frame. Both are parked rather than run on
-/// the spot — see the fields they land in on [`ThumbnailLibrary`].
-/// What a library cell can ask for.
+/// What a library cell asked for this frame, returned to the grid's caller
+/// to run once the draw is done.
 pub(in crate::app) enum CellAction {
     /// Open the cell's tag (double-click).
     Open(String),
@@ -275,6 +395,8 @@ pub(in crate::app) fn draw_thumbnail_library<S: ThumbnailSource>(
     let total = library.matches.len();
     let all = library.entries.len();
     let scanning = cx.model.kits[kit_index].scanning_entries;
+    // Its cells' drags carry this kit, not the last browser drawn.
+    super::selection::set_drag_kit(ui, cx.model.kits[kit_index].id);
 
     draw_thumbnail_library_toolbar::<S>(ui, library, total, all, scanning);
     ui.separator();
@@ -382,17 +504,18 @@ fn draw_thumbnail_grid<S: ThumbnailSource>(
     // back only the visible band, so a kit with twenty thousand bitmaps
     // lays out the thirty on screen and queues jobs for those alone.
     let mut action: Option<CellAction> = None;
-    let mut wanted: Vec<String> = Vec::new();
+    // Indices into `library.entries` of the cells that asked for a thumbnail.
+    let mut wanted: Vec<usize> = Vec::new();
     crate::app::ScrollArea::vertical()
         .id_salt((S::ID_SALT, kit_index))
         .auto_shrink([false, false])
-        .show_rows(ui, row_height, rows, |ui, row_range| {
+        .show_rows(ui, row_stride_sans_spacing(ui, row_height), rows, |ui, row_range| {
             // The gap becomes the only spacing in play, horizontally and
             // vertically. egui's default `item_spacing` would otherwise be
-            // added between every cell on top of it — the column arithmetic
-            // above would be short by one gap per cell, and each row would
-            // stand taller than the `row_height` `show_rows` is scrolling
-            // by, so the grid would drift out of step with its scrollbar.
+            // added between every cell on top of it, and the column
+            // arithmetic above would be short by one gap per cell. Each row
+            // is then exactly `row_height` tall, the stride `show_rows` was
+            // given once the outer spacing it adds is taken off.
             ui.spacing_mut().item_spacing = Vec2::new(CELL_GAP, 0.0);
             for row in row_range {
                 ui.horizontal(|ui| {
@@ -421,16 +544,10 @@ fn draw_thumbnail_grid<S: ThumbnailSource>(
 
     // Requested at twice the cell's point size, so the thumbnail still looks
     // right after the slider grows a little and on a high-DPI display.
-    let max_edge = ((cell * 2.0).round() as u32).max(MIN_CELL as u32);
+    let max_edge = cell_thumbnail_edge(cell);
     let entries = wanted
         .into_iter()
-        .filter_map(|key| {
-            library
-                .entries
-                .iter()
-                .find(|entry| entry.key == key)
-                .cloned()
-        })
+        .filter_map(|index| library.entries.get(index).cloned())
         .collect();
     queue_thumbnails::<S>(cx, kit_index, library, entries, max_edge);
     // Sent rather than opened here. This runs inside `tree.ui`, and
@@ -455,11 +572,12 @@ fn draw_thumbnail_grid<S: ThumbnailSource>(
 /// one nothing is kept.
 pub(super) fn asset_grid_order(
     ui: &Ui,
+    kit: KitId,
     pane_key: &str,
     pane: &FolderBrowserState,
     entries: &[TagEntry],
     entries_signature: Option<u64>,
-) -> std::sync::Arc<Vec<usize>> {
+) -> std::sync::Arc<[usize]> {
     use std::hash::{Hash, Hasher};
     let key = entries_signature.map(|signature| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -474,9 +592,12 @@ pub(super) fn asset_grid_order(
             .hash(&mut hasher);
         hasher.finish()
     });
-    let id = egui::Id::unique(("asset_grid_order", pane_key));
+    // Salted with the kit: a pane key is only its folder's path, so two kits
+    // split side by side with a grid on the same folder shared one slot and
+    // re-sorted each other's grid every frame.
+    let id = egui::Id::unique(("asset_grid_order", kit, pane_key));
     if let Some(key) = key
-        && let Some((cached, order)) = ui.data(|data| data.get_temp::<(u64, std::sync::Arc<Vec<usize>>)>(id))
+        && let Some((cached, order)) = ui.data(|data| data.get_temp::<(u64, std::sync::Arc<[usize]>)>(id))
         && cached == key
     {
         return order;
@@ -496,14 +617,9 @@ pub(super) fn asset_grid_order(
         BrowserSort::Name => order.sort_by_cached_key(|&index| {
             tag_leaf_name(&entries[index].display_path).to_ascii_lowercase()
         }),
-        BrowserSort::Type => order.sort_by_cached_key(|&index| {
-            (
-                format_group_tag(entries[index].group_tag),
-                tag_leaf_name(&entries[index].display_path).to_ascii_lowercase(),
-            )
-        }),
+        BrowserSort::Type => order.sort_by_cached_key(|&index| type_sort_key(&entries[index])),
     }
-    let order = std::sync::Arc::new(order);
+    let order: std::sync::Arc<[usize]> = std::sync::Arc::from(order);
     if let Some(key) = key {
         ui.data_mut(|data| data.insert_temp(id, (key, order.clone())));
     }
@@ -512,21 +628,46 @@ pub(super) fn asset_grid_order(
 
 /// A mixed folder grid using the same cells, caches, workers and commands as
 /// the standalone bitmap and model libraries: a folder pane's Asset Browser.
-#[allow(clippy::too_many_arguments)]
+/// The entries a folder's Asset Browser lays out, and the signature of the
+/// result set they are (see [`FilterCache::signature`]), which keys the
+/// grid's cached order; `None` while a search is still answering.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct AssetGridRows<'a> {
+    pub(in crate::app) entries: &'a [TagEntry],
+    pub(in crate::app) signature: Option<u64>,
+}
+
+/// The kit's two thumbnail libraries, whose caches and workers a folder's
+/// Asset Browser shares.
+pub(in crate::app) struct AssetLibraries<'a> {
+    pub(in crate::app) bitmaps: &'a mut ThumbnailLibrary<Bitmaps>,
+    pub(in crate::app) models: &'a mut ThumbnailLibrary<Models>,
+}
+
 pub(in crate::app) fn draw_folder_asset_grid(
     cx: &Ctx,
     ui: &mut Ui,
     kit_index: usize,
     pane_key: &str,
     pane: &FolderBrowserState,
-    entries: &[TagEntry],
-    entries_signature: Option<u64>,
-    bitmaps: &mut ThumbnailLibrary<Bitmaps>,
-    models: &mut ThumbnailLibrary<Models>,
+    rows: AssetGridRows<'_>,
+    libraries: AssetLibraries<'_>,
 ) {
-    let order = asset_grid_order(ui, pane_key, pane, entries, entries_signature);
+    let AssetGridRows { entries, signature: entries_signature } = rows;
+    let AssetLibraries { bitmaps, models } = libraries;
+    let order = asset_grid_order(ui, cx.model.kits[kit_index].id, pane_key, pane, entries, entries_signature);
     let visible: Vec<&TagEntry> = order.iter().map(|&index| &entries[index]).collect();
-    if let Some(mut state)=multi(ui) { state.selection.rows=Arc::new(visible.iter().map(|entry| (entry.key.clone(),tag_path::name(&entry.display_path).into())).collect()); state.selection.retain_rows(); begin_multi(ui,&state.pane,state.kit,&state.selection,true); }
+    // In place, and pruned only when the rows are a new list: cloning the
+    // selection out and publishing it again cost a copy of every selected
+    // key, and the prune a set of every row, each frame.
+    let rows = asset_grid_rows(ui, pane_key, &order, &visible);
+    update_multi(ui, |state| {
+        state.assets = true;
+        if !Arc::ptr_eq(&state.selection.rows, &rows) {
+            state.selection.rows = rows;
+            state.selection.retain_rows();
+        }
+    });
 
     let game = cx.model.kits[kit_index]
         .source
@@ -544,9 +685,11 @@ pub(in crate::app) fn draw_folder_asset_grid(
         (ui.available_width() - ui.spacing().scroll.allocated_width()).max(cell),
         cell,
     );
+    // A row's full stride: the blank strip after the cells is this tall, so
+    // each row is exactly this high with no space added between rows.
     let height = cell + CELL_CAPTION + CELL_GAP;
     if browser_navigation_building(ui) {
-        browser_navigation_columns(ui, columns, height + ui.spacing().item_spacing.y);
+        browser_navigation_columns(ui, columns, height);
         for entry in &visible {
             register_browser_navigation(ui, &entry.key, browser_asset_navigation_id(ui, &entry.key));
             register_browser_name(ui,&entry.key,tag_path::name(&entry.display_path));
@@ -556,10 +699,10 @@ pub(in crate::app) fn draw_folder_asset_grid(
     if let Some((key, _)) = browser_navigation_target(ui)
         && let Some(index) = visible.iter().position(|entry| entry.key == key)
     {
-        scroll = scroll.vertical_scroll_offset(asset_grid_scroll_offset(ui, index, columns, height));
+        scroll = scroll.vertical_scroll_offset(asset_grid_scroll_offset(index, columns, height));
     }
     scroll
-        .show_rows(ui, height, visible.len().div_ceil(columns), |ui, rows| {
+        .show_rows(ui, row_stride_sans_spacing(ui, height), visible.len().div_ceil(columns), |ui, rows| {
             let at_end = rows.end == visible.len().div_ceil(columns);
             ui.spacing_mut().item_spacing = Vec2::new(CELL_GAP, 0.0);
             for row in rows {
@@ -567,11 +710,11 @@ pub(in crate::app) fn draw_folder_asset_grid(
                     for entry in visible.iter().skip(row * columns).take(columns) {
                         let cell_action = if Bitmaps::lists(entry) {
                             let wanted = &mut wanted_bitmaps;
-                            draw_thumbnail_entry(ui, bitmaps, entry, cell, wanted, Some(game))
+                            draw_thumbnail_entry(ui, bitmaps, entry, cell, wanted, CellKind::Mixed { game })
                                 .map(|action| (Bitmaps::LIBRARY, action))
                         } else {
                             let wanted = &mut wanted_models;
-                            draw_thumbnail_entry(ui, models, entry, cell, wanted, Some(game))
+                            draw_thumbnail_entry(ui, models, entry, cell, wanted, CellKind::Mixed { game })
                                 .map(|action| (Models::LIBRARY, action))
                         };
                         if cell_action.is_some() {
@@ -581,7 +724,6 @@ pub(in crate::app) fn draw_folder_asset_grid(
                     let blank = ui.allocate_response(egui::vec2(ui.available_width().max(0.0), height), egui::Sense::click());
                     clear_multi_on_blank(ui, &blank);
                 });
-                ui.add_space(CELL_GAP);
             }
             if at_end && ui.cursor().top() < ui.clip_rect().bottom() {
                 let rect = egui::Rect::from_min_max(ui.cursor().min, ui.clip_rect().max);
@@ -597,7 +739,7 @@ pub(in crate::app) fn draw_folder_asset_grid(
     };
     let (wanted_bitmaps, wanted_models) = (wanted(wanted_bitmaps), wanted(wanted_models));
     // Thumbnails twice the cell's edge, so they stay sharp on high-DPI screens.
-    let edge = ((cell * 2.0).round() as u32).max(MIN_CELL as u32);
+    let edge = cell_thumbnail_edge(cell);
     queue_thumbnails::<Bitmaps>(cx, kit_index, bitmaps, wanted_bitmaps, edge);
     queue_thumbnails::<Models>(cx, kit_index, models, wanted_models, edge);
     if let Some((library, action)) = action {
@@ -609,57 +751,118 @@ pub(in crate::app) fn draw_folder_asset_grid(
     }
 }
 
-/// Match the row stride used by `ScrollArea::show_rows`, including outer spacing.
-fn asset_grid_scroll_offset(ui: &Ui, index: usize, columns: usize, height: f32) -> f32 {
-    (index / columns) as f32 * (height + ui.spacing().item_spacing.y)
+/// The selection rows (key and name) of the assets `order` lists, built
+/// again only when `order` is a new list. Built every frame, it cloned a key
+/// and a name for every asset beneath the folder, on screen or not. The
+/// cache holds `order` itself, so its address cannot be reused by another.
+fn asset_grid_rows(
+    ui: &Ui,
+    pane_key: &str,
+    order: &Arc<[usize]>,
+    visible: &[&TagEntry],
+) -> Arc<Vec<(String, String)>> {
+    type Cached = (Arc<[usize]>, Arc<Vec<(String, String)>>);
+    let id = egui::Id::unique(("asset_grid_rows", pane_key));
+    if let Some((cached, rows)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && Arc::ptr_eq(&cached, order)
+    {
+        return rows;
+    }
+    let rows: Arc<Vec<(String, String)>> = Arc::new(
+        visible
+            .iter()
+            .map(|entry| (entry.key.clone(), tag_path::name(&entry.display_path).into()))
+            .collect(),
+    );
+    ui.data_mut(|data| data.insert_temp::<Cached>(id, (Arc::clone(order), Arc::clone(&rows))));
+    rows
 }
 
-/// One grid cell, and whatever the user asked it for.
+/// Where the row holding asset `index` starts: rows are `height` apart.
+fn asset_grid_scroll_offset(index: usize, columns: usize, height: f32) -> f32 {
+    (index / columns) as f32 * height
+}
+
+/// The row height to give `show_rows` for rows laid out `stride` apart.
+///
+/// `show_rows` adds the outer `ui`'s `item_spacing.y` to the height it is
+/// given, but the grids lay their rows out with that spacing set to zero.
+/// Given the stride as it is, egui scrolled the visible band by a few points
+/// more than the rows advanced, and every row jumped each time the first
+/// visible row changed.
+fn row_stride_sans_spacing(ui: &Ui, stride: f32) -> f32 {
+    (stride - ui.spacing().item_spacing.y).max(0.0)
+}
+
+/// One grid cell, and whatever the user asked it for. A cell that wants its
+/// thumbnail adds its entry's index to `wanted`: found by key, every wanted
+/// cell scanned the whole library each frame until its thumbnail landed.
 fn draw_thumbnail_cell<S: ThumbnailSource>(
     ui: &mut Ui,
-    library: &mut ThumbnailLibrary<S>,
+    library: &ThumbnailLibrary<S>,
     index: usize,
     cell: f32,
-    wanted: &mut Vec<String>,
+    wanted: &mut Vec<usize>,
 ) -> Option<CellAction> {
     let entry_index = *library.matches.get(index)?;
-    let entry = library.entries.get(entry_index)?.clone();
-    draw_thumbnail_entry(ui, library, &entry, cell, wanted, None)
+    // Borrowed, not cloned: the cell only reads the library.
+    let entry = library.entries.get(entry_index)?;
+    let mut asked = Vec::new();
+    let action = draw_thumbnail_entry(ui, library, entry, cell, &mut asked, CellKind::Library);
+    if !asked.is_empty() {
+        wanted.push(entry_index);
+    }
+    action
 }
 
-/// One cell for `entry`, from `library`'s caches. `type_badge` marks it with
-/// its group's icon in the kit's game, for a grid that mixes bitmaps and
-/// models.
+/// Which grid a cell is drawn in.
+#[derive(Clone, Copy)]
+enum CellKind {
+    /// A library tab's own grid: one group, no badge, no browser selection.
+    Library,
+    /// A folder tab's asset grid, which mixes bitmaps and models: each cell
+    /// is badged with its group's icon in the kit's game, and selects as a
+    /// browser row does.
+    Mixed { game: Option<GameId> },
+}
+
+/// One cell for `entry`, from `library`'s caches, in the grid `kind` names.
 fn draw_thumbnail_entry<S: ThumbnailSource>(
     ui: &mut Ui,
-    library: &mut ThumbnailLibrary<S>,
+    library: &ThumbnailLibrary<S>,
     entry: &TagEntry,
     cell: f32,
     wanted: &mut Vec<String>,
-    type_badge: Option<Option<GameId>>,
+    kind: CellKind,
 ) -> Option<CellAction> {
-    let (key, display_path) = (entry.key.clone(), entry.display_path.clone());
+    let type_badge = match kind {
+        CellKind::Library => None,
+        CellKind::Mixed { game } => Some(game),
+    };
+    // Borrowed: every visible cell runs this every frame.
+    let (key, display_path) = (entry.key.as_str(), entry.display_path.as_str());
 
-    let cached = library
+    let frame = ui.ctx().cumulative_pass_nr();
+    let (cached, covered) = library
         .thumbnails
         .lock()
         .ok()
-        .and_then(|mut thumbnails| thumbnails.get(&key));
+        .map(|mut thumbnails| {
+            thumbnails.mark_frame(frame);
+            (thumbnails.get(key), thumbnails.covers(key, cell_thumbnail_edge(cell)))
+        })
+        .unwrap_or((None, false));
+    // Not made yet, or made smaller than this cell wants: ask for it. A
+    // smaller one is drawn until the new one lands, and the worker's reply
+    // repaints the frame.
+    if !covered && !library.pending.contains(key) {
+        wanted.push(key.to_owned());
+    }
     // Cached as `None` is a thumbnail that could not be made: it is done,
     // not loading, so it must not spin (and repaint) for as long as it is
     // on screen.
-    let failed = matches!(cached, Some(None));
-    let texture = match cached {
-        Some(texture) => texture,
-        None => {
-            // Not made yet. Ask for it, draw the placeholder, and let the
-            // worker's reply repaint the frame.
-            if !library.pending.contains(&key) {
-                wanted.push(key.clone());
-            }
-            None
-        }
-    };
+    let failed = matches!(cached, Some(CachedThumbnail::Failed));
+    let texture = cached.and_then(CachedThumbnail::texture);
 
     let size = Vec2::new(cell, cell + CELL_CAPTION);
     // `click_and_drag`, so a cell is both a target to open and a source to
@@ -667,19 +870,26 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // shader bitmap rows and Foundation reference cells already accept it,
     // and a shader slot already checks for the `bitm` group — so dragging a
     // thumbnail onto a reference needs nothing on the drop side.
-    let (rect, response) = if type_badge.is_some() {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        (rect, ui.interact(rect, browser_asset_navigation_id(ui, &key), Sense::click_and_drag()))
+    // The id comes from the key, never from `allocate_exact_size`'s auto
+    // id: `show_rows` shifts auto ids whenever the first visible row
+    // changes, which would drop a drag, a double-click or an open menu the
+    // moment the grid scrolls under it.
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let id = if type_badge.is_some() {
+        browser_asset_navigation_id(ui, key)
     } else {
-        ui.allocate_exact_size(size, Sense::click_and_drag())
+        ui.make_persistent_id((S::ID_SALT, key))
     };
-    let browser_selected = type_badge.is_some() && select_browser_tag(ui, &response, &key);
-    response.dnd_set_drag_payload(DraggedTagRef {
-        group_tag: entry.group_tag,
-        input: entry_reference_input(entry),
-        rel_path: entry_rel_path(entry),
-        file_path: entry_loose_file(entry),
-    });
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let browser_selected = type_badge.is_some() && select_browser_tag(ui, &response, key);
+    // Built when a drag starts, the only frame egui takes it: built every
+    // frame, it was three paths for every visible cell.
+    if response.drag_started() {
+        response.dnd_set_drag_payload(DraggedTagRef::from_entry(
+            entry,
+            super::selection::drag_kit(ui),
+        ));
+    }
     let (caption, hover_hint) = (S::caption(entry), S::hover_hint(entry));
     let preview_rect = egui::Rect::from_min_size(rect.min, Vec2::splat(cell));
     let image_rect = if type_badge.is_some() {
@@ -737,7 +947,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
         ui.painter().rect_filled(badge, 2.0, foundation_input());
         paint_tag_icon_at(ui, Some(entry.group_tag), game, badge.shrink(2.0));
     }
-    let name = tag_leaf_name(&display_path);
+    let name = tag_leaf_name(display_path);
     ui.painter().text(
         egui::Pos2::new(rect.center().x, preview_rect.bottom() + 8.0),
         Align2::CENTER_CENTER,
@@ -763,7 +973,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     if response.dragged()
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
     {
-        egui::Area::new(ui.make_persistent_id((S::ID_SALT, "drag_preview", &key)))
+        egui::Area::new(ui.make_persistent_id((S::ID_SALT, "drag_preview", key)))
             .order(egui::Order::Tooltip)
             // Never in the hit-test: a fast drag can put the pointer
             // inside the stale preview, which would block the drop target.
@@ -784,7 +994,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
         .double_clicked()
         .then_some(())
         .filter(|_| !ui.input(|input| input.modifiers.ctrl || input.modifiers.command || input.modifiers.shift))
-        .map(|_| CellAction::Open(key.clone()));
+        .map(|_| CellAction::Open(key.to_owned()));
 
     // The browser tree's own menu styling, so a right-click here looks like
     // a right-click anywhere else in Baboon.
@@ -797,11 +1007,16 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
             if multi(ui).is_some_and(|state| state.selection.keys.len() <= 1) {
                 context_menu_separator(ui);
                 if open_tag_folder_menu_item(ui) {
-                    action = Some(CellAction::BrowserAction(BrowserAction::OpenTagFolder(key.clone())));
+                    action = Some(CellAction::BrowserAction(BrowserAction::OpenTagFolder(key.to_owned())));
                 }
             }
-        } else if context_menu_button(ui, S::MENU_ITEM).clicked() {
-            action = Some(CellAction::MenuAction(key.clone()));
+        } else if match S::MENU_ICON {
+            Some(icon) => context_menu_icon_button(ui, icon, S::MENU_ITEM),
+            None => context_menu_button(ui, S::MENU_ITEM),
+        }
+        .clicked()
+        {
+            action = Some(CellAction::MenuAction(key.to_owned()));
             close_menu(ui);
         }
     });
@@ -809,8 +1024,9 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // Suppressed while that menu is open: a tooltip would otherwise sit over
     // the item the cursor is on. Not `on_hover_text`: an egui tooltip would
     // block the drag this cell offers (`hover_tooltip_beside_pointer`).
-    if !response.context_menu_opened() {
-        hover_tooltip_beside_pointer(ui, &response, &format!("{display_path}\n\n{hover_hint}"));
+    // Formatted only for the hovered cell.
+    if !response.context_menu_opened() && response.hovered() {
+        hover_tooltip_beside_pointer(ui, &response, || format!("{display_path}\n\n{hover_hint}"));
     }
     action
 }
@@ -838,9 +1054,18 @@ impl Baboon {
             let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
             let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
             if let Ok(mut thumbnails) = library.thumbnails.lock() {
-                thumbnails.revalidate(|key| listed.contains(key));
+                thumbnails.forget_unlisted(|key| listed.contains(key));
             }
             drop(listed);
+            // Stat the loose files off the UI thread: up to the cache cap of
+            // them, on every generation bump.
+            let thumbnails = Arc::clone(&library.thumbnails);
+            let repaint = ctx.clone();
+            spawn_background("checking thumbnail file times", move || {
+                if drop_modified_thumbnails(&thumbnails) {
+                    repaint.request_repaint();
+                }
+            });
             library.entries = entries;
             library.entries_for = Some(generation);
             library.matched_for = None;
@@ -853,25 +1078,27 @@ impl Baboon {
         // full scan runs, so without this the library would show a fraction of
         // the kit and give no clue why. Asked for once, the same way the
         // browser asks when Groups view or a search needs it.
+        // A finished scan of a folder with no tags also leaves the list
+        // empty; asking again for that one scanned it every frame.
         let needs_scan = self.model.kits[kit_index]
             .source
             .as_ref()
-            .is_some_and(|source| source.all_entries.is_empty())
+            .is_some_and(|source| source.all_entries.is_empty() && !source.complete_scan)
             && !self.model.kits[kit_index].scanning_entries
             && !S::library(&self.views[self.model.kits[kit_index].id]).requested_scan;
         if needs_scan {
             S::library_mut(&mut self.views[self.model.kits[kit_index].id]).requested_scan = true;
-            self.begin_scan_all_entries_in(kit_index, ctx.clone(), "Indexing tags...");
+            self.begin_scan_all_entries_in(kit_index, &ctx.clone(), "Indexing tags...");
         }
 
         let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
         if library.matched_for.as_deref() != Some(library.filter.as_str()) {
-            let filter = library.filter.trim().to_owned();
+            let query = ScopedSearchQuery::new(library.filter.trim());
             library.matches = library
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| filter.is_empty() || entry_matches(entry, &filter))
+                .filter(|(_, entry)| query.tags_only(entry))
                 .map(|(index, _)| index)
                 .collect();
             library.matched_for = Some(library.filter.clone());
@@ -883,38 +1110,44 @@ impl Baboon {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
             // The kit closed while this ran.
-            return true;
+            return;
         };
         // Clear the in-flight marker before deciding whether the result is
         // stale. Returning first, as this did, left it set after any generation
         // bump that landed mid-job, so the work was never asked for again.
-        S::library_mut(&mut self.views[self.model.kits[kit_index].id])
-            .pending
-            .remove(&key);
+        let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
+        library.pending.remove(&key);
+        let edge = library.pending_edges.remove(&key).unwrap_or(0);
         if self.model.resolve_stamp(stamp).is_none() {
             // Reloaded while this ran: the thumbnail is of the old source.
-            return true;
+            return;
         }
         // A failure is cached as `None` rather than dropped: an empty or
         // unsupported tag would otherwise be retried every frame it stays on
         // screen, which is the one way this grid could still stall.
-        let texture = match result {
-            Ok(image) => Some(ctx.load_texture(
-                format!("{}:{key}", S::TEXTURE_PREFIX),
-                egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba),
-                egui::TextureOptions::LINEAR,
-            )),
-            Err(_) => None,
+        // `modified` was read by the worker before the decode, for a failure
+        // as much as for an image: read here, a save landing during the job
+        // would be recorded as already seen.
+        let (texture, edge) = match result {
+            Ok(image) => (
+                Some(ctx.load_texture(
+                    format!("{}:{key}", S::TEXTURE_PREFIX),
+                    egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.rgba),
+                    egui::TextureOptions::LINEAR,
+                )),
+                edge,
+            ),
+            Err(_) => (None, u32::MAX),
         };
         let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
         if let Ok(mut thumbnails) = library.thumbnails.lock() {
-            thumbnails.insert(key, texture);
+            thumbnails.insert_at(key, texture, edge, modified);
         }
-        false
     }
 }
 
@@ -944,11 +1177,13 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
 
     for entry in entries {
         let key = entry.key.clone();
-        let cached = library
+        // One decoded at least this large will do; a smaller one is decoded
+        // again at this size.
+        let covered = library
             .thumbnails
             .lock()
-            .is_ok_and(|thumbnails| thumbnails.contains(&key));
-        if cached {
+            .is_ok_and(|thumbnails| thumbnails.covers(&key, max_edge));
+        if covered {
             continue;
         }
         if library.pending.len() >= MAX_DECODES_IN_FLIGHT {
@@ -957,6 +1192,7 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
         if !library.pending.insert(key.clone()) {
             continue;
         }
+        library.pending_edges.insert(key.clone(), max_edge);
 
         // Through `spawn_worker` because tags have panicked the bitmap
         // decoders and the geometry parser before: a thread that panics
@@ -966,8 +1202,16 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
         let source = source.clone();
         let panic_key = key.clone();
         cx.spawn(
-            move || S::message(stamp, key, S::render(&source, &entry, max_edge)),
-            move |_| S::message(stamp, panic_key, Err(S::CRASHED.to_owned())),
+            move || {
+                // Before the read, so a save during the decode leaves the
+                // cached thumbnail older than the file and `revalidate` drops it.
+                let modified = loose_tag_modified(&key);
+                let result = S::render(&source, &entry, max_edge);
+                S::message(stamp, key, result, modified)
+            },
+            // No time was kept from the crashed job; `None` makes the next
+            // generation's check drop the failure and try once more.
+            move |_| S::message(stamp, panic_key, Err(S::CRASHED.to_owned()), None),
         );
     }
 }
@@ -975,19 +1219,156 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::kits::{KitMut, tag_tree_id};
+
+    /// A thumbnail decoded for a smaller cell does not cover a larger one, so
+    /// it is decoded again; one that could not be made covers every size.
+    #[test]
+    fn a_thumbnail_decoded_small_does_not_cover_a_larger_cell() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("t", egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 255, 255, 255]), egui::TextureOptions::LINEAR);
+        let mut cache = ThumbnailCache::default();
+        cache.insert_at("small".to_owned(), Some(texture), cell_thumbnail_edge(MIN_CELL), None);
+        assert!(cache.covers("small", cell_thumbnail_edge(MIN_CELL)));
+        assert!(!cache.covers("small", cell_thumbnail_edge(MAX_CELL)));
+        assert!(!cache.covers("small", HOVER_THUMBNAIL_EDGE));
+        cache.insert_at("failed".to_owned(), None, 96, None);
+        assert!(cache.covers("failed", HOVER_THUMBNAIL_EDGE));
+        assert!(!cache.covers("missing", 1));
+    }
+
+    /// A library cell keeps its id when the widgets before it change, as they
+    /// do when `show_rows` scrolls to a new first row, so a drag or an open
+    /// menu on it is not dropped mid-scroll.
+    #[test]
+    fn a_library_cell_keeps_its_id_when_the_rows_above_it_change() {
+        let library = ThumbnailLibrary::<Bitmaps>::default();
+        let tag = entry("levels\\a10\\sky.bitmap", *b"bitm");
+        let ctx = egui::Context::default();
+        let mut expected = None;
+        for leading in [0, 3] {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                for _ in 0..leading {
+                    ui.label("row");
+                }
+                let mut wanted = Vec::new();
+                let _ = draw_thumbnail_entry(ui, &library, &tag, MIN_CELL, &mut wanted, CellKind::Library);
+                expected = Some(ui.make_persistent_id((
+                    <Bitmaps as ThumbnailSource>::ID_SALT,
+                    &tag.key,
+                )));
+            });
+            let id = expected.expect("the cell was drawn");
+            assert!(ctx.read_response(id).is_some(), "the cell is not under its key's id after {leading} rows");
+        }
+    }
+
+    /// A thumbnail stored with the time read before its decode is dropped by
+    /// `revalidate` once the file is newer, so a save that lands during the
+    /// decode is not hidden behind the stale image.
+    #[test]
+    fn a_thumbnail_decoded_before_a_save_is_dropped_on_revalidate() {
+        let path = crate::core::test_kits::unique_temp_path("thumbnail-mtime.bitmap");
+        std::fs::write(&path, b"before").unwrap();
+        let key = format!("file:{}", path.display());
+        let before = loose_tag_modified(&key);
+        assert!(before.is_some());
+        let mut cache = ThumbnailCache::default();
+        cache.insert_at(key.clone(), None, 96, before);
+        cache.revalidate(|_| true);
+        assert!(cache.contains(&key), "unchanged since the read: kept");
+
+        // The save lands after the read; the decode's time is the older one.
+        let older = before.and_then(|time| time.checked_sub(std::time::Duration::from_secs(5)));
+        cache.insert_at(key.clone(), None, 96, older);
+        cache.revalidate(|_| true);
+        assert!(!cache.contains(&key), "the file is newer than the decode: dropped");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A failed decode is stored with the time the worker read before it
+    /// ran, like an image: reading it when the result lands recorded a save
+    /// made during the job as already seen, so the failure was never retried.
+    #[test]
+    fn a_failed_thumbnail_keeps_the_time_read_before_its_decode() {
+        let path = crate::core::test_kits::unique_temp_path("thumbnail-failed.bitmap");
+        std::fs::write(&path, b"after").unwrap();
+        let key = format!("file:{}", path.display());
+        let older = loose_tag_modified(&key)
+            .and_then(|time| time.checked_sub(std::time::Duration::from_secs(5)));
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        app.handle_thumbnail_ready::<Bitmaps>(
+            stamp,
+            key.clone(),
+            Err("unsupported".to_owned()),
+            older,
+            &egui::Context::default(),
+        );
+        let thumbnails = Arc::clone(&app.views[app.model.kits[0].id].bitmap_browser.thumbnails);
+        let stored = thumbnails.lock().unwrap().entries.get(&key).map(|thumbnail| thumbnail.modified);
+        assert_eq!(stored, Some(older), "the worker's time, not the file's time now");
+        assert!(drop_modified_thumbnails(&thumbnails), "the newer file drops the failure");
+        assert!(!thumbnails.lock().unwrap().contains(&key));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The worker-side check drops a thumbnail of a file saved since its
+    /// decode and keeps an unchanged one and a pak tag's.
+    #[test]
+    fn the_file_time_check_drops_only_what_changed_since_its_decode() {
+        let changed = crate::core::test_kits::unique_temp_path("thumbnail-changed.bitmap");
+        let same = crate::core::test_kits::unique_temp_path("thumbnail-same.bitmap");
+        std::fs::write(&changed, b"bitmap").unwrap();
+        std::fs::write(&same, b"bitmap").unwrap();
+        let (changed_key, same_key) = (format!("file:{}", changed.display()), format!("file:{}", same.display()));
+        let mut cache = ThumbnailCache::default();
+        let older = loose_tag_modified(&changed_key)
+            .and_then(|time| time.checked_sub(std::time::Duration::from_secs(5)));
+        cache.insert_at(changed_key.clone(), None, 96, older);
+        cache.insert(same_key.clone(), None);
+        cache.insert("ublock:0:pak.bitmap".to_owned(), None);
+        let thumbnails = Mutex::new(cache);
+        assert!(drop_modified_thumbnails(&thumbnails));
+        let cache = thumbnails.lock().unwrap();
+        assert!(!cache.contains(&changed_key), "saved since the decode: dropped");
+        assert!(cache.contains(&same_key), "unchanged: kept");
+        assert!(cache.contains("ublock:0:pak.bitmap"), "a pak tag cannot change: kept");
+        drop(cache);
+        let _ = std::fs::remove_file(&changed);
+        let _ = std::fs::remove_file(&same);
+    }
+
+    /// Thumbnails drawn in the latest pass are never evicted, however many
+    /// are on screen; older ones still go once the cap is passed.
+    #[test]
+    fn thumbnails_drawn_this_pass_survive_the_cap() {
+        let mut cache = ThumbnailCache::default();
+        for index in 0..THUMBNAIL_CACHE_CAP {
+            cache.insert(format!("old{index}"), None);
+        }
+        cache.mark_frame(1);
+        let shown = THUMBNAIL_CACHE_CAP + 20;
+        for index in 0..shown {
+            cache.get(&format!("new{index}"));
+            cache.insert(format!("new{index}"), None);
+        }
+        for index in 0..shown {
+            assert!(cache.contains(&format!("new{index}")), "new{index} was on screen and evicted");
+        }
+        assert!(!cache.contains("old0"), "what was not drawn this pass goes first");
+    }
 
     // One grid, two libraries: each lists only its own kind of tag, searches
     // within it, and queues thumbnail jobs only for what it shows.
 
-    fn entry(display_path: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             // Named as a scan names it: by its game, which is its extension.
-            group_name: display_path
-                .rsplit_once('.')
-                .map(|(_, name)| name.to_owned()),
+            group_name: tag_path::split_extension(display_path).map(|(_, name)| crate::core::source::intern_group_name(name)),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
     }
@@ -995,33 +1376,18 @@ mod tests {
     /// A kit holding bitmaps, render models, a gbxmodel, and tags of neither kind.
     fn app_with_mixed_kit() -> Baboon {
         let mut entries = vec![
-            entry("objects\\warthog\\warthog.render_model", b"mode"),
-            entry("objects\\ghost\\ghost.gbxmodel", b"mod2"),
-            entry("objects\\warthog\\warthog.model", b"hlmt"),
-            entry("objects\\warthog\\warthog.vehicle", b"vehi"),
+            entry("objects\\warthog\\warthog.render_model", *b"mode"),
+            entry("objects\\ghost\\ghost.gbxmodel", *b"mod2"),
+            entry("objects\\warthog\\warthog.model", *b"hlmt"),
+            entry("objects\\warthog\\warthog.vehicle", *b"vehi"),
         ];
         for index in 0..40 {
-            entries.push(entry(&format!("textures/grass_{index:02}.bitmap"), b"bitm"));
+            entries.push(entry(&format!("textures/grass_{index:02}.bitmap"), *b"bitm"));
         }
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "mixed kit".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("<no kit root>"),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: entries.clone(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries,
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::loose_for_test(PathBuf::from("<no kit root>"), entries)
         });
         app
     }
@@ -1055,6 +1421,20 @@ mod tests {
         assert!(bitmaps.iter().all(|path| path.ends_with(".bitmap")));
     }
 
+    /// A kit whose complete scan found no tags is not scanned again: the
+    /// empty list is the answer, not a sign the scan has yet to run.
+    #[test]
+    fn an_empty_kit_already_scanned_is_not_scanned_again() {
+        let kit = crate::app::loose_fixture::LooseKit::new("library-empty-kit", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        let source = app.model.kits[0].source.as_ref().unwrap();
+        assert!(source.all_entries.is_empty() && source.complete_scan);
+        let ctx = egui::Context::default();
+        app.refresh_thumbnail_library::<Bitmaps>(0, &ctx);
+        assert!(!app.model.kits[0].scanning_entries, "an empty complete scan was asked for again");
+    }
+
     #[test]
     fn a_search_narrows_only_its_own_library() {
         let mut app = app_with_mixed_kit();
@@ -1073,7 +1453,7 @@ mod tests {
 
     /// Drawing a library queues thumbnail jobs for the cells it shows, bounded,
     /// and only for its own tags.
-    fn draws_and_queues_its_own<S: ThumbnailSource>(expected_suffix: &str) {
+    fn draws_and_queues_its_own<S: ThumbnailSource>(expected_suffixes: &[&str]) {
         let mut app = app_with_mixed_kit();
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -1099,19 +1479,22 @@ mod tests {
         assert!(!pending.is_empty(), "no thumbnail was asked for");
         assert!(pending.len() <= MAX_DECODES_IN_FLIGHT);
         assert!(
-            pending.iter().all(|key| key.ends_with(expected_suffix)),
+            pending
+                .iter()
+                .all(|key| expected_suffixes.iter().any(|suffix| key.ends_with(suffix))),
             "queued another library's tag: {pending:?}"
         );
     }
 
     #[test]
     fn the_bitmap_library_queues_bitmaps() {
-        draws_and_queues_its_own::<Bitmaps>(".bitmap");
+        draws_and_queues_its_own::<Bitmaps>(&[".bitmap"]);
     }
 
     #[test]
     fn the_model_library_queues_models() {
-        draws_and_queues_its_own::<Models>("model");
+        // Render geometry only: the `.model` wrapper also ends in "model".
+        draws_and_queues_its_own::<Models>(&[".render_model", ".gbxmodel"]);
     }
 
     /// How long egui may wait before the next frame, once the bitmap library has
@@ -1174,41 +1557,57 @@ mod tests {
         );
     }
 
+    /// Moving a pane to another folder under the same generation and entry
+    /// count must still rebuild its Groups tree, or Groups draws the empty
+    /// default until something else moves the kit.
+    #[test]
+    fn navigating_a_pane_forgets_what_its_group_tree_was_built_for() {
+        let mut pane = folder_pane();
+        pane.group_tree_for = Some((7, 120));
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
+            &mut pane,
+            tag_path::to_relative(r"objects\elite"),
+            "elite".into(),
+        );
+        assert_eq!(pane.group_tree_for, None);
+    }
+
+    /// Tags a port is waiting to select belong to the folder it landed in;
+    /// moving the pane elsewhere must disarm them, or coming back later would
+    /// throw the user's selection away for the port's.
+    #[test]
+    fn navigating_a_pane_away_forgets_the_tags_waiting_to_be_selected() {
+        let mut pane = folder_pane();
+        pane.select_when_listed = Some(HashSet::from(["file:objects/brute/brute.biped".to_owned()]));
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
+            &mut pane,
+            tag_path::to_relative(r"objects\elite"),
+            "elite".into(),
+        );
+        assert_eq!(pane.select_when_listed, None);
+    }
+
     fn folder_pane() -> FolderBrowserState {
         FolderBrowserState {
-                        selection: BrowserSelection::default(),
-                        selected_tag: None,
-            rel_path: tag_path::to_relative(r"objects\brute"),
-            label: "brute".into(),
-            filter: String::new(),
             mode: BrowserMode::Folders,
-            sort: BrowserSort::Name,
             cached_generation: 0,
             cached_source_len: 0,
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            group_tree_for: None,
-            filter_cache: FilterCache::default(),
-            date_cache: FolderDateCache::default(),
-            table_layout: FolderTableLayout::default(),
-            search_scope: BrowserSearchScope::default(),
             assets_view: true,
-            asset_bitmaps: true,
-            asset_models: true,
-            asset_cell_size: DEFAULT_CELL,
-            keyword_terms: Vec::new(),
-            search_folders: SearchFolders::default(),
-            open_all: None,
-            select_when_listed: None,
+            ..FolderBrowserState::new(
+                tag_path::to_relative(r"objects\brute"),
+                "brute".into(),
+                BrowserSort::Name,
+                BrowserSearchScope::default(),
+            )
         }
     }
 
-    fn loose_entry(path: &str, group: &[u8; 4]) -> TagEntry {
+    fn loose_entry(path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: path.into(),
             display_path: path.into(),
-            group_tag: u32::from_be_bytes(*group),
-            group_name: path.rsplit_once('.').map(|(_, name)| name.to_owned()),
+            group_tag: u32::from_be_bytes(group),
+            group_name: tag_path::split_extension(path).map(|(_, name)| crate::core::source::intern_group_name(name)),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(path)),
         }
     }
@@ -1225,8 +1624,8 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
                     ..Default::default()
                 }, |ui| {
-                    let offset = asset_grid_scroll_offset(ui, target * 4, 4, 66.0);
-                    ScrollArea::vertical().vertical_scroll_offset(offset).show_rows(ui, 66.0, 1200, |_, rows| {
+                    let offset = asset_grid_scroll_offset(target * 4, 4, 66.0);
+                    ScrollArea::vertical().vertical_scroll_offset(offset).show_rows(ui, row_stride_sans_spacing(ui, 66.0), 1200, |_, rows| {
                         drawn = rows.contains(&target);
                     });
                 });
@@ -1240,16 +1639,16 @@ mod tests {
     #[test]
     fn the_asset_order_is_kept_until_its_inputs_change() {
         let entries = vec![
-            loose_entry("objects\\brute\\zeta.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\alpha.bitmap", b"bitm"),
-            loose_entry("objects\\other\\beta.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\zeta.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\alpha.bitmap", *b"bitm"),
+            loose_entry("objects\\other\\beta.bitmap", *b"bitm"),
         ];
         let ctx = egui::Context::default();
         let mut pane = folder_pane();
         let mut orders = Vec::new();
         let mut order = |pane: &FolderBrowserState, signature| {
             let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                orders.push(asset_grid_order(ui, "pane", pane, &entries, signature));
+                orders.push(asset_grid_order(ui, KitId(0), "pane", pane, &entries, signature));
             });
             orders.last().unwrap().clone()
         };
@@ -1259,6 +1658,19 @@ mod tests {
         pane.sort = BrowserSort::Natural;
         assert_eq!(*order(&pane, Some(1)), [0, 1], "a new sort orders again");
         assert!(!std::sync::Arc::ptr_eq(&order(&pane, None), &order(&pane, None)), "nothing kept without a signature");
+
+        // Another kit's grid on the same folder keeps its own order rather
+        // than replacing this one's every frame.
+        let grid = |kit: KitId, signature| {
+            let mut out = None;
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                out = Some(asset_grid_order(ui, kit, "pane", &pane, &entries, signature));
+            });
+            out.unwrap()
+        };
+        let mine = grid(KitId(0), Some(7));
+        let _theirs = grid(KitId(1), Some(8));
+        assert!(std::sync::Arc::ptr_eq(&mine, &grid(KitId(0), Some(7))), "still this kit's");
     }
 
     /// The Asset Browser grid shows only what is beneath its folder, of the
@@ -1266,10 +1678,10 @@ mod tests {
     #[test]
     fn mixed_grid_is_folder_scoped_and_type_filters_work() {
         let entries = vec![
-            loose_entry("objects\\brute\\grass.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\nested\\brute.render_model", b"mode"),
-            loose_entry("objects\\brute\\brute.biped", b"bipd"),
-            loose_entry("objects\\brute_other\\other.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\grass.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\nested\\brute.render_model", *b"mode"),
+            loose_entry("objects\\brute\\brute.biped", *b"bipd"),
+            loose_entry("objects\\brute_other\\other.bitmap", *b"bitm"),
         ];
         for (bitmap, model, expected_bitmaps, expected_models) in [
             (true, true, 1, 1),
@@ -1280,22 +1692,7 @@ mod tests {
             let mut app = Baboon::for_test();
             app.install_loaded_source(LoadedSourceData {
                 label: "brute".to_owned(),
-                source: TagSource::LooseFolder {
-                    root: PathBuf::from("<no kit root>"),
-                    game: None,
-                    definitions_root: PathBuf::new(),
-                },
-                names: TagNameIndex::default(),
-                game: None,
-                entries: entries.clone(),
-                tree: TagTree::default(),
-                group_tree: TagTree::default(),
-                all_entries: entries.clone(),
-                reverse_dependencies: None,
-                initial_tag: None,
-                key_hints: Default::default(),
-                complete_scan: true,
-                chosen_kit_layout: None,
+                ..LoadedSourceData::loose_for_test(PathBuf::from("<no kit root>"), entries.clone())
             });
             let ctx = egui::Context::default();
             let mut pane = folder_pane();
@@ -1320,10 +1717,11 @@ mod tests {
                             0,
                             "test",
                             &pane,
-                            &entries,
-                            None,
-                            &mut view.bitmap_browser,
-                            &mut view.model_browser,
+                            AssetGridRows { entries: &entries, signature: None },
+                            AssetLibraries {
+                                bitmaps: &mut view.bitmap_browser,
+                                models: &mut view.model_browser,
+                            },
                         );
                     });
                 },
@@ -1344,9 +1742,9 @@ mod tests {
     fn folder_grid_search_uses_the_same_scoped_cache_as_the_tree() {
         let mut pane = folder_pane();
         let entries = vec![
-            loose_entry("objects\\brute\\grass.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\brute.render_model", b"mode"),
-            loose_entry("objects\\elite\\grass.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\grass.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\brute.render_model", *b"mode"),
+            loose_entry("objects\\elite\\grass.bitmap", *b"bitm"),
         ];
         let keywords =
             std::collections::BTreeMap::from([(entries[0].key.clone(), vec!["wip".into()])]);
@@ -1355,17 +1753,270 @@ mod tests {
             folders: false,
             keywords: true,
         };
-        pane.filter_cache.refresh_scoped(
+        crate::app::browser::filter::tests::search_until_published(
+            &mut pane.filter_cache,
             1,
-            "wip",
-            &entries,
-            false,
-            &pane.rel_path,
-            None,
-            pane.search_scope,
-            &keywords,
+            &Arc::new(entries.clone()),
+            ScopedSearch {
+                query: "wip",
+                groups: false,
+                folder: &pane.rel_path,
+                root: None,
+                scope: pane.search_scope,
+            },
+            &Arc::new(keywords),
         );
         assert_eq!(pane.filter_cache.entries.len(), 1);
         assert_eq!(pane.filter_cache.entries[0].key, entries[0].key);
+    }
+
+    /// Without eviction this cache is the tag editor's unbounded one with extra
+    /// steps, and a scroll through a big kit ends in GPU memory exhaustion.
+    #[test]
+    fn the_thumbnail_cache_evicts_a_batch_once_it_passes_its_cap() {
+        let mut cache = ThumbnailCache::default();
+        for index in 0..THUMBNAIL_CACHE_CAP {
+            cache.insert(format!("key{index}"), None);
+        }
+        assert_eq!(cache.entries.len(), THUMBNAIL_CACHE_CAP);
+
+        cache.insert("one-too-many".to_owned(), None);
+        assert_eq!(
+            cache.entries.len(),
+            THUMBNAIL_CACHE_CAP + 1 - THUMBNAIL_EVICT_BATCH,
+            "passing the cap should drop a batch, not a single entry"
+        );
+        assert!(
+            cache.contains("one-too-many"),
+            "the entry that triggered eviction is the newest and must survive"
+        );
+    }
+
+    /// Recency is what the eviction reads, and drawing a cell is what refreshes it.
+    /// An entry the user is still looking at must outlive one they scrolled past.
+    #[test]
+    fn a_thumbnail_drawn_recently_outlives_one_that_was_not() {
+        let mut cache = ThumbnailCache::default();
+        cache.insert("old".to_owned(), None);
+        for index in 0..THUMBNAIL_CACHE_CAP - 1 {
+            cache.insert(format!("key{index}"), None);
+        }
+        // Touch it, as drawing its cell would.
+        assert!(cache.get("old").is_some());
+        cache.insert("newest".to_owned(), None);
+
+        assert!(
+            cache.contains("old"),
+            "a thumbnail touched after insertion must not be evicted as the oldest"
+        );
+    }
+
+    /// A failed decode is cached as `None` rather than dropped. Retrying an empty
+    /// or unsupported bitmap on every frame it stays on screen is the one way this
+    /// grid could still stall.
+    #[test]
+    fn a_failed_decode_is_remembered_so_it_is_not_retried_every_frame() {
+        let mut cache = ThumbnailCache::default();
+        cache.insert("broken".to_owned(), None);
+        assert!(cache.contains("broken"));
+        assert!(matches!(cache.get("broken"), Some(CachedThumbnail::Failed)));
+    }
+
+    /// The width every column actually occupies, laid out end to end.
+    ///
+    /// `n` cells and the `n - 1` gaps between them — no trailing gap, because the
+    /// row's `item_spacing` puts the gap *between* cells only.
+    fn row_width(columns: usize, cell: f32) -> f32 {
+        columns as f32 * cell + (columns.saturating_sub(1)) as f32 * CELL_GAP
+    }
+
+    /// The rightmost thumbnail was drawn half off the edge of the pane.
+    ///
+    /// Two errors compounded: the trailing gap after the last cell was counted as
+    /// usable space, and egui's own `item_spacing` was added between cells on top
+    /// of the gap. Both round the column count up, and on a wide window — 2560px at
+    /// default scale, where a dozen columns fit — the accumulated overflow is most
+    /// of a cell.
+    ///
+    /// The invariant is simply that what is drawn fits in what was measured, so
+    /// that is what this asserts, across the whole slider range and a spread of
+    /// realistic pane widths.
+    #[test]
+    fn the_rightmost_column_always_fits_inside_the_pane() {
+        for usable in [
+            320.0, 640.0, 800.0, 1024.0, 1280.0, 1600.0, 1920.0, 2304.0, 2560.0, 3440.0,
+        ] {
+            for cell in [MIN_CELL, 64.0, DEFAULT_CELL, 128.0, 192.0, MAX_CELL] {
+                let columns = grid_columns(usable, cell);
+                assert!(
+                    row_width(columns, cell) <= usable,
+                    "{columns} cells of {cell}px overflow a {usable}px pane by {}px",
+                    row_width(columns, cell) - usable
+                );
+                // And it must not be needlessly conservative either — one more
+                // column has to genuinely not fit, or the grid wastes a column.
+                assert!(
+                    row_width(columns + 1, cell) > usable,
+                    "another {cell}px cell would still have fitted in {usable}px"
+                );
+            }
+        }
+    }
+
+    /// A pane narrower than one thumbnail still shows one, clipped, rather than
+    /// dividing by zero into an empty grid.
+    #[test]
+    fn a_pane_too_narrow_for_one_thumbnail_still_shows_one() {
+        assert_eq!(grid_columns(10.0, MAX_CELL), 1);
+        assert_eq!(grid_columns(0.0, DEFAULT_CELL), 1);
+    }
+
+    /// Exactly-fitting widths are where an off-by-one hides: `n` cells plus their
+    /// gaps landing precisely on the pane edge must count as fitting.
+    #[test]
+    fn a_row_that_fits_exactly_counts_as_fitting() {
+        for columns in [1usize, 2, 5, 12] {
+            let exact = row_width(columns, DEFAULT_CELL);
+            assert_eq!(
+                grid_columns(exact, DEFAULT_CELL),
+                columns,
+                "{columns} cells filling {exact}px exactly"
+            );
+            // One point short, and the last one has to be given up.
+            assert_eq!(
+                grid_columns(exact - 1.0, DEFAULT_CELL),
+                columns.saturating_sub(1).max(1)
+            );
+        }
+    }
+
+    /// Double-clicking a thumbnail loaded the tag and never showed a tab.
+    ///
+    /// The grid draws inside `tree.ui`, and `draw_tag_tiles` has moved the kit's
+    /// `tag_tree` out for the duration — so opening a pane from in there writes it
+    /// into the placeholder that is thrown away when the real tree goes back. The
+    /// tag loaded, which is why the status line said so, and the tab never
+    /// appeared. A cell's open is therefore a command, which runs once drawing is
+    /// over and the tree is back.
+    #[test]
+    fn opening_a_bitmap_must_wait_until_the_tag_tree_is_back() {
+        const KEY: &str = "file:bitmaps/field_grass";
+
+        // What the draw does: take the tree, walk it, put it back.
+        let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
+        let mut view = KitView::for_test(&kit);
+        let taken = std::mem::replace(
+            &mut view.tag_tree,
+            egui_tiles::Tree::empty(tag_tree_id(kit.id)),
+        );
+
+        // The bug: opening during the walk lands in the placeholder.
+        KitMut::new(&mut kit, &mut view).open_tag_pane(KEY);
+        view.tag_tree = taken;
+        KitMut::new(&mut kit, &mut view).sync_open_tabs();
+        assert!(
+            kit.open_tabs.is_empty(),
+            "a pane opened during the walk cannot survive the tree being restored"
+        );
+
+        // The fix: the cell sends its open during the walk, and the frame applies
+        // it once the tree is back.
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let taken = std::mem::replace(
+            &mut app.views[kit].tag_tree,
+            egui_tiles::Tree::empty(tag_tree_id(kit)),
+        );
+        app.commands.send(BrowserCommand::LibraryCell {
+            kit,
+            library: Library::Bitmaps,
+            action: CellAction::Open(KEY.to_owned()),
+        });
+        app.views[kit].tag_tree = taken;
+        app.apply_commands(&egui::Context::default());
+
+        assert_eq!(app.model.kits[0].open_tabs, vec![KEY.to_owned()]);
+        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(KEY));
+    }
+
+    /// A thumbnail that lands after a generation bump is dropped, but its key
+    /// must leave `pending`: it used to stay, and four such keys stopped every
+    /// further decode for the kit.
+    #[test]
+    fn a_stale_thumbnail_still_frees_its_decode_slot() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        app.views[app.model.kits[0].id]
+            .bitmap_browser
+            .pending
+            .insert("file:a.bitmap".to_owned());
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+
+        app.handle_thumbnail_ready::<Bitmaps>(
+            stamp,
+            "file:a.bitmap".to_owned(),
+            Err("stale".to_owned()),
+            None,
+            &egui::Context::default(),
+        );
+
+        assert!(app.views[app.model.kits[0].id].bitmap_browser.pending.is_empty());
+        let cached = app.views[app.model.kits[0].id]
+            .bitmap_browser
+            .thumbnails
+            .lock()
+            .unwrap()
+            .contains("file:a.bitmap");
+        assert!(!cached, "the stale result itself is not kept");
+    }
+
+    /// A generation bump keeps the thumbnails that are still right: listed
+    /// and unmodified. Everything used to be thrown away and decoded again.
+    #[test]
+    fn a_generation_bump_keeps_thumbnails_that_are_still_right() {
+        let guard = crate::core::test_kits::guarded_temp_dir("thumb-revalidate");
+        let root = guard.path().to_path_buf();
+        let set_time = |path: &Path, seconds: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let (same, changed, gone) = (
+            root.join("same.bitmap"),
+            root.join("changed.bitmap"),
+            root.join("gone.bitmap"),
+        );
+        for path in [&same, &changed, &gone] {
+            std::fs::write(path, b"bitmap").unwrap();
+            set_time(path, 1_000_000);
+        }
+        let key = |path: &Path| file_entry_key(path);
+        let mut cache = ThumbnailCache::default();
+        for listed in [
+            key(&same),
+            key(&changed),
+            key(&gone),
+            "ublock:0:pak.bitmap".to_owned(),
+        ] {
+            cache.insert(listed, None);
+        }
+        set_time(&changed, 2_000_000);
+
+        let listed = [key(&same), key(&changed), "ublock:0:pak.bitmap".to_owned()];
+        cache.revalidate(|candidate| listed.iter().any(|key| key == candidate));
+
+        assert!(cache.contains(&key(&same)), "unchanged: kept");
+        assert!(
+            !cache.contains(&key(&changed)),
+            "modified since it was decoded: dropped"
+        );
+        assert!(!cache.contains(&key(&gone)), "no longer listed: dropped");
+        assert!(
+            cache.contains("ublock:0:pak.bitmap"),
+            "a pak tag cannot change: kept"
+        );
     }
 }

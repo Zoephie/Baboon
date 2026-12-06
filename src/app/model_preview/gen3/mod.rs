@@ -2,6 +2,7 @@
 //! passes, an object's attached effects and their parts, light volumes,
 //! strips, screen effects and PRT.
 
+pub(in crate::app::model_preview) mod attached;
 pub(crate) mod effects;
 mod features;
 pub(in crate::app::model_preview) mod lights;

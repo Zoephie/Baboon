@@ -1,6 +1,6 @@
 //! What a unit's animation graph says about the weapons it holds: modes, overlays, IK and arms.
 
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::load::TagReader;
 use super::unit::WeaponOption;
 use super::{elements, has_flag, holder_of};
 use blam_tags::{TagFile, TagStruct};
@@ -281,37 +281,13 @@ pub(in crate::app::model_preview) fn string_id_in(tag: &TagFile, name: &str) -> 
         .unwrap_or_default()
 }
 
-/// Every node below `node`.
-pub(super) fn descendants(preview: &RenderModelPreview, node: usize) -> Vec<usize> {
-    // No chain is longer than the node count; one that is loops back on itself.
-    let below = |mut index: usize| {
-        for _ in 0..preview.nodes.len() {
-            let Some(parent) = preview
-                .nodes
-                .get(index)
-                .and_then(|at| usize::try_from(at.parent).ok())
-            else {
-                return false;
-            };
-            if parent == node {
-                return true;
-            }
-            index = parent;
-        }
-        false
-    };
-    (0..preview.nodes.len())
-        .filter(|index| below(*index))
-        .collect()
-}
-
 /// A unit's graph, by way of its `.model`.
 pub(super) fn unit_graph(reader: &TagReader, unit: &TagFile) -> Option<Arc<TagFile>> {
     let model = holder_of(unit.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let graph = model
         .root()
         .read_tag_ref_path("animation")
         .filter(|path| !path.is_empty())?;
-    reader.load(&graph, "model_animation_graph", b"jmad").ok()
+    reader.load(&graph, "model_animation_graph", *b"jmad").ok()
 }

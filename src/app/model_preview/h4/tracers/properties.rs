@@ -1,7 +1,7 @@
 //! A tracer's constants, states and animated properties.
 
-use super::{read_ends, slerped, tag_function_at};
-use blam_tags::{TagFunction, TagStruct};
+use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
+use blam_tags::TagStruct;
 
 /// `TracerGpu::k_maxProfilesPerInstance`.
 pub(super) const MOST_PROFILES: usize = 128;
@@ -19,10 +19,34 @@ pub(super) const EDGE_FADED: u32 = 1 << 7;
 
 pub(super) const ANGLE_FADED: u32 = 1 << 9;
 
+/// `tracerAppearanceFlags`: `profile opacity from scale a`.
+pub(super) const OPACITY_FROM_SCALE_A: u32 = 1 << 2;
+
 /// `tracerAppearanceFlags`: `random u offset`, `random v offset`.
 pub(super) const RANDOM_U_OFFSET: u32 = 1 << 3;
 
 pub(super) const RANDOM_V_OFFSET: u32 = 1 << 4;
+
+/// `tracerAppearanceFlags`' options by name, each with the bit the tracer
+/// shader and the trail read it at: the game packs the tag's word as it
+/// stands, so a flag's bit is its option's place.
+pub(super) const APPEARANCE_FLAGS: [(&str, u32); 6] = [
+    ("tint from lightmap", 1 << 0),
+    ("double-sided", 1 << 1),
+    ("profile opacity from scale a", OPACITY_FROM_SCALE_A),
+    ("random u offset", RANDOM_U_OFFSET),
+    ("random v offset", RANDOM_V_OFFSET),
+    ("can render low res", 1 << 5),
+];
+
+/// A tracer's `appearance flags`, each read by name and packed into the
+/// shader's word in one place (the runtime fade bits go on after).
+pub(super) fn read_appearance_flags(element: blam_tags::TagStruct<'_>) -> u32 {
+    APPEARANCE_FLAGS
+        .iter()
+        .filter(|(name, _)| super::has_flag(element, "appearance flags", name))
+        .fold(0, |packed, (_, bit)| packed | bit)
+}
 
 /// `tracerStateInputEnum`, by index; `profile random` and `tracer random`
 /// never reach the card, the postprocess swapping each for a seed.
@@ -106,35 +130,29 @@ impl TracerState {
     }
 }
 
-/// `tracerProperty_*`.
-#[derive(Debug)]
-pub(super) struct TracerProperty {
-    pub(super) input: u8,
-    pub(super) range: u8,
-    /// `Plus`, else `Times`, by `modifier`.
-    pub(super) adds: Option<bool>,
-    pub(super) modifier: u8,
-    pub(super) function: TagFunction,
-    pub(super) ends: [[f32; 3]; 2],
+/// A `tracerStateInputEnum` index, as a property reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TracerInput(pub(super) u8);
+
+impl PropertyInput for TracerInput {
+    type State = TracerState;
+    const UNSET: Self = Self(INVALID);
+
+    fn named(name: &str) -> Self {
+        Self(state_named(name))
+    }
+
+    fn of(self, state: &TracerState) -> f32 {
+        state.of(self.0)
+    }
 }
+
+/// `tracerProperty_*` ([`EditableProperty`]).
+pub(super) type TracerProperty = EditableProperty<TracerInput>;
 
 impl TracerProperty {
     pub(super) fn read(holder: TagStruct<'_>, name: &str) -> Option<Self> {
-        let property = holder.descend(name)?;
-        let input =
-            |field: &str| state_named(&property.read_enum_option(field).unwrap_or_default());
-        Some(Self {
-            input: input("Input Variable"),
-            range: input("Range Variable"),
-            adds: match property.read_enum_option("Output Modifier").as_deref() {
-                Some("Plus") => Some(true),
-                Some("Times") => Some(false),
-                _ => None,
-            },
-            modifier: input("Output Modifier Input"),
-            function: tag_function_at(&property, "Mapping")?,
-            ends: read_ends(property),
-        })
+        Self::unallocated(holder.descend(name)?)
     }
 
     /// The states it reads: its input, its range when ranged, its modifier's
@@ -146,6 +164,7 @@ impl TracerProperty {
         [Some(self.input), range, modifier]
             .into_iter()
             .flatten()
+            .map(|input| input.0)
             .filter(move |_| !constant)
     }
 
@@ -170,7 +189,7 @@ impl TracerProperty {
             if !reads {
                 continue;
             }
-            let seed = match *input {
+            let seed = match input.0 {
                 PROFILE_RANDOM => {
                     let profile = *used & 0xF0;
                     if profile == 0 {
@@ -191,53 +210,14 @@ impl TracerProperty {
                 _ => continue,
             };
             // Past the last correlation the game logs and cycles [inferred: no kit tag does].
-            let seed = if *input == PROFILE_RANDOM && !PROFILE_SEEDS.contains(&seed) {
+            let seed = if input.0 == PROFILE_RANDOM && !PROFILE_SEEDS.contains(&seed) {
                 4
             } else {
                 seed
             };
-            *input = seed;
+            *input = TracerInput(seed);
             *used |= 1 << seed;
         }
-    }
-
-    pub(super) fn scalar(&self, state: &TracerState) -> f32 {
-        let value = self
-            .function
-            .evaluate(state.of(self.input), state.of(self.range));
-        match self.adds {
-            Some(true) => value + state.of(self.modifier),
-            Some(false) => value * state.of(self.modifier),
-            None => value,
-        }
-    }
-
-    pub(super) fn color(&self, state: &TracerState) -> [f32; 3] {
-        let color = self
-            .function
-            .evaluate_color(state.of(self.input), state.of(self.range));
-        [color.red, color.green, color.blue]
-    }
-
-    /// `MapToVector2dRange`: a slerp between the two ends.
-    pub(super) fn vector(&self, state: &TracerState) -> [f32; 3] {
-        slerped(self.ends, self.scalar(state))
-    }
-
-    /// `get_max`: the larger end of the function's range, its low end alone
-    /// for a constant.
-    pub(super) fn most(&self) -> f32 {
-        let (low, high) = match &self.function {
-            TagFunction::Blob(blob) => {
-                (blob.header().clamp_range_min, blob.header().clamp_range_max)
-            }
-            TagFunction::H2(h2) => (h2.clamp_range_min(), h2.clamp_range_max()),
-        };
-        low.max(if self.function.is_constant() {
-            low
-        } else {
-            high
-        })
     }
 }
 

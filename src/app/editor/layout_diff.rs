@@ -9,7 +9,8 @@
 
 use super::*;
 use crate::core::game::GameFacts;
-use blam_tags::schema_compare::{diff_layouts, FieldChangeKind, LayoutDiff};
+use blam_tags::schema_compare::{diff_layouts, FieldChange, FieldChangeKind, LayoutDiff};
+use blam_tags::{TagField, TagStruct};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The layout the definitions give `group_name` in `game`, read once.
@@ -81,27 +82,64 @@ pub(in crate::app) fn document_layout_diff(
         .clone()
 }
 
+/// The field of `current` that the [`StructDiff`] path `rest` starts with,
+/// and the path after it. The path joins clean field names with `/`, so it
+/// is matched against clean names, not raw ones: a raw name keeps its markup
+/// and its own `/` (`forward/back`), which the clean name writes as `\`.
+/// The longest clean name that `rest` starts with, ending at a `/` or at its
+/// end, is the one, so a name that is a prefix of another is not taken.
+fn next_field<'a, 'p>(current: TagStruct<'a>, rest: &'p str) -> Option<(TagField<'a>, &'p str)> {
+    current
+        .fields_all()
+        .filter_map(|field| {
+            let name = field.clean_name();
+            let after = rest.strip_prefix(name.as_ref())?;
+            let after = if after.is_empty() { after } else { after.strip_prefix('/')? };
+            Some((name.len(), field, after))
+        })
+        .filter(|(len, ..)| *len > 0)
+        .max_by_key(|(len, ..)| *len)
+        .map(|(_, field, after)| (field, after))
+}
+
+/// One step down the path: the editor path of the struct a container field
+/// leads to (element 0 of a block or array), and whether that is an empty
+/// block's missing element.
+fn step_into(path: &str, field: &TagField<'_>) -> Option<(String, bool)> {
+    let field_path = crate::core::document::value::append_field_path_for(path, field);
+    if field.as_struct().is_some() {
+        Some((field_path, false))
+    } else if let Some(block) = field.as_block() {
+        Some((format!("{field_path}[0]"), block.is_empty()))
+    } else if let Some(array) = field.as_array() {
+        array.element(0)?;
+        Some((format!("{field_path}[0]"), false))
+    } else {
+        None
+    }
+}
+
+/// The struct at editor path `path` of `tag`; the root for an empty path.
+fn struct_at<'a>(tag: &'a TagFile, path: &str) -> Option<TagStruct<'a>> {
+    let root = tag.root();
+    if path.is_empty() { Some(root) } else { root.descend(path) }
+}
+
 /// The editor path to the struct reached by `names` (a [`StructDiff`] path:
-/// field names joined with `/`), through element 0 of each block and array
-/// on the way; `None` if a block on the way is empty or a name isn't there.
+/// clean field names joined with `/`), through element 0 of each block and
+/// array on the way; `None` if a block on the way is empty or a name isn't
+/// there.
 fn element_path(tag: &TagFile, names: &str) -> Option<String> {
     let mut path = String::new();
-    let mut current = tag.root();
-    for name in names.split('/').filter(|name| !name.is_empty()) {
-        let field = current.fields_all().find(|field| field.name() == name)?;
-        let field_path = crate::core::document::value::append_field_path_for(&path, &field);
-        if let Some(inner) = field.as_struct() {
-            current = inner;
-            path = field_path;
-        } else if let Some(block) = field.as_block() {
-            current = block.element(0)?;
-            path = format!("{field_path}[0]");
-        } else if let Some(array) = field.as_array() {
-            current = array.element(0)?;
-            path = format!("{field_path}[0]");
-        } else {
+    let mut rest = names;
+    while !rest.is_empty() {
+        let (field, after) = next_field(struct_at(tag, &path)?, rest)?;
+        let (next, missing) = step_into(&path, &field)?;
+        if missing {
             return None;
         }
+        path = next;
+        rest = after;
     }
     Some(path)
 }
@@ -109,24 +147,34 @@ fn element_path(tag: &TagFile, names: &str) -> Option<String> {
 /// Give every empty block on the way to the struct at `names` an element, so
 /// [`element_path`] reaches it.
 fn add_elements_along(tag: &mut TagFile, names: &str) {
-    let mut reached = String::new();
-    for name in names.split('/').filter(|name| !name.is_empty()) {
-        let walked = if reached.is_empty() { name.to_owned() } else { format!("{reached}/{name}") };
-        if element_path(tag, &walked).is_none() {
-            let Some(parent) = element_path(tag, &reached) else { return };
-            let root = tag.root();
-            let owner = if parent.is_empty() { Some(root) } else { root.descend(&parent) };
-            let Some(field) = owner.and_then(|owner| owner.fields_all().find(|field| field.name() == name)) else {
-                return;
-            };
-            let block_path = crate::core::document::value::append_field_path_for(&parent, &field);
-            if field.as_block().is_none()
-                || crate::core::document::apply::add_block_element(tag, &block_path).is_err()
-            {
-                return;
-            }
+    let mut path = String::new();
+    let mut rest = names;
+    while !rest.is_empty() {
+        let Some((block_path, next, missing, after)) = struct_at(tag, &path).and_then(|current| {
+            let (field, after) = next_field(current, rest)?;
+            let (next, missing) = step_into(&path, &field)?;
+            let block_path = crate::core::document::value::append_field_path_for(&path, &field);
+            Some((block_path, next, missing, after))
+        }) else {
+            return;
+        };
+        if missing && crate::core::document::apply::add_block_element(tag, &block_path).is_err() {
+            return;
         }
-        reached = walked;
+        path = next;
+        rest = after;
+    }
+}
+
+/// The field `change` names in `owner`: the one at its offset in that
+/// struct (`offset` in the tag's own layout, `current_offset` in the
+/// definitions'), as the diff pairs a name's n-th field with the n-th; by
+/// name only when the change has no offset there.
+fn changed_field<'a>(owner: TagStruct<'a>, field_name: &str, offset: Option<u32>) -> Option<TagField<'a>> {
+    let mut named = owner.fields_all().filter(|field| field.clean_name() == field_name);
+    match offset {
+        Some(offset) => named.find(|field| field.definition().offset() == offset),
+        None => named.next(),
     }
 }
 
@@ -150,7 +198,7 @@ fn draw_field_pane(
     ui: &mut Ui,
     tag: Option<&TagFile>,
     names: &str,
-    field_name: &str,
+    change: &FieldChange,
     added: bool,
     preview: &FieldPreview<'_>,
     scope: &str,
@@ -179,7 +227,8 @@ fn draw_field_pane(
             let Some(owner) = (if path.is_empty() { Some(root) } else { root.descend(&path) }) else {
                 return;
             };
-            let Some(field) = owner.fields_all().find(|field| field.name() == field_name) else {
+            let offset = if added { change.current_offset } else { change.offset };
+            let Some(field) = changed_field(owner, &change.name, offset) else {
                 return;
             };
             // Only this field, and everything inside it.
@@ -188,8 +237,8 @@ fn draw_field_pane(
             let filter = FieldFilterAction::Apply(std::sync::Arc::new(FieldFilter { visible_paths }));
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, scope, scope);
-            edit.expand_all = Some(true);
-            edit.nested_default = NestedDefault::Expanded;
+            edit.rows.expand_all = Some(true);
+            edit.rows.nested_default = NestedDefault::Expanded;
             edit.group_tag = preview.group_tag;
             edit.root = Some(root);
             edit.game = Some(preview.game);
@@ -197,12 +246,12 @@ fn draw_field_pane(
             edit.names = Some(preview.names);
             edit.docs = preview.docs;
             edit.expert_mode = preview.expert_mode;
-            edit.field_filter = Some(&filter);
+            edit.rows.filter = Some(&filter);
             crate::app::ScrollArea::horizontal()
-                .id_salt((scope, names, field_name))
+                .id_salt((scope, names, change.name.as_str()))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    draw_struct_fields_inline(ui, owner, preview.names, 0, preview.expert_mode, &path, &mut edit);
+                    draw_struct_fields_inline(ui, owner, FieldScope { depth: 0, path_prefix: &path }, &mut edit);
                 });
         });
 }
@@ -211,7 +260,7 @@ fn draw_field_pane(
 /// the editor's field filter names them.
 fn collect_field_paths(prefix: &str, field: blam_tags::TagField<'_>, out: &mut std::collections::HashSet<String>) {
     let path = crate::core::document::value::append_field_path_for(prefix, &field);
-    out.insert(strip_node_indices(&path));
+    out.insert(strip_node_indices(&path).into_owned());
     let mut inside = |inner: TagStruct<'_>, inner_path: &str| {
         for child in inner.fields_all() {
             collect_field_paths(inner_path, child, out);
@@ -264,8 +313,10 @@ pub(in crate::app) fn layout_notice_text(diff: &LayoutDiff) -> String {
     }
 }
 
-fn open_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("layout_diff_window", tag_key))
+/// Whether the window is open, per kit and tag: a tag key is only unique
+/// within its kit, and the same key open in two kits is two tags.
+fn open_id(kit: crate::app::KitId, tag_key: &str) -> egui::Id {
+    egui::Id::unique(("layout_diff_window", kit, tag_key))
 }
 
 /// Draw the notice as a warning badge over the bottom right of the header's
@@ -275,13 +326,16 @@ fn open_id(tag_key: &str) -> egui::Id {
 pub(in crate::app) fn draw_layout_badge(
     ui: &mut Ui,
     icon_rect: egui::Rect,
+    kit: crate::app::KitId,
     tag_key: &str,
     diff: &LayoutDiff,
     game: GameId,
 ) {
     let size = 16.0;
     let rect = egui::Rect::from_min_size(icon_rect.right_bottom() - Vec2::splat(size - 2.0), Vec2::splat(size));
-    let response = ui.interact(rect, open_id(tag_key).with("badge"), Sense::click());
+    // The badge's own id is the pane's: the same tag open in two panes draws
+    // two badges, which must not share one.
+    let response = ui.interact(rect, ui.scope_id().with(("layout_diff_badge", tag_key)), Sense::click());
     let fill = if response.hovered() {
         read_only_badge().gamma_multiply(1.25)
     } else {
@@ -315,32 +369,39 @@ pub(in crate::app) fn draw_layout_badge(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if response.clicked() {
-        ui.data_mut(|data| data.insert_temp(open_id(tag_key), true));
+        ui.data_mut(|data| data.insert_temp(open_id(kit, tag_key), true));
     }
 }
 
 /// The window, while it's open for `tag_key`.
 pub(in crate::app) fn draw_layout_diff_window(
     ctx: &egui::Context,
+    kit: crate::app::KitId,
     tag_key: &str,
     title: &str,
     report: &LayoutReport,
     game: GameId,
     preview: &FieldPreview<'_>,
 ) {
-    let id = open_id(tag_key);
+    let id = open_id(kit, tag_key);
     let mut open = ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     if !open {
         return;
     }
-    egui::Window::new(format!("Layout differences: {title}"))
+    // Each pane showing the tag asks for the window; it is one window, drawn
+    // by the first of them each pass, or egui would see its id twice.
+    let pass = ctx.cumulative_pass_nr();
+    let drawn_id = id.with("drawn_pass");
+    if ctx.data(|data| data.get_temp::<u64>(drawn_id)) == Some(pass) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(drawn_id, pass));
+    let window_title = format!("Layout differences: {title}");
+    WindowHeader::new(&window_title).icon(ButtonIcon::Compare).close(&mut open).show(ctx, |window| window
         .id(id.with("window"))
         .default_size([640.0, 520.0])
-        .vscroll(true)
-        .title_bar(false)
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header(ui, &format!("Layout differences: {title}"), ButtonIcon::Compare, &mut open);
-            ui.add_space(8.0);
+        .vscroll(true),
+        |ui| {
             draw_layout_diff(ui, &report.diff, game, Some((report, preview, tag_key)))
         });
     ctx.data_mut(|data| data.insert_temp(id, open));
@@ -465,7 +526,7 @@ pub(in crate::app) fn draw_layout_diff(
                                 ui,
                                 report.preview.as_ref(),
                                 &struct_diff.path,
-                                &change.name,
+                                change,
                                 true,
                                 preview,
                                 &scope,
@@ -474,7 +535,7 @@ pub(in crate::app) fn draw_layout_diff(
                                 ui,
                                 Some(preview.tag),
                                 &struct_diff.path,
-                                &change.name,
+                                change,
                                 false,
                                 preview,
                                 &scope,
@@ -528,6 +589,49 @@ mod tests {
         assert!(
             document_layout_diff(u64::MAX - 3, &classic, &definitions, GameId::Halo2, "biped").is_none()
         );
+    }
+
+    /// The clean-name path to the first field named `target`, as a layout
+    /// diff writes it.
+    fn diff_path_to(s: blam_tags::TagStructDefinition<'_>, target: &str, depth: usize) -> Option<String> {
+        if depth == 0 {
+            return None;
+        }
+        for field in s.fields() {
+            let name = blam_tags::clean_field_name(field.name()).into_owned();
+            if name.is_empty() {
+                continue;
+            }
+            if name == target {
+                return Some(name);
+            }
+            let inner = field
+                .as_struct()
+                .or_else(|| field.as_block().map(|block| block.struct_definition()))
+                .or_else(|| field.as_array().map(|array| array.struct_definition()));
+            if let Some(inner) = inner
+                && let Some(rest) = diff_path_to(inner, target, depth - 1)
+            {
+                return Some(format!("{name}/{rest}"));
+            }
+        }
+        None
+    }
+
+    /// A raw field name can hold `/` (a Reach unit camera's `forward/back`);
+    /// the diff path names it by its clean name, `forward\back`, and the
+    /// struct under it is still found, so the pane does not say no element
+    /// holds it. (Matching raw names, as the walk once did, never found it.)
+    #[test]
+    fn a_struct_under_a_name_holding_a_slash_is_found() {
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let mut tag = TagFile::new(definitions.join("haloreach_mcc/equipment.json")).unwrap();
+        let names = diff_path_to(tag.definitions().root_struct(), "forward\\back", 8)
+            .expect("Reach equipment has a forward/back struct");
+        assert!(names.contains('/'));
+        add_elements_along(&mut tag, &names);
+        let path = element_path(&tag, &names).expect("the struct is reached");
+        assert!(tag.root().descend(&path).is_some(), "{path}");
     }
 
     fn sound_mix_like() -> LayoutDiff {

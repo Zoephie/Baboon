@@ -68,6 +68,10 @@ pub(crate) struct Dx9Animation {
     /// with no such function. Unnamed, `object_get_function_value` gives 1.
     pub(in crate::app::model_preview) range_input: Option<(String, f32)>,
     pub(in crate::app::model_preview) function: Arc<TagFunction>,
+    /// [`Self::moves`], worked out the first time it is asked: it depends
+    /// only on the fields above, which nothing changes once the pass is
+    /// built, and the paint asks it of every pass every frame.
+    pub(in crate::app::model_preview) moves: std::sync::OnceLock<bool>,
 }
 
 impl PartialEq for Dx9Animation {
@@ -147,8 +151,13 @@ impl Dx9Animation {
     }
 
     /// Whether this shows: a transform always can, but a value or color may
-    /// wander by less than a step of the frame.
+    /// wander by less than a step of the frame. Sampled once, then kept.
     pub(super) fn moves(&self) -> bool {
+        *self.moves.get_or_init(|| self.sample_moves())
+    }
+
+    /// [`Self::moves`], sampled: sixteen evaluations over a period.
+    fn sample_moves(&self) -> bool {
         if self.held_input.is_some() || self.function.as_constant().is_some() {
             return false;
         }

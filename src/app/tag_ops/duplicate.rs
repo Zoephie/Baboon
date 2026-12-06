@@ -5,23 +5,13 @@
 
 use super::*;
 use crate::core::created_tags::{CreatedTagOrigin, package_id_for};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blam_tags::iostore::parse_ublock_stem;
-use serde::Serialize;
 
-const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
-const DUPLICATE_BACKUP_MANIFEST_TAIL: &str = ".manifest.json";
-#[cfg(test)]
-const DUPLICATE_BACKUP_MANIFEST_SUFFIX: &str = ".baboon-duplicate-backup.manifest.json";
-const DUPLICATE_BACKUP_VERSION: u32 = 1;
-/// How many immutable backups may pile up beside one container before Baboon
-/// stops writing to it. Enough for ordinary editing; low enough that a runaway
-/// loop cannot quietly fill a drive with copies of a shipped TOC.
-const MAX_BACKUP_SLOTS: u32 = 32;
+use crate::core::created_tags::{create_duplicate_backup, reset_readonly_and_remove, write_create_new};
 
 #[derive(Clone, Debug)]
 struct ContainerDuplicatePaths {
@@ -41,10 +31,11 @@ struct ContainerDuplicateWorkerInput {
     wrapper_bytes: Vec<u8>,
     /// What the resolution actually settled on, carried so a failure names it.
     diagnostics: DuplicateDiagnostics,
-    source_key: String,
     group_tag: u32,
     group_name: String,
-    body_bytes: Vec<u8>,
+    /// The tag body to write: the stored bytes, or the open document's tag
+    /// with its unsaved edits, serialized on the worker.
+    body: DuplicateBody,
     paths: ContainerDuplicatePaths,
     target_label: String,
     is_mod: bool,
@@ -56,29 +47,22 @@ struct ContainerDuplicateWorkerInput {
     source_display: String,
 }
 
-#[derive(Serialize)]
-struct DuplicateBackupManifest {
-    version: u32,
-    original_utoc_filename: String,
-    original_ucas_length: u64,
-}
-
 /// Validate one duplicate leaf and its browser-visible destination.
 ///
 /// The same helper is used by loose and Campaign Evolved duplicate dialogs so
 /// all writes share the same Windows-safe, case-insensitive naming contract.
-pub(in crate::app) fn validate_duplicate_leaf_name(
+pub(in crate::app) fn validate_duplicate_leaf_name<'a>(
     raw: &str,
     destination_display: &str,
-    existing_display_paths: &[String],
+    existing_display_paths: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, String> {
     let name = validate_leaf_characters(raw, "Tag names", "Enter a new tag name")?;
     let name = name.as_str();
-    let destination_key = normalized_display_path(destination_display);
+    // Compared in place, without case: the source can list some 24,000 paths,
+    // and lowering a copy of each was an allocation apiece per duplicate.
     if existing_display_paths
-        .iter()
-        .map(|path| normalized_display_path(path))
-        .any(|path| path == destination_key)
+        .into_iter()
+        .any(|path| path.eq_ignore_ascii_case(destination_display))
     {
         return Err("A tag with that name already exists in this source".to_owned());
     }
@@ -118,11 +102,9 @@ pub(in crate::app) fn validate_leaf_characters(
     if name.contains('.') {
         return Err(format!("{noun} cannot contain a dot or extension"));
     }
-    if name
-        .chars()
-        .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
-    {
-        return Err(format!("{noun} contain a Windows-illegal character"));
+    // The separators were refused above, with their own reason.
+    if name.chars().any(crate::core::tag_path::is_windows_invalid_file_char) {
+        return Err(format!("{noun} cannot contain a Windows-illegal character"));
     }
     if is_windows_reserved_name(name) {
         return Err("That name is reserved by Windows".to_owned());
@@ -130,15 +112,8 @@ pub(in crate::app) fn validate_leaf_characters(
     Ok(name.to_owned())
 }
 
-fn normalized_display_path(path: &str) -> String {
-    path.to_ascii_lowercase()
-}
-
-fn duplicate_display_path(source_display: &str, leaf: &str) -> String {
-    let (stem, extension) = match source_display.rsplit_once('.') {
-        Some((stem, extension)) => (stem, extension),
-        None => (source_display, ""),
-    };
+pub(in crate::app) fn duplicate_display_path(source_display: &str, leaf: &str) -> String {
+    let (stem, extension) = tag_path::split_extension(source_display).unwrap_or((source_display, ""));
     let parent = tag_path::parent(stem).unwrap_or("");
     let file = if extension.is_empty() {
         leaf.to_owned()
@@ -146,21 +121,6 @@ fn duplicate_display_path(source_display: &str, leaf: &str) -> String {
         format!("{leaf}.{extension}")
     };
     tag_path::join(parent, &file)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum NameOperationRoute {
-    Rename,
-    SaveAsOverlay,
-    InPlaceDuplicateConfirmation,
-}
-
-pub(in crate::app) fn name_operation_route(operation: TagNameOperation) -> NameOperationRoute {
-    match operation {
-        TagNameOperation::Rename => NameOperationRoute::Rename,
-        TagNameOperation::SaveAsOverlay => NameOperationRoute::SaveAsOverlay,
-        TagNameOperation::Duplicate => NameOperationRoute::InPlaceDuplicateConfirmation,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,10 +131,8 @@ pub(in crate::app) struct DuplicateDialogParts {
 }
 
 pub(in crate::app) fn duplicate_dialog_parts(display: &str) -> DuplicateDialogParts {
-    let (stem, extension) = match display.rsplit_once('.') {
-        Some((stem, extension)) => (stem, extension.to_owned()),
-        None => (display, String::new()),
-    };
+    let (stem, extension) = tag_path::split_extension(display).unwrap_or((display, ""));
+    let extension = extension.to_owned();
     let leaf = tag_path::name(stem);
     let fixed_parent = tag_path::parent(stem).unwrap_or_default().to_owned();
     DuplicateDialogParts {
@@ -184,13 +142,13 @@ pub(in crate::app) fn duplicate_dialog_parts(display: &str) -> DuplicateDialogPa
     }
 }
 
-fn source_entries_display_paths(source: &LoadedSourceData) -> Vec<String> {
+/// Every display path the source lists, borrowed: what a new name must not
+/// collide with.
+fn source_entries_display_paths(source: Option<&LoadedSourceData>) -> impl Iterator<Item = &str> {
     source
-        .entries
-        .iter()
-        .chain(source.all_entries.iter())
-        .map(|entry| entry.display_path.clone())
-        .collect()
+        .into_iter()
+        .flat_map(|source| source.entries.iter().chain(source.all_entries.iter()))
+        .map(|entry| entry.display_path.as_str())
 }
 
 fn exact_container_provider(entry: &TagEntry) -> Result<(usize, String), String> {
@@ -410,34 +368,25 @@ fn container_duplicate_paths(
         .strip_suffix(".ubulk")
         .map(|stem| format!("{stem}.uasset"))
         .ok_or("Destination path is not a .ubulk")?;
-    let package = container_rel_to_package_path_for_duplicate(&uasset)?;
+    // `uasset` always carries its extension here, so this cannot refuse.
+    let package = super::container_rel_to_package_path(&uasset)
+        .ok_or("Container asset path has no supported extension")?;
     Ok(ContainerDuplicatePaths {
         package,
         uasset,
         ubulk,
-        display: duplicate_display_path(source_display, destination_leaf),
+        // Lowercased as a mount lowercases every container display path, so
+        // the duplicate reads the same now as after the next reload, and exact
+        // display-path comparisons find it. The container paths above keep
+        // the user's case, which the pak's index needs.
+        display: duplicate_display_path(source_display, &destination_leaf.to_ascii_lowercase()),
     })
 }
 
-fn container_rel_to_package_path_for_duplicate(rel: &str) -> Result<String, String> {
-    let no_extension = rel
-        .strip_suffix(".uasset")
-        .or_else(|| rel.strip_suffix(".ubulk"))
-        .ok_or("Container asset path has no supported extension")?;
-    Ok(format!("/Game/{}", super::strip_content_root(no_extension)))
-}
-
-fn strip_prefix_case_insensitive<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    value
-        .get(..prefix.len())
-        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
-}
-
 fn container_logical_path(rel_path: &str) -> Option<String> {
-    let after = strip_prefix_case_insensitive(rel_path, "Meteorite/Content/Tags/")
-        .or_else(|| strip_prefix_case_insensitive(rel_path, "Tags/"))
-        .or_else(|| strip_prefix_case_insensitive(rel_path, "Meteorite/Content/"))?;
+    let after = crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/Tags/")
+        .or_else(|| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Tags/"))
+        .or_else(|| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/"))?;
     let source_file = after.rsplit('/').next()?;
     let (tag_name, _group_longname) = parse_ublock_stem(source_file)?;
     let directory = after.rsplit_once('/').map_or("", |(directory, _)| directory);
@@ -449,17 +398,45 @@ pub(in crate::app) fn container_duplicate_index_key(group_tag: u32, rel_path: &s
         .map(|logical| crate::core::source::container_ref_key(group_tag, &logical))
 }
 
-fn select_duplicate_bytes(
-    stored_bytes: &[u8],
-    document: Option<&TagDocument>,
-) -> Result<Vec<u8>, String> {
-    if let Some(document) = document.filter(|document| document.dirty.is_set()) {
-        document
-            .tag
-            .write_to_bytes()
-            .map_err(|error| format!("Could not serialize current edits: {error}"))
-    } else {
-        Ok(stored_bytes.to_vec())
+/// What a duplicate writes as the tag body.
+#[derive(Clone)]
+enum DuplicateBody {
+    /// The tag as stored, byte for byte.
+    Stored(Vec<u8>),
+    /// The open document's tag with its unsaved edits, shared rather than
+    /// serialized on the UI thread.
+    Edited(std::sync::Arc<TagFile>),
+}
+
+impl DuplicateBody {
+    /// Whether [`Self::into_bytes`] would succeed, asked without serializing:
+    /// the error it would return otherwise.
+    fn check_writable(&self) -> Result<(), String> {
+        match self {
+            Self::Stored(_) => Ok(()),
+            Self::Edited(tag) => tag
+                .check_writable()
+                .map_err(|error| format!("Could not serialize current edits: {error}")),
+        }
+    }
+
+    /// The bytes to write.
+    fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Stored(bytes) => Ok(bytes),
+            Self::Edited(tag) => tag
+                .write_to_bytes()
+                .map_err(|error| format!("Could not serialize current edits: {error}")),
+        }
+    }
+}
+
+/// The body a duplicate writes: `document`'s tag when it has unsaved edits,
+/// else `stored_bytes`. Reads the document, never changes it.
+fn select_duplicate_body(stored_bytes: Vec<u8>, document: Option<&TagDocument>) -> DuplicateBody {
+    match document.filter(|document| document.dirty.is_set()) {
+        Some(document) => DuplicateBody::Edited(document.share().0),
+        None => DuplicateBody::Stored(stored_bytes),
     }
 }
 
@@ -489,7 +466,7 @@ fn loose_duplicate_entry(
                 .ok_or_else(|| "The copied file is not a recognized tag".to_owned())
         }
         TagSource::SingleFile { .. } => Ok(TagEntry {
-            key: file_entry_key(&destination),
+            key: file_entry_key(destination),
             display_path: duplicate_display_path(&source_entry.display_path, new_leaf),
             group_tag: source_entry.group_tag,
             group_name: source_entry.group_name.clone(),
@@ -558,22 +535,26 @@ pub(in crate::app) fn container_index_for_utoc(
         .position(|target| target.utoc_path == target_utoc)
 }
 
-fn clear_container_duplicate_running(running: &mut HashSet<KitId>, kit: KitId) {
-    running.remove(&kit);
+/// Where a container duplicate landed: the container written into, the new
+/// package, its `.uasset` and `.ubulk` paths there, and whether that
+/// container is a mod rather than one the game ships.
+#[derive(Clone, Copy)]
+struct DuplicatePlacement<'a> {
+    target_container: usize,
+    package: &'a str,
+    uasset_path: &'a str,
+    ubulk_path: &'a str,
+    is_mod: bool,
 }
 
 fn apply_container_duplicate_source_state(
     source: &mut LoadedSourceData,
-    target_container: usize,
-    group_tag: u32,
-    package: &str,
-    uasset_path: &str,
-    ubulk_path: &str,
-    is_mod: bool,
+    placement: DuplicatePlacement<'_>,
     entry: &TagEntry,
-    tag: &TagFile,
     pending_folders: &[String],
 ) -> Result<(), String> {
+    let DuplicatePlacement { target_container, package, uasset_path, ubulk_path, is_mod } = placement;
+    let group_tag = entry.group_tag;
     {
         let TagSource::IoStoreContainerSet {
             index,
@@ -588,7 +569,7 @@ fn apply_container_duplicate_source_state(
             .ok_or("Duplicate completed with an invalid container destination path")?;
         Arc::make_mut(index).insert(index_key, target_container, ubulk_path.to_owned());
         Arc::make_mut(packages).insert(
-            package.to_ascii_lowercase(),
+            package.to_owned(),
             target_container,
             uasset_path.to_owned(),
         );
@@ -597,22 +578,18 @@ fn apply_container_duplicate_source_state(
         }
     }
 
-    let key = entry.key.clone();
     // Sorted, not pushed (upsert_entry keeps a container's list in
     // `natural_key` order): the browser draws a folder in entry-vector order,
     // so a pushed copy would land at the bottom of its folder instead of
-    // beside the tag it was duplicated from.
+    // beside the tag it was duplicated from. Its references are recorded by
+    // the caller through `Kit::set_tag_references`, so a reference build
+    // running now hears of the copy too.
     source.upsert_entry(entry.clone(), pending_folders);
-    if let Some(reverse) = source.reverse_dependencies.as_mut() {
-        let mut dependencies = Vec::new();
-        collect_tag_dependency_refs(tag.root(), &mut dependencies);
-        reverse.set_tag_dependencies(key, dependencies);
-    }
     Ok(())
 }
 
 fn register_clean_duplicate_document(mut kit: KitMut, entry: TagEntry, tag: TagFile) {
-    let key = entry.key.clone();
+    let key = entry.key;
     kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
     kit.open_tag_pane(&key);
     kit.kit.selected_key = Some(key);
@@ -642,130 +619,6 @@ fn read_effective_wrapper(
                 resolved.rel_path
             )
         })
-}
-
-fn write_create_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut created = false;
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
-        created = true;
-        file.write_all(bytes)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not sync {}: {error}", path.display()))?;
-        Ok(())
-    })();
-    if result.is_err() && created {
-        let _ = fs::remove_file(path);
-    }
-    result
-}
-
-fn backup_sibling_path(utoc: &Path, suffix: &str) -> Result<PathBuf, String> {
-    let parent = utoc.parent().ok_or("Target UTOC has no parent directory")?;
-    let filename = utoc
-        .file_name()
-        .ok_or("Target UTOC has no filename")?
-        .to_string_lossy();
-    Ok(parent.join(format!("{filename}{suffix}")))
-}
-
-fn reset_readonly_and_remove(path: &Path) {
-    if let Ok(mut permissions) = fs::metadata(path).map(|metadata| metadata.permissions()) {
-        permissions.set_readonly(false);
-        let _ = fs::set_permissions(path, permissions);
-    }
-    let _ = fs::remove_file(path);
-}
-
-/// The first backup slot beside `utoc` that is free.
-///
-/// Backups are immutable once written — an earlier one is the only record of a
-/// state the container can still be walked back to, so it is never overwritten.
-/// A container can be written to more than once (duplicate, delete, duplicate
-/// again), so each write takes the next free slot rather than failing because
-/// the first is taken.
-fn next_free_backup_slot(utoc: &Path) -> Result<(PathBuf, PathBuf), String> {
-    for attempt in 0..MAX_BACKUP_SLOTS {
-        let ordinal = match attempt {
-            0 => String::new(),
-            _ => format!("-{attempt}"),
-        };
-        let backup = backup_sibling_path(utoc, &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}"))?;
-        let manifest = backup_sibling_path(
-            utoc,
-            &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}{DUPLICATE_BACKUP_MANIFEST_TAIL}"),
-        )?;
-        if !backup.exists() && !manifest.exists() {
-            return Ok((backup, manifest));
-        }
-    }
-    Err(format!(
-        "{MAX_BACKUP_SLOTS} backups already exist beside {}; move or delete some before writing \
-         to this container again",
-        utoc.display()
-    ))
-}
-
-/// Create the immutable sibling backup immediately before in-place mutation.
-/// Existing backups are never removed or overwritten.
-pub(in crate::app) fn create_duplicate_backup(utoc: &Path) -> Result<DuplicateBackupPaths, String> {
-    let original_utoc = fs::read(utoc)
-        .map_err(|error| format!("Could not read original UTOC {}: {error}", utoc.display()))?;
-    let ucas = utoc.with_extension("ucas");
-    let original_ucas_length = fs::metadata(&ucas)
-        .map_err(|error| {
-            format!(
-                "Could not inspect original UCAS {}: {error}",
-                ucas.display()
-            )
-        })?
-        .len();
-    let original_utoc_filename = utoc
-        .file_name()
-        .ok_or("Target UTOC has no filename")?
-        .to_string_lossy()
-        .into_owned();
-    let manifest = serde_json::to_vec(&DuplicateBackupManifest {
-        version: DUPLICATE_BACKUP_VERSION,
-        original_utoc_filename,
-        original_ucas_length,
-    })
-    .map_err(|error| format!("Could not encode duplicate backup manifest: {error}"))?;
-    let (backup, manifest_path) = next_free_backup_slot(utoc)?;
-    let mut created = Vec::new();
-    let result = (|| {
-        write_create_new(&backup, &original_utoc)?;
-        created.push(backup.clone());
-        write_create_new(&manifest_path, &manifest)?;
-        created.push(manifest_path.clone());
-        for path in [&backup, &manifest_path] {
-            let mut permissions = fs::metadata(path)
-                .map_err(|error| format!("Could not inspect backup {}: {error}", path.display()))?
-                .permissions();
-            permissions.set_readonly(true);
-            fs::set_permissions(path, permissions).map_err(|error| {
-                format!(
-                    "Could not make backup read-only {}: {error}",
-                    path.display()
-                )
-            })?;
-        }
-        Ok(DuplicateBackupPaths {
-            utoc: backup.clone(),
-            manifest: manifest_path.clone(),
-        })
-    })();
-    if result.is_err() {
-        for path in created.into_iter().rev() {
-            reset_readonly_and_remove(&path);
-        }
-    }
-    result
 }
 
 pub(in crate::app) fn backup_paths_text(backup: &DuplicateBackupPaths) -> String {
@@ -810,19 +663,19 @@ impl Baboon {
         let raw_name = state.new_path_input.clone();
         let old_display = state.old_display.clone();
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let destination_display = duplicate_display_path(&old_display, raw_name.trim());
-        let existing = self
-            .model.source()
-            .map(source_entries_display_paths)
-            .unwrap_or_default();
         let new_leaf =
-            match validate_duplicate_leaf_name(&raw_name, &destination_display, &existing) {
+            match validate_duplicate_leaf_name(
+                &raw_name,
+                &destination_display,
+                source_entries_display_paths(self.model.source()),
+            ) {
                 Ok(name) => name,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -831,7 +684,7 @@ impl Baboon {
                 self.dialogs.close::<RenameTagState>();
                 match self.duplicate_loose_tag(&entry, &new_leaf) {
                     Ok(()) => {}
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
             }
             TagEntryLocation::Container { .. } => {
@@ -843,9 +696,7 @@ impl Baboon {
                 });
             }
             TagEntryLocation::Monolithic { .. } | TagEntryLocation::NewContainer { .. } => {
-                self.model.status =
-                    "Only loose-file and Campaign Evolved container tags can be duplicated"
-                        .to_owned();
+                self.model.warning("Only loose-file and Campaign Evolved container tags can be duplicated");
             }
         }
     }
@@ -855,105 +706,94 @@ impl Baboon {
             return Err("Only loose-file tags can use the loose duplicate path".to_owned());
         };
         let destination = loose_duplicate_destination(source_path, new_leaf)?;
-        let (source_kind, source_names) = {
+        // Read with the source borrowed, not copied: cloning the source kind
+        // and the name index to call functions that only read them was a copy
+        // of the whole index per duplicate. Nothing here changes the model.
+        let (parsed, duplicate_entry) = {
             let source = self.model.source().ok_or("No tag source is loaded")?;
-            (source.source.clone(), source.names.clone())
-        };
-        let is_dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(&entry.key)
-            .is_some_and(|document| document.dirty.is_set());
-        let stored_bytes = if is_dirty {
-            Vec::new()
-        } else {
-            fs::read(source_path)
-                .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
-        };
-        let bytes = select_duplicate_bytes(
-            &stored_bytes,
-            self.model.kits[self.model.active].parsed_tags.get(&entry.key),
-        )?;
-        write_create_new(&destination, &bytes)?;
-        let parsed = match parse_duplicate_body(&bytes, &source_kind, entry) {
-            Ok(tag) => tag,
-            Err(error) => {
-                reset_readonly_and_remove(&destination);
-                return Err(error);
-            }
-        };
-        let duplicate_entry =
-            match loose_duplicate_entry(&source_kind, entry, &source_names, &destination, new_leaf)
-            {
-                Ok(entry) => entry,
+            let document = self.model.kits[self.model.active].parsed_tags.get(&entry.key);
+            let is_dirty = document.is_some_and(|document| document.dirty.is_set());
+            let stored_bytes = if is_dirty {
+                Vec::new()
+            } else {
+                fs::read(source_path)
+                    .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
+            };
+            let bytes = select_duplicate_body(stored_bytes, document).into_bytes()?;
+            write_create_new(&destination, &bytes)?;
+            let parsed = match parse_duplicate_body(&bytes, &source.source, entry) {
+                Ok(tag) => tag,
                 Err(error) => {
                     reset_readonly_and_remove(&destination);
                     return Err(error);
                 }
             };
+            let duplicate_entry =
+                match loose_duplicate_entry(&source.source, entry, &source.names, &destination, new_leaf) {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        reset_readonly_and_remove(&destination);
+                        return Err(error);
+                    }
+                };
+            (parsed, duplicate_entry)
+        };
         let duplicate_key = duplicate_entry.key.clone();
         self.register_created_tag(duplicate_entry, parsed);
         // Expand and scroll to the copy so it is visible beside the tag it came
         // from, rather than only selected somewhere in a collapsed tree.
         self.reveal_in_browser(&duplicate_key);
-        self.model.status = format!(
+        self.model.info(format!(
             "Duplicated {} → {}",
             entry.display_path,
             destination.display()
-        );
+        ));
         Ok(())
     }
 
     pub(in crate::app) fn start_container_duplicate(
         &mut self,
         kit: KitId,
-        key: String,
-        destination_leaf: String,
-        ctx: egui::Context,
+        key: &str,
+        destination_leaf: &str,
+        ctx: &egui::Context,
     ) {
         if !self.focus_navigation_kit(kit) {
-            self.model.status = "The workspace this duplicate came from is closed".to_owned();
+            self.model.warning("The workspace this duplicate came from is closed");
             return;
         }
-        if self.tag_ops.container_delete_running.contains(&kit) {
-            self.model.status =
-                "A Campaign Evolved delete is already running for this workspace".to_owned();
+        if self.tag_ops.container_write_running(kit) {
+            self.model.warning("A Campaign Evolved write is already running for this workspace");
             return;
         }
-        if self.tag_ops.container_duplicate_running.contains(&kit) {
-            self.model.status =
-                "A Campaign Evolved duplicate is already running for this workspace".to_owned();
-            return;
-        }
-        let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+        let Some(entry) = self.model.entry_for_key(key).cloned() else {
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let (target_container, source_rel_path) = match exact_container_provider(&entry) {
             Ok(provider) => provider,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let paths = match container_duplicate_paths(
             &source_rel_path,
             &entry.display_path,
-            &destination_leaf,
+            destination_leaf,
         ) {
             Ok(paths) => paths,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
-        let existing = self
-            .model.source()
-            .map(source_entries_display_paths)
-            .unwrap_or_default();
-        if let Err(error) =
-            validate_duplicate_leaf_name(&destination_leaf, &paths.display, &existing)
-        {
-            self.model.status = error;
+        if let Err(error) = validate_duplicate_leaf_name(
+            destination_leaf,
+            &paths.display,
+            source_entries_display_paths(self.model.source()),
+        ) {
+            self.model.error(error);
             return;
         }
         // Everything the write needs is read here, on the UI thread, against
@@ -967,12 +807,12 @@ impl Baboon {
             target_label,
             is_mod,
             entry_count_before,
-            body_bytes,
+            body,
             wrapper_bytes,
             diagnostics,
         ) = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source is loaded".to_owned();
+                self.model.warning("No source is loaded");
                 return;
             };
             let TagSource::IoStoreContainerSet {
@@ -982,11 +822,11 @@ impl Baboon {
                 ..
             } = &source.source
             else {
-                self.model.status = "Source is not a Campaign Evolved container source".to_owned();
+                self.model.warning("Source is not a Campaign Evolved container source");
                 return;
             };
             let Some(target) = containers.get(target_container) else {
-                self.model.status = "Container provenance is stale".to_owned();
+                self.model.warning("Container provenance is stale");
                 return;
             };
             let resolved = match resolve_source_uasset(
@@ -997,20 +837,20 @@ impl Baboon {
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
             let wrapper = match read_effective_wrapper(containers, &resolved) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
             let is_dirty = self.model.kits[self.model.active]
                 .parsed_tags
-                .get(&key)
+                .get(key)
                 .is_some_and(|document| document.dirty.is_set());
             let stored_bytes = if is_dirty {
                 Vec::new()
@@ -1018,30 +858,30 @@ impl Baboon {
                 match target.archive.read(&source_rel_path) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        self.model.status = format!(
+                        self.model.error(format!(
                             "Could not read {} from {}: {error}",
                             source_rel_path, target.chunk_label
-                        );
+                        ));
                         return;
                     }
                 }
             };
-            let body = match select_duplicate_bytes(
-                &stored_bytes,
-                self.model.kits[self.model.active].parsed_tags.get(&key),
-            ) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    self.model.status = error;
-                    return;
-                }
-            };
+            let body = select_duplicate_body(
+                stored_bytes,
+                self.model.kits[self.model.active].parsed_tags.get(key),
+            );
+            // Refused here, before the lease, if the edits cannot be written:
+            // the worker's own serialize then cannot fail.
+            if let Err(error) = body.check_writable() {
+                self.model.error(error);
+                return;
+            }
             let diagnostics = DuplicateDiagnostics {
                 display_path: entry.display_path.clone(),
                 source_container: target_container,
                 source_container_label: target.chunk_label.clone(),
                 source_utoc: target.utoc_path.clone(),
-                source_ubulk: source_rel_path.clone(),
+                source_ubulk: source_rel_path,
                 source_uasset: resolved.rel_path.clone(),
                 source_uasset_container: containers
                     .get(resolved.container)
@@ -1072,7 +912,6 @@ impl Baboon {
                 diagnostics,
             )
         };
-        eprintln!("{diagnostics}");
         // The in-place writer appends to the `.ucas` and swaps the `.utoc` by
         // rename, neither of which needs a mapping released — and it reads
         // chunks through the mapping while it works, so releasing would break
@@ -1084,7 +923,7 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return;
             }
         };
@@ -1094,40 +933,42 @@ impl Baboon {
             generation: self.model.kits[self.model.active].generation,
         };
         self.tag_ops.container_duplicate_running.insert(kit);
-        self.model.status = format!("Duplicating {} in {}…", entry.display_path, target_label);
+        self.model.info(format!("Duplicating {} in {}…", entry.display_path, target_label));
         let input = ContainerDuplicateWorkerInput {
             root,
             containers,
             target_container,
             wrapper_bytes,
             diagnostics,
-            source_key: key,
             group_tag: entry.group_tag,
             group_name: entry
                 .group_name
-                .clone()
-                .unwrap_or_else(|| format_group_tag(entry.group_tag)),
-            body_bytes,
+                .as_deref()
+                .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned),
+            body,
             paths,
             target_label,
             is_mod,
             entry_count_before,
-            source_display: entry.display_path.clone(),
+            source_display: entry.display_path,
         };
         // Through spawn_worker so the lease always comes back: a panicking
         // write used to send nothing, leaving the container leased for good.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease: lease_id,
-                result: run_container_duplicate(input),
+                result: run_container_duplicate(input).map(Box::new),
             },
+            // A crash cannot say how far it got; taken as landed, a write
+            // that did not happen costs the Unreal workspace a remount, while
+            // one taken as unchanged that did would leave it reading a stale TOC.
             move |error| WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(error),
+                result: Err(InPlaceWriteFailure::after_write(error)),
             },
         );
     }
@@ -1136,44 +977,54 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerDuplicateResult, String>,
+        result: Result<ContainerDuplicateResult, InPlaceWriteFailure>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         // Taken and settled before anything else can return early. A write that
         // landed changed the container's `.utoc`, so the Unreal package
-        // workspace's parsed copy of it is stale either way.
+        // workspace's parsed copy of it is stale either way, including when a
+        // step after the write is what failed.
         if let Some(lease) = self.take_container_write_lease(lease) {
-            let outcome = if result.is_ok() {
-                ContainerWriteOutcome::Committed
-            } else {
-                ContainerWriteOutcome::Unchanged
-            };
+            let outcome = InPlaceWriteFailure::outcome(result.as_ref().err());
             self.release_container_write_lease(lease, outcome, ctx);
         }
         let kit_index = self.model.kit_index(stamp.kit);
         let completion =
             classify_container_duplicate_completion(result.is_ok(), kit_index.is_some());
-        clear_container_duplicate_running(&mut self.tag_ops.container_duplicate_running, stamp.kit);
+        self.tag_ops.container_duplicate_running.remove(&stamp.kit);
         if completion == ContainerDuplicateCompletion::Failed {
-            if let Err(error) = &result {
-                self.model.status = error.clone();
+            if let Err(failure) = &result {
+                self.model.error(failure.message.clone());
                 self.dialogs.open(OperationNotice {
-                    title: "Duplicate failed".to_owned(),
-                    message: error.clone(),
-                    failed: true,
+                    title: if failure.landed { "Duplicated — reload the source" } else { "Duplicate failed" }
+                        .to_owned(),
+                    message: if failure.landed {
+                        format!("{}\n\nReload the source to see the copy.", failure.message)
+                    } else {
+                        failure.message.clone()
+                    },
+                    failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
             }
-            return false;
+            return;
         }
+        let result = match result {
+            Ok(result) => result,
+            Err(_) => unreachable!("failed duplicate was handled above"),
+        };
+        // Recorded before anything else, and before anything can return: this
+        // is the only evidence that Baboon authored the copy, and without it the
+        // tag can never be deleted again -- nor recognised by an export as new
+        // content rather than as an edit to whatever it was copied from. The
+        // copy is in the pak whatever has happened to the workspace, and the
+        // ledger is app-wide.
+        self.tag_ops.created_tags.record(result.record.clone());
+        let ledger_error = self.tag_ops.created_tags.save().err();
         let Some(kit_index) = kit_index else {
             // The workspace closed while the pak was being rewritten. The copy
             // is on disk and will be there on the next load; there is no
             // workspace left to show it in, and no status bar that belongs to it.
-            return true;
-        };
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => unreachable!("failed duplicate was handled above"),
+            return;
         };
         // Where the container this was written to sits *now*. The tag is in the
         // pak either way, so the only thing that can genuinely stop it being
@@ -1183,13 +1034,14 @@ impl Baboon {
             result.target_container,
             &result.target_utoc,
         ) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Duplicated into {}, but this workspace no longer has that container mounted — \
                  reload the source to see it. Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            );
-            return false;
+            ));
+            self.note_ledger_error(ledger_error.as_deref());
+            return;
         };
         let mut result = result;
         result.target_container = target_container;
@@ -1204,42 +1056,52 @@ impl Baboon {
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                self.model.status = "Duplicate completed after its source was unloaded".to_owned();
-                return false;
+                self.model.warning("Duplicate completed after its source was unloaded");
+                self.note_ledger_error(ledger_error.as_deref());
+                return;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
-                self.model.status = "Duplicate completed against a non-container source".to_owned();
-                return false;
+                self.model.warning("Duplicate completed against a non-container source");
+                self.note_ledger_error(ledger_error.as_deref());
+                return;
             };
-            let Some(target) = containers.get_mut(result.target_container) else {
-                self.model.status = "Duplicate completed with stale container provenance".to_owned();
-                return false;
-            };
-            target.archive = result.archive;
+            if result.target_container >= containers.len() {
+                self.model.warning("Duplicate completed with stale container provenance");
+                self.note_ledger_error(ledger_error.as_deref());
+                return;
+            }
             if let Err(error) = apply_container_duplicate_source_state(
                 source,
-                result.target_container,
-                result.entry.group_tag,
-                &result.package,
-                &result.uasset_path,
-                &result.ubulk_path,
-                result.is_mod,
+                DuplicatePlacement {
+                    target_container: result.target_container,
+                    package: &result.package,
+                    uasset_path: &result.uasset_path,
+                    ubulk_path: &result.ubulk_path,
+                    is_mod: result.is_mod,
+                },
                 &result.entry,
-                &result.tag,
                 &folder_seeds,
             ) {
-                self.model.status = error;
-                return false;
+                self.model.error(error);
+                self.note_ledger_error(ledger_error.as_deref());
+                return;
+            }
+            // Swapped in only once the indexes and entries name the copy, so a
+            // refused update leaves the old handle and the old state together.
+            if let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source
+                && let Some(target) = containers.get_mut(result.target_container)
+            {
+                target.archive = result.archive;
             }
         }
-        // Recorded before anything else user-visible: this is the only evidence
-        // that Baboon authored the copy, and without it the tag can never be
-        // deleted again — nor recognised by an export as new content rather
-        // than as an edit to whatever it was copied from.
-        self.tag_ops.created_tags.record(result.record);
-        let ledger_error = self.tag_ops.created_tags.save().err();
         let entry = result.entry;
         let key = entry.key.clone();
+        // What the copy refers to. Through the kit rather than straight into
+        // the index, so a reference build running now carries the copy into
+        // the index it installs instead of dropping it.
+        let mut dependencies = Vec::new();
+        collect_tag_dependency_refs(result.tag.root(), &mut dependencies);
+        self.model.kits[kit_index].set_tag_references(&key, Some(dependencies));
         // Stashed straight away, so the copy is in the next Export Mod whether
         // or not anyone edits it. The document stays clean: the bytes are
         // already in the container. A tag that will not re-serialize is simply
@@ -1262,70 +1124,84 @@ impl Baboon {
         // A review left open while this ran is now describing a stash that has
         // one more tag in it than it is showing.
         self.refresh_open_mod_review(kit_index);
+        // The copy exists and works; only Baboon's record of it failed to
+        // persist. It is in the ledger for this session, and after a restart
+        // a delete still works while the container backups remain.
+        let ledger_note = ledger_error.as_ref().map(|error| {
+            format!(
+                "Baboon's record of this copy was not saved ({error}); after a restart it can \
+                 only be deleted while its container backups remain."
+            )
+        });
+        let mut message = format!(
+            "{} → {}\n\nWritten into {}.\nThe UTOC and UCAS changed; the sibling PAK did \
+             not.\nBackup: {}",
+            // The tag path it was copied from, not the internal browser key.
+            result.record.source_display,
+            display_for_notice,
+            result.target_label,
+            backup_paths_text(&result.backup)
+        );
+        if let Some(note) = &ledger_note {
+            message.push_str("\n\n");
+            message.push_str(note);
+        }
         self.dialogs.open(OperationNotice {
             title: "Tag duplicated".to_owned(),
-            message: format!(
-                "{} → {}\n\nWritten into {}.\nThe UTOC and UCAS changed; the sibling PAK did \
-                 not.\nBackup: {}",
-                result.source_key,
-                display_for_notice,
-                result.target_label,
-                backup_paths_text(&result.backup)
-            ),
-            failed: false,
+            message,
+            failure_note: None,
         });
-        self.model.status = match ledger_error {
-            // The copy exists and works; only the record of who made it failed
-            // to persist, which costs the user the ability to delete it later.
-            Some(error) => format!(
-                "Duplicated into {} (UTOC/UCAS changed; PAK unchanged), but the duplicate \
-                 record could not be saved ({error}) — this copy cannot be deleted from \
-                 Baboon. Backup: {}",
+        self.model.set_status(match ledger_note {
+            Some(note) => Status::warning(format!(
+                "Duplicated into {} (UTOC/UCAS changed; PAK unchanged), but {note} Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Duplicated into {} (UTOC/UCAS changed; PAK unchanged). Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-        };
-        false
+            )),
+        });
     }
 }
 
 fn run_container_duplicate(
-    input: ContainerDuplicateWorkerInput,
-) -> Result<ContainerDuplicateResult, String> {
+    mut input: ContainerDuplicateWorkerInput,
+) -> Result<ContainerDuplicateResult, InPlaceWriteFailure> {
     let wrapper = &input.wrapper_bytes;
-    TagFile::read_from_bytes(&input.body_bytes)
-        .map_err(|error| format!("Could not parse duplicate body before mutation: {error}"))?;
+    let body_bytes = std::mem::replace(&mut input.body, DuplicateBody::Stored(Vec::new()))
+        .into_bytes()
+        .map_err(InPlaceWriteFailure::unwritten)?;
+    TagFile::read_from_bytes(&body_bytes).map_err(|error| {
+        InPlaceWriteFailure::unwritten(format!("Could not parse duplicate body before mutation: {error}"))
+    })?;
     let target = input
         .containers
         .get(input.target_container)
-        .ok_or("Container provenance is stale")?;
-    let backup = create_duplicate_backup(&target.utoc_path)?;
+        .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
+    let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
-    let request = blam_tags::iostore::writer::InPlaceTagDuplicate {
-        source_uasset: &wrapper,
-        tag_bytes: &input.body_bytes,
+    let request = blam_tags::iostore::container::writer::InPlaceTagDuplicate {
+        source_uasset: wrapper,
+        tag_bytes: &body_bytes,
         destination_package_path: &input.paths.package,
         destination_uasset_path: &input.paths.uasset,
         destination_ubulk_path: &input.paths.ubulk,
     };
-    if let Err(error) = blam_tags::iostore::writer::duplicate_tag_in_place_with(
+    if let Err(error) = blam_tags::iostore::container::writer::duplicate_tag_in_place_with(
         &archive,
         &target.utoc_path,
         &request,
     ) {
         // The resolved paths ride along: a report that says only "path not
         // found" leaves nobody able to tell which path was looked for or where.
-        return Err(format!(
+        return Err(InPlaceWriteFailure::unwritten(format!(
             "Duplicate into {} failed: {error}. Backup kept at {}\n\n{}",
             input.target_label,
             backup_paths_text(&backup),
             input.diagnostics
-        ));
+        )));
     }
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
@@ -1333,40 +1209,40 @@ fn run_container_duplicate(
         input.target_container,
     )
     .map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but reopening failed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let new_body = reopened.read(&input.paths.ubulk).map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but the new body could not be read: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let tag = TagFile::read_from_bytes(&new_body).map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but the new body could not be parsed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let chunk_label = target.chunk_label.clone();
     let entry = TagEntry {
         key: crate::core::source::container_entry_key(&chunk_label, &input.paths.ubulk),
         display_path: input.paths.display.clone(),
         group_tag: input.group_tag,
-        group_name: Some(input.group_name.clone()),
+        group_name: Some(crate::core::source::intern_group_name(&input.group_name)),
         location: TagEntryLocation::Container {
             container: input.target_container,
             rel_path: input.paths.ubulk.clone(),
         },
     };
     let record = CreatedTagRecord {
-        utoc_path: target.utoc_path.display().to_string(),
-        chunk_label: chunk_label.clone(),
+        utoc_path: target.utoc_path.clone(),
+        chunk_label,
         package_id: package_id_for(&input.paths.package),
         package_path: input.paths.package.clone(),
         uasset_path: input.paths.uasset.clone(),
@@ -1384,7 +1260,6 @@ fn run_container_duplicate(
             .unwrap_or_default(),
     };
     Ok(ContainerDuplicateResult {
-        source_key: input.source_key,
         target_container: input.target_container,
         target_utoc: target.utoc_path.clone(),
         archive: Arc::new(reopened),
@@ -1406,6 +1281,69 @@ mod tests {
     use crate::app::kits::{KitMut, KitView};
     use crate::core::source::ContainerPackageIndex;
 
+    /// A duplicate whose workspace closed while the pak was rewritten is still
+    /// recorded: the copy is in the pak, and the ledger row is the only proof
+    /// Baboon made it -- without it the copy can never be deleted.
+    #[test]
+    fn a_duplicate_that_lands_after_its_workspace_closed_is_still_recorded() {
+        const UTOC: &str = "C:/Game/Paks/pakchunk240-Windows.utoc";
+        const UBULK: &str = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
+        let dir = crate::core::test_kits::unique_temp_dir("duplicate-ledger");
+        let utoc = dir.join("mod.utoc");
+        blam_tags::iostore::container::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
+        let archive = Arc::new(blam_tags::iostore::IoStoreArchive::open(&utoc).expect("it opens"));
+
+        let mut app = crate::app::loose_fixture::app();
+        app.tag_ops.created_tags = CreatedTagLedger::default();
+        let record = CreatedTagRecord {
+            utoc_path: PathBuf::from(UTOC),
+            chunk_label: "pakchunk240-Windows".to_owned(),
+            package_path: "/Game/Tags/objects/copy-biped".to_owned(),
+            package_id: 7,
+            uasset_path: "Meteorite/Content/Tags/objects/copy-biped.uasset".to_owned(),
+            ubulk_path: UBULK.to_owned(),
+            display_path: "objects\\copy.biped".to_owned(),
+            group_tag: 0x6269_7064,
+            source_display: "objects\\original.biped".to_owned(),
+            container_entry_count_before: 4096,
+            origin: CreatedTagOrigin::Authored,
+            created_unix_secs: 1,
+        };
+        let lease = app
+            .acquire_container_write_lease(Path::new(UTOC), crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a lease");
+        let lease = app.park_container_write_lease(lease);
+        let stamp = KitStamp { kit: KitId(u64::MAX), generation: 0 };
+        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "biped")).expect("a biped");
+        let result = ContainerDuplicateResult {
+            target_container: 0,
+            target_utoc: PathBuf::from(UTOC),
+            archive,
+            entry: TagEntry {
+                key: format!("ublock:pakchunk240-Windows:{UBULK}"),
+                display_path: "objects\\copy.biped".to_owned(),
+                group_tag: 0x6269_7064,
+                group_name: None,
+                location: TagEntryLocation::Container { container: 0, rel_path: UBULK.to_owned() },
+            },
+            tag,
+            package: "/Game/Tags/objects/copy-biped".to_owned(),
+            uasset_path: "Meteorite/Content/Tags/objects/copy-biped.uasset".to_owned(),
+            ubulk_path: UBULK.to_owned(),
+            target_label: "pakchunk240-Windows".to_owned(),
+            is_mod: false,
+            backup: DuplicateBackupPaths { utoc: dir.join("backup.utoc"), manifest: dir.join("backup.json") },
+            record,
+        };
+        app.handle_container_duplicate_finished(stamp, lease, Ok(result), &crate::app::loose_fixture::ctx());
+
+        assert!(
+            app.tag_ops.created_tags.find(Path::new(UTOC), UBULK).is_some(),
+            "the copy is in the pak with no record that Baboon made it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stand-in for the mount's directory indexes: one `Vec` of paths per
     /// container, matched exactly the way `IoStoreArchive` matches them.
     struct FakePaths(Vec<Vec<&'static str>>);
@@ -1418,7 +1356,7 @@ mod tests {
         fn contains(&self, container: usize, path: &str) -> bool {
             self.0
                 .get(container)
-                .is_some_and(|paths| paths.iter().any(|entry| *entry == path))
+                .is_some_and(|paths| paths.contains(&path))
         }
 
         fn find_ignoring_case(&self, container: usize, path: &str) -> Option<String> {
@@ -1601,14 +1539,7 @@ mod tests {
     }
 
     fn temp_fixture(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "baboon-duplicate-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
+        crate::core::test_kits::unique_temp_path(&format!("duplicate-{label}"))
     }
 
     fn test_tag() -> TagFile {
@@ -1623,7 +1554,7 @@ mod tests {
             key: key.to_owned(),
             display_path: display_path.to_owned(),
             group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: format!("Meteorite/Content/Tags/{display_path}.ubulk"),
@@ -1632,59 +1563,37 @@ mod tests {
     }
 
     fn container_source(entries: Vec<TagEntry>) -> LoadedSourceData {
-        let tree = crate::core::source::build_tree(&entries);
-        let group_tree = crate::core::source::build_group_tree(&entries);
-        LoadedSourceData {
-            label: "duplicate test containers".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/duplicate-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries,
-            tree,
-            group_tree,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        }
+        crate::app::tag_ops::container_test_source("C:/duplicate-test/Paks", entries)
     }
 
     #[test]
     fn duplicate_name_validation_rejects_invalid_and_reserved_leaves() {
-        let existing = vec!["objects\\source.model".to_owned()];
+        let existing = ["objects\\source.model".to_owned()];
         for invalid in [
             "", " ", ".", "..", "foo.bar", r"foo\bar", "foo/bar", "foo<bar", "foo*bar", "foo ",
             "foo\t", "CON", "com1", "LPT9",
         ] {
             assert!(
-                validate_duplicate_leaf_name(invalid, "objects\\new.model", &existing).is_err(),
+                validate_duplicate_leaf_name(invalid, "objects\\new.model", existing.iter().map(String::as_str)).is_err(),
                 "{invalid:?} should be rejected"
             );
         }
         assert_eq!(
-            validate_duplicate_leaf_name(" new", "objects\\new.model", &existing).unwrap(),
+            validate_duplicate_leaf_name(" new", "objects\\new.model", existing.iter().map(String::as_str)).unwrap(),
             "new"
         );
     }
 
     #[test]
     fn duplicate_name_validation_is_case_insensitive_and_includes_source() {
-        let existing = vec![
+        let existing = [
             "Objects\\Source.model".to_owned(),
             "objects\\existing.model".to_owned(),
         ];
         assert!(
-            validate_duplicate_leaf_name("existing", "OBJECTS\\EXISTING.model", &existing).is_err()
+            validate_duplicate_leaf_name("existing", "OBJECTS\\EXISTING.model", existing.iter().map(String::as_str)).is_err()
         );
-        assert!(validate_duplicate_leaf_name("Source", "objects\\Source.model", &existing).is_err());
+        assert!(validate_duplicate_leaf_name("Source", "objects\\Source.model", existing.iter().map(String::as_str)).is_err());
     }
 
     #[test]
@@ -1700,44 +1609,28 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_operation_routes_are_distinct_and_preserve_existing_paths() {
-        assert_ne!(TagNameOperation::Duplicate, TagNameOperation::SaveAsOverlay);
-        assert_ne!(TagNameOperation::Duplicate, TagNameOperation::Rename);
-        assert_eq!(
-            name_operation_route(TagNameOperation::Duplicate),
-            NameOperationRoute::InPlaceDuplicateConfirmation
-        );
-        assert_eq!(
-            name_operation_route(TagNameOperation::SaveAsOverlay),
-            NameOperationRoute::SaveAsOverlay
-        );
-        assert_eq!(
-            name_operation_route(TagNameOperation::Rename),
-            NameOperationRoute::Rename
-        );
-    }
-
-    #[test]
     fn duplicate_bytes_keep_stored_bytes_and_do_not_mutate_document_state() {
         let stored = b"stored bytes with original layout";
-        assert_eq!(select_duplicate_bytes(stored, None).unwrap(), stored);
+        assert_eq!(select_duplicate_body(stored.to_vec(), None).into_bytes().unwrap(), stored);
 
         let clean_tag = test_tag();
         let clean_document = TagDocument::clean(clean_tag);
         assert_eq!(
-            select_duplicate_bytes(stored, Some(&clean_document)).unwrap(),
+            select_duplicate_body(stored.to_vec(), Some(&clean_document)).into_bytes().unwrap(),
             stored
         );
 
         let dirty_tag = test_tag();
         let dirty_document = TagDocument::modified(dirty_tag);
-        let before = dirty_document.tag.write_to_bytes().unwrap();
+        let before = dirty_document.tag().write_to_bytes().unwrap();
         let revision = dirty_document.dirty.revision();
-        let copied = select_duplicate_bytes(&[], Some(&dirty_document)).unwrap();
+        let body = select_duplicate_body(Vec::new(), Some(&dirty_document));
+        assert!(matches!(&body, DuplicateBody::Edited(tag) if std::ptr::eq(&**tag, dirty_document.tag())), "the document's tag, shared");
+        let copied = body.into_bytes().unwrap();
         assert_eq!(copied, before);
         assert!(dirty_document.dirty.is_set());
         assert_eq!(dirty_document.dirty.revision(), revision);
-        assert_eq!(dirty_document.tag.write_to_bytes().unwrap(), before);
+        assert_eq!(dirty_document.tag().write_to_bytes().unwrap(), before);
     }
 
     #[test]
@@ -1763,12 +1656,12 @@ mod tests {
             key: "file:source".to_owned(),
             display_path: "Old.BIPED".to_owned(),
             group_tag: test_tag().header.group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::LooseFile(source.clone()),
         };
         let duplicate_entry = loose_duplicate_entry(
             &TagSource::SingleFile {
-                path: source.clone(),
+                path: source,
             },
             &source_entry,
             &TagNameIndex::default(),
@@ -1804,6 +1697,20 @@ mod tests {
         );
         assert_eq!(paths.package, "/Game/Tags/Objects/new_copy-biped");
         assert_eq!(paths.display, "objects\\new_copy.model");
+    }
+
+    /// The duplicate's display path is lowercase, as a mount gives it, while
+    /// the container paths keep the case the user typed.
+    #[test]
+    fn a_container_duplicates_display_path_is_lowercase_like_a_mount() {
+        let paths = container_duplicate_paths(
+            "Meteorite/Content/Tags/Objects/old-biped.ubulk",
+            "objects\\old.biped",
+            "Marine_Copy",
+        )
+        .unwrap();
+        assert_eq!(paths.display, "objects\\marine_copy.biped");
+        assert_eq!(paths.ubulk, "Meteorite/Content/Tags/Objects/Marine_Copy-biped.ubulk");
     }
 
     #[test]
@@ -1870,51 +1777,36 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_completion_failure_and_closed_kit_paths_clear_guard_without_phantom_state() {
-        let group_tag = test_tag().header.group_tag;
-        let source_entry = test_entry("source", "objects\\source.model", group_tag);
-        let destination_entry = test_entry("destination", "objects\\new_copy.model", group_tag);
+    fn a_failed_duplicate_clears_its_guard_and_leaves_the_kit_as_it_was() {
+        let mut app = Baboon::for_test();
+        let utoc = PathBuf::from("/game/Paks/pakchunk0-WinGDK.utoc");
+        let lease = app
+            .acquire_container_write_lease(&utoc, crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a free container leases");
+        let lease = app.park_container_write_lease(lease);
+        let stamp = app.model.kit_stamp();
+        app.tag_ops.container_duplicate_running.insert(stamp.kit);
+        let parsed_before = app.model.kits[0].parsed_tags.len();
+        let tabs_before = app.model.kits[0].open_tabs.clone();
 
-        for (succeeded, current) in [(false, true), (true, false)] {
-            let mut running = HashSet::from([KitId(41)]);
-            let mut source = container_source(vec![source_entry.clone()]);
-            let mut kit = Kit::empty(KitId(41), TagNameIndex::default());
-            let destination_tag = test_tag();
-            let outcome = classify_container_duplicate_completion(succeeded, current);
-            clear_container_duplicate_running(&mut running, KitId(41));
+        app.handle_container_duplicate_finished(
+            stamp,
+            lease,
+            Err(InPlaceWriteFailure::unwritten("disk full")),
+            &egui::Context::default(),
+        );
 
-            if outcome == ContainerDuplicateCompletion::Apply {
-                apply_container_duplicate_source_state(
-                    &mut source,
-                    0,
-                    group_tag,
-                    "/Game/Tags/Objects/new_copy-model",
-                    "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
-                    "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
-                    false,
-                    &destination_entry,
-                    &destination_tag,
-                    &[],
-                )
-                .unwrap();
-                let mut view = KitView::for_test(&kit);
-                register_clean_duplicate_document(
-                    KitMut::new(&mut kit, &mut view),
-                    destination_entry.clone(),
-                    destination_tag,
-                );
-            }
-
-            assert!(running.is_empty());
-            assert_eq!(source.entries.len(), 1);
-            assert_eq!(source.entries[0].key, source_entry.key);
-            let TagSource::IoStoreContainerSet { index, .. } = &source.source else {
-                panic!("test source must be a container source");
-            };
-            assert!(index.lookup(group_tag, "objects\\new_copy").is_none());
-            assert!(!kit.parsed_tags.contains_key(&destination_entry.key));
-            assert!(!kit.open_tabs.contains(&destination_entry.key));
-        }
+        assert!(
+            !app.tag_ops.container_duplicate_running.contains(&stamp.kit),
+            "the duplicate guard was left set, so no other duplicate can start"
+        );
+        assert!(app.mods.container_write_leases.is_empty(), "the lease was given back");
+        assert_eq!(app.model.status, "disk full");
+        let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
+        assert_eq!(notice.title, "Duplicate failed");
+        assert_eq!(notice.failure_note, Some(OperationNotice::CONTAINER_UNCHANGED));
+        assert_eq!(app.model.kits[0].parsed_tags.len(), parsed_before, "a phantom document");
+        assert_eq!(app.model.kits[0].open_tabs, tabs_before, "a phantom tab");
     }
 
     #[test]
@@ -1926,7 +1818,7 @@ mod tests {
         let mut kit = Kit::empty(KitId(41), TagNameIndex::default());
         let source_tag = test_tag();
         let source_document = TagDocument::modified(source_tag);
-        let source_before = source_document.tag.write_to_bytes().unwrap();
+        let source_before = source_document.tag().write_to_bytes().unwrap();
         let source_revision = source_document.dirty.revision();
         kit.parsed_tags
             .insert(source_entry.key.clone(), source_document);
@@ -1934,14 +1826,14 @@ mod tests {
 
         apply_container_duplicate_source_state(
             &mut source,
-            0,
-            group_tag,
-            "/Game/Tags/Objects/new_copy-model",
-            "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
-            "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
-            false,
+            DuplicatePlacement {
+                target_container: 0,
+                package: "/Game/Tags/Objects/new_copy-model",
+                uasset_path: "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
+                ubulk_path: "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
+                is_mod: false,
+            },
             &destination_entry,
-            &destination_tag,
             &[],
         )
         .unwrap();
@@ -1963,7 +1855,7 @@ mod tests {
         let source_document = kit.parsed_tags.get(&source_entry.key).unwrap();
         assert!(source_document.dirty.is_set());
         assert_eq!(source_document.dirty.revision(), source_revision);
-        assert_eq!(source_document.tag.write_to_bytes().unwrap(), source_before);
+        assert_eq!(source_document.tag().write_to_bytes().unwrap(), source_before);
         let destination_document = kit.parsed_tags.get(&destination_entry.key).unwrap();
         assert!(!destination_document.dirty.is_set());
         assert!(kit.open_tabs.contains(&destination_entry.key));
@@ -1988,14 +1880,14 @@ mod tests {
 
         apply_container_duplicate_source_state(
             &mut source,
-            0,
-            group_tag,
-            "/Game/Tags/Objects/source_copy-model",
-            "Meteorite/Content/Tags/Objects/source_copy-model.uasset",
-            "Meteorite/Content/Tags/Objects/source_copy-model.ubulk",
-            false,
+            DuplicatePlacement {
+                target_container: 0,
+                package: "/Game/Tags/Objects/source_copy-model",
+                uasset_path: "Meteorite/Content/Tags/Objects/source_copy-model.uasset",
+                ubulk_path: "Meteorite/Content/Tags/Objects/source_copy-model.ubulk",
+                is_mod: false,
+            },
             &destination_entry,
-            &test_tag(),
             &[],
         )
         .unwrap();
@@ -2022,7 +1914,7 @@ mod tests {
             key: "file:old".to_owned(),
             display_path: "old.model".to_owned(),
             group_tag: test_tag().header.group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("old.model")),
         };
         let new_entry = TagEntry {
@@ -2035,23 +1927,19 @@ mod tests {
         let entries = vec![old_entry];
         let mut source = LoadedSourceData {
             label: "single file".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("old.model"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
-            entries,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
+            entries: entries.into(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::SingleFile {
+                    path: PathBuf::from("old.model"),
+                },
+                Vec::new(),
+            )
         };
 
-        crate::app::tag_ops::new_tag::register_created_tag_in_source(&mut source, new_entry.clone(), &[]);
+        source.upsert_entry(new_entry.clone(), &[]);
 
         assert_eq!(source.entries.len(), 2);
         assert!(
@@ -2071,74 +1959,91 @@ mod tests {
         );
     }
 
+    /// A dot in a folder name is not the tag's extension, so a duplicate of an
+    /// extensionless path keeps its folder and the dialog offers no extension.
     #[test]
-    fn duplicate_backup_is_exact_manifested_and_read_only() {
-        let root = temp_fixture("backup");
-        fs::create_dir_all(&root).unwrap();
-        let utoc = root.join("pakchunk7-WinGDK.utoc");
-        let ucas = root.join("pakchunk7-WinGDK.ucas");
-        let original = b"exact toc bytes\0\x01".to_vec();
-        fs::write(&utoc, &original).unwrap();
-        fs::write(&ucas, vec![4u8; 37]).unwrap();
-        let backup = create_duplicate_backup(&utoc).unwrap();
-        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
+    fn a_dot_in_a_folder_is_not_taken_for_the_duplicate_s_extension() {
         assert_eq!(
-            backup.manifest.file_name().unwrap().to_string_lossy(),
-            "pakchunk7-WinGDK.utoc.baboon-duplicate-backup.manifest.json"
+            duplicate_display_path("levels\\a10.old\\crate", "copy"),
+            "levels\\a10.old\\copy"
         );
-        assert!(fs::metadata(&backup.utoc).unwrap().permissions().readonly());
-        assert!(
-            fs::metadata(&backup.manifest)
-                .unwrap()
-                .permissions()
-                .readonly()
+        assert_eq!(
+            duplicate_display_path("levels\\a10.old\\crate.biped", "copy"),
+            "levels\\a10.old\\copy.biped"
         );
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(&backup.manifest).unwrap()).unwrap();
-        assert_eq!(manifest["version"], DUPLICATE_BACKUP_VERSION);
-        assert_eq!(manifest["original_ucas_length"], 37);
-
-        // A container can legitimately be written to more than once — duplicate,
-        // delete, duplicate again — so a second backup takes the next slot
-        // instead of failing, and never disturbs the first.
-        fs::write(&utoc, b"second generation").unwrap();
-        let second = create_duplicate_backup(&utoc).unwrap();
-        assert_ne!(second.utoc, backup.utoc);
-        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
-        assert_eq!(fs::read(&second.utoc).unwrap(), b"second generation");
-        reset_readonly_and_remove(&second.manifest);
-        reset_readonly_and_remove(&second.utoc);
-        reset_readonly_and_remove(&backup.manifest);
-        reset_readonly_and_remove(&backup.utoc);
-        let _ = fs::remove_file(utoc);
-        let _ = fs::remove_file(ucas);
-        let _ = fs::remove_dir(&root);
+        let parts = duplicate_dialog_parts("levels\\a10.old\\crate");
+        assert_eq!(parts.fixed_parent, "levels\\a10.old");
+        assert_eq!(parts.prefill, "crate_copy");
+        assert_eq!(parts.extension, "");
     }
 
+    /// The refusal for a Windows-illegal character says the name cannot hold it.
     #[test]
-    fn duplicate_backup_never_writes_over_an_occupied_slot() {
-        // A backup is the only record of a state the container can still be
-        // walked back to, so an occupied slot is stepped over, never reused —
-        // even when what occupies it is not something Baboon wrote.
-        let root = temp_fixture("backup-occupied-slot");
-        fs::create_dir_all(&root).unwrap();
-        let utoc = root.join("pakchunk8-WinGDK.utoc");
-        let ucas = root.join("pakchunk8-WinGDK.ucas");
-        fs::write(&utoc, b"original toc").unwrap();
-        fs::write(&ucas, b"ucas").unwrap();
-        let manifest = backup_sibling_path(&utoc, DUPLICATE_BACKUP_MANIFEST_SUFFIX).unwrap();
-        fs::write(&manifest, b"keep").unwrap();
+    fn a_windows_illegal_character_is_refused_with_cannot() {
+        let error = validate_leaf_characters("cr?te", "Tag names", "Enter a new tag name")
+            .unwrap_err();
+        assert_eq!(error, "Tag names cannot contain a Windows-illegal character");
+    }
 
-        let backup = create_duplicate_backup(&utoc).unwrap();
-        assert_ne!(backup.manifest, manifest);
-        assert_eq!(fs::read(&manifest).unwrap(), b"keep");
-        assert_eq!(fs::read(&backup.utoc).unwrap(), b"original toc");
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        use super::*;
+        use crate::core::test_kits::mount_ce_paks;
 
-        reset_readonly_and_remove(&backup.manifest);
-        reset_readonly_and_remove(&backup.utoc);
-        let _ = fs::remove_file(manifest);
-        let _ = fs::remove_file(utoc);
-        let _ = fs::remove_file(ucas);
-        let _ = fs::remove_dir(&root);
+        /// Every tag the install mounts must be able to name the `.uasset` wrapper it
+        /// belongs to.
+        ///
+        /// The Marine biped could not: swapping `.ubulk` for `.uasset` on the indexed
+        /// payload path produced `objects/characters/Marine/marine-biped.uasset`, and
+        /// the container spells that folder `marine`. A directory index is matched byte
+        /// for byte, so the copy failed with "path not found in container" against a
+        /// path nothing had ever held. This is that failure, asked of every tag at once
+        /// rather than of the one that happened to be reported.
+        #[test]
+        fn every_container_tag_can_name_its_wrapper() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                packages,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let mut unresolved = Vec::new();
+            let mut assembled_would_have_failed = 0usize;
+            for entry in &loaded.entries {
+                let TagEntryLocation::Container {
+                    container,
+                    rel_path,
+                } = &entry.location
+                else {
+                    continue;
+                };
+                match resolve_source_uasset(containers, packages, *container, rel_path) {
+                    Ok(resolved) => {
+                        if resolved.how != "same container" {
+                            assembled_would_have_failed += 1;
+                        }
+                    }
+                    Err(_) if unresolved.len() < 20 => {
+                        unresolved.push(format!("{} ({rel_path})", entry.display_path))
+                    }
+                    Err(_) => {}
+                }
+            }
+            eprintln!(
+                "{assembled_would_have_failed} of {} tags need more than an extension swap to find their \
+             wrapper",
+                loaded.entries.len()
+            );
+            assert!(
+                unresolved.is_empty(),
+                "{} tag(s) have no resolvable wrapper, e.g. {}",
+                unresolved.len(),
+                unresolved.join(", ")
+            );
+        }
     }
 }

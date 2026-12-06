@@ -1,7 +1,7 @@
 //! Which of the preview's features are Halo CE's own, by the path the load gate names, and how each
 //! moves and what it reads.
 
-use super::super::common::features::{Feature, features};
+use crate::app::model_preview::common::features::{Feature, features};
 
 features!(super::CeFeatures {
     lights => "ce.lights",
@@ -16,8 +16,9 @@ features!(super::CeFeatures {
     skip firing
 });
 
-// Halo CE's read no Halo 2 function names; an effect runs at rest only when
-// no event plays it.
+// Halo CE's features take their inputs from the object's A to D outputs, not
+// from Halo 2's function names; an effect runs at rest only when no event
+// plays it.
 impl Feature for super::antennas::CeAntenna {
     const SPRITE: bool = true;
 }

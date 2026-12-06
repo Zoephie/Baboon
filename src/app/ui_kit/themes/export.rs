@@ -2,10 +2,11 @@
 //! schema an editor completes theme files from, and the authoring guide's
 //! token reference. All three come from the token table.
 
-use super::file::Report;
+use super::file::{Report, THEME_FILE_HEADER, json_quote as quote};
 use super::library::{Resolved, ThemeLibrary};
 use super::{Appearance, BuiltIn, Token};
 use eframe::egui::Color32;
+use std::fmt::Write as _;
 
 /// `color` as a theme file writes it: `#RRGGBB`, or `#RRGGBBAA` with
 /// straight alpha, chosen so reading it back gives exactly `color`.
@@ -51,22 +52,17 @@ pub(in crate::app) fn export_theme(library: &ThemeLibrary, id: &str) -> Result<S
 }
 
 fn theme_file_text(resolved: &Resolved, built_in: bool) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let mut out = String::new();
-    out.push_str("{\n");
-    out.push_str("  \"$schema\": \"./baboon-theme.schema.json\",\n");
+    let mut out = String::from(THEME_FILE_HEADER);
     let name = if built_in {
         format!("{} (exported)", resolved.name)
     } else {
         resolved.name.clone()
     };
-    out.push_str(&format!("  \"name\": {},\n", quote(&name)));
-    out.push_str(&format!(
-        "  \"appearance\": \"{}\",\n",
-        resolved.colors.appearance.key()
-    ));
+    let _ = writeln!(out, "  \"name\": {},", quote(&name));
+    let _ = writeln!(out, "  \"appearance\": \"{}\",",
+        resolved.colors.appearance.key());
     if let Some(root) = resolved.root_built_in {
-        out.push_str(&format!("  \"extends\": \"{}\",\n", root.id()));
+        let _ = writeln!(out, "  \"extends\": \"{}\",", root.id());
     }
     out.push_str("  \"colors\": {\n");
     let mut group = "";
@@ -79,9 +75,9 @@ fn theme_file_text(resolved: &Resolved, built_in: bool) -> String {
     for token in Token::ALL {
         if token.group() != group {
             group = token.group();
-            out.push_str(&format!("\n    // {group}\n"));
+            let _ = write!(out, "\n    // {group}\n");
         }
-        out.push_str(&format!("    // {}\n", token.description()));
+        let _ = writeln!(out, "    // {}", token.description());
         let line = format!(
             "{}: \"{}\"",
             quote(token.id()),
@@ -89,9 +85,9 @@ fn theme_file_text(resolved: &Resolved, built_in: bool) -> String {
         );
         if resolved.explicit.contains(token) {
             let comma = if Some(*token) == last_set { "" } else { "," };
-            out.push_str(&format!("    {line}{comma}\n"));
+            let _ = writeln!(out, "    {line}{comma}");
         } else {
-            out.push_str(&format!("    // {line}, (inherited)\n"));
+            let _ = writeln!(out, "    // {line}, (inherited)");
         }
     }
     out.push_str("  }\n}\n");
@@ -127,7 +123,7 @@ pub(in crate::app) fn schema() -> String {
                 "type": "object",
                 "description": "Names for colours, used below as $name.",
                 "propertyNames": { "pattern": "^[a-z0-9_-]+$" },
-                "additionalProperties": color.clone()
+                "additionalProperties": color
             },
             "colors": {
                 "type": "object",
@@ -144,7 +140,7 @@ pub(in crate::app) fn schema() -> String {
 /// Writes [`schema`] into `folder`, making the folder if needed.
 pub(in crate::app) fn write_schema(folder: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    std::fs::write(folder.join("baboon-theme.schema.json"), schema())
+    crate::core::fs_atomic::write_atomic(&folder.join("baboon-theme.schema.json"), schema().as_bytes())
 }
 
 /// Where Export Current Theme writes the theme `id` in `folder`: its id with
@@ -170,23 +166,21 @@ pub(in crate::app) fn token_reference_markdown() -> String {
     for token in Token::ALL {
         if token.group() != group {
             group = token.group();
-            out.push_str(&format!("\n### {group}\n\n| Token | Where it appears | Dark | Light | Classic Light | Follows (dark; light) |\n|---|---|---|---|---|---|\n"));
+            let _ = write!(out, "\n### {group}\n\n| Token | Where it appears | Dark | Light | Classic Light | Follows (dark; light) |\n|---|---|---|---|---|---|\n");
         }
         let value = |built_in: BuiltIn| straight_hex(built_in.color(*token));
         let rule = |rule: Option<super::rules::Rule>| {
             rule.map_or_else(|| "nothing".to_owned(), |rule| rule.to_string())
         };
         let rules = token.rules();
-        out.push_str(&format!(
-            "| `{}` | {} | `{}` | `{}` | `{}` | {}; {} |\n",
+        let _ = writeln!(out, "| `{}` | {} | `{}` | `{}` | `{}` | {}; {} |",
             token.id(),
             token.description(),
             value(BuiltIn::Dark),
             value(BuiltIn::Light),
             value(BuiltIn::ClassicLight),
             rule(rules.dark),
-            rule(rules.light),
-        ));
+            rule(rules.light),);
     }
     out
 }

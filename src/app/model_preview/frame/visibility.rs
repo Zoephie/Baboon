@@ -1,8 +1,8 @@
 //! Which batches, instances, markers and layers a frame draws.
 
-use super::super::{
-    MaterialTextures, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
-    RenderModelPreview,
+use crate::app::model_preview::{
+    materials::MaterialTextures, data::{ModelPreviewLayer, RenderModelPreview},
+    state::{ModelPreviewState, ModelRegionSelection},
 };
 use std::collections::HashMap;
 
@@ -26,6 +26,21 @@ pub(in crate::app::model_preview) fn without_shield_parts(
     });
 }
 
+/// The batches the current toggles and region selections draw.
+///
+/// The overlay toggles are draw-time filters: the collision and physics
+/// layers sit merged in the geometry from the moment the worker delivers
+/// them, and showing or hiding them costs one batch-list rebuild — not the
+/// tag re-reads that froze the frame when the toggles re-merged the preview.
+/// Gated on `overlays_loaded` so a standalone collision/physics tag — whose
+/// MAIN content uses these region names — is never filtered.
+///
+/// An overlay region shares its selection with the render region of the same
+/// name, so it follows the variant when its permutations are named like the
+/// render model's. When they aren't — a Halo CE gbxmodel names its monitor
+/// permutations `monitor`/`lightning-100` while the collision model's only
+/// one is `__base` — the selected name matches no overlay batch, and the
+/// overlay draws its region's first permutation instead of vanishing.
 pub(in crate::app::model_preview) fn visible_batch_indices(
     preview: &RenderModelPreview,
     state: &ModelPreviewState,
@@ -96,7 +111,8 @@ fn visible_instances(preview: &RenderModelPreview, state: &ModelPreviewState) ->
     let allowed = allowed.filter_map(|(region, selection)| {
         instances
             .masks
-            .get(&(region.clone(), selection.permutation.clone()))
+            .get(region.as_str())?
+            .get(selection.permutation.as_str())
     });
     chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
 }
@@ -141,9 +157,10 @@ pub(in crate::app::model_preview) fn model_layer_visible(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
-        MaterialTextures, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
-        RenderModelPreview, RenderModelPreviewBatch,
+    use crate::app::model_preview::{
+        materials::MaterialTextures,
+        data::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch},
+        state::{ModelPreviewState, ModelRegionSelection},
     };
     use super::*;
     use std::collections::HashMap;
@@ -172,6 +189,28 @@ mod tests {
         assert_eq!(visible, [0, 2]);
     }
 
+    /// The instances drawn are those the variant's group chose and an
+    /// enabled region's selected permutation allows; a disabled region's or
+    /// an unselected permutation's mask allows none.
+    #[test]
+    fn the_selected_permutations_masks_allow_the_variants_instances() {
+        let mut preview = RenderModelPreview::default();
+        preview.instances.variants = vec![0b1111];
+        let masks = &mut preview.instances.masks;
+        masks.entry("hull".to_owned()).or_default().insert("base".to_owned(), 0b0011);
+        masks.entry("hull".to_owned()).or_default().insert("damaged".to_owned(), 0b0100);
+        masks.entry("gun".to_owned()).or_default().insert("base".to_owned(), 0b1000);
+        let mut state = ModelPreviewState { selected_variant: Some(0), ..Default::default() };
+        let select = |enabled: bool, permutation: &str| ModelRegionSelection { enabled, permutation: permutation.to_owned() };
+        state.region_selections.insert("hull".to_owned(), select(true, "base"));
+        state.region_selections.insert("gun".to_owned(), select(false, "base"));
+        assert_eq!(visible_instances(&preview, &state), 0b0011);
+        state.region_selections.insert("gun".to_owned(), select(true, "base"));
+        assert_eq!(visible_instances(&preview, &state), 0b1011);
+        state.region_selections.insert("hull".to_owned(), select(true, "missing"));
+        assert_eq!(visible_instances(&preview, &state), 0b1000);
+    }
+
     #[test]
     fn a_marker_of_one_permutation_goes_with_that_permutation() {
         let selections = HashMap::from([(
@@ -185,7 +224,7 @@ mod tests {
         assert!(marker_active(&of("f_hull", "base"), &selections));
         assert!(!marker_active(&of("f_hull", "minor"), &selections));
         assert!(!marker_active(&of("hull", "base"), &selections));
-        let mut off = selections.clone();
+        let mut off = selections;
         off.get_mut("f_hull").unwrap().enabled = false;
         assert!(!marker_active(&of("f_hull", "base"), &off));
     }

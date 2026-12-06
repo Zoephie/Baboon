@@ -4,14 +4,16 @@
 
 use blam_tags::math::Matrix4;
 
-use super::super::super::common::marker::{MarkerFrame, attach_point, attach_vector};
-use super::super::super::common::math::{
+use crate::app::model_preview::common::marker::{MarkerFrame, attach_point, attach_vector};
+use crate::app::model_preview::common::math::{
     axis_of, cross, dot, matrix_of, minus, place_of, plus, rigid_inverse, scaled,
     unit_by_reciprocal,
 };
-use super::super::super::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
 
 /// Clips the game runs without weapon IK, by the last word of their names.
+/// Halo CE's rule, whose clip names are space-separated: Halo 2 and later
+/// split on `:` and go through `UnitWeapons::ik_runs_through` instead.
 /// `unit_animation_weapon_ik` turns it off for an action, a soft ping, and
 /// the states of `unit_animation_set_state` these play in.
 const NO_WEAPON_IK: &[&str] = &[
@@ -80,7 +82,8 @@ pub(in crate::app::model_preview) fn clip_runs_weapon_ik(clip: &str) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct WeaponIk {
     /// Which clips hold it: a Halo CE weapon class, the second word of their
-    /// names, or a Halo 2 mode, the first.
+    /// space-separated names. Halo 2 and later choose their clips through
+    /// `UnitWeapons::ik_runs_through`, not [`Self::runs_through`].
     pub(in crate::app::model_preview) scope: String,
     pub(in crate::app::model_preview) hand: usize,
     pub(in crate::app::model_preview) elbow: usize,
@@ -100,7 +103,8 @@ impl WeaponIk {
         self.hand
     }
 
-    /// Whether a clip is one of the held weapon's, played with IK on.
+    /// Whether a clip is one of the held weapon's, played with IK on, by
+    /// Halo CE's space-separated clip names.
     pub(in crate::app::model_preview) fn runs_through(&self, clip: &str) -> bool {
         clip.split(' ')
             .any(|word| word.eq_ignore_ascii_case(&self.scope))
@@ -146,6 +150,12 @@ pub(in crate::app::model_preview) fn attached_marker_frame(
         axes: marker.axes.map(|axis| attach_vector(parent, child, axis)),
         position: attach_point(parent, child, marker.position),
         node: parent.node,
+        // In the game an attached object's node is its own, posed by the
+        // parent with its turn; the preview attaches it rigidly to the
+        // parent's node, which has no bind of the child's marker to lay a
+        // world-oriented effect part out by, so such a part keeps the posed
+        // marker place (WP19-a-S4-03, owner 2026-12-05).
+        bind: None,
     }
 }
 
@@ -240,4 +250,88 @@ pub(in crate::app::model_preview) fn reach_with_arm(
     *elbow = aimed(fore_axis, axis_of(elbow, 1), bent);
     *shoulder = aimed(upper_axis, axis_of(shoulder, 1), start);
     *hand = goal;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::common::math::IDENTITY;
+
+    fn at(x: f32, y: f32, z: f32) -> Matrix4 {
+        matrix_of(MarkerFrame::ORIGIN.axes, [x, y, z])
+    }
+
+    fn distance(a: &Matrix4, b: &Matrix4) -> f32 {
+        let gap = minus(place_of(a), place_of(b));
+        dot(gap, gap).sqrt()
+    }
+
+    #[test]
+    fn an_arm_reaches_keeping_its_length_and_its_side() {
+        let (mut shoulder, mut elbow, mut hand) =
+            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
+        reach_with_arm(at(1.2, 0.2, 0.0), &mut shoulder, &mut elbow, &mut hand);
+        assert!(distance(&hand, &at(1.2, 0.2, 0.0)) < 1e-5);
+        assert!((distance(&elbow, &shoulder) - 1.0).abs() < 1e-5);
+        assert!((distance(&hand, &elbow) - 1.0).abs() < 1e-5);
+        // The elbow started below the line to the goal, and stays there.
+        assert!(place_of(&elbow)[1] < place_of(&elbow)[0]);
+        // Each bone's first axis still runs down it.
+        let down = unit_by_reciprocal(minus(place_of(&elbow), place_of(&shoulder)));
+        assert!(dot(axis_of(&shoulder, 0), down) > 0.999);
+    }
+
+    #[test]
+    fn a_goal_out_of_reach_leaves_the_arm_just_short_of_straight() {
+        let (mut shoulder, mut elbow, mut hand) =
+            (at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 1.0, 0.0));
+        reach_with_arm(at(5.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
+        assert!((distance(&hand, &shoulder) - 2.0 * LONGEST_REACH).abs() < 1e-5);
+    }
+
+    /// Bad data gives an arm whose joints sit together: it stays as it was.
+    #[test]
+    fn an_arm_with_no_length_is_left_alone() {
+        let (mut shoulder, mut elbow, mut hand) =
+            (at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(1.0, 0.0, 0.0));
+        reach_with_arm(at(3.0, 0.0, 0.0), &mut shoulder, &mut elbow, &mut hand);
+        let all = [shoulder, elbow, hand]
+            .map(|matrix| matrix.m.into_iter().flatten().all(f32::is_finite));
+        assert_eq!(all, [true; 3]);
+        assert_eq!(distance(&hand, &at(1.0, 0.0, 0.0)), 0.0);
+    }
+
+    #[test]
+    fn ik_runs_through_idle_and_stops_for_actions() {
+        assert!(clip_runs_weapon_ik("stand rifle idle"));
+        assert!(clip_runs_weapon_ik("stand rifle move-front"));
+        assert!(!clip_runs_weapon_ik("stand rifle ar melee"));
+        assert!(!clip_runs_weapon_ik("stand rifle ar reload-1"));
+        assert!(!clip_runs_weapon_ik("stand rifle throw-grenade"));
+        assert!(!clip_runs_weapon_ik("stand rifle s-ping gut"));
+        assert!(!clip_runs_weapon_ik("stand rifle h-kill l-hand%1"));
+        assert!(clip_runs_weapon_ik("stand rifle move-front%0"));
+        assert!(!clip_runs_weapon_ik("stand rifle evade-left"));
+        // An overlay leaves the state alone, so it keeps the hand on.
+        assert!(clip_runs_weapon_ik("stand rifle ar fire-1"));
+        assert!(clip_runs_weapon_ik("stand rifle ar chamber-1"));
+    }
+
+    #[test]
+    fn ik_belongs_to_the_held_weapons_clips() {
+        let ik = WeaponIk {
+            scope: "rifle".to_owned(),
+            hand: 2,
+            elbow: 1,
+            shoulder: 0,
+            hand_from_marker: IDENTITY,
+            weapon_node: 3,
+            grip: IDENTITY,
+            carried: Vec::new(),
+        };
+        assert!(ik.runs_through("stand rifle idle"));
+        assert!(!ik.runs_through("stand unarmed idle"));
+        assert!(!ik.runs_through("stand rifle ar melee"));
+    }
+
 }

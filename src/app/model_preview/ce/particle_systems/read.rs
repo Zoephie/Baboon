@@ -1,13 +1,16 @@
 //! Reading a Halo CE particle system (`pctl`): its particle types, states and physics, and where it hangs.
 
-use super::super::super::TagReader;
-use super::super::markers::CeObjectMarkers;
+use crate::app::model_preview::common::attached::attachments_of;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::effects::CeEffectCache;
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use super::sim::{CeParticleState, MOST_MARKERS, TypeState};
 use super::{
     CeSpriteSheet, FramebufferBlend, PointPhysics, elements, function_slot_of, has_flag,
-    has_flag_after, object_block, read_secondary_map, read_sprite_sheet,
+    has_flag_after, read_secondary_map, read_sprite_sheet,
 };
-use blam_tags::{TagFieldData, TagFile, TagStruct};
+use blam_tags::{TagFile, TagStruct};
+use crate::app::model_preview::common::fields::{argb_alpha_first as argb_of, bounds as bounds_of};
 use std::sync::Arc;
 
 /// A particle type's `flags`, by name. Each kind of state's
@@ -77,27 +80,59 @@ impl CreationPhysics {
 }
 
 /// A type state's multipliers, as `particle_system_type_state_interpolated_variables`
-/// keeps them: scale, animation rate, rotation rate, color (alpha, red,
-/// green, blue), radius, minimum count, creation rate.
-pub(super) type TypeVariables = [f32; 10];
+/// keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct TypeVariables {
+    pub(super) scale: f32,
+    pub(super) animation: f32,
+    pub(super) rotation: f32,
+    /// Alpha, red, green, blue.
+    pub(super) color: [f32; 4],
+    pub(super) radius: f32,
+    /// The minimum particle count.
+    pub(super) minimum: f32,
+    /// The particle creation rate.
+    pub(super) rate: f32,
+}
 
-pub(super) const SCALE: usize = 0;
+impl TypeVariables {
+    /// `self` weighted by `weight`, `other` by the rest.
+    pub(super) fn mix(&self, other: &Self, weight: f32) -> Self {
+        let mix = |a: f32, b: f32| a * weight + b * (1.0 - weight);
+        Self {
+            scale: mix(self.scale, other.scale),
+            animation: mix(self.animation, other.animation),
+            rotation: mix(self.rotation, other.rotation),
+            color: std::array::from_fn(|channel| mix(self.color[channel], other.color[channel])),
+            radius: mix(self.radius, other.radius),
+            minimum: mix(self.minimum, other.minimum),
+            rate: mix(self.rate, other.rate),
+        }
+    }
+}
 
-pub(super) const ANIMATION: usize = 1;
+/// A particle's own: scale, animation rate, rotation rate and color.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct ParticleVariables {
+    pub(super) scale: f32,
+    pub(super) animation: f32,
+    pub(super) rotation: f32,
+    /// Alpha, red, green, blue.
+    pub(super) color: [f32; 4],
+}
 
-pub(super) const ROTATION: usize = 2;
-
-pub(super) const COLOR: usize = 3;
-
-pub(super) const RADIUS: usize = 7;
-
-pub(super) const MINIMUM: usize = 8;
-
-pub(super) const RATE: usize = 9;
-
-/// A particle's own: scale, animation rate, rotation rate, color (alpha,
-/// red, green, blue).
-pub(super) type ParticleVariables = [f32; 7];
+impl ParticleVariables {
+    /// `self` weighted by `weight`, `other` by the rest.
+    pub(super) fn mix(&self, other: &Self, weight: f32) -> Self {
+        let mix = |a: f32, b: f32| a * weight + b * (1.0 - weight);
+        Self {
+            scale: mix(self.scale, other.scale),
+            animation: mix(self.animation, other.animation),
+            rotation: mix(self.rotation, other.rotation),
+            color: std::array::from_fn(|channel| mix(self.color[channel], other.color[channel])),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ParticleType {
@@ -134,7 +169,7 @@ pub(crate) struct CeParticleSystemAt {
     pub(super) change_color: Option<usize>,
 }
 
-impl super::super::functions::ReadsOutputs for CeParticleSystemAt {
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeParticleSystemAt {
     fn object(&self) -> u8 {
         self.object
     }
@@ -143,21 +178,6 @@ impl super::super::functions::ReadsOutputs for CeParticleSystemAt {
     }
 }
 
-fn bounds_of(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
-    match holder.field(name).and_then(|field| field.value()) {
-        Some(
-            TagFieldData::RealBounds(bounds)
-            | TagFieldData::AngleBounds(bounds)
-            | TagFieldData::FractionBounds(bounds),
-        ) => [bounds.lower, bounds.upper],
-        _ => [0.0; 2],
-    }
-}
-
-fn argb_of(holder: TagStruct<'_>, name: &str) -> [f32; 4] {
-    let [red, green, blue, alpha] = crate::app::model_preview::common::fields::argb(holder, name);
-    [alpha, red, green, blue]
-}
 
 fn constants_of(holder: TagStruct<'_>) -> [f32; 3] {
     let found = elements(holder, "physics constants");
@@ -173,7 +193,7 @@ fn read_physics(reader: &TagReader, holder: TagStruct<'_>) -> Option<PointPhysic
     let path = holder
         .read_tag_ref_path("point physics")
         .filter(|path| !path.is_empty())?;
-    let tag = reader.load(&path, "point_physics", b"pphy").ok()?;
+    let tag = reader.load(&path, "point_physics", *b"pphy").ok()?;
     Some(PointPhysics::read(&tag))
 }
 
@@ -181,7 +201,7 @@ pub(in crate::app::model_preview) fn read_pctl_def(
     reader: &TagReader,
     path: &str,
 ) -> Option<CePctlDef> {
-    let tag = reader.load(path, "particle_system", b"pctl").ok()?;
+    let tag = reader.load(path, "particle_system", *b"pctl").ok()?;
     let root = tag.root();
     let mut sheets: Vec<Arc<CeSpriteSheet>> = Vec::new();
     let mut sheet_paths: Vec<String> = Vec::new();
@@ -201,47 +221,43 @@ pub(in crate::app::model_preview) fn read_pctl_def(
                 TypeState {
                     duration: bounds_of(*state, "duration bounds"),
                     transition: bounds_of(*state, "transition time bounds"),
-                    variables: [
-                        real("scale multiplier"),
-                        real("animation_rate_multiplier"),
-                        real("rotation rate multiplier"),
-                        alpha,
-                        red,
-                        green,
-                        blue,
+                    variables: TypeVariables {
+                        scale: real("scale multiplier"),
+                        animation: real("animation_rate_multiplier"),
+                        rotation: real("rotation rate multiplier"),
+                        color: [alpha, red, green, blue],
                         radius,
-                        real("minimum particle count"),
-                        real("particle creation rate"),
-                    ],
+                        minimum: real("minimum particle count"),
+                        rate: real("particle creation rate"),
+                    },
                     creation_physics: CreationPhysics::read(*state),
                 }
             })
             .collect();
         let mut particle_states = Vec::new();
+        // Every state is kept, drawn or not: the state machine steps
+        // through them by index, so leaving one out would renumber the rest
+        // and lose its time.
         for state in elements(entry, "particle states") {
-            let Some(bitmap) = state
+            let sheet_index = state
                 .read_tag_ref_path("bitmaps")
                 .filter(|path| !path.is_empty())
-            else {
-                continue;
-            };
-            let sheet_index = match sheet_paths.iter().position(|known| *known == bitmap) {
-                Some(at) => at,
-                None => {
-                    let Some(sheet) = read_sprite_sheet(reader, &bitmap) else {
-                        continue;
-                    };
-                    sheets.push(Arc::new(sheet));
-                    sheet_paths.push(bitmap);
-                    sheets.len() - 1
-                }
-            };
+                .and_then(|bitmap| {
+                    match sheet_paths.iter().position(|known| *known == bitmap) {
+                        Some(at) => Some(at),
+                        None => {
+                            let sheet = read_sprite_sheet(reader, &bitmap)?;
+                            sheets.push(Arc::new(sheet));
+                            sheet_paths.push(bitmap);
+                            Some(sheets.len() - 1)
+                        }
+                    }
+                });
             let real = |name: &str| state.read_real(name).unwrap_or(0.0);
             particle_states.push(CeParticleState {
                 duration: bounds_of(state, "duration bounds"),
                 transition: bounds_of(state, "transition time bounds"),
-                sheet: sheets[sheet_index].clone(),
-                sheet_index,
+                sheet: sheet_index.map(|at| (Arc::clone(&sheets[at]), at)),
                 sequence: state.read_int_any("sequence index").unwrap_or(0) as i32,
                 scale: bounds_of(state, "scale"),
                 animation_rate: bounds_of(state, "animation rate"),
@@ -289,20 +305,12 @@ pub(in crate::app::model_preview) fn read_ce_particle_systems(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
+    cache: &mut CeEffectCache,
 ) -> Vec<CeParticleSystemAt> {
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
     let group = u32::from_be_bytes(*b"pctl");
     let mut systems = Vec::new();
-    for attachment in elements(block, "attachments") {
-        let Some((kind, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if kind != group || path.is_empty() {
-            continue;
-        }
-        let Some(def) = read_pctl_def(reader, &path) else {
+    for (path, attachment) in attachments_of(object, group) {
+        let Some(def) = cache.system(reader, &path) else {
             continue;
         };
         let name = attachment.read_string("marker").unwrap_or_default();
@@ -316,7 +324,7 @@ pub(in crate::app::model_preview) fn read_ce_particle_systems(
             .collect();
         systems.push(CeParticleSystemAt {
             object: owner,
-            def: Arc::new(def),
+            def,
             markers: found,
             primary: function_slot_of(attachment, "primary scale"),
             change_color: function_slot_of(attachment, "change color"),

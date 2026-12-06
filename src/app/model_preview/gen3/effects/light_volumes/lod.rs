@@ -82,8 +82,9 @@ pub(super) fn max_profile_count(
     density: &Gen3VolumeProperty,
     length: &Gen3VolumeProperty,
 ) -> usize {
-    let most = (density.most() * length.most()).max(0.0);
-    if !(MOST_PROFILES as f32 > most) {
+    let most = (density.range_most() * length.range_most()).max(0.0);
+    // `max(0.0)` above turns a NaN product into 0, so the comparison is total.
+    if most >= MOST_PROFILES as f32 {
         MOST_PROFILES as usize
     } else {
         most as i64 as usize

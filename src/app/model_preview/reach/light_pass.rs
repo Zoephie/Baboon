@@ -1,24 +1,24 @@
 //! Reach's screen-space lights on the lit frame (`c_lights_view::render`):
 //! cheap lights, then each screen-space `light`, added through its
 //! `light_apply` explicit shader. The inline lights go to the static pass as
-//! `simple_lights` instead. See `docs/reach-preview-research/lights.md`.
+//! `simple_lights` instead.
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::pipeline::{DEFAULT_RENDER_EXPOSURE, HDR_DIVISOR};
-use super::super::gen3::pipeline::{set_value, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::screen_lights::screen_to_relative_world;
-use super::super::gen3::state::Gen3State;
+use crate::app::model_preview::gen3::pipeline::stops_exposure;
+use crate::app::model_preview::gen3::pipeline::{set_value, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::screen_lights::screen_to_relative_world;
+use crate::app::model_preview::gen3::state::Gen3State;
 use super::lighting::reach_frame_value;
 use super::lights::{CHEAP_ALBEDO_BLEND, ReachLightMethod, ReachLitLight};
 use super::render::ReachGame;
 use crate::app::model_preview::common::camera::eye_position;
 
-use super::super::{RenderModelPreview, TagReader};
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
 use std::sync::Arc;
 
-use super::super::gen3::shaders::{
+use crate::app::model_preview::gen3::shaders::{
     Gen3Pass, Gen3Sources, SCREEN_VERTEX, VERTEX_SKINNED, base_defines, pass_of,
 };
 use crate::core::hlsl::emit::{Stage, Translated};
@@ -38,8 +38,13 @@ impl Gen3Sources {
             textures: Vec::new(),
             attributes: Vec::new(),
         };
+        // `pass_of` merges the stages' uniforms and textures, which the
+        // pixel stage alone has here, but it also rewrites the vertex source
+        // as the object passes need it (an invariant position, varyings
+        // widened to the pixel stage's, node slots); the full-screen
+        // triangle takes none of that, so its own source goes back in.
         let mut pass = pass_of(vertex, pixel);
-        pass.vertex = SCREEN_VERTEX.to_owned();
+        SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))
     }
@@ -62,7 +67,12 @@ pub(in crate::app::model_preview) fn read_reach_light_passes(
         ];
         preview.reach.light_passes = files
             .iter()
-            .map(|file| sources.reach_light_pass(file).ok())
+            .map(|file| {
+                sources
+                    .reach_light_pass(file)
+                    .map_err(|error| reader.note(format!("Reach {file} not translated: {error}")))
+                    .ok()
+            })
             .collect();
     }
 }
@@ -89,7 +99,7 @@ impl ReachGame {
         let mut lit = Vec::new();
         for (index, light) in frame.preview.reach.cheap_lights.iter().enumerate() {
             if !frame.shown.is(
-                super::super::common::features::paths::REACH_CHEAP_LIGHTS,
+                crate::app::model_preview::common::features::paths::REACH_CHEAP_LIGHTS,
                 index,
             ) {
                 continue;
@@ -101,7 +111,7 @@ impl ReachGame {
         for (index, light) in frame.preview.reach.lights.iter().enumerate() {
             if !frame
                 .shown
-                .is(super::super::common::features::paths::REACH_LIGHTS, index)
+                .is(crate::app::model_preview::common::features::paths::REACH_LIGHTS, index)
             {
                 continue;
             }
@@ -121,22 +131,25 @@ impl ReachGame {
     /// `render_cheap_screenspace_lights_from_draw_list`, then the screen-space
     /// `light`s, into `accumulation_target`. Its depth is copied first, for the
     /// pass to read.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_screen_lights(
-        &mut self,
         cx: &mut Gen3Cx<'_>,
         lit: &[ReachLitLight],
         accumulation_target: glow::NativeFramebuffer,
     ) {
         let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
         let state = &mut *cx.state;
-        let screen: Vec<&ReachLitLight> = lit
-            .iter()
-            .filter(|light| light.method == ReachLightMethod::Screenspace)
-            .collect();
+        let screen = || {
+            lit.iter()
+                .filter(|light| light.method == ReachLightMethod::Screenspace)
+        };
         let Some(targets) = state.targets.as_ref() else {
             return;
         };
-        if screen.is_empty() {
+        if screen().next().is_none() {
             return;
         }
         let (size, albedo, normal, depth_copy) = (
@@ -150,7 +163,7 @@ impl ReachGame {
         let depth_copy_framebuffer = targets.depth_copy_framebuffer;
         unsafe {
             state.begin_screen_lights(gl, size, accumulation_target, depth_copy_framebuffer);
-            for light in screen {
+            for light in screen() {
                 let combo = usize::from(light.frustum) + 2 * usize::from(light.specular);
                 let Some(pass) = frame
                     .preview
@@ -170,15 +183,9 @@ impl ReachGame {
                 if fade <= 1e-4 {
                     continue;
                 }
-                let linked = state.with_program(core, gl, &pass, |state, _, program| {
+                let _ = state.with_program(core, gl, &pass, |state, _, program| {
                     gl.use_program(Some(program.program));
-                    // Tag lights come down by the HDR target's stops; cheap
-                    // lights only by exposure (`render_cheap_screenspace_lights`).
-                    let exposure = if light.cheap {
-                        DEFAULT_RENDER_EXPOSURE
-                    } else {
-                        DEFAULT_RENDER_EXPOSURE / HDR_DIVISOR
-                    };
+                    let exposure = screen_light_exposure(light.cheap, state.stops);
                     let [r, g, b] = light.color.map(|channel| channel * exposure * fade);
                     let to_light: [f32; 3] =
                         std::array::from_fn(|axis| light.origin[axis] - eye[axis]);
@@ -237,18 +244,34 @@ impl ReachGame {
                     });
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 });
-                if linked.is_none() {
-                    continue;
-                }
             }
             Gen3State::end_screen_lights(gl);
         }
     }
 }
 
+/// The exposure a screen-space light folds into its colour at `stops`: tag
+/// lights take `g_exposure.r`, brought down by the HDR target's stops, and
+/// cheap lights the exposure whole (`render_cheap_screenspace_lights`), so
+/// both follow an area screen effect's stops as the lit model does.
+fn screen_light_exposure(cheap: bool, stops: f32) -> f32 {
+    let [scaled, _, whole, _] = stops_exposure(stops);
+    if cheap { whole } else { scaled }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 0 stops a tag light is an eighth as bright as a cheap one; a stop
+    /// up doubles both.
+    #[test]
+    fn screen_lights_follow_the_frames_exposure_stops() {
+        assert_eq!(screen_light_exposure(true, 0.0), 1.0);
+        assert_eq!(screen_light_exposure(false, 0.0), 1.0 / 8.0);
+        assert_eq!(screen_light_exposure(true, 1.0), 2.0);
+        assert_eq!(screen_light_exposure(false, 1.0), 2.0 / 8.0);
+    }
 
     #[test]
     fn a_near_fading_light_is_out_up_close_and_full_at_twice_its_distance() {
@@ -259,8 +282,6 @@ mod tests {
             origin: [0.0; 3],
             position: [0.0; 3],
             forward: [1.0, 0.0, 0.0],
-            left: [0.0, 1.0, 0.0],
-            up: [0.0, 0.0, 1.0],
             color: [1.0; 3],
             falloff_power: 5.0,
             attenuation: [1.0; 4],

@@ -1,8 +1,6 @@
 //! Custom close artwork for tabs.
 use super::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use super::icon_cache::{IconId, paint_icon};
 
 fn close_svg(color: Color32, hovered: bool) -> String {
     let source = include_root_str!("assets/Button Icons/Close.svg");
@@ -27,38 +25,22 @@ fn close_svg(color: Color32, hovered: bool) -> String {
 
 /// Paint within the existing hitbox, preserving its input and accessibility.
 pub(in crate::app) fn paint_close_control(ui: &Ui, response: &egui::Response) {
-    let _ = ui;
-    let color = text_strong();
+    // The mark is written in its straight colour, and a see-through theme
+    // colour's alpha goes on as the tint.
+    let (color, alpha) = icon_ink(text_strong());
     let hovered = response.enabled()
         && (response.hovered() || response.has_focus() || response.is_pointer_button_down_on());
-    let (uri, bytes) = CLOSE_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((color, hovered))
-            .or_insert_with(|| {
-                (
-                    format!(
-                        "bytes://baboon_close/{:08x}-{hovered}.svg",
-                        u32::from_le_bytes(color.to_array())
-                    ),
-                    close_svg(color, hovered).into_bytes().into(),
-                )
-            })
-            .clone()
-    });
     let size = 16.0_f32
         .min(response.rect.width())
         .min(response.rect.height());
     let rect = egui::Rect::from_center_size(response.rect.center(), Vec2::splat(size));
-    egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes))
-        .fit_to_exact_size(rect.size())
-        .tint(if response.enabled() {
-            Color32::WHITE
-        } else {
-            // fixed: a disabled control's half-opacity tint, not a colour
-            Color32::from_white_alpha(128)
-        })
-        .paint_at(ui, rect);
+    let tint = if response.enabled() {
+        alpha
+    } else {
+        // fixed: a disabled control's half-opacity tint, not a colour
+        alpha * Color32::from_white_alpha(128)
+    };
+    paint_icon(ui, IconId::Close { hovered }, color, rect, tint, || close_svg(color, hovered));
 }
 
 #[cfg(test)]
@@ -90,20 +72,4 @@ mod tests {
             assert!(hover_peak > 220);
         }
     }
-}
-
-std::thread_local! {
-    static CLOSE_SVGS: RefCell<HashMap<(Color32, bool), (String, Arc<[u8]>)>> = RefCell::new(HashMap::new());
-}
-
-/// Empties the recoloured-icon cache, for a theme that changed colours,
-/// and gives back the image URIs it registered.
-pub(super) fn forget_close_svgs() -> Vec<String> {
-    CLOSE_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
 }

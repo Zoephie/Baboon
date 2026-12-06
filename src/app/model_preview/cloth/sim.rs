@@ -1,6 +1,6 @@
 //! Running cloth and its field, stepped a tick at a time.
 
-use super::super::resume_point;
+use crate::app::model_preview::common::clock::SimClock;
 use super::links::{ClothPin, rough_sqrt};
 use super::read::{ClothAt, forward_binormal};
 use super::rules::{
@@ -20,6 +20,10 @@ pub(super) struct RunningCloth {
     /// `cloth_enforce_attachments` last saw it.
     pub(super) center: [f32; 3],
     pub(super) last_center: [f32; 3],
+    /// Scratch kept between ticks so a step allocates nothing: which
+    /// vertices a pin holds ([`Self::take_held`]) and the normals' sums.
+    pub(super) held: Vec<bool>,
+    pub(super) sums: Vec<[f32; 3]>,
 }
 
 impl RunningCloth {
@@ -43,7 +47,24 @@ impl RunningCloth {
             places,
             center,
             last_center: [0.0; 3],
+            held: Vec::new(),
+            sums: Vec::new(),
         }
+    }
+
+    /// Which of the sheet's vertices `cloth`'s pins hold, one flag a vertex,
+    /// in the reused buffer, taken out for the caller to give back: a pin
+    /// lookup is then one index, not a walk over the pins.
+    fn take_held(&mut self, cloth: &ClothAt) -> Vec<bool> {
+        let mut held = std::mem::take(&mut self.held);
+        held.clear();
+        held.resize(self.places.len(), false);
+        for pin in &cloth.pins {
+            if let Some(flag) = held.get_mut(pin.vertex) {
+                *flag = true;
+            }
+        }
+        held
     }
 
     /// `cloth_enforce_attachments`. Reach's first carries the whole sheet
@@ -71,7 +92,8 @@ impl RunningCloth {
         let rules = cloth.game.rules();
         let (most_iterations, most_passes) = (rules.most_iterations, rules.most_passes);
         let count = cloth.iterations.clamp(1, most_iterations);
-        let held = |vertex: usize| cloth.pins.iter().any(|pin| pin.vertex == vertex);
+        let table = self.take_held(cloth);
+        let held = |vertex: usize| table[vertex];
         let mut passes = 0;
         let mut done = 0;
         loop {
@@ -117,6 +139,7 @@ impl RunningCloth {
             passes += 1;
             done = if passes == most_passes { count } else { done } + 1;
             if done >= count {
+                self.held = table;
                 return passes;
             }
         }
@@ -125,7 +148,8 @@ impl RunningCloth {
     /// Halo 2's `cloth_constrain_positions`: one pass over every link, by a
     /// rule of its own, with a held end leaving all the work to the other.
     pub(super) fn relax_pulling(&mut self, cloth: &ClothAt, pins: &[[f32; 3]]) {
-        let held = |vertex: usize| cloth.pins.iter().any(|pin| pin.vertex == vertex);
+        let table = self.take_held(cloth);
+        let held = |vertex: usize| table[vertex];
         let count = cloth.iterations.clamp(1, MOST_ITERATIONS);
         let (mut done, mut passes) = (0, 0);
         self.pin(cloth, pins);
@@ -157,6 +181,7 @@ impl RunningCloth {
             done += 1;
             passes += 1;
         }
+        self.held = table;
     }
 
     /// `cloth_collide`: every point, pins too, out to each sphere's skin.
@@ -178,8 +203,9 @@ impl RunningCloth {
     /// `cloth_update_positions_verlet`.
     pub(super) fn integrate(&mut self, cloth: &ClothAt, wind: [f32; 3]) {
         let wind = wind.map(|axis| axis * cloth.wind_scale);
+        let held = self.take_held(cloth);
         for vertex in 0..self.places.len() {
-            if cloth.pins.iter().any(|pin| pin.vertex == vertex) {
+            if held[vertex] {
                 continue;
             }
             let (place, last, normal) =
@@ -197,18 +223,21 @@ impl RunningCloth {
             self.last[vertex] = place;
             self.places[vertex] = next;
         }
+        self.held = held;
     }
 
     /// `cloth_calculate_normals`.
     pub(super) fn calculate_normals(&mut self, cloth: &ClothAt) {
         // Halo 2 adds to what the normal was, so each carries a little of the last tick.
         let carry = cloth.game.rules().normals_carry_over;
-        let mut sums = if carry {
-            self.normals.clone()
+        let mut sums = std::mem::take(&mut self.sums);
+        sums.clear();
+        if carry {
+            sums.extend_from_slice(&self.normals);
         } else {
-            vec![[0.0; 3]; self.places.len()]
-        };
-        for triangle in cloth.indices.chunks_exact(3) {
+            sums.resize(self.places.len(), [0.0; 3]);
+        }
+        for triangle in cloth.indices.as_chunks::<3>().0.iter() {
             let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
             let normal = unit_or_unchanged(cross(
                 minus(self.places[b], self.places[a]),
@@ -218,7 +247,7 @@ impl RunningCloth {
                 sums[corner] = std::array::from_fn(|axis| sums[corner][axis] + normal[axis]);
             }
         }
-        for (normal, sum) in self.normals.iter_mut().zip(sums) {
+        for (normal, &sum) in self.normals.iter_mut().zip(&sums) {
             *normal = if sum != [0.0; 3] {
                 unit_or_unchanged(sum)
             } else if carry {
@@ -227,6 +256,7 @@ impl RunningCloth {
                 [1.0, 0.0, 0.0]
             };
         }
+        self.sums = sums;
     }
 }
 
@@ -236,12 +266,15 @@ pub(crate) struct ClothField {
     wind: SharedWind,
     held_wind: HeldWind,
     frame_wind: FrameWind,
-    time: Option<f32>,
+    clock: SimClock,
     pub(super) ticks: f32,
     /// The frames drawn, each a call of `advance`: Reach's wind moves once a
     /// frame.
     frames: u64,
     running: Vec<RunningCloth>,
+    /// A tick's posed pins and spheres, kept so a tick allocates nothing.
+    pins: Vec<[f32; 3]>,
+    spheres: Vec<([f32; 3], f32)>,
 }
 
 /// A cloth vertex as a step leaves it: its place, its normal, and, where the
@@ -270,6 +303,7 @@ impl ClothField {
         cloths: &[ClothAt],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) -> Vec<(usize, Vec<MovedClothVertex>)> {
         let pins_of = |cloth: &ClothAt| -> Vec<[f32; 3]> {
             let posed = |pin: &ClothPin| posed_on(pin.node, pin.position, [1.0, 0.0, 0.0], bones).0;
@@ -278,15 +312,22 @@ impl ClothField {
         let center_of =
             |cloth: &ClothAt| posed_on(cloth.center.0, cloth.center.1, [1.0, 0.0, 0.0], bones).0;
         self.frames += 1;
-        if self.running.len() != cloths.len() || self.time.is_none_or(|last| time < last) {
-            self.running = cloths
-                .iter()
-                .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
-                .collect();
-            // It settles before it is seen.
-            self.time = Some(time - SETTLE);
+        if self.clock.needs_reset(time, load) {
+            // The whole field starts again, winds and tick count with the
+            // sheets, so a replay after scrubbing back blows as the first
+            // run did. This call is its first frame.
+            *self = Self {
+                running: cloths
+                    .iter()
+                    .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
+                    .collect(),
+                // It settles before it is seen.
+                clock: SimClock::starting_at(time - SETTLE, load),
+                frames: 1,
+                ..Self::default()
+            };
         }
-        let mut now = resume_point(self.time.unwrap_or(time), time, SETTLE);
+        let mut now = self.clock.resume(time, SETTLE);
         let game = cloths.first().map_or(ClothGame::Halo3, |cloth| cloth.game);
         let rules = game.rules();
         let rate = rules.tick_rate;
@@ -306,29 +347,30 @@ impl ClothField {
                     Some(wind) => wind,
                     None => self.frame_wind.step(self.frames, clock),
                 };
-                let pins = pins_of(cloth);
-                let spheres: Vec<([f32; 3], f32)> = cloth
-                    .spheres
-                    .iter()
-                    .map(|sphere| {
-                        (
-                            posed_on(sphere.node, sphere.position, [1.0, 0.0, 0.0], bones).0,
-                            sphere.radius,
-                        )
-                    })
-                    .collect();
+                let (pins, spheres) = (&mut self.pins, &mut self.spheres);
+                pins.clear();
+                pins.extend(cloth.pins.iter().map(|pin| {
+                    posed_on(pin.node, pin.position, [1.0, 0.0, 0.0], bones).0
+                }));
+                spheres.clear();
+                spheres.extend(cloth.spheres.iter().map(|sphere| {
+                    (
+                        posed_on(sphere.node, sphere.position, [1.0, 0.0, 0.0], bones).0,
+                        sphere.radius,
+                    )
+                }));
                 running.center = center_of(cloth);
                 if cloth.game.rules().relaxes_by_pull {
-                    running.relax_pulling(cloth, &pins);
+                    running.relax_pulling(cloth, pins);
                 } else {
-                    running.relax(cloth, &pins);
+                    running.relax(cloth, pins);
                 }
-                running.collide(&spheres);
+                running.collide(spheres);
                 running.integrate(cloth, wind);
                 running.calculate_normals(cloth);
             }
         }
-        self.time = Some(now);
+        self.clock.record(now);
         cloths
             .iter()
             .zip(&self.running)

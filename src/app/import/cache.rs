@@ -4,6 +4,7 @@
 //! tag becomes on the way is `blam_tags::convert`, and the run itself is
 //! the `conversion` module.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +30,13 @@ pub(in crate::app) struct CacheImportDialog {
     /// cursor, and a kit that closes mid-run is caught by the stamp instead.
     pub(in crate::app) targets: Vec<CacheImportTarget>,
     pub(in crate::app) target_index: usize,
+    /// The game the cache's tags were built for, which the conversion reads
+    /// them as. A monolithic cache does not say: Halo 3, ODST, Reach, Halo 4
+    /// and Halo 2 Anniversary all build them. Set when the cache's groups fit
+    /// one game only ([`detect_cache_games`]), else chosen by the user.
+    pub(in crate::app) source_game: Option<GameId>,
+    /// The games the cache's groups fit, offered as its game.
+    pub(in crate::app) source_games: Vec<GameId>,
     /// The last run's outside references as a folder tree.
     pub(in crate::app) outside_tree: OutsideTree,
     /// Which of them the user has ticked, keyed by [`OutsideReference::key`].
@@ -45,6 +53,10 @@ pub(in crate::app) struct CacheImportDialog {
     /// and nothing rewrites those. A folder sent somewhere else keeps its shape
     /// under the folder that was picked; a single tag keeps only its name.
     pub(in crate::app) destination: Option<PathBuf>,
+    /// Set while "A folder I choose" is selected. Separate from
+    /// `destination`, because selecting the option is not picking a folder:
+    /// filling one in for it put every tag at the top of the tags folder.
+    pub(in crate::app) folder_mode: bool,
     /// What to do about tags the destination kit already holds.
     pub(in crate::app) replace: ReplaceChoice,
     /// Those tags, as a folder tree, once the scan has run.
@@ -54,6 +66,10 @@ pub(in crate::app) struct CacheImportDialog {
     /// Set while the scan for them is running, and again whenever the answer it
     /// gave stops being about the destination now selected.
     pub(in crate::app) conflicts_stale: bool,
+    /// Set when the last scan failed. The answer is still stale, but the window
+    /// waits to be asked again rather than rescanning every frame, which a scan
+    /// that fails the same way each time turned into an endless loop.
+    pub(in crate::app) conflicts_failed: bool,
     pub(in crate::app) scanning: bool,
     pub(in crate::app) running: bool,
     /// Set from the UI thread by Cancel; the worker reads it between tags.
@@ -129,10 +145,18 @@ impl OutsideTree {
     /// Every tag key at or under `folder`.
     pub(in crate::app) fn keys_under(&self, folder: &str) -> Vec<String> {
         let mut out = Vec::new();
+        self.visit_keys_under(folder, |key| out.push(key.to_owned()));
+        out
+    }
+
+    /// Call `visit` with every tag key at or under `folder`, borrowed.
+    fn visit_keys_under(&self, folder: &str, mut visit: impl FnMut(&str)) {
         let mut pending = vec![folder.to_owned()];
         while let Some(path) = pending.pop() {
             if let Some(tags) = self.tags.get(&path) {
-                out.extend(tags.iter().map(|(key, _)| key.clone()));
+                for (key, _) in tags {
+                    visit(key);
+                }
             }
             if let Some(children) = self.folders.get(&path) {
                 for child in children {
@@ -140,21 +164,21 @@ impl OutsideTree {
                 }
             }
         }
-        out
     }
 
     /// How many tags under `folder` are ticked, and how many there are.
+    /// Drawn for every open folder every frame, so the keys are borrowed
+    /// rather than cloned into a list first.
     pub(in crate::app) fn tally(
         &self,
         folder: &str,
         picked: &BTreeMap<String, bool>,
     ) -> (usize, usize) {
-        let keys = self.keys_under(folder);
-        let total = keys.len();
-        let chosen = keys
-            .iter()
-            .filter(|key| picked.get(*key).copied().unwrap_or(false))
-            .count();
+        let (mut chosen, mut total) = (0, 0);
+        self.visit_keys_under(folder, |key| {
+            total += 1;
+            chosen += usize::from(picked.get(key).copied().unwrap_or(false));
+        });
         (chosen, total)
     }
 }
@@ -195,8 +219,117 @@ pub(in crate::app) struct CacheImportTarget {
 }
 
 impl CacheImportDialog {
+    /// A fresh window over `selected` tags under `prefix` (or the one tag in
+    /// `single`). The cache's game is the one its groups fit when only one
+    /// does, and the first target that game can land in is selected.
+    pub(in crate::app) fn new(
+        kit: KitId,
+        prefix: String,
+        selected: usize,
+        targets: Vec<CacheImportTarget>,
+        source_games: Vec<GameId>,
+        single: Option<SingleTagImport>,
+    ) -> Self {
+        let source_game = match source_games.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let target_index = first_target_for(&targets, source_game);
+        CacheImportDialog {
+            kit,
+            prefix,
+            selected,
+            targets,
+            target_index,
+            source_game,
+            source_games,
+            outside_tree: OutsideTree::default(),
+            outside_picked: BTreeMap::new(),
+            single,
+            destination: None,
+            folder_mode: false,
+            replace: ReplaceChoice::Always,
+            conflicts: OutsideTree::default(),
+            conflict_picked: BTreeMap::new(),
+            conflicts_stale: true,
+            conflicts_failed: false,
+            scanning: false,
+            running: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: None,
+            report: None,
+            error: None,
+        }
+    }
+
+    /// Where a pass lands its tags: the chosen folder, stripped of the
+    /// selection's own parent, on the first pass; each tag's own path with no
+    /// folder chosen, and always on a later pass (a reference names the path
+    /// the build gave a tag).
+    pub(in crate::app) fn destination(&self, first_pass: bool) -> CacheDestination {
+        match (self.destination.as_ref(), first_pass) {
+            (Some(root), true) => CacheDestination::Folder {
+                root: root.clone(),
+                strip: match self.single.as_ref() {
+                    Some(single) => single.parent.clone(),
+                    None => self.prefix.clone(),
+                },
+            },
+            _ => CacheDestination::OwnPath,
+        }
+    }
+
     pub(in crate::app) fn target(&self) -> Option<&CacheImportTarget> {
         self.targets.get(self.target_index)
+    }
+
+    /// Whether a kit of `game` can take this cache's tags: one of the
+    /// cache's own game, the same profile at another byte order, or one a
+    /// conversion from the cache's game reaches. Unknown until the cache's
+    /// game is.
+    pub(in crate::app) fn takes_tags(&self, game: GameId) -> bool {
+        self.source_game.is_some_and(|source| {
+            source == game
+                || blam_tags::convert::conversion_pair_supported(source.as_str(), game.as_str())
+        })
+    }
+
+    /// The scan's answer is about another target, destination or set of tags
+    /// now, so it has to be asked again. A failure is forgotten too: what
+    /// failed was a question about what was selected then.
+    pub(in crate::app) fn mark_conflicts_stale(&mut self) {
+        self.conflicts_stale = true;
+        self.conflicts_failed = false;
+    }
+
+    /// Why Import cannot start yet, or `None` when it can.
+    ///
+    /// `first_pass` is false for the run that brings outside references, which
+    /// lands them at their own paths whatever folder was chosen.
+    pub(in crate::app) fn import_blocker(&self, first_pass: bool) -> Option<&'static str> {
+        let Some(target) = self.target() else {
+            return Some("There is no kit to import into");
+        };
+        if self.source_game.is_none() {
+            return Some("Choose the game this cache was built for first");
+        }
+        if !self.takes_tags(target.game) {
+            return Some("That kit's game cannot take this cache's tags");
+        }
+        if first_pass && self.folder_mode && self.destination.is_none() {
+            return Some("Choose a folder first");
+        }
+        // The picks are an answer about what the kit held when the scan ran;
+        // without a current one, a run would keep every tag the user meant to
+        // pick from, or apply picks made for another kit.
+        if self.replace == ReplaceChoice::Chosen && (self.scanning || self.conflicts_stale) {
+            return Some(if self.conflicts_failed {
+                "Checking what the kit already has failed; check again first"
+            } else {
+                "Wait for the check of what the kit already has to finish"
+            });
+        }
+        None
     }
 }
 
@@ -208,7 +341,7 @@ impl Baboon {
     /// choosing a folder is a worse way to learn it.
     pub(in crate::app) fn open_cache_import_dialog(&mut self, prefix: String) {
         if self.dialogs.get::<CacheImportDialog>().is_some() {
-            self.model.status = "A cache import is already open".to_owned();
+            self.model.warning("A cache import is already open");
             return;
         }
         let kit = self.model.active_kit_id();
@@ -216,7 +349,7 @@ impl Baboon {
             return;
         };
         if !matches!(source_data.source, TagSource::MonolithicCache { .. }) {
-            self.model.status = "This is not a monolithic cache workspace".to_owned();
+            self.model.warning("This is not a monolithic cache workspace");
             return;
         }
         let selected = source_data
@@ -225,37 +358,24 @@ impl Baboon {
             .filter(|entry| cache_entry_is_under(entry, &prefix))
             .count();
         if selected == 0 {
-            self.model.status = format!("{prefix} holds no tags to import");
+            self.model.warning(format!("{prefix} holds no tags to import"));
             return;
         }
+        let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
-            self.model.status = "Open the editing kit these tags should land in first — File › Load \
-                 Folder"
-                .to_owned();
+            self.model.warning("Open the editing kit these tags should land in first — File › Load \
+                 Folder");
             return;
         }
-        self.dialogs.open(CacheImportDialog {
+        self.dialogs.open(CacheImportDialog::new(
             kit,
             prefix,
             selected,
             targets,
-            target_index: 0,
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: None,
-            destination: None,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+            source_games,
+            None,
+        ));
     }
 
     /// Open the window for one tag in the active cache workspace.
@@ -267,7 +387,7 @@ impl Baboon {
     /// question whether one tag asked it or a thousand.
     pub(in crate::app) fn open_cache_import_dialog_for_tag(&mut self, key: String) {
         if self.dialogs.get::<CacheImportDialog>().is_some() {
-            self.model.status = "A cache import is already open".to_owned();
+            self.model.warning("A cache import is already open");
             return;
         }
         let kit = self.model.active_kit_id();
@@ -275,45 +395,32 @@ impl Baboon {
             return;
         };
         if !matches!(source_data.source, TagSource::MonolithicCache { .. }) {
-            self.model.status = "This is not a monolithic cache workspace".to_owned();
+            self.model.warning("This is not a monolithic cache workspace");
             return;
         }
         let Some(entry) = source_data.entries.iter().find(|entry| entry.key == key) else {
-            self.model.status = "That tag is no longer in this cache".to_owned();
+            self.model.warning("That tag is no longer in this cache");
             return;
         };
         let display_path = entry.display_path.clone();
+        let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
-            self.model.status = "Open the editing kit this tag should land in first — File › Load Folder"
-                .to_owned();
+            self.model.warning("Open the editing kit this tag should land in first — File › Load Folder");
             return;
         }
-        self.dialogs.open(CacheImportDialog {
+        self.dialogs.open(CacheImportDialog::new(
             kit,
-            prefix: display_path.clone(),
-            selected: 1,
+            display_path.clone(),
+            1,
             targets,
-            target_index: 0,
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: Some(SingleTagImport {
+            source_games,
+            Some(SingleTagImport {
                 key,
                 parent: tag_path::parent(&display_path).unwrap_or_default().to_owned(),
                 display_path,
             }),
-            destination: None,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+        ));
     }
 
 
@@ -329,7 +436,7 @@ impl Baboon {
     /// `only` names the tags to convert instead of the folder — the second run,
     /// after the user has seen what the folder reached for and ticked which of
     /// it to bring.
-    pub(in crate::app) fn start_cache_import(&mut self, ctx: egui::Context, only: Option<HashSet<String>>) {
+    pub(in crate::app) fn start_cache_import(&mut self, ctx: &egui::Context, only: Option<HashSet<String>>) {
         // The kit the tags are written into is the one that has to be
         // writable. This used to check the cache they are read from, so a
         // read-only destination was written to anyway.
@@ -340,7 +447,7 @@ impl Baboon {
             .map(|target| self.model.kit_index(target.kit));
         match destination {
             Some(None) => {
-                self.model.status = "The kit this import was going into has closed".to_owned();
+                self.model.warning("The kit this import was going into has closed");
                 return;
             }
             Some(Some(index)) if self.refuse_read_only_edit(index) => return,
@@ -350,6 +457,10 @@ impl Baboon {
             return;
         };
         if dialog.running {
+            return;
+        }
+        if let Some(blocker) = dialog.import_blocker(only.is_none()) {
+            self.model.warning(blocker.to_owned());
             return;
         }
         let Some(target) = dialog.target() else {
@@ -367,16 +478,7 @@ impl Baboon {
         // those land at their own paths whatever the first pass chose: a
         // reference names the path the build gave it, so a shader moved into
         // the folder that needed it is a shader the next tag will not find.
-        let destination = match (dialog.destination.as_ref(), only.is_none()) {
-            (Some(root), true) => CacheDestination::Folder {
-                root: root.clone(),
-                strip: match dialog.single.as_ref() {
-                    Some(single) => single.parent.clone(),
-                    None => prefix.clone(),
-                },
-            },
-            _ => CacheDestination::OwnPath,
-        };
+        let destination = dialog.destination(only.is_none());
         let replace = match dialog.replace {
             ReplaceChoice::Always => ReplacePolicy::Always,
             ReplaceChoice::Never => ReplacePolicy::Never,
@@ -392,11 +494,16 @@ impl Baboon {
                     .collect(),
             ),
         };
-        let (target_game, target_tags_root) = (target.game.as_str().to_owned(), target.tags_root.clone());
+        let (target_game, target_tags_root) = (target.game, target.tags_root.clone());
+        // `import_blocker` has refused a run with no game chosen.
+        let Some(source_game) = dialog.source_game else {
+            return;
+        };
         let cancel = dialog.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
 
         let Some(index) = self.model.kit_index(kit) else {
+            self.model.warning("The cache this import reads from has closed");
             return;
         };
         let Some(source_data) = self.model.kits[index].source.as_ref() else {
@@ -408,16 +515,17 @@ impl Baboon {
         let names = source_data.names.clone();
         // The whole cache, not just the folder. The worker filters for the seed
         // and keeps the rest as the index a followed reference resolves through.
-        let entries = source_data.entries.clone();
+        let entries = source_data.entries.shared();
         let stamp = KitStamp {
             kit,
             generation: self.model.kits[index].generation,
         };
-        // A cache tag is Reach's own format at another byte order, so the source
-        // profile is the destination's. That pair is refused everywhere else and
-        // legal here only because the source is big-endian; see
+        // The cache's own game, as detected or chosen: a monolithic cache is
+        // not Reach's alone (H3, ODST, Reach, Halo 4 and H2A all build them),
+        // so taking the destination's game read another game's tags as the
+        // destination's. When the two are the same, the pair is legal here
+        // only because the source is big-endian; see
         // `blam_tags::convert::analyze_conversion_inner`.
-        let source_game = target_game.clone();
         let job = FolderConversionJob {
             source,
             names,
@@ -434,12 +542,7 @@ impl Baboon {
             target_game,
             target_tags_root,
             templates_root: None,
-            kit_roots: self
-                .model.prefs
-                .editing_kit_paths
-                .iter()
-                .map(|(game, root)| (game.clone(), import_tags_root(root)))
-                .collect(),
+            kit_roots: crate::app::kits::configured_tags_roots(&self.model.prefs),
             accept_loss: false,
             replace,
             only: None,
@@ -450,6 +553,7 @@ impl Baboon {
             dialog.report = None;
             dialog.error = None;
             dialog.progress = Some(FolderConversionProgress {
+                run: super::conversion::run_id(&dialog.cancel),
                 phase: "Preparing".to_owned(),
                 current: String::new(),
                 processed: 0,
@@ -458,12 +562,12 @@ impl Baboon {
                 failed: 0,
             });
         }
-        self.model.status = "Importing cache tags".to_owned();
+        self.model.info("Importing cache tags");
         let tx = self.tx.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
-            move || WorkerMessage::CacheImportFinished { stamp, result: run_folder_conversion_job(job, &tx) },
+            ctx,
+            move || WorkerMessage::CacheImportFinished { stamp, result: run_folder_conversion_job(&job, &tx) },
             move |_| WorkerMessage::CacheImportFinished {
                 stamp,
                 result: Err("The cache import worker crashed".to_owned()),
@@ -474,13 +578,13 @@ impl Baboon {
     pub(in crate::app) fn handle_cache_import_progress(
         &mut self,
         progress: FolderConversionProgress,
-    ) -> bool {
+    ) {
         if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>()
             && dialog.running
+            && super::conversion::run_id(&dialog.cancel) == progress.run
         {
             dialog.progress = Some(progress);
         }
-        false
     }
 
     /// Find out which of the tags this import would write the kit already has.
@@ -492,7 +596,7 @@ impl Baboon {
     /// the run errs towards keeping: [`ReplacePolicy::Chosen`] is keyed by the
     /// source tag, so a tag whose extension turned out to differ is one that
     /// was not at the path the scan checked, and so was never at risk.
-    pub(in crate::app) fn scan_cache_import_conflicts(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn scan_cache_import_conflicts(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialogs.get::<CacheImportDialog>() else {
             return;
         };
@@ -503,16 +607,7 @@ impl Baboon {
             return;
         }
         let tags_root = target.tags_root.clone();
-        let destination = match dialog.destination.as_ref() {
-            Some(root) => CacheDestination::Folder {
-                root: root.clone(),
-                strip: match dialog.single.as_ref() {
-                    Some(single) => single.parent.clone(),
-                    None => dialog.prefix.clone(),
-                },
-            },
-            None => CacheDestination::OwnPath,
-        };
+        let destination = dialog.destination(true);
         let (kit, prefix) = (dialog.kit, dialog.prefix.clone());
         let single = dialog.single.as_ref().map(|single| single.key.clone());
         let Some(index) = self.model.kit_index(kit) else {
@@ -537,12 +632,13 @@ impl Baboon {
         if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() {
             dialog.scanning = true;
             dialog.conflicts_stale = false;
+            dialog.conflicts_failed = false;
         }
         // A scan that panicked used to leave the dialog scanning for good,
         // which also refuses the import itself.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 let mut conflicts = Vec::new();
                 for entry in &entries {
@@ -551,11 +647,12 @@ impl Baboon {
                     };
                     let extension = entry
                         .group_name
-                        .clone()
-                        .or_else(|| group_tag_to_extension(*group_tag).map(str::to_owned));
+                        .as_deref()
+                        .or_else(|| group_tag_to_extension(*group_tag));
                     let Some(extension) = extension else { continue };
-                    let mut relative = destination.place(name);
-                    relative.set_extension(&extension);
+                    // Appended, as the run writes it: a cache name has no
+                    // extension, and a dot in it is part of the name.
+                    let relative = append_extension(destination.place(name), extension);
                     if !tags_root.join(&relative).exists() {
                         continue;
                     }
@@ -582,21 +679,23 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         conflicts: Result<Vec<OutsideReference>, String>,
-    ) -> bool {
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
-            return false;
+            return;
         };
         if dialog.kit != stamp.kit {
-            return false;
+            return;
         }
         dialog.scanning = false;
         let conflicts = match conflicts {
             Ok(conflicts) => conflicts,
             Err(error) => {
-                // Left stale, so the scan runs again before an import.
+                // Left stale, so an import waits for a current answer, but
+                // marked failed so the window asks before scanning again.
                 dialog.conflicts_stale = true;
+                dialog.conflicts_failed = true;
                 dialog.error = Some(error);
-                return true;
+                return;
             }
         };
         dialog.conflict_picked = conflicts
@@ -604,7 +703,6 @@ impl Baboon {
             .map(|conflict| (conflict.key.clone(), true))
             .collect();
         dialog.conflicts = OutsideTree::build(&conflicts);
-        true
     }
 
     pub(in crate::app) fn handle_cache_import_finished(
@@ -612,31 +710,39 @@ impl Baboon {
         stamp: KitStamp,
         result: Result<FolderConversionReport, String>,
         ctx: &egui::Context,
-    ) -> bool {
-        // The tags landed in a kit that may since have closed or been reloaded.
-        // Dropping the result then is the point of the stamp: reporting it would
-        // attach a run's outcome to whatever workspace happens to hold that slot
-        // now.
+    ) {
+        // The stamp is the cache workspace's, the one the tags were read
+        // from: the outside-reference tree names that cache's keys, so a
+        // report from a cache that has since closed or been reloaded would
+        // attach those keys to whatever workspace holds that slot now.
         // The run is over whatever became of its kit, and its window waits on
         // this to close: cleared after the stale check, a run that outlived a
         // reload or a periodic refresh left it "running" for good.
-        if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() {
+        let target_kit = self.dialogs.get_mut::<CacheImportDialog>().and_then(|dialog| {
             dialog.running = false;
             dialog.progress = None;
+            // The kit holds what the run just wrote, so the tags it already
+            // has are not the tags it had a minute ago -- and a second pass
+            // over the references is asked for from this same window.
+            dialog.mark_conflicts_stale();
+            dialog.target().map(|target| target.kit)
+        });
+        // The destination gained files this application did not write through
+        // its own document layer, so its browser index is stale. That holds
+        // whatever became of the cache, so it is refreshed before the cache's
+        // stamp is consulted; a destination that has closed is skipped.
+        if result.is_ok()
+            && let Some(kit) = target_kit.filter(|kit| self.model.kit_index(*kit).is_some())
+        {
+            self.refresh_after_import(kit, ctx);
         }
         if self.model.resolve_stamp(stamp).is_none() {
-            self.model.status =
-                "The import finished after its workspace changed, so its report isn't shown.".to_owned();
-            return false;
+            self.model.warning("The import finished after its workspace changed, so its report isn't shown.");
+            return;
         }
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
-            return false;
+            return;
         };
-        // The kit holds what the run just wrote, so the tags it already has are
-        // not the tags it had a minute ago -- and a second pass over the
-        // references is asked for from this same window.
-        dialog.conflicts_stale = true;
-        let target_kit = dialog.target().map(|target| target.kit);
         match result {
             Ok(report) => {
                 // All ticked: bringing what the folder needs is the common
@@ -647,26 +753,90 @@ impl Baboon {
                     .iter()
                     .map(|reference| (reference.key.clone(), true))
                     .collect();
-                self.model.status = format!(
+                self.model.error(format!(
                     "Imported {} tag(s), {} failed, {} held back{}",
                     report.converted_count(),
                     report.failed_count(),
                     report.held_back.len(),
                     if report.cancelled { " (cancelled)" } else { "" },
-                );
+                ));
                 dialog.report = Some(report);
-                // The destination gained files this application did not write
-                // through its own document layer, so its browser index is stale.
-                if let Some(kit) = target_kit {
-                    self.refresh_after_import(kit, &ctx);
-                }
             }
             Err(error) => {
-                self.model.status = format!("Cache import failed: {error}");
+                self.model.error(format!("Cache import failed: {error}"));
                 dialog.error = Some(error);
             }
         }
-        false
+    }
+}
+
+/// The games whose MCC engines build monolithic caches (their tools and
+/// sapiens carry the `blob_index.dat` reader).
+pub(in crate::app) const MONOLITHIC_CACHE_GAMES: [GameId; 5] = [
+    GameId::Halo3,
+    GameId::Halo3Odst,
+    GameId::HaloReach,
+    GameId::Halo4,
+    GameId::Halo2Amp,
+];
+
+/// The games a monolithic cache holding `entries` could have been built
+/// for: those whose definitions name every group its tags are of. One game
+/// settles it; several (or none) leave it to the user.
+pub(in crate::app) fn detect_cache_games(entries: &[TagEntry]) -> Vec<GameId> {
+    let groups: BTreeSet<u32> = entries.iter().map(|entry| entry.group_tag).collect();
+    let definitions = crate::core::bundled::locate_definitions_root();
+    MONOLITHIC_CACHE_GAMES
+        .into_iter()
+        .filter(|&game| {
+            TagNameIndex::load_game(&definitions, game).is_ok_and(|names| {
+                groups.iter().all(|&group| names.name_for(group).is_some())
+            })
+        })
+        .collect()
+}
+
+/// The first of `targets` a cache of `source` can land in, or the first of
+/// all when its game is not known yet.
+fn first_target_for(targets: &[CacheImportTarget], source: Option<GameId>) -> usize {
+    source
+        .and_then(|source| {
+            targets.iter().position(|target| {
+                target.game == source
+                    || blam_tags::convert::conversion_pair_supported(
+                        source.as_str(),
+                        target.game.as_str(),
+                    )
+            })
+        })
+        .unwrap_or(0)
+}
+
+impl Model {
+    /// Every open loose workspace with a detected game, as somewhere to land.
+    ///
+    /// Loose only, and for the same reason Import Tags is: a cache is read-only
+    /// and a Campaign Evolved container is a set of packages rather than files.
+    /// Ordered by label so the list does not shuffle between openings.
+    fn cache_import_targets(&self) -> Vec<CacheImportTarget> {
+        let mut targets: Vec<CacheImportTarget> = self
+            .kits
+            .iter()
+            .filter_map(|kit| {
+                let source = kit.source.as_ref()?;
+                let TagSource::LooseFolder { root, game, .. } = &source.source else {
+                    return None;
+                };
+                Some(CacheImportTarget {
+                    kit: kit.id,
+                    label: source.label.clone(),
+                    game: (*game)?,
+                    tags_root: root.clone(),
+                })
+            })
+            .collect();
+        targets.sort_by(|left, right| left.label.cmp(&right.label));
+        targets
     }
 }
 
@@ -680,53 +850,70 @@ mod tests {
         let mut app = Baboon::for_test();
         let cache = app.model.kits[0].id;
         let target = app.add_kit();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         app.install_loaded_source(LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("/ek/H3EK/tags"),
-                game,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("/ek/H3EK/tags"),
+                    game,
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
-        app.dialogs.open(CacheImportDialog {
-            kit: cache,
-            prefix: String::new(),
-            selected: 0,
-            targets: vec![CacheImportTarget {
+        app.dialogs.open(CacheImportDialog::new(
+            cache,
+            String::new(),
+            0,
+            vec![CacheImportTarget {
                 kit: target,
                 label: "H3EK".to_owned(),
-                game: game.unwrap(),
+                game: GameId::Halo3,
                 tags_root: PathBuf::from("/ek/H3EK/tags"),
             }],
-            target_index: 0,
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: None,
-            destination: None,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+            // The cache is the destination's game, so the same-profile path.
+            game.into_iter().collect(),
+            None,
+        ));
         app
+    }
+
+    /// A cache's tags are read as the game that built it, which the window
+    /// has to know before a run: taking the destination's game read another
+    /// game's cache as the destination's own.
+    #[test]
+    fn an_import_waits_for_the_caches_game() {
+        let mut app = importing_into_a_loose_kit();
+        let dialog = app.dialogs.get_mut::<CacheImportDialog>().unwrap();
+        assert_eq!(dialog.import_blocker(true), None, "a Halo 3 cache into a Halo 3 kit");
+        dialog.source_game = None;
+        assert_eq!(
+            dialog.import_blocker(true),
+            Some("Choose the game this cache was built for first")
+        );
+        assert!(!dialog.takes_tags(GameId::Halo3));
+        dialog.source_game = Some(GameId::Halo4);
+        assert!(dialog.takes_tags(GameId::Halo3), "a reviewed conversion reaches it");
+        // Campaign Evolved pairs with Reach alone.
+        assert!(!dialog.takes_tags(GameId::CampaignEvolved));
+    }
+
+    /// The window opens on a kit the cache's game can reach, not just the
+    /// first one listed.
+    #[test]
+    fn the_first_target_is_one_the_caches_game_reaches() {
+        let target = |game| CacheImportTarget {
+            kit: KitId(0),
+            label: String::new(),
+            game,
+            tags_root: PathBuf::new(),
+        };
+        let targets = [target(GameId::CampaignEvolved), target(GameId::Halo4)];
+        assert_eq!(first_target_for(&targets, Some(GameId::Halo4)), 1);
+        assert_eq!(first_target_for(&targets, None), 0);
     }
 
     /// The destination is what has to be writable. The check used to look at
@@ -740,7 +927,7 @@ mod tests {
             git_tracked: false,
             id: "00000000-0000-4000-8000-000000000001".to_owned(),
             name: "H3EK".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
             root: PathBuf::from("/ek/H3EK"),
             icon: None,
             tags_folder: None,
@@ -748,9 +935,9 @@ mod tests {
         }];
         assert!(app.model.editing_kit_is_read_only(1));
 
-        app.start_cache_import(egui::Context::default(), None);
+        app.start_cache_import(&egui::Context::default(), None);
 
-        assert!(app.model.status.contains("read-only"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("read-only"), "{}", app.model.status);
         assert!(!app.dialogs.get::<CacheImportDialog>().unwrap().running);
     }
 
@@ -761,7 +948,7 @@ mod tests {
         let target = app.model.kits[1].id;
         app.remove_kit(target);
 
-        app.start_cache_import(egui::Context::default(), None);
+        app.start_cache_import(&egui::Context::default(), None);
 
         assert_eq!(app.model.status, "The kit this import was going into has closed");
         assert!(!app.dialogs.get::<CacheImportDialog>().unwrap().running);
@@ -839,33 +1026,5 @@ mod tests {
         assert!(tree.roots.is_empty());
         assert_eq!(tree.tags.get("").map(|tags| tags.len()), Some(1));
         assert_eq!(tree.keys_under("").len(), 1);
-    }
-}
-
-impl Model {
-    /// Every open loose workspace with a detected game, as somewhere to land.
-    ///
-    /// Loose only, and for the same reason Import Tags is: a cache is read-only
-    /// and a Campaign Evolved container is a set of packages rather than files.
-    /// Ordered by label so the list does not shuffle between openings.
-    fn cache_import_targets(&self) -> Vec<CacheImportTarget> {
-        let mut targets: Vec<CacheImportTarget> = self
-            .kits
-            .iter()
-            .filter_map(|kit| {
-                let source = kit.source.as_ref()?;
-                let TagSource::LooseFolder { root, game, .. } = &source.source else {
-                    return None;
-                };
-                Some(CacheImportTarget {
-                    kit: kit.id,
-                    label: source.label.clone(),
-                    game: (*game)?,
-                    tags_root: root.clone(),
-                })
-            })
-            .collect();
-        targets.sort_by(|left, right| left.label.cmp(&right.label));
-        targets
     }
 }

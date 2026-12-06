@@ -51,28 +51,32 @@ pub(in crate::app) fn begin_bitmap_hovers(
 }
 
 /// Return a cached hover texture, or enqueue this entry for an asynchronous
-/// decode. The outer `Option` distinguishes "not decoded" from a cached miss.
+/// decode. `None` is "not decoded yet"; a cached miss is
+/// [`CachedThumbnail::Failed`].
 ///
 /// Call it for a hovered widget only: a request is a tag read and a decode.
 pub(in crate::app) fn bitmap_hover_texture(
     ui: &Ui,
     entry: &TagEntry,
-) -> Option<Option<egui::TextureHandle>> {
+) -> Option<CachedThumbnail> {
     let context = ui.data(|data| data.get_temp::<BitmapHoverContext>(bitmap_hover_context_id()))?;
-    if let Some(cached) = context
+    let (cached, covered) = context
         .thumbnails
         .lock()
         .ok()
-        .and_then(|mut thumbnails| thumbnails.get(&entry.key))
-    {
-        return Some(cached);
-    }
-    if let Ok(mut requests) = context.requests.lock()
+        .map(|mut thumbnails| {
+            (thumbnails.get(&entry.key), thumbnails.covers(&entry.key, HOVER_THUMBNAIL_EDGE))
+        })
+        .unwrap_or((None, false));
+    // One a grid decoded for a small cell is shown until the hover's own
+    // size lands.
+    if !covered
+        && let Ok(mut requests) = context.requests.lock()
         && !requests.iter().any(|request| request.key == entry.key)
     {
         requests.push(entry.clone());
     }
-    None
+    cached
 }
 
 /// Painter-only popup shared by browser drag sources and editable reference
@@ -105,17 +109,11 @@ pub(in crate::app) fn paint_bitmap_hover_preview(
     let gap = 5.0;
     let content_width = image_size.x.max(galley.size().x);
     let content_height = image_size.y + gap + galley.size().y;
-    let mut rect = egui::Rect::from_min_size(
-        pointer + Vec2::new(14.0, 18.0),
+    let rect = hover_preview_rect(
+        pointer,
         Vec2::new(content_width, content_height) + padding * 2.0,
+        ui.ctx().content_rect(),
     );
-    let screen = ui.ctx().content_rect();
-    if rect.right() > screen.right() {
-        rect = rect.translate(Vec2::new(screen.right() - rect.right(), 0.0));
-    }
-    if rect.bottom() > screen.bottom() {
-        rect = rect.translate(Vec2::new(0.0, -rect.height() - 24.0));
-    }
     let visuals = ui.visuals();
     painter.rect(rect, 4.0, visuals.window_fill, visuals.window_stroke, egui::StrokeKind::Middle);
     let image_min = egui::pos2(rect.center().x - image_size.x * 0.5, rect.top() + padding.y);
@@ -130,6 +128,24 @@ pub(in crate::app) fn paint_bitmap_hover_preview(
         galley,
         text_dark(),
     );
+}
+
+/// Where a hover preview of `size` goes for a pointer at `pointer`: below
+/// and to the right, moved in from the right edge, flipped above the pointer
+/// when it would cross the bottom, and then kept below the top edge, since a
+/// flip in a short window would otherwise cut off the top of the image.
+fn hover_preview_rect(pointer: egui::Pos2, size: Vec2, screen: egui::Rect) -> egui::Rect {
+    let mut rect = egui::Rect::from_min_size(pointer + Vec2::new(14.0, 18.0), size);
+    if rect.right() > screen.right() {
+        rect = rect.translate(Vec2::new(screen.right() - rect.right(), 0.0));
+    }
+    if rect.bottom() > screen.bottom() {
+        rect = rect.translate(Vec2::new(0.0, -rect.height() - 24.0));
+    }
+    rect.translate(Vec2::new(
+        (screen.left() - rect.left()).max(0.0),
+        (screen.top() - rect.top()).max(0.0),
+    ))
 }
 
 /// Decode one bitmap down to something a `max_edge`-point cell can draw.
@@ -173,10 +189,10 @@ pub(in crate::app) fn decode_thumbnail(
         rgba.truncate(texels);
         (rgba, width, height)
     } else {
-        crate::app::editor::shader::downscale_rgba(
+        crate::app::editor::downscale_rgba(
             &data.rgba,
-            data.width as u32,
-            data.height as u32,
+            data.width,
+            data.height,
             max_edge,
         )
     };
@@ -221,6 +237,7 @@ impl ThumbnailSource for Bitmaps {
     const SINGULAR: &'static str = "bitmap";
     const TEXTURE_PREFIX: &'static str = "bitmap_thumb";
     const MENU_ITEM: &'static str = "Extract bitmap images...";
+    const MENU_ICON: Option<ButtonIcon> = Some(ButtonIcon::Export);
     const LIBRARY: Library = Library::Bitmaps;
     const CRASHED: &'static str = "bitmap decoder crashed";
 
@@ -253,7 +270,7 @@ impl ThumbnailSource for Bitmaps {
         // source a kit can be, and this is the one reader that knows how each
         // stores its tags — including the JSON layout classic Halo CE and
         // Halo 2 bitmaps need to parse at all.
-        crate::core::source::read_entry(source, entry)
+        crate::core::source::read_entry_shared(source, entry)
             .and_then(|tag| decode_thumbnail(&tag, 0, max_edge))
             .map_err(|error| error.to_string())
     }
@@ -262,17 +279,23 @@ impl ThumbnailSource for Bitmaps {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
     ) -> WorkerMessage {
-        WorkerMessage::BitmapThumbnailDecoded { stamp, key, result }
+        WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified }
     }
 }
 
 impl Baboon {
     /// Open (or focus) the Bitmap Library in the active kit.
     pub(in crate::app) fn open_bitmap_library(&mut self) {
-        let kit = self.model.active;
+        self.open_bitmap_library_in(self.model.active);
+    }
+
+    /// Open (or focus) the Bitmap Library in kit `kit`, which need not have
+    /// focus.
+    pub(in crate::app) fn open_bitmap_library_in(&mut self, kit: usize) {
         if self.model.kits[kit].source.is_none() {
-            self.model.status = "Load an editing kit before browsing its bitmaps".to_owned();
+            self.model.warning("Load an editing kit before browsing its bitmaps");
             return;
         }
         self.kit_and_view(kit).open_tag_pane(BITMAP_LIBRARY_KEY);
@@ -307,10 +330,7 @@ pub(in crate::app) fn fit_within(size: Vec2, edge: f32) -> Vec2 {
 
 /// The file name a display path ends in, without its group extension.
 pub(in crate::app) fn tag_leaf_name(display_path: &str) -> String {
-    let leaf = tag_path::name(display_path);
-    leaf.rsplit_once('.')
-        .map_or(leaf, |(stem, _)| stem)
-        .to_owned()
+    tag_path::without_extension(tag_path::name(display_path)).to_owned()
 }
 
 /// Start the thumbnails the bitmap hovers drawn this frame asked for.
@@ -324,13 +344,25 @@ pub(in crate::app) fn queue_bitmap_hover_thumbnails(
         .lock()
         .map(|mut requests| std::mem::take(&mut *requests))
         .unwrap_or_default();
-    queue_thumbnails::<Bitmaps>(cx, kit_index, library, entries, 256);
+    queue_thumbnails::<Bitmaps>(cx, kit_index, library, entries, HOVER_THUMBNAIL_EDGE);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::kits::{KitMut, tag_tree_id};
+    use crate::app::kits::KitMut;
+
+    /// A preview flipped above the pointer in a short window stays below the
+    /// top edge instead of losing the top of the image.
+    #[test]
+    fn a_flipped_hover_preview_stays_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 450.0));
+        let rect = hover_preview_rect(egui::pos2(100.0, 200.0), Vec2::new(270.0, 290.0), screen);
+        assert!(rect.top() >= screen.top(), "{rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5 || rect.top() == screen.top(), "{rect:?}");
+        let low = hover_preview_rect(egui::pos2(100.0, 20.0), Vec2::new(270.0, 290.0), screen);
+        assert_eq!(low.top(), 38.0, "room below: not moved");
+    }
 
     // The Bitmap Library's non-drawing halves: which tags it lists, which mip it
     // decodes, and what its cache throws away.
@@ -341,12 +373,12 @@ mod tests {
     // scrolls, and the part that would quietly leak GPU memory if it stopped
     // evicting.
 
-    fn entry(display_path: &str, group: &[u8; 4], group_name: Option<&str>) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4], group_name: Option<&str>) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
-            group_name: group_name.map(str::to_owned),
+            group_tag: u32::from_be_bytes(group),
+            group_name: group_name.map(crate::core::source::intern_group_name),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
     }
@@ -356,10 +388,10 @@ mod tests {
     /// testing the four-CC alone and quietly missing a game's bitmaps.
     #[test]
     fn every_way_a_bitmap_identifies_itself_is_listed() {
-        let by_fourcc = entry("bitmaps\\a.bitmap", b"bitm", None);
-        let by_group_name = entry("bitmaps\\b.bitmap", b"____", Some("bitmap"));
-        let by_extension = entry("bitmaps\\c.bitmap", b"____", None);
-        let not_a_bitmap = entry("shaders\\d.shader", b"shad", Some("shader"));
+        let by_fourcc = entry("bitmaps\\a.bitmap", *b"bitm", None);
+        let by_group_name = entry("bitmaps\\b.bitmap", *b"____", Some("bitmap"));
+        let by_extension = entry("bitmaps\\c.bitmap", *b"____", None);
+        let not_a_bitmap = entry("shaders\\d.shader", *b"shad", Some("shader"));
 
         assert!(is_bitmap_tag(&by_fourcc));
         assert!(is_bitmap_tag(&by_group_name));
@@ -371,8 +403,8 @@ mod tests {
     /// know works here — including the plain substring the request asked for.
     #[test]
     fn the_search_box_takes_the_browsers_own_filter_grammar() {
-        let grass = entry("bitmaps\\field_grass.bitmap", b"bitm", Some("bitmap"));
-        let metal = entry("bitmaps\\metal_plate.bitmap", b"bitm", Some("bitmap"));
+        let grass = entry("bitmaps\\field_grass.bitmap", *b"bitm", Some("bitmap"));
+        let metal = entry("bitmaps\\metal_plate.bitmap", *b"bitm", Some("bitmap"));
 
         assert!(entry_matches(&grass, "grass"));
         assert!(!entry_matches(&metal, "grass"));
@@ -411,58 +443,6 @@ mod tests {
         assert_eq!(smallest_mip_covering(32, 32, 6, 96), 0);
     }
 
-    /// Without eviction this cache is the tag editor's unbounded one with extra
-    /// steps, and a scroll through a big kit ends in GPU memory exhaustion.
-    #[test]
-    fn the_thumbnail_cache_evicts_a_batch_once_it_passes_its_cap() {
-        let mut cache = ThumbnailCache::default();
-        for index in 0..THUMBNAIL_CACHE_CAP {
-            cache.insert(format!("key{index}"), None);
-        }
-        assert_eq!(cache.entries.len(), THUMBNAIL_CACHE_CAP);
-
-        cache.insert("one-too-many".to_owned(), None);
-        assert_eq!(
-            cache.entries.len(),
-            THUMBNAIL_CACHE_CAP + 1 - THUMBNAIL_EVICT_BATCH,
-            "passing the cap should drop a batch, not a single entry"
-        );
-        assert!(
-            cache.contains("one-too-many"),
-            "the entry that triggered eviction is the newest and must survive"
-        );
-    }
-
-    /// Recency is what the eviction reads, and drawing a cell is what refreshes it.
-    /// An entry the user is still looking at must outlive one they scrolled past.
-    #[test]
-    fn a_thumbnail_drawn_recently_outlives_one_that_was_not() {
-        let mut cache = ThumbnailCache::default();
-        cache.insert("old".to_owned(), None);
-        for index in 0..THUMBNAIL_CACHE_CAP - 1 {
-            cache.insert(format!("key{index}"), None);
-        }
-        // Touch it, as drawing its cell would.
-        assert!(cache.get("old").is_some());
-        cache.insert("newest".to_owned(), None);
-
-        assert!(
-            cache.contains("old"),
-            "a thumbnail touched after insertion must not be evicted as the oldest"
-        );
-    }
-
-    /// A failed decode is cached as `None` rather than dropped. Retrying an empty
-    /// or unsupported bitmap on every frame it stays on screen is the one way this
-    /// grid could still stall.
-    #[test]
-    fn a_failed_decode_is_remembered_so_it_is_not_retried_every_frame() {
-        let mut cache = ThumbnailCache::default();
-        cache.insert("broken".to_owned(), None);
-        assert!(cache.contains("broken"));
-        assert!(matches!(cache.get("broken"), Some(None)));
-    }
-
     #[test]
     fn a_cell_shows_the_tag_name_without_its_folder_or_group() {
         assert_eq!(
@@ -482,123 +462,6 @@ mod tests {
 
         let small = fit_within(Vec2::new(32.0, 32.0), 96.0);
         assert_eq!(small, Vec2::new(32.0, 32.0), "never scaled up");
-    }
-
-    /// The width every column actually occupies, laid out end to end.
-    ///
-    /// `n` cells and the `n - 1` gaps between them — no trailing gap, because the
-    /// row's `item_spacing` puts the gap *between* cells only.
-    fn row_width(columns: usize, cell: f32) -> f32 {
-        columns as f32 * cell + (columns.saturating_sub(1)) as f32 * CELL_GAP
-    }
-
-    /// The rightmost thumbnail was drawn half off the edge of the pane.
-    ///
-    /// Two errors compounded: the trailing gap after the last cell was counted as
-    /// usable space, and egui's own `item_spacing` was added between cells on top
-    /// of the gap. Both round the column count up, and on a wide window — 2560px at
-    /// default scale, where a dozen columns fit — the accumulated overflow is most
-    /// of a cell.
-    ///
-    /// The invariant is simply that what is drawn fits in what was measured, so
-    /// that is what this asserts, across the whole slider range and a spread of
-    /// realistic pane widths.
-    #[test]
-    fn the_rightmost_column_always_fits_inside_the_pane() {
-        for usable in [
-            320.0, 640.0, 800.0, 1024.0, 1280.0, 1600.0, 1920.0, 2304.0, 2560.0, 3440.0,
-        ] {
-            for cell in [MIN_CELL, 64.0, DEFAULT_CELL, 128.0, 192.0, MAX_CELL] {
-                let columns = grid_columns(usable, cell);
-                assert!(
-                    row_width(columns, cell) <= usable,
-                    "{columns} cells of {cell}px overflow a {usable}px pane by {}px",
-                    row_width(columns, cell) - usable
-                );
-                // And it must not be needlessly conservative either — one more
-                // column has to genuinely not fit, or the grid wastes a column.
-                assert!(
-                    row_width(columns + 1, cell) > usable,
-                    "another {cell}px cell would still have fitted in {usable}px"
-                );
-            }
-        }
-    }
-
-    /// A pane narrower than one thumbnail still shows one, clipped, rather than
-    /// dividing by zero into an empty grid.
-    #[test]
-    fn a_pane_too_narrow_for_one_thumbnail_still_shows_one() {
-        assert_eq!(grid_columns(10.0, MAX_CELL), 1);
-        assert_eq!(grid_columns(0.0, DEFAULT_CELL), 1);
-    }
-
-    /// Exactly-fitting widths are where an off-by-one hides: `n` cells plus their
-    /// gaps landing precisely on the pane edge must count as fitting.
-    #[test]
-    fn a_row_that_fits_exactly_counts_as_fitting() {
-        for columns in [1usize, 2, 5, 12] {
-            let exact = row_width(columns, DEFAULT_CELL);
-            assert_eq!(
-                grid_columns(exact, DEFAULT_CELL),
-                columns,
-                "{columns} cells filling {exact}px exactly"
-            );
-            // One point short, and the last one has to be given up.
-            assert_eq!(
-                grid_columns(exact - 1.0, DEFAULT_CELL),
-                columns.saturating_sub(1).max(1)
-            );
-        }
-    }
-
-    /// Double-clicking a thumbnail loaded the tag and never showed a tab.
-    ///
-    /// The grid draws inside `tree.ui`, and `draw_tag_tiles` has moved the kit's
-    /// `tag_tree` out for the duration — so opening a pane from in there writes it
-    /// into the placeholder that is thrown away when the real tree goes back. The
-    /// tag loaded, which is why the status line said so, and the tab never
-    /// appeared. A cell's open is therefore a command, which runs once drawing is
-    /// over and the tree is back.
-    #[test]
-    fn opening_a_bitmap_must_wait_until_the_tag_tree_is_back() {
-        const KEY: &str = "file:bitmaps/field_grass";
-
-        // What the draw does: take the tree, walk it, put it back.
-        let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
-        let mut view = KitView::for_test(&kit);
-        let taken = std::mem::replace(
-            &mut view.tag_tree,
-            egui_tiles::Tree::empty(tag_tree_id(kit.id)),
-        );
-
-        // The bug: opening during the walk lands in the placeholder.
-        KitMut::new(&mut kit, &mut view).open_tag_pane(KEY);
-        view.tag_tree = taken;
-        KitMut::new(&mut kit, &mut view).sync_open_tabs();
-        assert!(
-            kit.open_tabs.is_empty(),
-            "a pane opened during the walk cannot survive the tree being restored"
-        );
-
-        // The fix: the cell sends its open during the walk, and the frame applies
-        // it once the tree is back.
-        let mut app = Baboon::for_test();
-        let kit = app.model.kits[0].id;
-        let taken = std::mem::replace(
-            &mut app.views[kit].tag_tree,
-            egui_tiles::Tree::empty(tag_tree_id(kit)),
-        );
-        app.commands.send(BrowserCommand::LibraryCell {
-            kit,
-            library: Library::Bitmaps,
-            action: CellAction::Open(KEY.to_owned()),
-        });
-        app.views[kit].tag_tree = taken;
-        app.apply_commands(&egui::Context::default());
-
-        assert_eq!(app.model.kits[0].open_tabs, vec![KEY.to_owned()]);
-        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(KEY));
     }
 
     /// The session writer decides the Bitmap Library was open by looking for its
@@ -637,28 +500,23 @@ mod tests {
     /// `entries` only, so the two really do differ.
     #[test]
     fn extraction_resolves_a_bitmap_the_grid_listed_from_the_background_index() {
-        let indexed = entry("bitmaps\\deep\\field_grass.bitmap", b"bitm", Some("bitmap"));
+        let indexed = entry("bitmaps\\deep\\field_grass.bitmap", *b"bitm", Some("bitmap"));
         let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
         kit.source = Some(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("C:/kit/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            // Not expanded in the browser, so absent here …
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
+            // Not expanded in the browser, so absent from `entries` …
             // … but found by the background scan, which is what the grid shows.
-            all_entries: vec![indexed.clone()],
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
+            all_entries: vec![indexed.clone()].into(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("C:/kit/tags"),
+                    game: Some(GameId::Halo3),
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
 
         let source = kit.source.as_ref().unwrap();
@@ -686,21 +544,17 @@ mod tests {
     fn a_dragged_thumbnail_carries_what_a_shader_bitmap_slot_expects() {
         let bitmap = entry(
             "scenery\\rock\\rock_diffuse.bitmap",
-            b"bitm",
+            *b"bitm",
             Some("bitmap"),
         );
 
-        let payload = DraggedTagRef {
-            group_tag: bitmap.group_tag,
-            input: entry_reference_input(&bitmap),
-            rel_path: entry_rel_path(&bitmap),
-            file_path: entry_loose_file(&bitmap),
-        };
+        // What the cell's drag carries: it builds its payload with this.
+        let payload = DraggedTagRef::from_entry(&bitmap, None);
 
         // `src/app/shader/editing/mod.rs` gates the drop on exactly this.
         assert_eq!(&payload.group_tag.to_be_bytes(), b"bitm");
-        // The shader row writes `rel_path` straight into the field: forward slashes,
-        // no group extension.
+        // The shader row writes `rel_path` straight into the field: a backslash
+        // tag path, no group extension.
         assert_eq!(payload.rel_path, "scenery\\rock\\rock_diffuse");
         // Foundation reference cells take `input` instead, in four-CC form.
         assert!(
@@ -795,120 +649,4 @@ mod tests {
         eprintln!("decoded {decoded} of {} real bitmaps", bitmaps.len());
     }
 
-    /// The pane key must be one no tag can produce, or the library would collide
-    /// with a real tag's tab and the entry lookup would resolve it.
-    #[test]
-    fn the_library_pane_key_cannot_collide_with_a_tag_key() {
-        assert!(BITMAP_LIBRARY_KEY.starts_with("tool:"));
-        for prefix in ["file:", "cache:", "ublock:"] {
-            assert!(!BITMAP_LIBRARY_KEY.starts_with(prefix));
-        }
-    }
-
-    /// A thumbnail that lands after a generation bump is dropped, but its key
-    /// must leave `pending`: it used to stay, and four such keys stopped every
-    /// further decode for the kit.
-    #[test]
-    fn a_stale_thumbnail_still_frees_its_decode_slot() {
-        let mut app = Baboon::for_test();
-        let stamp = app.model.kit_stamp();
-        app.views[app.model.kits[0].id]
-            .bitmap_browser
-            .pending
-            .insert("file:a.bitmap".to_owned());
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
-
-        app.handle_thumbnail_ready::<Bitmaps>(
-            stamp,
-            "file:a.bitmap".to_owned(),
-            Err("stale".to_owned()),
-            &egui::Context::default(),
-        );
-
-        assert!(app.views[app.model.kits[0].id].bitmap_browser.pending.is_empty());
-        let cached = app.views[app.model.kits[0].id]
-            .bitmap_browser
-            .thumbnails
-            .lock()
-            .unwrap()
-            .contains("file:a.bitmap");
-        assert!(!cached, "the stale result itself is not kept");
-    }
-
-    /// A generation bump keeps the thumbnails that are still right: listed
-    /// and unmodified. Everything used to be thrown away and decoded again.
-    #[test]
-    fn a_generation_bump_keeps_thumbnails_that_are_still_right() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-thumb-revalidate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let set_time = |path: &Path, seconds: u64| {
-            std::fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-                .unwrap();
-        };
-        let (same, changed, gone) = (
-            root.join("same.bitmap"),
-            root.join("changed.bitmap"),
-            root.join("gone.bitmap"),
-        );
-        for path in [&same, &changed, &gone] {
-            std::fs::write(path, b"bitmap").unwrap();
-            set_time(path, 1_000_000);
-        }
-        let key = |path: &Path| file_entry_key(&path);
-        let mut cache = ThumbnailCache::default();
-        for listed in [
-            key(&same),
-            key(&changed),
-            key(&gone),
-            "ublock:0:pak.bitmap".to_owned(),
-        ] {
-            cache.insert(listed, None);
-        }
-        set_time(&changed, 2_000_000);
-
-        let listed = [key(&same), key(&changed), "ublock:0:pak.bitmap".to_owned()];
-        cache.revalidate(|candidate| listed.iter().any(|key| key == candidate));
-
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(cache.contains(&key(&same)), "unchanged: kept");
-        assert!(
-            !cache.contains(&key(&changed)),
-            "modified since it was decoded: dropped"
-        );
-        assert!(!cache.contains(&key(&gone)), "no longer listed: dropped");
-        assert!(
-            cache.contains("ublock:0:pak.bitmap"),
-            "a pak tag cannot change: kept"
-        );
-    }
-
-    /// Same for a model preview's texture resolve: a stale result left
-    /// `textures_pending` set, and the preview showed "Loading shaders…" and
-    /// repainted every frame for good.
-    #[test]
-    fn a_stale_texture_resolve_clears_textures_pending() {
-        let mut app = Baboon::for_test();
-        let stamp = app.model.kit_stamp();
-        let state = app.views[app.model.kits[0].id]
-            .caches.model_previews
-            .entry("file:a.model".to_owned())
-            .or_default();
-        state.textures_pending = true;
-        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
-
-        app.handle_model_textures_resolved(stamp, "file:a.model".to_owned(), 1, false, Vec::new());
-
-        assert!(!app.views[app.model.kits[0].id].caches.model_previews["file:a.model"].textures_pending);
-    }
 }

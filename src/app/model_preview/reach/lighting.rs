@@ -3,13 +3,13 @@
 //! Halo 3 lit by nine spherical harmonics, and its final composite has no tone
 //! curve: the frame is encoded by a square root.
 
-use super::super::common::camera::camera_light;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::pipeline::{
+use crate::app::model_preview::common::camera::camera_light;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::pipeline::{
     DEFAULT_DUAL_VMF, DEFAULT_LIGHT_COLOR, DEFAULT_LIGHT_DIRECTION, stops_alt_exposure,
     stops_exposure,
 };
-use super::super::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::common::math::unit_or_unchanged;
 
 /// What `setup_object_lighting_for_pass` (the 360's 0x826DD650) gives an
@@ -160,7 +160,7 @@ fn reach_vmf_index(name: &str) -> Option<usize> {
     index.parse().ok()
 }
 
-/// Reach's [`FrameValues`](super::super::gen3::pipeline::FrameValues):
+/// Reach's [`FrameValues`](crate::app::model_preview::gen3::pipeline::FrameValues):
 /// its own, then Halo 3's, but for the lighting constants past its four
 /// vMF, which are not an object's.
 pub(in crate::app::model_preview) fn reach_frame_values(
@@ -175,7 +175,7 @@ pub(in crate::app::model_preview) fn reach_frame_values(
     if name.starts_with("p_lighting_constant_") || name.starts_with("v_lighting_constant_") {
         return None;
     }
-    super::super::gen3::pipeline::frame_value(frame, name, size)
+    crate::app::model_preview::gen3::pipeline::frame_value(frame, name, size)
 }
 
 /// What Reach's rasterizer globals hold for an object here, by uniform name,
@@ -226,7 +226,7 @@ pub(in crate::app::model_preview) fn reach_frame_value(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::gen3::pipeline::{probe_lightmap_tint, probe_particle_light};
+    use crate::app::model_preview::gen3::pipeline::{probe_lightmap_tint, probe_particle_light};
     use super::*;
 
     /// Foliage reads the vMF in its vertex stage; both stages name the same four.

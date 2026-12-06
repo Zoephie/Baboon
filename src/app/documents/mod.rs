@@ -2,11 +2,10 @@
 //! and closing tabs or the app with the save-changes prompt.
 
 use super::*;
-use crate::app::shell::session::{clear_last_session, save_last_session};
 use crate::app::shell::{OperationNotice, WorkerMessage, spawn_worker};
 use crate::app::kits::{
-    KitId, KitStamp, TerminalLineEntry, document_edits_are_saveable, is_render_method_group, is_render_method_layout_group,
-    tag_tree_id, trim_terminal_lines,
+    KitId, KitStamp, document_edits_are_saveable, is_shader_grid_template_group, is_render_method_layout_group,
+    tag_tree_id,
 };
 use crate::app::tag_ops::NewTagGroup;
 use crate::app::browser::tag_file_name;

@@ -1,25 +1,24 @@
 //! The preview header's controls: its model and armature toggles, and the
 //! View, Shading and Camera menus.
 
-use super::super::super::GameId;
-use super::super::super::ui_kit::button_icons::{
+use crate::app::GameId;
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_menu_button, icon_text_dropdown_button,
     paint_button_icon_at, paint_checkbox_row_hover, selectable_icon_text_button, selectable_text_button,
 };
-use super::super::super::ui_kit::checkbox::ThemedCheckbox;
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::checkbox::ThemedCheckbox;
+use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, foundation_input_edge, menu_control_margin, placeholder_text, subtle_dark,
     text_dark,
 };
-use super::super::super::ui_kit::tag_icons::{
+use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
-use super::super::load::{DetailLevels, OwnViewSettings};
+use crate::app::model_preview::load::{DetailLevels, OwnViewSettings};
 use super::carry_through_reload;
-use super::super::{
-    BoundingSphere, MAX_PREVIEW_SCALE, ModelPreviewBackground, ModelPreviewData,
-    ModelPreviewLayer, ModelPreviewState, ModelShading, is_object_family_group,
-    min_preview_scale,
+use crate::app::{
+    model_preview::{viewport::BoundingSphere, common::camera::{MAX_PREVIEW_SCALE, min_preview_scale}, state::{ModelPreviewBackground, ModelPreviewState, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer}},
+    editor::is_object_family_group,
 };
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use blam_tags::TagFile;
@@ -121,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_shading_menu(
             const NEEDS_GAME_SHADERS: &str = "Needs Game Shaders shading.";
             let game_shaders = state.game_shaders;
             // What a game's models draw no differently for, its rules leave out.
-            let lit_options = super::super::load::rules(data.preview.game).lit_options;
+            let lit_options = crate::app::model_preview::load::rules(data.preview.game).lit_options;
             if lit_options {
                 ui.add_enabled(
                     game_shaders,
@@ -242,7 +241,7 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
     if !is_object_family_group(tag.header.group_tag, game) {
         return None;
     }
-    let holder = super::super::common::fields::object_block(tag, "bounding radius")?;
+    let holder = crate::app::model_preview::common::fields::object_block(tag, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = holder.read_point3d("bounding offset");
     (radius > 0.0).then_some(BoundingSphere {
@@ -250,6 +249,9 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
         radius,
     })
 }
+
+/// Draws the model toggles folded into a menu; returns whether one changed.
+pub(in crate::app::model_preview) type FoldedToggles<'a> = &'a mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool;
 
 /// The Other menu, beside the header's model toggles: the markers, with
 /// their filter, the error reports and, for an object, its bounding sphere.
@@ -259,7 +261,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
     ui: &mut Ui,
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
-    folded: Option<&mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool>,
+    folded: Option<FoldedToggles<'_>>,
 ) {
     icon_menu_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
         // Fix both bounds: a menu's sizing pass can otherwise let the
@@ -322,7 +324,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
 fn draw_lod_model_choice(
     ui: &mut Ui,
     state: &mut ModelPreviewState,
-    lod: &super::super::load::StandIn,
+    lod: &crate::app::model_preview::load::StandIn,
 ) {
     ui.label(RichText::new("Level of Detail").color(subtle_dark()).small());
     let why_not = lod.missing.as_deref().or((!state.show_render).then_some(
@@ -366,30 +368,36 @@ fn draw_detail_levels(
     }
 }
 
+/// The zoom slider and its typed value, side by side in the caller's row,
+/// from `least` (the preview's own floor) up to [`MAX_PREVIEW_SCALE`].
+pub(super) fn draw_zoom_controls(ui: &mut Ui, least: f32, scale: &mut f32) {
+    let background = ui.visuals().window_fill;
+    crate::app::ui_kit::plain_railed_slider(
+        ui,
+        egui::Slider::new(scale, least..=MAX_PREVIEW_SCALE)
+            .logarithmic(true)
+            .show_value(false)
+            .clamping(egui::SliderClamping::Always),
+        true,
+        background,
+    );
+    let drag_speed = (*scale * 0.05) as f64;
+    ui.add(
+        egui::DragValue::new(scale)
+            .range(least..=MAX_PREVIEW_SCALE)
+            .speed(drag_speed)
+            .max_decimals(5)
+            .suffix("×"),
+    );
+}
+
 /// The View menu's camera settings: zoom, projection and a reset.
 fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState) {
     let least = min_preview_scale(&data.preview);
     ui.label(RichText::new("Camera").color(subtle_dark()).small());
     ui.horizontal(|ui| {
         ui.label("Zoom");
-        let background = ui.visuals().window_fill;
-        crate::app::ui_kit::plain_railed_slider(
-            ui,
-            egui::Slider::new(&mut state.scale, least..=MAX_PREVIEW_SCALE)
-                .logarithmic(true)
-                .show_value(false)
-                .clamping(egui::SliderClamping::Always),
-            true,
-            background,
-        );
-        let drag_speed = (state.scale * 0.05) as f64;
-        ui.add(
-            egui::DragValue::new(&mut state.scale)
-                .range(least..=MAX_PREVIEW_SCALE)
-                .speed(drag_speed)
-                .max_decimals(5)
-                .suffix("×"),
-        );
+        draw_zoom_controls(ui, least, &mut state.scale);
     });
     ui.baboon_checkbox(&mut state.perspective, "Perspective Projection")
         .on_hover_text(
@@ -398,10 +406,7 @@ fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelP
              identical, so toggling never jumps.",
         );
     if ui.button("Reset View").clicked() {
-        state.yaw = -0.45;
-        state.pitch = 0.25;
-        state.focus = [0.0; 3];
-        state.scale = 1.0;
+        state.reset_view();
     }
 }
 
@@ -462,7 +467,7 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         toggle(ui, ModelLayer::Armature, true, None);
     }
     apply_layer_actions(state, &drawn);
-    if state.overlays_pending && (state.show_collision || state.show_physics) {
+    if state.overlays_pending.is_some() && (state.show_collision || state.show_physics) {
         ui.spinner();
     }
     true
@@ -484,8 +489,12 @@ pub(in crate::app::model_preview) fn draw_mode_menu(
     compact: bool,
 ) {
     let posing = state.pose.on && has_armature;
-    let (icon, label) = if posing { (ButtonIcon::ToolPose, "Pose") } else { (ButtonIcon::ToolInspect, "Inspect") };
-    let tooltip = format!("Mode: {label}");
+    // Constant per mode: this is drawn every frame, twice when measured.
+    let (icon, label, tooltip) = if posing {
+        (ButtonIcon::ToolPose, "Pose", "Mode: Pose")
+    } else {
+        (ButtonIcon::ToolInspect, "Inspect", "Mode: Inspect")
+    };
     let mut add = |ui: &mut Ui| {
         ui.set_width(MENU_WIDTH);
         let choice = |ui: &mut Ui, icon: ButtonIcon, label: &str, selected: bool| {
@@ -519,7 +528,7 @@ This model has no armature to pose.")
         }
     };
     if compact {
-        icon_dropdown_button(ui, icon, &tooltip, &mut add);
+        icon_dropdown_button(ui, icon, tooltip, &mut add);
     } else {
         fixed_width_icon_text_menu_button(ui, icon, label, MODE_BUTTON_WIDTH, &mut add)
             .response
@@ -527,7 +536,8 @@ This model has no armature to pose.")
     }
 }
 
-const POSE_TIP: &str = "Drag a joint to pose the skeleton, over the bind pose or the animation playing; the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).
+const POSE_TIP: &str = "Drag a joint to pose the skeleton, over the bind pose or the animation playing; \
+the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).
 Click a joint for its gizmo: drag an arrow to move it along that axis alone, a square to move it within that plane.
 Shift-click to select more joints, which the gizmo then moves, turns or scales together; Shift-double-click to select a joint and everything below it.
 Alt-drag a joint to twist it about its bone. Drag the root to move the whole skeleton.
@@ -545,18 +555,29 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
     most_chain: usize,
 ) {
     if limited {
-        ui.selectable_label(state.pose.limits, "Limits")
-            .on_hover_text("Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) within their ragdoll limits")
+        if ui
+            .selectable_label(state.pose.limits, "Limits")
+            .on_hover_text(
+                "Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) \
+                 within their ragdoll limits",
+            )
             .clicked()
-            .then(|| state.pose.limits = !state.pose.limits);
+        {
+            state.pose.limits = !state.pose.limits;
+        }
         ui.separator();
     }
-    use super::super::pose::GizmoMode;
-    use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_text_button};
+    use crate::app::model_preview::pose::GizmoMode;
     for (mode, icon, label, tip) in [
         (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
         (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
-        (GizmoMode::Scale, ButtonIcon::ToolScale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
+        (
+            GizmoMode::Scale,
+            ButtonIcon::ToolScale,
+            "Scale",
+            "The selected joint's gizmo scales it and what hangs below it, alike along every axis \
+             as the game's nodes scale: drag the circle outward to grow it, inward to shrink it",
+        ),
     ] {
         if selectable_icon_text_button(ui, icon, label, state.pose.gizmo == mode).on_hover_text(tip).clicked() {
             state.pose.gizmo = mode;
@@ -618,7 +639,6 @@ impl ModelLayer {
         }
     }
 
-    /// The tag group whose icon the toggle shows.
     /// Its button's icon: its tag group's in `game`, or the armature's.
     fn icon(self, game: Option<GameId>) -> TagIcon {
         let group = match self {

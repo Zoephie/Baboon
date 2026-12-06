@@ -4,16 +4,17 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::view::camera_view_frame;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::{PictureCopies, view_projection};
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::state::Gen3State;
-use super::super::gl::screen::screen_program;
-use super::super::gl::texture::upload_image_linear;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::{PictureCopies, view_projection};
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::screen::screen_program;
+use crate::app::model_preview::gl::texture::upload_image_linear;
 use super::render::H3Game;
-use super::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, inverted};
+use super::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3VisionConstants, inverted};
 
 /// `displacement_motion_blur`'s `default_ps`, with the previous frame's view
 /// being this one's with the world moved by `moved`. Every fragment here has
@@ -36,6 +37,10 @@ impl H3Game {
     }
 
     /// `distortion_apply` comes before everything else over the picture.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_picture_suck(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -50,9 +55,7 @@ impl H3Game {
             copies.screen_copy(cx.gl, true);
             let window = cx.core.bloom_window;
             self.draw_suck(
-                cx.gl,
-                cx.state,
-                cx.frame,
+                cx,
                 &blur,
                 moved,
                 copies.behind,
@@ -63,6 +66,10 @@ impl H3Game {
     }
 
     /// VISR, after the blur.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_picture_vision(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -81,30 +88,35 @@ impl H3Game {
         };
         unsafe {
             copies.copy_depth(cx.gl);
-            let on_for = self
-                .slots
-                .of(cx.slot, cx.core.slot_uploads(cx.slot))
-                .vision_on_for(cx.frame.time);
-            self.draw_vision(
-                cx.gl,
-                cx.state,
-                cx.frame,
-                &vision,
-                screen.vision(),
-                on_for,
-                copies.depth_copy,
+            let gl = cx.gl;
+            let slot = self.slots.of(cx.slot, cx.core.slot_uploads(cx.slot));
+            let on_for = slot.vision_on_for(cx.frame.time);
+            let mask = slot.vision_mask(
+                cx.frame.geometry_id,
+                || {
+                    let (image, texels, mips) = vision.mask()?;
+                    upload_image_linear(gl, image, *texels, mips.as_deref(), None)
+                },
+                |old| gl.delete_texture(old),
             );
+            let Some(mask) = mask else {
+                return;
+            };
+            let constants = vision.constants(screen.vision(), on_for);
+            let window = cx.core.bloom_window;
+            self.draw_vision(cx, &constants, copies.depth_copy, mask, window);
         }
     }
 
     /// `c_view::distortion_apply`'s motion blur, for what moved the view and not
     /// for the preview's own camera.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_suck(
         &mut self,
-        gl: &glow::Context,
-        state: &mut Gen3State,
-        frame: &ModelGpuFrame,
+        cx: &mut Gen3Cx<'_>,
         blur: &H3MotionBlur,
         moved: [f32; 3],
         picture: glow::NativeTexture,
@@ -112,19 +124,23 @@ impl H3Game {
         // Where this draw sits in the whole picture (`RenderCore::bloom_window`).
         window: [f32; 4],
     ) {
+        let (gl, frame) = (cx.gl, cx.frame);
+        let state: &mut Gen3State = cx.state;
         let matrix = view_projection(&frame.camera);
         let Some(to_world) = inverted(&matrix) else {
             return;
         };
         unsafe {
             if self.suck_program.is_none() {
-                self.suck_program = screen_program(gl, SUCK_FRAGMENT);
+                self.suck_program = screen_program(gl, SUCK_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.suck_program else {
+            let Some(linked) = self.suck_program.as_ref() else {
                 return;
             };
+            let program = linked.program;
             gl.use_program(Some(program));
-            let spot = |name: &str| gl.get_uniform_location(program, name);
+            let spot = |name: &str| linked.location(gl, name);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(depth));
             gl.uniform_1_i32(spot("depth").as_ref(), 1);
@@ -138,45 +154,48 @@ impl H3Game {
             gl.uniform_1_f32(spot("blur_step").as_ref(), blur.step);
             gl.uniform_2_f32_slice(spot("center_falloff").as_ref(), &blur.center_falloff);
             gl.uniform_4_f32_slice(spot("window").as_ref(), &window);
-            gl.disable(glow::BLEND);
-            gl.bind_vertex_array(Some(state.empty_array(gl)));
+            let empty = state.empty_array(gl);
+            PassState::new()
+                .disable(glow::BLEND)
+                .bind_vertex_array(empty)
+                .apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
 
     /// `c_hud_camera_view`: over the frame as it will show, not over its light.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_vision(
         &mut self,
-        gl: &glow::Context,
-        state: &mut Gen3State,
-        frame: &ModelGpuFrame,
-        vision: &H3Vision,
-        amount: f32,
-        on_for: f32,
+        cx: &mut Gen3Cx<'_>,
+        constants: &H3VisionConstants,
         depth: glow::NativeTexture,
+        mask: glow::NativeTexture,
+        // Where this draw sits in the whole picture (`RenderCore::bloom_window`),
+        // so a tiled snapshot lays the mask over the picture, not each tile.
+        window: [f32; 4],
     ) {
-        let constants = vision.constants(amount, on_for);
+        let (gl, frame) = (cx.gl, cx.frame);
+        let state: &mut Gen3State = cx.state;
         let matrix = view_projection(&frame.camera);
         let Some(to_world) = inverted(&matrix) else {
             return;
         };
         unsafe {
             if self.vision_program.is_none() {
-                self.vision_program = screen_program(gl, VISION_FRAGMENT);
+                self.vision_program = screen_program(gl, VISION_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            if self.vision_mask.is_none() {
-                let Some((image, texels, mips)) = vision.mask() else {
-                    return;
-                };
-                self.vision_mask = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), None);
-            }
-            let (Some(program), Some(mask)) = (self.vision_program, self.vision_mask) else {
+            let Some(linked) = self.vision_program.as_ref() else {
                 return;
             };
+            let program = linked.program;
             let view = camera_view_frame(&frame.camera);
             gl.use_program(Some(program));
-            let spot = |name: &str| gl.get_uniform_location(program, name);
+            let spot = |name: &str| linked.location(gl, name);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(depth));
             gl.uniform_1_i32(spot("depth").as_ref(), 0);
@@ -192,10 +211,14 @@ impl H3Game {
             gl.uniform_3_f32_slice(spot("ping").as_ref(), &constants.ping);
             gl.uniform_4_f32_slice(spot("default_color").as_ref(), &constants.color);
             gl.uniform_4_f32_slice(spot("ping_color").as_ref(), &constants.ping_color);
+            gl.uniform_4_f32_slice(spot("window").as_ref(), &window);
             // `_alpha_blend_multiply_add`, which is premultiplied.
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            gl.bind_vertex_array(Some(state.empty_array(gl)));
+            let empty = state.empty_array(gl);
+            PassState::new()
+                .enable(glow::BLEND)
+                .blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA)
+                .bind_vertex_array(empty)
+                .apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
@@ -203,11 +226,12 @@ impl H3Game {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::gen3::render::Gen3Game;
-    use super::super::super::reach::render::ReachGame;
+    use crate::app::model_preview::gen3::render::Gen3Game;
+    use crate::app::model_preview::reach::render::ReachGame;
     use super::*;
     use crate::app::model_preview::{
-        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+        state::ModelPreviewState, data::{RenderModelPreview, model_preview_data},
+        frame::build_frame,
     };
 
     fn frame_with(motion_blur: Option<H3MotionBlur>) -> ModelGpuFrame {

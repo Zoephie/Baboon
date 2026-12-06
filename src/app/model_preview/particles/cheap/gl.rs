@@ -1,8 +1,8 @@
 //! The cheap particle program Reach and Halo 4 draw their cheap particles with.
 
-use super::super::super::gen3::shaders::Gen3Blend;
-use super::super::super::gl::buffer::slice_bytes;
-use super::super::super::{gen3, link_pass_program};
+use crate::app::model_preview::gen3::shaders::Gen3Blend;
+use crate::app::model_preview::gl::buffer::{FloatStream, slice_bytes};
+use crate::app::model_preview::{gen3, renderer::link_pass_program};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
 
@@ -28,6 +28,9 @@ pub(in crate::app::model_preview) struct CheapGl {
     buffer: glow::NativeBuffer,
     exposure: Option<glow::NativeUniformLocation>,
     self_illum: Option<glow::NativeUniformLocation>,
+    /// The stream the last frame drew, kept so the next builds into it
+    /// rather than into a new one.
+    pub(in crate::app::model_preview) stream: Vec<[f32; CHEAP_FLOATS]>,
 }
 
 impl CheapGl {
@@ -39,6 +42,11 @@ impl CheapGl {
     /// premultiplied sprites write it.
     /// `exposures` are the exposure and the self-illumination exposure the
     /// colour runs between by alpha: Halo 4's two, or Reach's one twice.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current on this thread, and the program, buffers and
+    /// textures this holds made in it and alive.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
@@ -59,6 +67,8 @@ impl CheapGl {
             gl.depth_func(glow::LEQUAL);
             gl.depth_mask(false);
             gen3::pipeline::gen3_set_blend(gl, Gen3Blend::PreMultiplied);
+            // The sprite pass before this leaves alpha writes off.
+            gl.color_mask(true, true, true, true);
             gl.draw_arrays(glow::TRIANGLES, 0, vertices.len() as i32);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
             gl.color_mask(true, true, true, false);
@@ -66,41 +76,35 @@ impl CheapGl {
     }
 }
 
+/// The cheap particle draw for the linked `main` program, or why it was not
+/// made.
+///
+/// # Safety
+///
+/// `gl` must be current on this thread and `main` linked in it; what it makes
+/// is the caller's to delete in the same context.
 pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,
-) -> Option<CheapGl> {
+) -> Result<CheapGl, String> {
     use particles::cheap::{CHEAP_PARTICLE_FRAGMENT, CHEAP_PARTICLE_VERTEX};
     unsafe {
         let program = link_pass_program(gl, main, CHEAP_PARTICLE_VERTEX, CHEAP_PARTICLE_FRAGMENT)
-            .map_err(|error| eprintln!("model preview: {error}"))
-            .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        let stride = (CHEAP_FLOATS * size_of::<f32>()) as i32;
-        let mut offset = 0;
-        for (attribute, size) in [4, 3, 4].into_iter().enumerate() {
-            gl.enable_vertex_attrib_array(attribute as u32);
-            gl.vertex_attrib_pointer_f32(
-                attribute as u32,
-                size,
-                glow::FLOAT,
-                false,
-                stride,
-                offset,
-            );
-            offset += size * size_of::<f32>() as i32;
-        }
+            .map_err(|error| format!("cheap particles not drawn: {error}"))?;
+        let FloatStream {
+            vertex_array,
+            buffer,
+        } = FloatStream::new(gl, program, &[4, 3, 4])
+            .ok_or("cheap particles not drawn: their vertex stream was not made")?;
         gl.use_program(Some(program));
         gl.uniform_1_i32(gl.get_uniform_location(program, "u_render").as_ref(), 0);
-        Some(CheapGl {
+        Ok(CheapGl {
             program,
             vertex_array,
             buffer,
             exposure: gl.get_uniform_location(program, "u_exposure"),
             self_illum: gl.get_uniform_location(program, "u_self_illum"),
+            stream: Vec::new(),
         })
     }
 }
@@ -109,6 +113,10 @@ pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
 /// clamped (`shader_setup_type_library`, the 360's 0x82DB2B50) [inferred: by
 /// the tag enum's order, as Baboon reads sampler modes elsewhere], linear
 /// within a layer and between levels, and GL never filters across layers.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn upload_cheap_render_texture(
     gl: &glow::Context,
     render: &particles::cheap::CheapRenderTexture,

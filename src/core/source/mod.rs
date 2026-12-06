@@ -1,5 +1,4 @@
 //! Tag-source discovery, loading, indexing, and browser-tree construction.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -18,7 +17,6 @@ use blam_tags::monolithic::MonolithicCache;
 use blam_tags::paths::group_tag_to_extension;
 use blam_tags::{TagFile, TagLayout, format_group_tag};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json;
 use walkdir::WalkDir;
 
 use crate::core::format::TagNameIndex;
@@ -46,8 +44,41 @@ pub struct TagEntry {
     pub key: String,
     pub display_path: String,
     pub group_tag: u32,
-    pub group_name: Option<String>,
+    /// The group's definition name, shared through [`intern_group_name`]: a
+    /// kit holds tens of thousands of entries but only about 150 distinct
+    /// names, so every entry of one group points at one allocation and a
+    /// clone of the entry copies a pointer, not the name.
+    pub group_name: Option<Arc<str>>,
     pub location: TagEntryLocation,
+}
+
+/// The one shared copy of the group name `name`.
+///
+/// Process-wide, because entries of every source and kit carry names from the
+/// same small set (the definitions' group names, about 150 per game), and an
+/// entry built by one source is cloned into another's list. The set only
+/// grows by a name the first time it is seen, so it stays bounded by the
+/// names the definitions and the index rows actually hold. The string is the
+/// name exactly as given: the index, session and preferences read and write
+/// the same text they always did.
+pub fn intern_group_name(name: &str) -> Arc<str> {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<HashSet<Arc<str>>>> = std::sync::OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(shared) = names.get(name) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = Arc::from(name);
+    names.insert(Arc::clone(&shared));
+    shared
+}
+
+/// `group_tag`'s name in `names`, as the shared copy [`TagEntry::group_name`]
+/// holds.
+pub fn indexed_group_name(names: &TagNameIndex, group_tag: u32) -> Option<Arc<str>> {
+    names.name_for(group_tag).map(intern_group_name)
 }
 
 #[derive(Clone)]
@@ -236,6 +267,11 @@ impl ContainerTagIndex {
         self.by_key.insert(key, (container, rel_path));
     }
 
+    /// The container the payload under the dedup `key` is read from now.
+    pub(crate) fn container_for(&self, key: &str) -> Option<usize> {
+        self.by_key.get(key).map(|(container, _)| *container)
+    }
+
     pub fn lookup(&self, group_tag: u32, reference: &str) -> Option<(usize, &str)> {
         let key = container_ref_key(group_tag, reference);
         if let Some((c, p)) = self.by_key.get(&key) {
@@ -301,10 +337,33 @@ impl ContainerPackageIndex {
     /// keep the first insert, which is the base game: a mod's copy of a
     /// package was ignored, so a modded tag read its `.ubulk` from the mod and
     /// its `.uasset` wrapper from the game.
-    pub fn insert(&mut self, package: String, container: usize, rel_path: String) {
+    ///
+    /// `package` is lowercased here, as [`Self::lookup`] and [`Self::remove`]
+    /// lowercase theirs.
+    pub fn insert(&mut self, mut package: String, container: usize, rel_path: String) {
+        package.make_ascii_lowercase();
         let layers = self.by_package.entry(package).or_default();
         layers.retain(|(existing, _)| *existing != container);
         let at = layers.partition_point(|(existing, _)| *existing < container);
+        layers.insert(at, (container, rel_path));
+    }
+
+    /// Record a package of a container mounted after the rest, placed below
+    /// the layers from containers `outranks` says sort after it in the mount
+    /// order, so the mount order, not the order of mounting, picks the copy
+    /// that is read.
+    pub(crate) fn insert_below(
+        &mut self,
+        mut package: String,
+        container: usize,
+        rel_path: String,
+        outranks: impl Fn(usize) -> bool,
+    ) {
+        package.make_ascii_lowercase();
+        let layers = self.by_package.entry(package).or_default();
+        layers.retain(|(existing, _)| *existing != container);
+        let above = layers.iter().rev().take_while(|(existing, _)| outranks(*existing)).count();
+        let at = layers.len() - above;
         layers.insert(at, (container, rel_path));
     }
 
@@ -333,14 +392,14 @@ impl ContainerPackageIndex {
         removed
     }
 
-    /// Number of indexed packages. Part of the type's surface and asserted on
-    /// by the container integration tests; the app itself only ever looks up.
-    #[allow(dead_code)]
+    /// Number of indexed packages, which the container tests assert on; the
+    /// app itself only ever looks up.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_package.len()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.by_package.is_empty()
     }
@@ -355,6 +414,34 @@ impl TagSource {
             TagSource::IoStoreContainerSet { .. } => Some(GameId::CampaignEvolved),
             _ => None,
         }
+    }
+
+    /// The definitions folder a loose folder reads its tags with; `None` for
+    /// every other source.
+    pub fn definitions_root(&self) -> Option<&Path> {
+        match self {
+            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root),
+            _ => None,
+        }
+    }
+
+    /// A loose folder's tags folder; `None` for every other source.
+    pub fn loose_root(&self) -> Option<&Path> {
+        match self {
+            TagSource::LooseFolder { root, .. } => Some(root),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a loose tags folder, the one source whose files can
+    /// be changed in place.
+    pub fn is_loose_folder(&self) -> bool {
+        matches!(self, TagSource::LooseFolder { .. })
+    }
+
+    /// Whether this is a set of mounted Campaign Evolved containers.
+    pub fn is_container_set(&self) -> bool {
+        matches!(self, TagSource::IoStoreContainerSet { .. })
     }
 
     pub fn origin_label(&self) -> String {
@@ -396,9 +483,8 @@ impl TagSource {
         };
         let (container, rel_path) = index.lookup(group_tag, reference).ok_or_else(|| {
             anyhow!(
-                "{}.{:08x} not found in mounted containers",
-                reference,
-                group_tag
+                "{reference} ({}) not found in mounted containers",
+                format_group_tag(group_tag)
             )
         })?;
         let mounted = containers
@@ -408,7 +494,7 @@ impl TagSource {
             .archive
             .read(rel_path)
             .map_err(|e| anyhow!("failed to read {rel_path} from container: {e}"))?;
-        TagFile::read_from_bytes(&bytes).map_err(|e| anyhow!("failed to parse {rel_path}: {e}"))
+        parse_container_tag(&bytes, rel_path)
     }
 }
 
@@ -418,6 +504,135 @@ impl TagSource {
 /// the authoritative completed scan used by global filtering and group views.
 /// Code must not interpret an empty `all_entries` as an empty loose folder while
 /// a scan is pending.
+/// A source's browser entries, with a revision that any mutable access moves.
+/// What caches work drawn from the entries (the reference picker's matches)
+/// keys on the revision: an entry list's address and length survive a rename
+/// (remove, then insert sorted), and a cache keyed on them served indices into
+/// a list that had changed under it. Moving on access, not on change, means no
+/// write can forget to.
+#[derive(Clone, Default)]
+pub struct RevisedEntries {
+    list: SharedEntries,
+    revision: u64,
+}
+
+impl RevisedEntries {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The list itself, shared: a snapshot for a worker or a cache that costs
+    /// one reference count, not a copy. See [`SharedEntries`].
+    pub fn shared(&self) -> Arc<Vec<TagEntry>> {
+        self.list.shared()
+    }
+}
+
+/// An entry list shared by reference count, copied only when written while
+/// something else still holds it.
+///
+/// Snapshots of a source's lists (the browser's filter caches, the refactor,
+/// search and reference workers) were deep copies, four heap strings per tag,
+/// made on the UI thread per generation and per job; on a 60,000-tag kit that
+/// was about 240,000 allocations each time. A snapshot is now
+/// [`Self::shared`], and a write goes through [`Arc::make_mut`]: the source
+/// gets its own copy only if a snapshot is still alive, so a snapshot never
+/// sees a later edit, the same as when it was a copy.
+#[derive(Clone, Default)]
+pub struct SharedEntries(Arc<Vec<TagEntry>>);
+
+impl SharedEntries {
+    /// The list, shared with whoever holds this one.
+    pub fn shared(&self) -> Arc<Vec<TagEntry>> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl From<Vec<TagEntry>> for SharedEntries {
+    fn from(list: Vec<TagEntry>) -> Self {
+        Self(Arc::new(list))
+    }
+}
+
+impl From<Arc<Vec<TagEntry>>> for SharedEntries {
+    fn from(list: Arc<Vec<TagEntry>>) -> Self {
+        Self(list)
+    }
+}
+
+impl<'a> IntoIterator for &'a SharedEntries {
+    type Item = &'a TagEntry;
+    type IntoIter = std::slice::Iter<'a, TagEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl std::ops::Deref for SharedEntries {
+    type Target = Vec<TagEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a RevisedEntries {
+    type Item = &'a TagEntry;
+    type IntoIter = std::slice::Iter<'a, TagEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl From<Vec<TagEntry>> for RevisedEntries {
+    fn from(list: Vec<TagEntry>) -> Self {
+        let mut entries = Self::default();
+        *entries = list;
+        entries
+    }
+}
+
+impl std::ops::Deref for RevisedEntries {
+    type Target = Vec<TagEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for RevisedEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &mut self.list
+    }
+}
+
+/// What a source carried on past without telling anyone: a game's group
+/// names that would not load, an entry-index row that could not be written.
+///
+/// Shared between the source and the index row writer's thread, so a write
+/// queued for a source can report back to it; the app takes them each frame
+/// and shows them ([`Self::take`]). Each clone adds to the same list.
+#[derive(Clone, Debug, Default)]
+pub struct SourceNotices(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SourceNotices {
+    /// Report `notice`.
+    pub fn push(&self, notice: impl Into<String>) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(notice.into());
+    }
+
+    /// Every notice reported since the last take, oldest first.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
 pub struct LoadedSourceData {
     pub label: String,
     pub source: TagSource,
@@ -427,17 +642,19 @@ pub struct LoadedSourceData {
     pub game: Option<GameId>,
     /// Lazily-expanded entries for the folder tree (LooseFolder) or all
     /// entries for Monolithic / SingleFile sources.
-    pub entries: Vec<TagEntry>,
+    pub entries: RevisedEntries,
     pub tree: TagTree,
     /// Built from `all_entries` once a background scan completes, or from
     /// `entries` for non-lazy sources (Monolithic / SingleFile).
     pub group_tree: TagTree,
     /// Full entry set from a completed background scan (or a loaded cache).
     /// Empty until populated. Groups mode and filtered search read from this.
-    pub all_entries: Vec<TagEntry>,
+    pub all_entries: SharedEntries,
     /// Reverse dependency cache for loose-folder sources. Built lazily by
     /// folder moves so future refactors can touch only dependent tags.
-    pub reverse_dependencies: Option<ReverseDependencyIndex>,
+    /// Shared, so a worker can read it while the UI thread goes on: a change
+    /// copies it only while such a reader still holds it.
+    pub reverse_dependencies: Option<Arc<ReverseDependencyIndex>>,
     pub initial_tag: Option<(String, TagFile)>,
     /// Where each looked-up key was last found. See [`Self::entry_for_key`].
     pub key_hints: EntryKeyHints,
@@ -450,6 +667,9 @@ pub struct LoadedSourceData {
     /// data folder. `None` derives them from the tags folder; see
     /// [`Self::kit_layout`].
     pub chosen_kit_layout: Option<KitLayout>,
+    /// Problems the load and the source's later index writes went past; see
+    /// [`SourceNotices`].
+    pub notices: SourceNotices,
 }
 
 #[cfg(test)]
@@ -543,6 +763,64 @@ impl KitLayout {
     }
 }
 
+#[cfg(test)]
+impl LoadedSourceData {
+    /// A source for a test: `source` holding `entries`, fully scanned, with
+    /// nothing else filled in. A test that needs more sets it by struct
+    /// update instead of spelling out every field.
+    pub(crate) fn for_test(source: TagSource, entries: Vec<TagEntry>) -> Self {
+        Self {
+            label: "test source".to_owned(),
+            source,
+            names: TagNameIndex::default(),
+            game: None,
+            entries: entries.clone().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: entries.into(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: true,
+            chosen_kit_layout: None,
+            notices: SourceNotices::default(),
+        }
+    }
+
+    /// A completed load of `entries` from `source` for `game`, under `label`:
+    /// the trees built from the entries, fully scanned. What a test that
+    /// installs a kit of its own hands over; one that needs another tree
+    /// (a folder's directory tree) sets it by struct update.
+    pub(crate) fn for_entries(
+        label: impl Into<String>,
+        source: TagSource,
+        game: Option<GameId>,
+        names: TagNameIndex,
+        entries: Vec<TagEntry>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            names,
+            game,
+            tree: build_tree(&entries),
+            group_tree: build_group_tree(&entries),
+            ..Self::for_test(source, entries)
+        }
+    }
+
+    /// [`Self::for_test`] for a loose folder at `root`, with no game.
+    pub(crate) fn loose_for_test(root: PathBuf, entries: Vec<TagEntry>) -> Self {
+        Self::for_test(
+            TagSource::LooseFolder {
+                root,
+                game: None,
+                definitions_root: PathBuf::new(),
+            },
+            entries,
+        )
+    }
+}
+
 impl LoadedSourceData {
     /// This source's editing-kit layout, for a loose folder; `None` for every
     /// other kind of source, which has no kit root or data folder.
@@ -557,7 +835,8 @@ impl LoadedSourceData {
     }
 
     /// Add `entry`, or replace the entry that has its key, and keep both lists,
-    /// both trees and the on-disk entry index in step with it.
+    /// both trees and the on-disk entry index in step with it (the index row
+    /// is written on the index row writer's thread, see [`IndexRowWrite`]).
     ///
     /// This is the one way to put a single tag into a loaded source. There
     /// used to be about eight hand-written versions, and they disagreed: some
@@ -571,38 +850,76 @@ impl LoadedSourceData {
     /// inserted in the middle. Everywhere else `entries` is the full list and
     /// stays sorted.
     pub fn upsert_entry(&mut self, entry: TagEntry, pending_folders: &[String]) {
-        let key = entry.key.clone();
-        if let TagSource::LooseFolder { root, .. } = &self.source {
-            match self.entries.iter_mut().find(|existing| existing.key == key) {
-                Some(slot) => *slot = entry.clone(),
-                None => self.entries.push(entry.clone()),
-            }
-            // An empty `all_entries` is a folder not scanned yet, not an empty
-            // one: the scan will find this tag, and there is no index to add it
-            // to (`upsert_entry_index_row` will not create one).
-            if !self.all_entries.is_empty() {
-                self.all_entries.retain(|existing| existing.key != key);
-                insert_entry_sorted(&mut self.all_entries, entry.clone());
-                if let Some(game) = self.game.map(GameId::as_str) {
-                    let _ = upsert_entry_index_row(game, root, &entry);
-                }
-            }
-        } else {
-            self.entries.retain(|existing| existing.key != key);
-            insert_entry_sorted(&mut self.entries, entry.clone());
-            if !self.all_entries.is_empty() {
-                self.all_entries.retain(|existing| existing.key != key);
-                insert_entry_sorted(&mut self.all_entries, entry);
-            }
+        self.upsert_entries([entry], pending_folders);
+    }
+
+    /// [`Self::upsert_entry`] for several entries, in order, with the trees
+    /// rebuilt once for the lot rather than once per entry.
+    pub fn upsert_entries(&mut self, entries: impl IntoIterator<Item = TagEntry>, pending_folders: &[String]) {
+        let mut placed = false;
+        for entry in entries {
+            self.place_entry(entry);
+            placed = true;
         }
-        self.rebuild_trees(pending_folders);
+        if !placed {
+            return;
+        }
+        if self.source.is_loose_folder() {
+            self.group_tree = build_group_tree(self.full_entry_set());
+        } else {
+            self.rebuild_trees(pending_folders);
+        }
+    }
+
+    /// [`Self::upsert_entry`]'s lists, the loaded folder tree and the entry
+    /// index, without rebuilding the group tree (or, outside a loose folder,
+    /// the folder tree).
+    ///
+    /// The entry is copied once for each further place that keeps it (the
+    /// full list, the index row writer), never for the last one.
+    fn place_entry(&mut self, entry: TagEntry) {
+        // An empty `all_entries` is a folder not scanned yet, unless its scan
+        // completed and found nothing: then this is its first tag, and leaving
+        // it out kept the list empty for good. Before a scan the scan will find
+        // it, and there is no index to add it to (`upsert_entry_index_row` will
+        // not create one).
+        let in_full_list = self.complete_scan || !self.all_entries.is_empty();
+        if in_full_list {
+            self.all_entries.retain(|existing| existing.key != entry.key);
+            insert_entry_sorted(&mut self.all_entries, entry.clone());
+        }
+        if let Some(root) = self.source.loose_root() {
+            if in_full_list && let Some(game) = self.game {
+                write_index_row_soon(
+                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: entry.clone() },
+                    &self.notices,
+                );
+            }
+            let index = match self.entries.iter().position(|existing| existing.key == entry.key) {
+                Some(index) => {
+                    self.entries[index] = entry;
+                    index
+                }
+                None => {
+                    self.entries.push(entry);
+                    self.entries.len() - 1
+                }
+            };
+            // The loaded folders keep their rows: only the entry's own folder
+            // gains it (see `insert_loaded_folder_entry`).
+            tree::insert_loaded_folder_entry(&mut self.tree, root, &self.entries, index);
+            return;
+        }
+        self.entries.retain(|existing| existing.key != entry.key);
+        insert_entry_sorted(&mut self.entries, entry);
     }
 
     /// Remove the entry with `key` from both lists, both trees and the on-disk
-    /// entry index. Whether there was one.
+    /// entry index (written on the index row writer's thread, see
+    /// [`IndexRowWrite`]). Whether there was one.
     pub fn remove_entry(&mut self, key: &str, pending_folders: &[String]) -> bool {
         let before = self.entries.len() + self.all_entries.len();
-        let loose = matches!(self.source, TagSource::LooseFolder { .. });
+        let loose = self.source.is_loose_folder();
         if loose {
             tree::remove_loaded_folder_entry(&mut self.tree, &mut self.entries, key);
         } else {
@@ -611,19 +928,18 @@ impl LoadedSourceData {
         self.all_entries.retain(|entry| entry.key != key);
         let removed = self.entries.len() + self.all_entries.len() != before;
         if let (TagSource::LooseFolder { root, .. }, Some(game)) =
-            (&self.source, self.game.map(GameId::as_str))
+            (&self.source, self.game)
         {
-            let _ = delete_entry_index_row(game, root, key);
+            write_index_row_soon(
+                IndexRowWrite::Delete { game, root: root.clone(), key: key.to_owned() },
+                &self.notices,
+            );
         }
         if loose {
             // Deleting a file leaves its directories intact. Rebuilding the
             // lazy tree would unload their rows for a frame and clamp the
             // browser's scroll offset to the top before they load again.
-            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-                &self.entries
-            } else {
-                &self.all_entries
-            });
+            self.group_tree = build_group_tree(self.full_entry_set());
         } else {
             self.rebuild_trees(pending_folders);
         }
@@ -634,25 +950,21 @@ impl LoadedSourceData {
     /// folder's tree is re-read from disk (it is lazy, and positions in the
     /// lazy list may have moved); other sources rebuild theirs from `entries`.
     fn rebuild_trees(&mut self, pending_folders: &[String]) {
-        if let TagSource::LooseFolder { root, .. } = &self.source {
+        if let Some(root) = self.source.loose_root() {
             if let Ok(tree) = build_folder_directory_tree(root) {
                 self.tree = tree;
             }
         } else {
             rebuild_folder_tree(self, pending_folders);
         }
-        self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-            &self.entries
-        } else {
-            &self.all_entries
-        });
+        self.group_tree = build_group_tree(self.full_entry_set());
     }
 
     /// The entry with `key`, from `entries` first and then `all_entries`.
     pub fn entry_for_key(&self, key: &str) -> Option<&TagEntry> {
         let list = |which: EntryList| match which {
-            EntryList::Lazy => &self.entries,
-            EntryList::All => &self.all_entries,
+            EntryList::Lazy => &**self.entries,
+            EntryList::All => &**self.all_entries,
         };
         let hint = self
             .key_hints
@@ -705,19 +1017,31 @@ impl LoadedSourceData {
             &self.all_entries
         }
     }
+
+    /// [`Self::full_entry_set`], shared rather than borrowed, for a snapshot
+    /// that outlives the borrow (a worker, a cache). See [`SharedEntries`].
+    pub fn shared_full_entry_set(&self) -> Arc<Vec<TagEntry>> {
+        if self.all_entries.is_empty() {
+            self.entries.shared()
+        } else {
+            self.all_entries.shared()
+        }
+    }
 }
 
 /// Result of reconciling a cached folder index with current files on disk.
 /// `changed` describes index membership or fingerprints, not tag contents.
+#[cfg_attr(test, derive(Default))]
 pub struct EntryIndexRefresh {
     pub entries: Vec<TagEntry>,
     pub changed: bool,
     pub added: usize,
     pub updated: usize,
     pub removed: usize,
-    /// Entries added or changed since the cached index: the only ones whose
-    /// index rows and references need rewriting.
-    pub touched: Vec<TagEntry>,
+    /// Positions in [`Self::entries`] of the entries added or changed since
+    /// the cached index: the only ones whose index rows and references need
+    /// rewriting. Read them through [`Self::touched_entries`].
+    pub touched: Vec<usize>,
     /// Keys the cached index had that are gone, or no longer tags.
     pub removed_keys: Vec<String>,
     /// References of each touched tag, read by whoever applies the refresh.
@@ -726,6 +1050,33 @@ pub struct EntryIndexRefresh {
     /// What could not be read or written while applying the refresh to the
     /// on-disk indexes, for the status line. Empty from the refresh itself.
     pub errors: Vec<String>,
+}
+
+impl EntryIndexRefresh {
+    /// The entries added or changed since the cached index, in
+    /// [`Self::touched`] order.
+    pub fn touched_entries(&self) -> impl Iterator<Item = &TagEntry> {
+        self.touched.iter().map(|&index| &self.entries[index])
+    }
+}
+
+#[cfg(test)]
+impl EntryIndexRefresh {
+    /// A refresh that found `entries` and nothing more: no counts, touched or
+    /// removed keys, dependencies or errors.
+    pub(crate) fn of(entries: Vec<TagEntry>, changed: bool) -> Self {
+        Self { entries, changed, ..Self::default() }
+    }
+
+    /// [`Self::of`] for a refresh that changed the index.
+    pub(crate) fn changed(entries: Vec<TagEntry>) -> Self {
+        Self::of(entries, true)
+    }
+
+    /// [`Self::changed`] with every one of `entries` touched.
+    pub(crate) fn all_touched(entries: Vec<TagEntry>) -> Self {
+        Self { touched: (0..entries.len()).collect(), ..Self::changed(entries) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,18 +1109,19 @@ impl ReverseDependencyIndex {
     {
         self.clear_tag(&tag_key);
         let mut deps = deps.into_iter().collect::<Vec<_>>();
-        deps.sort_by(|a, b| {
-            dependency_key(a.group_tag, &a.rel_path).cmp(&dependency_key(b.group_tag, &b.rel_path))
-        });
+        // Each key built once, not twice per comparison.
+        deps.sort_by_cached_key(|dep| dependency_key(dep.group_tag, &dep.rel_path));
         deps.dedup_by(|a, b| {
             a.group_tag == b.group_tag && a.rel_path.eq_ignore_ascii_case(&b.rel_path)
         });
         for dep in &deps {
             let key = dependency_key(dep.group_tag, &dep.rel_path);
             let tags = self.by_dependency.entry(key).or_default();
-            if !tags.iter().any(|existing| existing == &tag_key) {
-                tags.push(tag_key.clone());
-                tags.sort();
+            // Kept sorted by inserting in place: a shared target (globals, a
+            // common shader) has thousands of dependents, and a push plus a
+            // whole sort for each one was quadratic over an index load.
+            if let Err(at) = tags.binary_search(&tag_key) {
+                tags.insert(at, tag_key.clone());
             }
         }
         self.by_tag.insert(tag_key, deps);
@@ -826,7 +1178,9 @@ pub(crate) struct FolderRootInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EkFolderAlias {
     pub(crate) folder_name: String,
-    pub(crate) game: String,
+    /// Parsed when the settings load; an alias naming a game this build does
+    /// not know is kept aside to write back, never here.
+    pub(crate) game: GameId,
 }
 
 #[derive(Default)]
@@ -862,7 +1216,6 @@ struct TreeBuildNode {
     pending: bool,
 }
 
-/// Loads one self-describing tag file as an isolated source.
 pub mod ce_audio;
 mod editing_kit;
 mod index;
@@ -870,10 +1223,10 @@ mod loading;
 mod tree;
 pub(crate) mod reads;
 pub(crate) mod watch;
+#[cfg(test)]
+mod test_support;
 
 pub(crate) use editing_kit::*;
-#[cfg(test)]
-use editing_kit::{detect_ek_game, detect_ek_root_with_aliases};
 #[cfg(test)]
 use index::open_index_db;
 pub(crate) use index::*;
@@ -883,12 +1236,66 @@ use tree::{
     display_path_with_friendly_extension, display_str_with_friendly_extension, path_to_display,
 };
 
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    /// One name, one allocation: equal names share it, the text is kept
+    /// exactly (case and punctuation included), and different names do not
+    /// collapse into one.
+    #[test]
+    fn group_names_are_interned_by_exact_text() {
+        let first = intern_group_name("render_model");
+        let again = intern_group_name(&String::from("render_model"));
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(&*first, "render_model");
+        let other_case = intern_group_name("Render_Model");
+        assert!(!Arc::ptr_eq(&first, &other_case));
+        assert_eq!(&*other_case, "Render_Model");
+        assert!(!Arc::ptr_eq(&first, &intern_group_name("model")));
+    }
+
+    /// An indexed name is the shared copy, and a group the index does not
+    /// name has none.
+    #[test]
+    fn an_indexed_group_name_is_the_shared_copy() {
+        let names =
+            TagNameIndex::from_meta_json(&serde_json::json!({ "tag_index": { "bipd": "biped" } })).unwrap();
+        let indexed = indexed_group_name(&names, u32::from_be_bytes(*b"bipd")).unwrap();
+        assert_eq!(&*indexed, "biped");
+        assert!(Arc::ptr_eq(&indexed, &intern_group_name("biped")));
+        assert_eq!(indexed_group_name(&names, u32::from_be_bytes(*b"zzz?")), None);
+    }
+
+    /// A tag placed before the source's scan completes goes into the loaded
+    /// list only; one placed after goes into both, and a re-placed tag
+    /// replaces its entry in each list rather than adding a second.
+    #[test]
+    fn a_placed_entry_reaches_the_full_list_only_once_it_is_scanned() {
+        let named = |key: &str, name: &str| {
+            crate::core::test_kits::loose_entry(key, key, u32::from_be_bytes(*b"bipd"), Some(name))
+        };
+        let mut loaded = source(Vec::new(), Vec::new());
+        loaded.place_entry(named("a", "biped"));
+        assert_eq!(loaded.entries.len(), 1);
+        assert!(loaded.all_entries.is_empty(), "no scan yet: the scan will find it");
+
+        loaded.complete_scan = true;
+        loaded.place_entry(named("b", "biped"));
+        loaded.place_entry(named("b", "weapon"));
+        let keys = |entries: &[TagEntry]| -> Vec<(String, Option<String>)> {
+            entries
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.group_name.as_deref().map(str::to_owned)))
+                .collect()
+        };
+        assert_eq!(
+            keys(&loaded.entries),
+            [("a".to_owned(), Some("biped".to_owned())), ("b".to_owned(), Some("weapon".to_owned()))]
+        );
+        assert_eq!(keys(&loaded.all_entries), [("b".to_owned(), Some("weapon".to_owned()))]);
+    }
 
     /// Campaign Evolved's cook puts a level's generated tags under
     /// `_Generated_`, but the references baked into the tag data still use the
@@ -957,32 +1364,21 @@ mod tests {
     }
 
     fn entry(key: &str) -> TagEntry {
-        TagEntry {
-            key: key.to_owned(),
-            display_path: key.to_owned(),
-            group_tag: 0,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(PathBuf::from(key)),
-        }
+        crate::core::test_kits::loose_entry(key, key, 0, None)
     }
 
     fn source(entries: Vec<TagEntry>, all_entries: Vec<TagEntry>) -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("a"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries,
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries,
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
+            entries: entries.into(),
+            all_entries: all_entries.into(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::SingleFile {
+                    path: PathBuf::from("a"),
+                },
+                Vec::new(),
+            )
         }
     }
 
@@ -1017,6 +1413,29 @@ mod tests {
         source.all_entries.clear();
         assert_eq!(found(&source, "c"), None);
         assert_eq!(found(&source, "missing"), None);
+    }
+
+    /// The lists are shared with snapshots rather than copied into them, and
+    /// a write copies them only then: a snapshot taken before an upsert keeps
+    /// the lists as they were, as it did when it was a copy, and the source
+    /// sees the upsert.
+    #[test]
+    fn a_snapshot_taken_before_an_upsert_does_not_see_it() {
+        let mut source = source(vec![entry("a"), entry("c")], vec![entry("a"), entry("c")]);
+        let lazy = source.entries.shared();
+        let all = source.all_entries.shared();
+        let full = source.shared_full_entry_set();
+        assert!(Arc::ptr_eq(&all, &full), "a snapshot shares the list, not a copy of it");
+
+        source.upsert_entry(entry("b"), &[]);
+
+        let keys = |list: &[TagEntry]| list.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&lazy), ["a", "c"]);
+        assert_eq!(keys(&all), ["a", "c"]);
+        assert_eq!(keys(&full), ["a", "c"]);
+        assert_eq!(keys(&source.entries), ["a", "b", "c"]);
+        assert_eq!(keys(&source.all_entries), ["a", "b", "c"]);
+        assert!(!Arc::ptr_eq(&all, &source.all_entries.shared()));
     }
 
     /// A key found once is found again without scanning, which is the point.
@@ -1101,18 +1520,8 @@ mod tests {
         };
         let with = |source| LoadedSourceData {
             label: String::new(),
-            source,
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(source, Vec::new())
         };
         assert_eq!(
             with(loose).kit_layout().map(|layout| layout.root),

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::app::ui_kit::dock::{
     SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_sidebar,
 };
+use std::fmt::Write as _;
 
 /// More sequences than this, and the Sequences card offers a filter.
 const FILTER_FROM: usize = 32;
@@ -80,6 +81,13 @@ pub(in crate::app) fn selected_sprite(
         .get(selection.frame?)
 }
 
+/// The image a sprite lies on; `None` for a NONE (negative) index, which
+/// names no image. Every caller reads it through here, so a NONE sprite is
+/// neither taken for image 0 nor hit-tested on any page.
+fn sprite_image(sprite: &BitmapSprite) -> Option<usize> {
+    usize::try_from(sprite.bitmap_index).ok()
+}
+
 /// The image a selection shows: a frame's own; for a whole sequence, the
 /// shown one if any of its sprites is on it, else its first frame's.
 pub(in crate::app) fn selection_image(
@@ -91,11 +99,11 @@ pub(in crate::app) fn selection_image(
     if selection.block == SequenceBlock::Manual {
         // Manual windows lie on their sprite's image, wrapped.
         let sprite = sequence.sprites.get(selection.frame.unwrap_or(0))?;
-        return Some(sprite.bitmap_index.max(0) as usize);
+        return sprite_image(sprite);
     }
     match selection.frame {
         Some(frame) => Some(sequence.frame_bitmap(frame)),
-        None if sequence.sprites.iter().any(|sprite| sprite.bitmap_index as usize == shown) => {
+        None if sequence.sprites.iter().any(|sprite| sprite_image(sprite) == Some(shown)) => {
             Some(shown)
         }
         None => (sequence.frame_count() > 0).then(|| sequence.frame_bitmap(0)),
@@ -239,7 +247,7 @@ pub(in crate::app) fn sprite_at(
     let mut best: Option<((usize, usize), f32)> = None;
     for (sequence_index, sequence) in sequences.iter().enumerate() {
         for (sprite_index, sprite) in sequence.sprites.iter().enumerate() {
-            if sprite.bitmap_index as usize != image {
+            if sprite_image(sprite) != Some(image) {
                 continue;
             }
             let [left, right, top, bottom] = sprite.rect();
@@ -291,7 +299,7 @@ pub(in crate::app) fn selection_rect(
         None => sequence
             .sprites
             .iter()
-            .filter(|sprite| sprite.bitmap_index as usize == image)
+            .filter(|sprite| sprite_image(sprite) == Some(image))
             .collect(),
     };
     let rects: Vec<[f32; 4]> = sprites
@@ -400,7 +408,7 @@ pub(in crate::app) fn paint_sprite_overlay(
 
     for (sequence_index, sequence) in definition.sequences.iter().enumerate() {
         for (sprite_index, sprite) in sequence.sprites.iter().enumerate() {
-            if sprite.bitmap_index as usize != canvas.image {
+            if sprite_image(sprite) != Some(canvas.image) {
                 continue;
             }
             let rect = uv_rect_on_screen(image_rect, sprite.rect());
@@ -430,7 +438,7 @@ pub(in crate::app) fn paint_sprite_overlay(
         None => sequence.sprites.iter().collect(),
     };
     for sprite in chosen {
-        if sprite.bitmap_index as usize != canvas.image {
+        if sprite_image(sprite) != Some(canvas.image) {
             continue;
         }
         match selection.block {
@@ -577,7 +585,7 @@ pub(in crate::app) fn draw_sequence_sidebar(
     rect: Rect,
     preview: &mut BitmapPreviewState,
     definition: &BitmapDefinition,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     in_rect(ui, rect, "bitmap_sequences_sidebar", |ui| {
         let gutter = sidebar_scroll_gutter(ui);
@@ -609,7 +617,7 @@ fn draw_sequence_card(
     preview: &mut BitmapPreviewState,
     definition: &BitmapDefinition,
     block: SequenceBlock,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     let (title, salt) = match block {
         SequenceBlock::Processed => ("Sequences", "bitmap_sequences_card"),
@@ -636,7 +644,12 @@ fn draw_sequence_card(
                 );
                 ui.add_space(4.0);
             }
-            if block == SequenceBlock::Processed && sequences.len() > FILTER_FROM {
+            // The filter applies only while its box is shown: once edits or
+            // an undo bring the list down past the threshold, the box goes,
+            // and a filter left in it would hide sequences with no way to
+            // clear it.
+            let filtering = block == SequenceBlock::Processed && sequences.len() > FILTER_FROM;
+            if filtering {
                 ui.add(
                     egui::TextEdit::singleline(&mut preview.sequence_filter)
                         .hint_text(placeholder_text("Filter by index or name"))
@@ -644,10 +657,9 @@ fn draw_sequence_card(
                 );
                 ui.add_space(4.0);
             }
-            let filter = preview.sequence_filter.trim().to_lowercase();
+            let filter = if filtering { preview.sequence_filter.trim().to_lowercase() } else { String::new() };
             for (index, sequence) in sequences.iter().enumerate() {
-                if block == SequenceBlock::Processed
-                    && !filter.is_empty()
+                if !filter.is_empty()
                     && !sequence_matches(index, sequence, &filter)
                 {
                     continue;
@@ -656,9 +668,7 @@ fn draw_sequence_card(
                     ui,
                     preview.sprite_selection,
                     preview.scroll_to_selection,
-                    block,
-                    index,
-                    sequence,
+                    ListedSequence { block, index, sequence },
                     definition,
                     picked,
                 );
@@ -666,7 +676,7 @@ fn draw_sequence_card(
         }
     });
     if reset {
-        *picked = Some(None);
+        *picked = SpritePick::Clear;
     }
 }
 
@@ -689,17 +699,24 @@ fn sequence_pages(sequence: &BitmapSequence) -> Option<String> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A sequence a row lists: the block it is in, its index there, and the
+/// sequence.
+#[derive(Clone, Copy)]
+struct ListedSequence<'a> {
+    block: SequenceBlock,
+    index: usize,
+    sequence: &'a BitmapSequence,
+}
+
 fn draw_sequence_row(
     ui: &mut Ui,
     selection: Option<SpriteSelection>,
     scroll_to: bool,
-    block: SequenceBlock,
-    index: usize,
-    sequence: &BitmapSequence,
+    listed: ListedSequence<'_>,
     definition: &BitmapDefinition,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
+    let ListedSequence { block, index, sequence } = listed;
     let is_selected = selection.is_some_and(|selection| selection.block == block && selection.sequence == index);
     let frames = sequence.frame_count();
     let noun = match (block, sequence.sprites.is_empty()) {
@@ -709,14 +726,14 @@ fn draw_sequence_row(
     };
     let mut label = format!("{index}");
     if let Some(name) = sequence.display_name() {
-        label.push_str(&format!("  {name}"));
+        let _ = write!(label, "  {name}");
     }
-    label.push_str(&format!("  ·  {frames} {noun}{}", if frames == 1 { "" } else { "s" }));
+    let _ = write!(label, "  ·  {frames} {noun}{}", if frames == 1 { "" } else { "s" });
     if block == SequenceBlock::Processed
         && definition.images.len() > 1
         && let Some(pages) = sequence_pages(sequence)
     {
-        label.push_str(&format!("  ·  {pages}"));
+        let _ = write!(label, "  ·  {pages}");
     }
     let whole = is_selected && selection.is_some_and(|selection| selection.frame.is_none());
     let row = ui.add_enabled(
@@ -727,11 +744,11 @@ fn draw_sequence_row(
         row.scroll_to_me(Some(egui::Align::Center));
     }
     if row.clicked() {
-        *picked = Some(Some(SpriteSelection {
+        *picked = SpritePick::Select(SpriteSelection {
             block,
             sequence: index,
             frame: None,
-        }));
+        });
     }
     if !is_selected {
         return;
@@ -749,7 +766,7 @@ fn draw_sequence_row(
                     format!("Window {frame}{flips}")
                 }
                 Some(sprite) => {
-                    let image = definition.images.get(sprite.bitmap_index.max(0) as usize);
+                    let image = sprite_image(sprite).and_then(|index| definition.images.get(index));
                     let size = image.map_or(String::new(), |image| {
                         let [left, right, top, bottom] =
                             sprite.pixel_rect(u32::from(image.width), u32::from(image.height));
@@ -769,11 +786,11 @@ fn draw_sequence_row(
                 row.scroll_to_me(Some(egui::Align::Center));
             }
             if row.clicked() {
-                *picked = Some(Some(SpriteSelection {
+                *picked = SpritePick::Select(SpriteSelection {
                     block,
                     sequence: index,
                     frame: Some(frame),
-                }));
+                });
             }
         }
     });
@@ -874,6 +891,12 @@ mod tests {
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_none_sprite_lies_on_no_image() {
+        assert_eq!(sprite_image(&sprite(-1, [0.0; 4], [0.0; 2])), None);
+        assert_eq!(sprite_image(&sprite(2, [0.0; 4], [0.0; 2])), Some(2));
     }
 
     #[test]
@@ -1261,7 +1284,7 @@ mod tests {
             display_path: "ui\\hud\\bitmaps\\combined\\hud_msg_icons".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
+            location: crate::core::source::TagEntryLocation::LooseFile(path),
         };
         let mut preview = BitmapPreviewState::default();
         let first = tag_sequences(&mut preview, &tag, (1, 0)).expect("a sprite sheet");

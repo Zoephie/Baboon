@@ -2,6 +2,7 @@
 //! It owns material-specific presentation and color workflows; generic field editing and document persistence belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone)]
 pub(in crate::app) struct MaterialColorPopup {
@@ -41,6 +42,10 @@ pub(in crate::app) struct MaterialColorPopup {
     string_list_colour: Option<StringListColourWrite>,
     /// Tag key that owns the write_path. Used by draw_color_popup to route the edit.
     tag_key: String,
+    /// Some channel of the colour it opened on lay outside 0..1 and shows
+    /// clamped. OK without picking another colour then writes nothing, or it
+    /// would rewrite those channels as their clamped values.
+    opened_out_of_range: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +89,7 @@ pub(in crate::app) struct ColorFieldWrite {
 
 impl MaterialColorPopup {
     pub(in crate::app) fn new(title: &str, red: f32, green: f32, blue: f32, alpha: f32) -> Self {
+        let opened_out_of_range = [red, green, blue, alpha].iter().any(|channel| !(0.0..=1.0).contains(channel));
         let red = red.clamp(0.0, 1.0);
         let green = green.clamp(0.0, 1.0);
         let blue = blue.clamp(0.0, 1.0);
@@ -120,6 +126,7 @@ impl MaterialColorPopup {
             function_draft_color: None,
             string_list_colour: None,
             tag_key: String::new(),
+            opened_out_of_range,
         }
     }
 
@@ -197,6 +204,17 @@ impl MaterialColorPopup {
         self
     }
 
+    /// Whether OK returns a colour to an open function editor's draft (and
+    /// not to the tag): such a picker belongs to the editor that opened it.
+    pub(in crate::app) fn writes_function_draft(&self) -> bool {
+        self.function_draft_color.as_ref().is_some_and(|write| write.inline.is_none())
+    }
+
+    /// Whether OK rewrites a colour in a string list's text.
+    pub(in crate::app) fn writes_string_list_colour(&self) -> bool {
+        self.string_list_colour.is_some()
+    }
+
     pub(in crate::app) fn with_function_draft_color(
         mut self,
         target: FunctionDraftColorTarget,
@@ -214,7 +232,7 @@ impl MaterialColorPopup {
     pub(in crate::app) fn with_inline_function_target(
         mut self, tag_key: &str, storage: FunctionDataStorage, function: TagFunction,
     ) -> Self {
-        self.tag_key = tag_key.to_owned();
+        tag_key.clone_into(&mut self.tag_key);
         if let Some(target) = self.function_draft_color.as_mut() {
             target.inline = Some(InlineFunctionColorWrite { storage, function });
         }
@@ -319,6 +337,15 @@ impl MaterialColorPopup {
         }
     }
 
+    /// A change from the R, G or B rows. The Hex box follows it, and an
+    /// error left there by earlier text goes, as after any other way of
+    /// picking a color; only the Hex box's own typing leaves its text alone.
+    fn set_rgb_from_rows(&mut self, red: f32, green: f32, blue: f32) {
+        self.set_rgb_components(red, green, blue);
+        self.hex_input = format_rgb_hex(self.red, self.green, self.blue);
+        self.hex_error = None;
+    }
+
     fn update_rgb_from_hsb(&mut self) {
         let (red, green, blue) = hsb_to_rgb(
             self.hue as f32 / 255.0,
@@ -358,39 +385,19 @@ pub(in crate::app) fn color_popup_for_value(
             color.alpha,
         )),
         TagFieldData::RgbColor(color) => {
-            let raw = color.0;
+            let [red, green, blue, _] = argb_unit_channels(color.0);
             Some(
-                MaterialColorPopup::new(
-                    title,
-                    byte_to_float(((raw >> 16) & 0xFF) as u8),
-                    byte_to_float(((raw >> 8) & 0xFF) as u8),
-                    byte_to_float((raw & 0xFF) as u8),
-                    1.0,
-                )
-                .with_alpha_available(false),
+                MaterialColorPopup::new(title, red, green, blue, 1.0)
+                    .with_alpha_available(false),
             )
         }
         TagFieldData::ArgbColor(color) => {
-            let raw = color.0;
-            Some(MaterialColorPopup::new(
-                title,
-                byte_to_float(((raw >> 16) & 0xFF) as u8),
-                byte_to_float(((raw >> 8) & 0xFF) as u8),
-                byte_to_float((raw & 0xFF) as u8),
-                byte_to_float(((raw >> 24) & 0xFF) as u8),
-            ))
+            let [red, green, blue, alpha] = argb_unit_channels(color.0);
+            Some(MaterialColorPopup::new(title, red, green, blue, alpha))
         }
         _ if formatted.starts_with("sc#") => parse_sc_color(title, formatted),
         _ => None,
     }
-}
-
-pub(in crate::app) fn material_parameter_color_title(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-    fallback: &str,
-) -> String {
-    material_parameter_name(element, names).unwrap_or_else(|| clean_field_name(fallback))
 }
 
 pub(in crate::app) fn parse_sc_color(title: &str, formatted: &str) -> Option<MaterialColorPopup> {
@@ -436,9 +443,6 @@ pub(in crate::app) enum ColorPopupResult {
     },
 }
 
-/// Draw the color inspector / editor popup.
-///
-/// Returns a write result when the user clicks OK on an editable popup.
 impl MaterialColorPopup {
     /// What OK writes, picked as the popup stands: the live preview of a
     /// picker opened in the Material Editor shows exactly this.
@@ -481,7 +485,7 @@ impl MaterialColorPopup {
                 edit: PendingFieldEdit { path, input: hex },
             });
         } else if let Some(mut op) = self.create_shader_op.clone() {
-            op.initial_function_hex = constant_color_function_hex(
+            op.initial_function = constant_color_function_data(
                 self.red,
                 self.green,
                 self.blue,
@@ -493,7 +497,7 @@ impl MaterialColorPopup {
             });
         } else if let Some(mut op) = self.create_shader_param_op.clone() {
             if let Some(animated) = op.animated_parameters.first_mut() {
-                animated.initial_function_hex = constant_color_function_hex(
+                animated.initial_function = constant_color_function_data(
                     self.red,
                     self.green,
                     self.blue,
@@ -546,6 +550,15 @@ impl MaterialColorPopup {
         self.channels() != self.original_color
     }
 
+    /// What OK writes: the draft, except for a colour that opened out of
+    /// range and was left as it was, which writes nothing.
+    pub(in crate::app) fn ok_result(&self) -> Option<ColorPopupResult> {
+        if self.opened_out_of_range && !self.picked_another() {
+            return None;
+        }
+        self.draft_result()
+    }
+
     /// Pick `red`, `green` and `blue`, as dragging the picker would.
     #[cfg(test)]
     pub(in crate::app) fn pick_for_test(&mut self, red: f32, green: f32, blue: f32) {
@@ -553,13 +566,66 @@ impl MaterialColorPopup {
     }
 }
 
+/// What the color picker changed of its palette preferences this frame: the
+/// host writes it back. Each part is `None` when unchanged.
+#[derive(Debug, Default, PartialEq)]
+pub(in crate::app) struct PaletteChange {
+    /// The custom swatches, whole, when one was stored, loaded or cleared.
+    pub(in crate::app) swatches: Option<Vec<Option<ColorPaletteSwatch>>>,
+    /// The folder palettes load from and save to, when a load or save moved it.
+    pub(in crate::app) last_dir: Option<Option<PathBuf>>,
+}
+
+/// The palette preferences as the picker reads them, and what it has changed:
+/// they are copied only when something changes, not every frame.
+struct PaletteEdit<'a> {
+    swatches: &'a [Option<ColorPaletteSwatch>],
+    last_dir: &'a Option<PathBuf>,
+    change: PaletteChange,
+}
+
+impl PaletteEdit<'_> {
+    /// The swatches as they stand, with this frame's change.
+    fn swatches(&self) -> &[Option<ColorPaletteSwatch>] {
+        self.change.swatches.as_deref().unwrap_or(self.swatches)
+    }
+
+    /// The swatches to change, copied (padded to every slot) the first time.
+    fn swatches_mut(&mut self) -> &mut Vec<Option<ColorPaletteSwatch>> {
+        let current = self.swatches;
+        self.change.swatches.get_or_insert_with(|| {
+            let mut swatches = current.to_vec();
+            if swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
+                swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
+            }
+            swatches
+        })
+    }
+
+    /// The palette folder to change, copied the first time.
+    fn last_dir_mut(&mut self) -> &mut Option<PathBuf> {
+        let current = self.last_dir;
+        self.change.last_dir.get_or_insert_with(|| current.clone())
+    }
+
+    fn into_change(self) -> Option<PaletteChange> {
+        (self.change != PaletteChange::default()).then_some(self.change)
+    }
+}
+
+/// Draw the color inspector / editor popup.
+///
+/// Returns a write result when the user clicks OK on an editable popup, and
+/// what changed of the palette preferences (`custom_swatches`,
+/// `palette_last_dir`), which the host writes back.
 pub(in crate::app) fn draw_color_popup(
     ctx: &egui::Context,
     color_popup: &mut Option<MaterialColorPopup>,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-    palette_last_dir: &mut Option<PathBuf>,
-) -> Option<ColorPopupResult> {
-    let color = color_popup.as_mut()?;
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+    palette_last_dir: &Option<PathBuf>,
+) -> (Option<ColorPopupResult>, Option<PaletteChange>) {
+    let mut palette = PaletteEdit { swatches: custom_swatches, last_dir: palette_last_dir, change: PaletteChange::default() };
+    let Some(color) = color_popup.as_mut() else { return (None, None) };
     let mut close = false;
     let editable = color.write_path.is_some()
         || color.write_color_field.is_some()
@@ -570,34 +636,29 @@ pub(in crate::app) fn draw_color_popup(
         || color.string_list_colour.is_some();
     let mut result: Option<ColorPopupResult> = None;
     let window_title = format!("Color Picker - {}", color.title);
-    egui::Window::new("Color Picker")
+    WindowHeader::new(&window_title).window_title("Color Picker").icon(ButtonIcon::ColorPicker).show(ctx, |window| window
         .constrain_to(window_work_area(ctx))
         .id(egui::Id::unique("material_color_picker"))
-        .title_bar(false)
         .collapsible(false)
         .movable(true)
         .resizable(false)
-        .default_size(window_size(ctx, if editable { Vec2::new(560.0, 480.0) } else { Vec2::new(440.0, 360.0) }, false))
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header_without_close(
-                ui,
-                &window_title,
-                ButtonIcon::ColorPicker,
-            );
-            ui.add_space(8.0);
+        .default_size(window_size(ctx, if editable { Vec2::new(560.0, 480.0) } else { Vec2::new(440.0, 360.0) }, false)),
+        |ui| {
             if editable {
-                draw_color_picker_editor(ui, color, custom_swatches);
+                if let Some((slot, swatch)) = draw_color_picker_editor_over(ui, color, palette.swatches()) {
+                    palette.swatches_mut()[slot] = Some(swatch);
+                }
             } else {
                 draw_color_picker_preview(ui, color);
             }
-            if editable {
-                draw_palette_feedback(ui, color, custom_swatches);
+            if editable && draw_palette_feedback(ui, color) {
+                *palette.swatches_mut() = vec![None; CUSTOM_COLOR_SWATCH_COUNT];
             }
             ui.add_space(10.0);
             popup_footer(ui, |ui| {
             ui.horizontal(|ui| {
                 if editable {
-                    draw_palette_file_buttons(ui, color, custom_swatches, palette_last_dir);
+                    draw_palette_file_buttons(ui, color, &mut palette);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if editable && icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked()
@@ -608,7 +669,7 @@ pub(in crate::app) fn draw_color_popup(
                         close = true;
                     }
                     if editable && icon_text_button(ui, ButtonIcon::Confirm, "OK", true).clicked() {
-                        result = color.draft_result();
+                        result = color.ok_result();
                         close = true;
                     }
                 });
@@ -616,19 +677,36 @@ pub(in crate::app) fn draw_color_popup(
             });
         });
     if editable && !close && color.show_save_palette_dialog {
-        draw_save_palette_format_dialog(ctx, color, custom_swatches, palette_last_dir);
+        draw_save_palette_format_dialog(ctx, color, &mut palette);
     }
     if close {
         *color_popup = None;
     }
-    result
+    (result, palette.into_change())
 }
 
+/// The picker's editor over a palette the caller owns: a swatch stored into
+/// it (right-click) is written there.
 pub(in crate::app) fn draw_color_picker_editor(
     ui: &mut Ui,
     color: &mut MaterialColorPopup,
     custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
 ) {
+    if let Some((slot, swatch)) = draw_color_picker_editor_over(ui, color, custom_swatches) {
+        if custom_swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
+            custom_swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
+        }
+        custom_swatches[slot] = Some(swatch);
+    }
+}
+
+/// The picker's editor over `custom_swatches`, read only: the slot and swatch
+/// a right-click stores, for the caller to write.
+fn draw_color_picker_editor_over(
+    ui: &mut Ui,
+    color: &mut MaterialColorPopup,
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+) -> Option<(usize, ColorPaletteSwatch)> {
     ui.add_space(10.0);
     let alpha_width = if color.alpha_available {
         COLOR_SLIDER_GAP + COLOR_SLIDER_WIDTH
@@ -663,8 +741,8 @@ pub(in crate::app) fn draw_color_picker_editor(
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        draw_custom_color_swatches(ui, color, custom_swatches);
+    let stored = ui.horizontal(|ui| {
+        let stored = draw_custom_color_swatches(ui, color, custom_swatches);
         ui.add_space(6.0);
         let (divider, _) =
             ui.allocate_exact_size(Vec2::new(1.0, color_palette_grid_size().y), Sense::hover());
@@ -675,9 +753,11 @@ pub(in crate::app) fn draw_color_picker_editor(
         );
         ui.add_space(6.0);
         draw_color_comparison(ui, color);
-    });
+        stored
+    }).inner;
     ui.add_space(6.0);
     ui.separator();
+    stored
 }
 
 fn draw_color_comparison(ui: &mut Ui, color: &MaterialColorPopup) {
@@ -872,15 +952,14 @@ fn draw_color_sv_square_with_editable(ui: &mut Ui, color: &mut MaterialColorPopu
         .circle_stroke(cursor, 6.0, Stroke::new(1.0_f32, Color32::BLACK));
     ui.painter()
         .circle_stroke(cursor, 5.0, Stroke::new(1.0_f32, Color32::WHITE));
-    if editable && (response.dragged() || response.clicked()) {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if editable && (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             let sat = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             let bri = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
             color.saturation = float_channel_to_u8(sat);
             color.brightness = float_channel_to_u8(bri);
             color.update_rgb_from_hsb();
         }
-    }
 }
 
 pub(in crate::app) fn draw_color_hue_strip(ui: &mut Ui, color: &mut MaterialColorPopup) {
@@ -907,13 +986,12 @@ pub(in crate::app) fn draw_color_hue_strip(ui: &mut Ui, color: &mut MaterialColo
             float_channel_to_u8(blue),
         ),
     );
-    if response.dragged() || response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             let hue = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
             color.hue = float_channel_to_u8(hue);
             color.update_rgb_from_hsb();
         }
-    }
 }
 
 pub(in crate::app) fn draw_color_alpha_strip(ui: &mut Ui, color: &mut MaterialColorPopup) {
@@ -932,11 +1010,10 @@ pub(in crate::app) fn draw_color_alpha_strip(ui: &mut Ui, color: &mut MaterialCo
     let marker_y = egui::lerp(rect.bottom()..=rect.top(), color.alpha);
     let alpha = float_channel_to_u8(color.alpha);
     paint_color_slider_marker(ui.painter(), rect, marker_y, Color32::from_gray(alpha));
-    if response.dragged() || response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             color.alpha = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         }
-    }
 }
 
 fn draw_color_numeric_headers(ui: &mut Ui) {
@@ -961,39 +1038,36 @@ fn draw_color_numeric_headers(ui: &mut Ui) {
 }
 
 pub(in crate::app) fn draw_color_numeric_editor(ui: &mut Ui, color: &mut MaterialColorPopup) {
-    let (mut h, mut s, mut b) = (color.hue, color.saturation, color.brightness);
+    let (h, s, b) = (color.hue, color.saturation, color.brightness);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         draw_color_numeric_headers(ui);
-        let h_pc = h as f32 / 255.0;
-        let s_pc = s as f32 / 255.0;
-        let b_pc = b as f32 / 255.0;
-        let h_changed = draw_color_byte_row(ui, "H:", &mut h, h_pc);
-        let s_changed = draw_color_byte_row(ui, "S:", &mut s, s_pc);
-        let b_changed = draw_color_byte_row(ui, "B:", &mut b, b_pc);
+        // Hue, saturation and brightness are held as bytes, so their float
+        // column lands on the byte grid.
+        let (mut h_pc, mut s_pc, mut b_pc) = (byte_to_float(h), byte_to_float(s), byte_to_float(b));
+        let h_changed = draw_color_channel_edit_row(ui, "H:", &mut h_pc);
+        let s_changed = draw_color_channel_edit_row(ui, "S:", &mut s_pc);
+        let b_changed = draw_color_channel_edit_row(ui, "B:", &mut b_pc);
         if h_changed || s_changed || b_changed {
-            color.hue = h;
-            color.saturation = s;
-            color.brightness = b;
+            color.hue = float_channel_to_u8(h_pc);
+            color.saturation = float_channel_to_u8(s_pc);
+            color.brightness = float_channel_to_u8(b_pc);
             color.update_rgb_from_hsb();
         }
 
         ui.separator();
-        let mut r = float_channel_to_u8(color.red);
-        let mut g = float_channel_to_u8(color.green);
-        let mut blue = float_channel_to_u8(color.blue);
-        let mut a = float_channel_to_u8(color.alpha);
-        if draw_color_byte_row(ui, "R:", &mut r, color.red) {
-            color.set_rgb_components(byte_to_float(r), color.green, color.blue);
+        let (mut r, mut g, mut blue, mut a) = (color.red, color.green, color.blue, color.alpha);
+        if draw_color_channel_edit_row(ui, "R:", &mut r) {
+            color.set_rgb_from_rows(r, color.green, color.blue);
         }
-        if draw_color_byte_row(ui, "G:", &mut g, color.green) {
-            color.set_rgb_components(color.red, byte_to_float(g), color.blue);
+        if draw_color_channel_edit_row(ui, "G:", &mut g) {
+            color.set_rgb_from_rows(color.red, g, color.blue);
         }
-        if draw_color_byte_row(ui, "B:", &mut blue, color.blue) {
-            color.set_rgb_components(color.red, color.green, byte_to_float(blue));
+        if draw_color_channel_edit_row(ui, "B:", &mut blue) {
+            color.set_rgb_from_rows(color.red, color.green, blue);
         }
-        if color.alpha_available && draw_color_byte_row(ui, "A:", &mut a, color.alpha) {
-            color.alpha = byte_to_float(a);
+        if color.alpha_available && draw_color_channel_edit_row(ui, "A:", &mut a) {
+            color.alpha = a;
         }
 
         ui.separator();
@@ -1001,16 +1075,18 @@ pub(in crate::app) fn draw_color_numeric_editor(ui: &mut Ui, color: &mut Materia
     });
 }
 
-pub(in crate::app) fn draw_color_byte_row(
+/// One channel's row: a 0-255 box and a float box. The byte box sets the
+/// channel to that byte's float; the float box sets it exactly, so a real
+/// colour field can hold a value off the 1/255 grid.
+pub(in crate::app) fn draw_color_channel_edit_row(
     ui: &mut Ui,
     label: &str,
-    value: &mut u8,
-    pc: f32,
+    channel: &mut f32,
 ) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         draw_color_row_label(ui, label);
-        let mut v = *value as i32;
+        let mut v = i32::from(float_channel_to_u8(*channel));
         let changed = ui
             .add_sized(
                 Vec2::new(48.0, 20.0),
@@ -1018,9 +1094,9 @@ pub(in crate::app) fn draw_color_byte_row(
             )
             .changed();
         if changed {
-            *value = v.clamp(0, 255) as u8;
+            *channel = byte_to_float(v.clamp(0, 255) as u8);
         }
-        let mut pc_value = pc;
+        let mut pc_value = *channel;
         let pc_changed = ui
             .add_sized(
                 Vec2::new(54.0, 20.0),
@@ -1030,7 +1106,7 @@ pub(in crate::app) fn draw_color_byte_row(
             )
             .changed();
         if pc_changed {
-            *value = float_channel_to_u8(pc_value);
+            *channel = pc_value.clamp(0.0, 1.0);
         }
         changed || pc_changed
     })
@@ -1065,17 +1141,19 @@ fn color_palette_grid_size() -> Vec2 {
     )
 }
 
+/// The custom swatch grid; a slot short of the full count draws empty. The
+/// slot and swatch a right-click stores the current colour as, for the
+/// caller to write.
 pub(in crate::app) fn draw_custom_color_swatches(
     ui: &mut Ui,
     color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-) {
-    if custom_swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
-        custom_swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
-    }
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+) -> Option<(usize, ColorPaletteSwatch)> {
     let size = color_palette_grid_size();
     let (palette_rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut stored = None;
     for index in 0..CUSTOM_COLOR_SWATCH_COUNT {
+        let swatch = custom_swatches.get(index).and_then(Option::as_ref);
         let column = index % COLOR_PALETTE_COLUMNS;
         let row = index / COLOR_PALETTE_COLUMNS;
         let min = palette_rect.min
@@ -1089,7 +1167,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
             ui.scope_id().with(("material_color_palette_swatch", index)),
             Sense::click(),
         );
-        match custom_swatches[index].as_ref() {
+        match swatch {
             Some(swatch) => {
                 let [r, g, b, a] = swatch.rgba;
                 ui.painter()
@@ -1106,39 +1184,35 @@ pub(in crate::app) fn draw_custom_color_swatches(
             Stroke::new(1.0_f32, material_editor_input_edge()),
             egui::StrokeKind::Middle,
         );
-        if response.secondary_clicked() {
-            custom_swatches[index] = Some(ColorPaletteSwatch::unnamed([
-                float_channel_to_u8(color.red),
-                float_channel_to_u8(color.green),
-                float_channel_to_u8(color.blue),
-                float_channel_to_u8(color.alpha),
-            ]));
-        }
         let instructions = "Left-click to apply. Right-click to save the current colour here.";
-        if let Some(name) = custom_swatches[index]
-            .as_ref()
-            .and_then(|swatch| swatch.name.as_deref())
-        {
-            response.on_hover_text(format!("{name}\n{instructions}"));
+        let response = if let Some(name) = swatch.and_then(|swatch| swatch.name.as_deref()) {
+            response.on_hover_text(format!("{name}\n{instructions}"))
         } else {
-            response.on_hover_text(instructions);
+            response.on_hover_text(instructions)
+        };
+        if response.secondary_clicked() {
+            stored = Some((
+                index,
+                ColorPaletteSwatch::unnamed([
+                    float_channel_to_u8(color.red),
+                    float_channel_to_u8(color.green),
+                    float_channel_to_u8(color.blue),
+                    float_channel_to_u8(color.alpha),
+                ]),
+            ));
         }
     }
+    stored
 }
 
-pub(in crate::app) fn draw_palette_file_buttons(
-    ui: &mut Ui,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-    palette_last_dir: &mut Option<PathBuf>,
-) {
+fn draw_palette_file_buttons(ui: &mut Ui, color: &mut MaterialColorPopup, palette: &mut PaletteEdit<'_>) {
     if ui
         .add(egui::Button::new("Load Palette...").min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
         .clicked()
     {
-        match load_custom_palette(palette_last_dir) {
+        match load_custom_palette(palette.last_dir_mut()) {
             Ok(Some(swatches)) => {
-                *custom_swatches = swatches;
+                *palette.swatches_mut() = swatches;
                 color.palette_status = Some("Loaded palette".to_owned());
                 color.confirm_clear_palette = false;
             }
@@ -1157,28 +1231,18 @@ pub(in crate::app) fn draw_palette_file_buttons(
     }
 }
 
-fn draw_save_palette_format_dialog(
-    ctx: &egui::Context,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &[Option<ColorPaletteSwatch>],
-    palette_last_dir: &mut Option<PathBuf>,
-) {
+fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColorPopup, palette: &mut PaletteEdit<'_>) {
     let mut open = true;
-    egui::Window::new("Save Palette Format")
+    // The body's buttons close the window too, beside the header's Close.
+    let mut done = false;
+    WindowHeader::new("Save Palette").window_title("Save Palette Format").icon(ButtonIcon::Save).close(&mut open)
+        .gap(6.0).show(ctx, |window| window
         .id(egui::Id::unique("save_palette_format_dialog"))
-        .title_bar(false)
         .collapsible(false)
         .movable(true)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(window_size(ctx, Vec2::new(420.0, 225.0), false))
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header(
-                ui,
-                "Save Palette",
-                ButtonIcon::Save,
-                &mut open,
-            );
-            ui.add_space(6.0);
+        .fixed_size(window_size(ctx, Vec2::new(420.0, 225.0), false)),
+        |ui| {
             ui.label(RichText::new("Choose a palette format:").color(text_dark()));
             ui.add_space(6.0);
 
@@ -1190,11 +1254,12 @@ fn draw_save_palette_format_dialog(
                     )
                     .clicked()
                 {
-                    match save_custom_palette(custom_swatches, palette_last_dir) {
+                    let swatches = palette.swatches().to_vec();
+                    match save_custom_palette(&swatches, palette.last_dir_mut()) {
                         Ok(Some(path)) => {
                             color.palette_status =
                                 Some(format!("Saved palette: {}", path.display()));
-                            open = false;
+                            done = true;
                         }
                         Ok(None) => {}
                         Err(error) => color.palette_status = Some(error),
@@ -1221,13 +1286,14 @@ fn draw_save_palette_format_dialog(
                     )
                     .clicked()
                 {
-                    match save_halo3_palette(custom_swatches, palette_last_dir) {
+                    let swatches = palette.swatches().to_vec();
+                    match save_halo3_palette(&swatches, palette.last_dir_mut()) {
                         Ok(Some(path)) => {
                             color.palette_status = Some(format!(
                                 "Saved Halo 3 RGB palette: {}",
                                 path.display()
                             ));
-                            open = false;
+                            done = true;
                         }
                         Ok(None) => {}
                         Err(error) => color.palette_status = Some(error),
@@ -1250,25 +1316,24 @@ fn draw_save_palette_format_dialog(
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked() {
-                    open = false;
+                    done = true;
                 }
             });
         });
-    if !open {
+    if !open || done {
         color.show_save_palette_dialog = false;
     }
 }
 
-fn draw_palette_feedback(
-    ui: &mut Ui,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-) {
+/// The palette's confirm-clear row and status line; whether Clear was
+/// confirmed, for the caller to clear the swatches.
+fn draw_palette_feedback(ui: &mut Ui, color: &mut MaterialColorPopup) -> bool {
+    let mut cleared = false;
     if color.confirm_clear_palette {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Clear all custom swatches?").color(text_dark()));
             if ui.small_button("Clear").clicked() {
-                *custom_swatches = vec![None; CUSTOM_COLOR_SWATCH_COUNT];
+                cleared = true;
                 color.palette_status = Some("Cleared palette".to_owned());
                 color.confirm_clear_palette = false;
             }
@@ -1280,17 +1345,15 @@ fn draw_palette_feedback(
     if let Some(status) = color.palette_status.as_deref() {
         ui.small(RichText::new(status).color(subtle_dark()));
     }
+    cleared
 }
 
 pub(in crate::app) fn save_custom_palette(
     custom_swatches: &[Option<ColorPaletteSwatch>],
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let Some(mut path) = rfd::FileDialog::new()
+    let start_dir = palette_start_dir(palette_last_dir);
+    let Some(path) = rfd::FileDialog::new()
         .set_title("Save Baboon Palette")
         .add_filter("Baboon Palette", &["baboon_palette"])
         .set_directory(start_dir)
@@ -1299,31 +1362,40 @@ pub(in crate::app) fn save_custom_palette(
     else {
         return Ok(None);
     };
-    if path.extension().and_then(|ext| ext.to_str()) != Some("baboon_palette") {
-        path.set_extension("baboon_palette");
-    }
+    let path = with_extension_appended(path, "baboon_palette");
     let name = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.trim().is_empty())
         .unwrap_or("Untitled");
     let text = encode_baboon_palette(name, custom_swatches);
-    std::fs::write(&path, text).map_err(|error| format!("Could not save palette: {error}"))?;
+    crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| format!("Could not save palette: {error}"))?;
     if let Some(parent) = path.parent() {
         *palette_last_dir = Some(parent.to_path_buf());
     }
     Ok(Some(path))
 }
 
+/// The path a palette saver writes: the one the dialog returned, with
+/// `extension` added after any other it has rather than in its place. The
+/// dialog confirmed overwriting the name the user typed; replacing the
+/// extension would write over a different file without asking.
+fn with_extension_appended(path: PathBuf, extension: &str) -> PathBuf {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+        return path;
+    }
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".");
+    name.push(extension);
+    path.with_file_name(name)
+}
+
 pub(in crate::app) fn save_halo3_palette(
     custom_swatches: &[Option<ColorPaletteSwatch>],
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let Some(mut path) = rfd::FileDialog::new()
+    let start_dir = palette_start_dir(palette_last_dir);
+    let Some(path) = rfd::FileDialog::new()
         .set_title("Save Halo 3 Color Preferences")
         .add_filter("Halo 3 Color Preferences", &["txt"])
         .set_directory(start_dir)
@@ -1332,10 +1404,8 @@ pub(in crate::app) fn save_halo3_palette(
     else {
         return Ok(None);
     };
-    if path.extension().and_then(|ext| ext.to_str()) != Some("txt") {
-        path.set_extension("txt");
-    }
-    std::fs::write(&path, encode_halo3_color_preferences(custom_swatches))
+    let path = with_extension_appended(path, "txt");
+    crate::core::fs_atomic::write_atomic(&path, encode_halo3_color_preferences(custom_swatches).as_bytes())
         .map_err(|error| format!("Could not save Halo 3 palette: {error}"))?;
     if let Some(parent) = path.parent() {
         *palette_last_dir = Some(parent.to_path_buf());
@@ -1346,10 +1416,7 @@ pub(in crate::app) fn save_halo3_palette(
 pub(in crate::app) fn load_custom_palette(
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<Vec<Option<ColorPaletteSwatch>>>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let start_dir = palette_start_dir(palette_last_dir);
     let Some(path) = rfd::FileDialog::new()
         .set_title("Load Color Palette")
         .add_filter("Color Palettes", &["baboon_palette", "txt"])
@@ -1385,8 +1452,7 @@ pub(in crate::app) fn encode_baboon_palette(
     for index in 0..CUSTOM_COLOR_SWATCH_COUNT {
         match swatches.get(index).and_then(Option::as_ref) {
             Some(swatch) => {
-                let [r, g, b, a] = swatch.rgba;
-                out.push_str(&format!("#{r:02X}{g:02X}{b:02X}{a:02X}"));
+                out.push_str(&swatch.rgba_hex());
                 if let Some(name) = swatch.name.as_deref() {
                     out.push('\t');
                     out.push_str(&name.replace(['\r', '\n', '\t'], " "));
@@ -1413,7 +1479,7 @@ pub(in crate::app) fn encode_halo3_color_preferences(
             .as_deref()
             .unwrap_or("")
             .replace(['\r', '\n'], " ");
-        out.push_str(&format!("{slot},{red},{green},{blue},{name}\r\n"));
+        let _ = write!(out, "{slot},{red},{green},{blue},{name}\r\n");
     }
     out
 }
@@ -1426,6 +1492,10 @@ pub(in crate::app) fn default_color_swatches() -> Vec<Option<ColorPaletteSwatch>
 pub(in crate::app) fn decode_color_palette(
     text: &str,
 ) -> Result<Vec<Option<ColorPaletteSwatch>>, String> {
+    // Windows editors often save UTF-8 with a byte order mark, which `trim`
+    // keeps (it is not white space). Taken off once here, before the format
+    // is told from the first line, so both formats load such a file.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let first = text.lines().map(str::trim).find(|line| !line.is_empty());
     if first.is_some_and(|line| line.starts_with('#')) {
         decode_baboon_palette(text)
@@ -1450,7 +1520,10 @@ pub(in crate::app) fn decode_baboon_palette(
             swatches.push(None);
         } else if let Some((color, name)) = parse_baboon_palette_entry(trimmed) {
             swatches.push(Some(ColorPaletteSwatch::named(color, name)));
-        } else if trimmed.starts_with('#') {
+        } else if trimmed == "#" || trimmed.starts_with("# ") {
+            // A comment is `#` and a space; anything else after a `#` was
+            // meant as a color (`#FF8000`, say), and skipping it would move
+            // every later swatch up a slot.
             continue;
         } else {
             return Err(format!("Invalid palette entry: {trimmed}"));
@@ -1465,7 +1538,7 @@ pub(in crate::app) fn decode_baboon_palette(
 
 fn parse_baboon_palette_entry(text: &str) -> Option<([u8; 4], &str)> {
     let (color, name) = text.split_once('\t').unwrap_or((text, ""));
-    Some((parse_palette_rgba(color)?, name))
+    Some((ColorPaletteSwatch::parse_rgba_hex(color)?, name))
 }
 
 pub(in crate::app) fn decode_halo3_color_preferences(
@@ -1488,11 +1561,7 @@ pub(in crate::app) fn decode_halo3_color_preferences(
         let slot = fields
             .next()
             .and_then(|value| {
-                value
-                    .trim()
-                    .trim_start_matches('\u{feff}')
-                    .parse::<usize>()
-                    .ok()
+                value.trim().parse::<usize>().ok()
             })
             .ok_or_else(invalid)?;
         let red = fields
@@ -1523,25 +1592,17 @@ pub(in crate::app) fn decode_halo3_color_preferences(
         .ok_or_else(|| "The Halo 3 palette is empty".to_owned())
 }
 
-fn parse_palette_rgba(text: &str) -> Option<[u8; 4]> {
-    let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
-    if hex.len() != 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some([
-        u8::from_str_radix(&hex[0..2], 16).ok()?,
-        u8::from_str_radix(&hex[2..4], 16).ok()?,
-        u8::from_str_radix(&hex[4..6], 16).ok()?,
-        u8::from_str_radix(&hex[6..8], 16).ok()?,
-    ])
-}
-
-fn documents_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .map(|home| home.join("Documents"))
-        .filter(|path| path.is_dir())
+/// Where a palette's open or save dialog starts: the folder last used, else
+/// the user's Documents folder as the platform names it (a localized one
+/// included), else the working folder.
+fn palette_start_dir(last: &Option<PathBuf>) -> PathBuf {
+    last.clone()
+        .or_else(|| {
+            directories::UserDirs::new()
+                .and_then(|dirs| dirs.document_dir().map(std::path::Path::to_path_buf))
+                .filter(|path| path.is_dir())
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 fn draw_empty_custom_swatch(ui: &mut Ui, rect: egui::Rect) {
@@ -1571,7 +1632,7 @@ pub(in crate::app) fn draw_color_hex_rows(ui: &mut Ui, color: &mut MaterialColor
         draw_color_row_label(ui, "Hex:");
         let response = ui.add_sized(
             Vec2::new(COLOR_COMBINED_FIELD_WIDTH, COLOR_ROW_HEIGHT),
-            singleline_text_edit_with_error(ui, &mut color.hex_input, color.hex_error.is_some())
+            singleline_text_edit_with_error(&mut color.hex_input, color.hex_error.is_some())
                 .hint_text(placeholder_text("#RRGGBB"))
                 .vertical_align(egui::Align::Center)
                 .desired_width(COLOR_COMBINED_FIELD_WIDTH),
@@ -1737,6 +1798,33 @@ pub(in crate::app) fn truncate_for_cell(text: &str, width: f32) -> String {
 mod tests {
     use super::*;
 
+    /// The picker reads the palette preferences in place: nothing is copied
+    /// or reported until a swatch is stored, and then the whole palette is,
+    /// padded to every slot.
+    #[test]
+    fn the_palette_is_copied_only_when_the_picker_changes_it() {
+        let stored = vec![Some(ColorPaletteSwatch::unnamed([1, 2, 3, 255]))];
+        let last_dir = Some(PathBuf::from("palettes"));
+        let untouched = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        assert_eq!(untouched.swatches(), stored.as_slice());
+        assert_eq!(untouched.into_change(), None, "a quiet frame changes nothing");
+
+        let mut edit = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        edit.swatches_mut()[5] = Some(ColorPaletteSwatch::unnamed([9, 9, 9, 255]));
+        assert_eq!(edit.swatches().len(), CUSTOM_COLOR_SWATCH_COUNT);
+        assert_eq!(edit.swatches()[0], stored[0], "the stored swatches carry over");
+        let change = edit.into_change().expect("a stored swatch is a change");
+        assert_eq!(change.swatches.as_ref().map(Vec::len), Some(CUSTOM_COLOR_SWATCH_COUNT));
+        assert_eq!(change.last_dir, None, "the folder did not move");
+
+        let mut moved = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        *moved.last_dir_mut() = Some(PathBuf::from("elsewhere"));
+        assert_eq!(
+            moved.into_change(),
+            Some(PaletteChange { swatches: None, last_dir: Some(Some(PathBuf::from("elsewhere"))) })
+        );
+    }
+
     #[test]
     fn default_color_viewer_reuses_picker_layout_without_editing_the_color() {
         let ctx = egui::Context::default();
@@ -1756,7 +1844,7 @@ mod tests {
                     ..Default::default()
                 },
                 |_| {
-                    assert!(draw_color_popup(&ctx, &mut popup, &mut Vec::new(), &mut None).is_none());
+                    assert!(draw_color_popup(&ctx, &mut popup, &[], &None).0.is_none());
                     if let Some(color) = &popup {
                         observed.set([color.red, color.green, color.blue, color.alpha]);
                     }
@@ -1854,6 +1942,18 @@ mod tests {
         assert!(popup.is_none());
     }
 
+    /// A colour that opened out of 0..1 and was left alone writes nothing
+    /// on OK, rather than its clamped channels; a picked colour still writes.
+    #[test]
+    fn ok_on_an_untouched_out_of_range_color_writes_nothing() {
+        let mut popup = MaterialColorPopup::new("tint", 2.0, 0.5, 0.0, 1.0).with_write("a tag", "tint");
+        assert!(popup.ok_result().is_none());
+        popup.pick_for_test(0.25, 0.5, 0.0);
+        assert!(popup.ok_result().is_some());
+        assert_eq!(format_float_trimmed(2.5), "2.5");
+        assert_eq!(format_pc_float(2.5), "1");
+    }
+
     #[test]
     fn inline_blob_function_color_preserves_shape_and_writes_a_data_field() {
         let bytes = decode_hex(&constant_function_hex(1.0)).unwrap();
@@ -1910,6 +2010,16 @@ mod tests {
 
         popup.set_rgba_bytes(10, 20, 30, 40);
         assert_eq!(popup.alpha, 1.0);
+    }
+
+    #[test]
+    fn an_rgb_row_change_clears_a_stale_hex_error() {
+        let mut popup = MaterialColorPopup::new("color", 0.0, 0.0, 1.0, 1.0);
+        popup.hex_input = "#zz".to_owned();
+        popup.hex_error = Some("bad".to_owned());
+        popup.set_rgb_from_rows(1.0, 0.0, 0.0);
+        assert!(popup.hex_error.is_none());
+        assert_eq!(popup.hex_input, format_rgb_hex(1.0, 0.0, 0.0));
     }
 
     #[test]
@@ -1997,11 +2107,27 @@ mod tests {
         );
         assert_eq!(decoded[1], None);
         assert!(decoded[2..].iter().all(Option::is_none));
+
+        // A `#` line that is neither a comment nor a full color is refused,
+        // not skipped.
+        assert!(decode_baboon_palette("# Baboon Colour Palette\n#FF8000\n").is_err());
+
+        // Saved with a byte order mark, it still reads as a Baboon palette.
+        let with_bom = super::decode_color_palette("\u{feff}# Baboon Colour Palette\n#11223344\n").unwrap();
+        assert_eq!(with_bom[0], Some(ColorPaletteSwatch::unnamed([17, 34, 51, 68])));
+    }
+
+    #[test]
+    fn a_saved_palette_keeps_the_typed_name_and_adds_its_extension() {
+        use std::path::PathBuf;
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/palette.txt"), "baboon_palette"), PathBuf::from("/p/palette.txt.baboon_palette"));
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/x.baboon_palette"), "baboon_palette"), PathBuf::from("/p/x.baboon_palette"));
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/x"), "txt"), PathBuf::from("/p/x.txt"));
     }
 
     #[test]
     fn halo3_color_preferences_load_by_slot_with_names_and_opaque_alpha() {
-        let decoded = decode_halo3_color_preferences(
+        let decoded = super::decode_color_palette(
             "\u{feff}1,0,255,0,Green\n0,255,0,0,Red\n2,255,255,255,\n",
         )
         .unwrap();

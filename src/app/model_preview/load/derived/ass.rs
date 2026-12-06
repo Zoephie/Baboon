@@ -1,20 +1,21 @@
 //! ASS scenes as preview geometry: one region per layer, instances placed.
 
-use super::super::super::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
+use crate::app::model_preview::data::{
+    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewVertex,
 };
 use super::{
-    COLLISION_COLOR, COLLISION_REGION, JMS_SCALE, Overflow, PORTAL_COLOR, VertexBase,
-    WEATHER_COLOR, empty_preview, ensure_preview_region, point, rotate,
+    COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, VertexBase,
+    WEATHER_COLOR, empty_preview, ensure_preview_region, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::{AssFile, AssObjectPayload, AssTriangle};
 
 /// Which preview region an ASS object belongs to, read off its materials.
 /// The ASS builders name recompile-marker layers by convention: `+portal` for
-/// cluster portals, `@collision_only` for the sealed collision BSP,
-/// `+weather` for weather polyhedra.
+/// cluster portals, `@` for the sealed collision BSP (each surface on `@` and
+/// its collision material's shader, or `@collision_only`), `+weather` for
+/// weather polyhedra.
 fn ass_object_region(ass: &AssFile, triangles: &[AssTriangle]) -> &'static str {
     let mut region = None;
     for triangle in triangles {
@@ -25,7 +26,7 @@ fn ass_object_region(ass: &AssFile, triangles: &[AssTriangle]) -> &'static str {
             .unwrap_or("");
         let layer = if name.starts_with("+portal") {
             "portals"
-        } else if name.starts_with("@collision_only") {
+        } else if name.starts_with('@') {
             COLLISION_REGION
         } else if name.starts_with("+weather") {
             "weather"
@@ -50,6 +51,17 @@ fn layer_color(region: &str) -> Option<[u8; 3]> {
     }
 }
 
+/// The collision material an ASS material names, for the Inspect box and
+/// the faces' colour: an `@` material's shader name (`@rock` is `rock`), and
+/// nothing for the `@collision_only` marker, whose surfaces name no
+/// collision material, or for any other material.
+fn collision_surface(name: &str) -> &str {
+    match name.strip_prefix('@') {
+        Some("collision_only") | None => "",
+        Some(shader) => shader,
+    }
+}
+
 /// Convert an in-memory ASS scene (the sbsp exporters' output) into preview
 /// geometry: every placed mesh instance transformed into world units, batched
 /// per material, and grouped into `render` / `collision` / `portals` /
@@ -62,7 +74,10 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
     preview.materials = ass
         .materials
         .iter()
-        .map(|_| RenderModelPreviewMaterial::default())
+        .map(|material| RenderModelPreviewMaterial {
+            surface: collision_surface(&material.name).to_owned(),
+            ..Default::default()
+        })
         .collect();
     if preview.materials.is_empty() {
         preview
@@ -107,13 +122,8 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
                 p[1] * instance.local_scale,
                 p[2] * instance.local_scale,
             ];
-            let rotated = rotate(&instance.local_rotation, scaled);
             let translation = point(&instance.local_translation);
-            let position = [
-                (rotated[0] + translation[0]) / JMS_SCALE,
-                (rotated[1] + translation[1]) / JMS_SCALE,
-                (rotated[2] + translation[2]) / JMS_SCALE,
-            ];
+            let position = to_world(place(&instance.local_rotation, translation, scaled));
             let normal = rotate(
                 &instance.local_rotation,
                 [vertex.normal.i, vertex.normal.j, vertex.normal.k],
@@ -146,17 +156,27 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
             if indices.is_empty() {
                 continue;
             }
+            let material_index = material.clamp(0, preview.materials.len() as i32 - 1) as u16;
+            // Collision faces by their collision material, as a tag-built
+            // BSP's and a `coll` tag's are; the marker's keep collision pink.
+            let flat_color = if region == COLLISION_REGION {
+                Some(super::collision::collision_material_color(
+                    &preview.materials[usize::from(material_index)].surface,
+                ))
+            } else {
+                color
+            };
             let index_start = preview.indices.len() as u32;
             let index_count = indices.len() as u32;
             preview.indices.extend(indices);
             preview.batches.push(RenderModelPreviewBatch {
                 region_name: region.to_owned(),
                 permutation_name: "default".to_owned(),
-                material_index: material.clamp(0, preview.materials.len() as i32 - 1) as u16,
+                material_index,
                 index_start,
                 index_count,
-                flat_color: color,
-                layer: ModelPreviewLayer::Render,
+                flat_color,
+                layer: super::region_layer(region),
                 outline: Default::default(),
                 sort_position: None,
             });

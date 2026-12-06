@@ -5,26 +5,34 @@ use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+use std::fmt::Write as _;
 
 #[derive(Default)]
 pub(in crate::app) struct MergeControl {
     state: AtomicU8,
 }
 impl MergeControl {
+    /// Neither cancelled nor applying: the operation is scanning or in review.
+    const IDLE: u8 = 0;
+    /// Cancelled before it began to apply; nothing will be written.
+    const CANCELLED: u8 = 1;
+    /// Applying: too late to cancel.
+    const APPLYING: u8 = 2;
+
     pub fn cancelled(&self) -> bool {
-        self.state.load(Ordering::SeqCst) == 1
+        self.state.load(Ordering::SeqCst) == Self::CANCELLED
     }
     pub fn is_applying(&self) -> bool {
-        self.state.load(Ordering::SeqCst) == 2
+        self.state.load(Ordering::SeqCst) == Self::APPLYING
     }
     pub fn cancel(&self) {
         let _ = self
             .state
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            .compare_exchange(Self::IDLE, Self::CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
     }
     pub fn begin_apply(&self) -> Result<(), String> {
         self.state
-            .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(Self::IDLE, Self::APPLYING, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| ())
             .map_err(|_| "Folder operation cancelled; no files changed".into())
     }
@@ -36,6 +44,28 @@ pub(in crate::app) struct MergeUi {
     /// window opens at once with the selected items, and fills in the rest
     /// when the check sends its [`ReviewKind::Delete`] or [`ReviewKind::Move`].
     pub items_preview: Option<ItemsPreview>,
+    /// The preview's "left out because a selected folder holds them" note,
+    /// kept once the first review is answered and the preview cleared, so a
+    /// review the check rebuilds (files changed meanwhile) still says it.
+    pub covered: Option<String>,
+}
+
+impl MergeUi {
+    /// The "left out because a selected folder holds them" note for the
+    /// review: the preview's while it is open, else the one kept from it.
+    fn covered_note(&self) -> Option<String> {
+        self.items_preview
+            .as_ref()
+            .and_then(|preview| preview.covered.clone())
+            .or_else(|| self.covered.clone())
+    }
+
+    /// Drop the preview once its review is answered, keeping its note.
+    fn forget_preview(&mut self) {
+        if let Some(preview) = self.items_preview.take() {
+            self.covered = preview.covered.or(self.covered.take());
+        }
+    }
 }
 
 /// Which selection review: a bulk delete, or a bulk move into `destination`
@@ -49,7 +79,7 @@ pub(in crate::app) enum ItemsAction {
 /// What a bulk delete or move review shows before its check finishes.
 pub(in crate::app) struct ItemsPreview {
     pub action: ItemsAction,
-    pub selected: Vec<(String, crate::app::browser::bulk_rename::RenameIcon)>,
+    pub selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
     pub game: Option<GameId>,
     /// Selected items left out because a selected folder holds them.
     pub covered: Option<String>,
@@ -61,7 +91,7 @@ pub(in crate::app) struct ItemsPreview {
 struct ItemsCheck<'a> {
     referrers: &'a [(String, u32)],
     /// The scripts with paths to the moved or deleted tags.
-    scripts: &'a crate::app::browser::bulk_rename::ScriptRows,
+    scripts: &'a crate::app::ui_kit::review_rows::ScriptRows,
     counts: (usize, usize, usize),
     conflicts: usize,
 }
@@ -83,10 +113,10 @@ pub(in crate::app) enum ReviewKind {
     /// A bulk delete: the selected items as icon rows, how much they hold,
     /// and every tag outside the selection that will lose a reference.
     Delete {
-        selected: Vec<(String, crate::app::browser::bulk_rename::RenameIcon)>,
+        selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
         referrers: Vec<(String, u32)>,
         /// The scripts that will have missing paths.
-        scripts: crate::app::browser::bulk_rename::ScriptRows,
+        scripts: crate::app::ui_kit::review_rows::ScriptRows,
         game: Option<GameId>,
         tags: usize,
         files: usize,
@@ -96,10 +126,10 @@ pub(in crate::app) enum ReviewKind {
     /// whose references the move fixes, and how many items clash with what
     /// is already there.
     Move {
-        selected: Vec<(String, crate::app::browser::bulk_rename::RenameIcon)>,
+        selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
         referrers: Vec<(String, u32)>,
         /// The scripts whose paths the move fixes.
-        scripts: crate::app::browser::bulk_rename::ScriptRows,
+        scripts: crate::app::ui_kit::review_rows::ScriptRows,
         game: Option<GameId>,
         destination: String,
         conflicts: usize,
@@ -205,27 +235,33 @@ fn delete_contents(tags: usize, files: usize, folders: usize) -> String {
     }
     let mut text = parts.join(" and ");
     if folders > 0 {
-        text.push_str(&format!(", in {}", plural(folders, "folder", "folders")));
+        let _ = write!(text, ", in {}", plural(folders, "folder", "folders"));
     }
     text
+}
+
+/// What a bulk delete or move review shows.
+#[derive(Clone, Copy)]
+struct ItemsReview<'a> {
+    action: &'a ItemsAction,
+    selected: &'a [(String, crate::app::ui_kit::review_rows::RowIcon)],
+    /// `None` until the check is in.
+    check: Option<&'a ItemsCheck<'a>>,
+    game: Option<GameId>,
+    /// The check's progress, shown while it runs.
+    phase: Option<&'a str>,
+    /// Why the review is being asked again, when it is.
+    notice: Option<&'a str>,
+    covered: Option<&'a str>,
 }
 
 /// The bulk delete and move reviews, in the Rename and Delete windows'
 /// style. Until the check is in (`check` is `None`) the references box shows
 /// a spinner with the check's `phase`, and the action is unavailable. Returns
 /// `Some(true)` to go ahead and `Some(false)` for Cancel.
-fn draw_items_review(
-    ui: &mut Ui,
-    ctx: &egui::Context,
-    action: &ItemsAction,
-    selected: &[(String, crate::app::browser::bulk_rename::RenameIcon)],
-    check: Option<ItemsCheck>,
-    game: Option<GameId>,
-    phase: Option<&str>,
-    notice: Option<&str>,
-    covered: Option<&str>,
-) -> Option<bool> {
-    use crate::app::browser::bulk_rename::{
+fn draw_items_review(ui: &mut Ui, ctx: &egui::Context, review: ItemsReview<'_>) -> Option<bool> {
+    let ItemsReview { action, selected, check, game, phase, notice, covered } = review;
+    use crate::app::ui_kit::review_rows::{
         ITEM_ROW_HEIGHT, draw_folder_band, draw_item_row, draw_items_box, draw_references_box,
         missing_references_title, references_box_height, references_to_fix_title, rename_box,
     };
@@ -238,12 +274,12 @@ fn draw_items_review(
     } else {
         (DELETE_REVIEW_TITLE, ButtonIcon::Garbage)
     };
-    crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
+    WindowHeader::new(title).icon(icon).no_gap().draw(ui);
     if let ItemsAction::Move { destination } = action {
         draw_folder_band(ui, destination);
     }
     ui.add_space(12.0);
-    crate::app::browser::bulk_rename::padded_body(ui, |ui| {
+    crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
         if let Some(notice) = notice {
             ui.label(RichText::new(notice).color(ui.visuals().warn_fg_color));
             ui.add_space(8.0);
@@ -403,8 +439,8 @@ fn draw_items_review(
 /// The one item a Move review moves, when it moves just one.
 fn single_item_review<'a>(
     action: &ItemsAction,
-    selected: &'a [(String, crate::app::browser::bulk_rename::RenameIcon)],
-) -> Option<&'a (String, crate::app::browser::bulk_rename::RenameIcon)> {
+    selected: &'a [(String, crate::app::ui_kit::review_rows::RowIcon)],
+) -> Option<&'a (String, crate::app::ui_kit::review_rows::RowIcon)> {
     match (action, selected) {
         (ItemsAction::Move { .. }, [item]) => Some(item),
         _ => None,
@@ -416,7 +452,7 @@ fn single_item_review<'a>(
 fn items_review_width(
     ctx: &egui::Context,
     action: &ItemsAction,
-    selected: &[(String, crate::app::browser::bulk_rename::RenameIcon)],
+    selected: &[(String, crate::app::ui_kit::review_rows::RowIcon)],
 ) -> f32 {
     window_width(
         ctx,
@@ -437,6 +473,7 @@ fn date_label(seconds: u64) -> String {
 /// The open review, or a bulk delete review still being checked. `phase` is
 /// the check's progress, shown while it runs.
 pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Option<&str>) {
+    let covered = state.covered_note();
     let Some(review) = state.review.as_mut() else {
         let Some(preview) = &state.items_preview else {
             return;
@@ -448,17 +485,15 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
             .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
                 ui.set_width(items_review_width(ctx, &preview.action, &preview.selected));
-                cancel = draw_items_review(
-                    ui,
-                    ctx,
-                    &preview.action,
-                    &preview.selected,
-                    None,
-                    preview.game,
+                cancel = draw_items_review(ui, ctx, ItemsReview {
+                    action: &preview.action,
+                    selected: &preview.selected,
+                    check: None,
+                    game: preview.game,
                     phase,
-                    None,
-                    preview.covered.as_deref(),
-                ) == Some(false);
+                    notice: None,
+                    covered: preview.covered.as_deref(),
+                }) == Some(false);
             });
         if cancel || modal.should_close() {
             state.control.cancel();
@@ -467,7 +502,6 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
         return;
     };
     let mut response = None;
-    let covered = state.items_preview.as_ref().and_then(|preview| preview.covered.clone());
     let modal = egui::Modal::new(egui::Id::unique("folder_merge_review"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
@@ -484,13 +518,21 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
             };
             if let Some((action, selected, game, check)) = items {
                 ui.set_width(items_review_width(ctx, &action, selected));
-                response = draw_items_review(ui, ctx, &action, selected, Some(check), game, None, review.notice.as_deref(), covered.as_deref())
+                response = draw_items_review(ui, ctx, ItemsReview {
+                    action: &action,
+                    selected,
+                    check: Some(&check),
+                    game,
+                    phase: None,
+                    notice: review.notice.as_deref(),
+                    covered: covered.as_deref(),
+                })
                     .map(|go| go.then_some(MergeAnswer { choice: None, apply_remaining: false }));
                 return;
             }
-            ui.set_width(window_width(ctx, 560.0));
-            crate::app::search::draw_icon_window_header_without_close(ui, match &review.kind { ReviewKind::BatchSummary {..} => "Review Selected Items", _ => "Merge Folders" }, ButtonIcon::FolderClosed);
-            ui.add_space(12.0);
+            let title = match &review.kind { ReviewKind::BatchSummary {..} => "Review Selected Items", _ => "Merge Folders" };
+            WindowHeader::new(title).icon(ButtonIcon::FolderClosed)
+                .width(window_width(ctx, 560.0)).gap(12.0).draw(ui);
             ScrollArea::vertical().id_salt("folder_merge_review_scroll")
                 .max_height((window_work_area(ctx).height() - 180.0).max(100.0))
                 .show(ui, |ui| {
@@ -557,8 +599,9 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
         }
         let review = state.review.take().unwrap();
         let _ = review.answer.send(answer);
-        // Answered: from here the delete runs, or stops, under the lock.
-        state.items_preview = None;
+        // Answered: from here the delete runs, or stops, under the lock. The
+        // note outlives the preview for a review the check asks again.
+        state.forget_preview();
     }
 }
 
@@ -573,12 +616,10 @@ pub(in crate::app) struct SaveBeforeFolderOperation {
 impl Dialog for SaveBeforeFolderOperation {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let mut open = true;
-        egui::Window::new("Save Before Moving or Copying")
+        WindowHeader::new("Save Before Moving or Copying").icon(ButtonIcon::Save).close(&mut open).show(cx.egui, |window| window
             .id(egui::Id::unique("save_before_folder_operation")).resizable(false)
-            .title_bar(false).default_width(window_width(cx.egui, 420.0))
-            .show(cx.egui, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Save Before Moving or Copying", ButtonIcon::Save, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(cx.egui, 420.0)),
+            |ui| {
                 ui.label("Save all unsaved tags in this workspace before checking references and moving or copying folders.");
                 if let Some(error) = &self.error { ui.colored_label(error_text(), error); }
                 if ui.button("Save All and Continue").clicked() { cx.send(TagOpsCommand::SaveBeforeFolderOperation); }
@@ -591,6 +632,28 @@ impl Dialog for SaveBeforeFolderOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answering the first review clears the preview but keeps its covered
+    /// note, so a review rebuilt after files changed still says what the
+    /// selection left out.
+    #[test]
+    fn a_rebuilt_review_keeps_the_covered_note() {
+        let mut state = MergeUi {
+            control: Arc::new(MergeControl::default()),
+            review: None,
+            items_preview: Some(ItemsPreview {
+                action: ItemsAction::Move { destination: "levels".into() },
+                selected: Vec::new(),
+                game: None,
+                covered: Some("crate moves with its folder".into()),
+            }),
+            covered: None,
+        };
+        state.forget_preview();
+        assert!(state.items_preview.is_none());
+        assert_eq!(state.covered_note().as_deref(), Some("crate moves with its folder"));
+    }
+
     #[test]
     fn cancellation_and_apply_have_one_atomic_boundary() {
         let cancelled = MergeControl::default();
@@ -606,8 +669,7 @@ mod tests {
 
     #[test]
     fn conflict_review_shows_both_reference_counts_and_sends_keep_both_choice() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-merge-review-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_dir("merge-review");
         fs::create_dir_all(&root).unwrap();
         let incoming = root.join("incoming.weapon");
         let existing = root.join("existing.weapon");
@@ -616,6 +678,7 @@ mod tests {
         let (answer, rx) = mpsc::channel();
         let mut state = MergeUi {
             items_preview: None,
+            covered: None,
             control: Arc::new(MergeControl::default()),
             review: Some(MergeReview {
                 notice: None,

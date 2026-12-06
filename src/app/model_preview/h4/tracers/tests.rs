@@ -1,10 +1,11 @@
-use super::super::super::load_referenced_tag_from_source;
+use crate::app::export::load_referenced_tag_from_source;
 use super::properties::{
     INVALID, MOST_PROFILES, ORIGIN_FADED, PROFILE_RANDOM, TRACER_RANDOM, TRACER_SEED_1,
-    TRACER_SEED_2, TracerProperty, TracerState, state_named,
+    TRACER_SEED_2, TracerInput, TracerProperty, TracerState, state_named,
 };
 use super::*;
-use crate::app::model_preview::harness::kit::kit_root;
+use crate::app::model_preview::common::random::indexed_seeds;
+use crate::app::model_preview::harness::kit::{kit_source, tags_under};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
 use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
@@ -18,12 +19,13 @@ fn function(kind: FunctionType, low: f32, high: f32) -> TagFunction {
 
 fn property(kind: FunctionType, input: u8, range: u8) -> TracerProperty {
     TracerProperty {
-        input,
-        range,
+        input: TracerInput(input),
+        range: TracerInput(range),
         adds: None,
-        modifier: 0,
-        function: function(kind, 0.0, 1.0),
+        modifier: TracerInput(0),
+        function: std::sync::Arc::new(function(kind, 0.0, 1.0)),
         ends: [[0.0; 3]; 2],
+        scale: 1.0,
     }
 }
 
@@ -42,24 +44,24 @@ fn randoms_take_seeds_as_the_postprocess_hands_them_out() {
     let mut used = 0;
     let mut first = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     first.allocate_seeds(&mut used);
-    assert_eq!(first.input, 4);
+    assert_eq!(first.input.0, 4);
     let mut second = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     second.allocate_seeds(&mut used);
-    assert_eq!(second.input, 5);
+    assert_eq!(second.input.0, 5);
     let mut tracer = property(FunctionType::Identity, TRACER_RANDOM, 0);
     tracer.allocate_seeds(&mut used);
-    assert_eq!(tracer.input, TRACER_SEED_1);
+    assert_eq!(tracer.input.0, TRACER_SEED_1);
     let mut again = property(FunctionType::Identity, TRACER_RANDOM, 0);
     again.allocate_seeds(&mut used);
-    assert_eq!(again.input, TRACER_SEED_2);
+    assert_eq!(again.input.0, TRACER_SEED_2);
     let mut constant = property(FunctionType::Constant, PROFILE_RANDOM, 0);
     constant.allocate_seeds(&mut used);
-    assert_eq!(constant.input, PROFILE_RANDOM, "a constant reads nothing");
+    assert_eq!(constant.input.0, PROFILE_RANDOM, "a constant reads nothing");
     // A tag that names correlation 3 itself pushes the next past it.
     let mut named = 1 << 6;
     let mut after = property(FunctionType::Identity, PROFILE_RANDOM, 0);
     after.allocate_seeds(&mut named);
-    assert_eq!(after.input, 7);
+    assert_eq!(after.input.0, 7);
 }
 
 /// `numProfiles`: at least two, at most a strip's 128; the step between
@@ -79,11 +81,14 @@ fn a_beam_has_two_profiles_at_least_and_a_strip_at_most() {
 /// distances; with neither value set it is 1 near and 0 far.
 #[test]
 fn the_far_lod_ramps_between_its_distances() {
+    let [start_value, end_value] = TracerLod::defaulted(0.0, 0.0);
+    assert_eq!([start_value, end_value], [1.0, 0.0], "neither value set");
+    assert_eq!(TracerLod::defaulted(0.5, 0.0), [0.5, 0.0], "one set stays");
     let lod = TracerLod {
         start: 10.0,
         end: 20.0,
-        start_value: 1.0,
-        end_value: 0.0,
+        start_value,
+        end_value,
     };
     assert_eq!(lod.at(5.0), 1.0);
     assert_eq!(lod.at(15.0), 0.5);
@@ -137,7 +142,7 @@ fn a_profile_packs_as_the_card_reads_it() {
 
 fn fixed(value: f32) -> TracerProperty {
     TracerProperty {
-        function: function(FunctionType::Constant, value, value),
+        function: std::sync::Arc::new(function(FunctionType::Constant, value, value)),
         ..property(FunctionType::Constant, INVALID, INVALID)
     }
 }
@@ -145,7 +150,7 @@ fn fixed(value: f32) -> TracerProperty {
 /// A ribbon two profiles a unit, each living `lifespan`.
 fn trail(lifespan: f32, origin_fade: Option<[f32; 2]>) -> TracerDefinition {
     TracerDefinition {
-        shape: 0,
+        shape: super::definition::TracerShape::Ribbon,
         ngon_sides: 0,
         appearance: 0,
         fade: [0.0; 4],
@@ -280,6 +285,13 @@ fn a_frame_lays_down_no_more_than_its_allowance() {
     let mut spawned = 0;
     running.place_to(&tracer, &state, [5.0, 0.0, 0.0], &mut spawned);
     assert_eq!(spawned, 10);
+    // The counter is bumped before anything is laid, so what was laid is
+    // checked too: the allowance, and at most the one leading profile.
+    assert!(
+        (10..=11).contains(&running.count()),
+        "{} profiles",
+        running.count()
+    );
     let mut late = RunningTracer {
         random: 1,
         placed_real: true,
@@ -288,6 +300,7 @@ fn a_frame_lays_down_no_more_than_its_allowance() {
     let mut spawned = 30;
     late.place_to(&tracer, &state, [5.0, 0.0, 0.0], &mut spawned);
     assert_eq!(spawned, 32);
+    assert!((2..=3).contains(&late.count()), "{} profiles", late.count());
 }
 
 /// A row goes as a whole once its longest lifespan has run; until then a
@@ -316,7 +329,7 @@ fn profiles_die_a_row_at_a_time() {
 
 #[test]
 fn two_tracers_get_different_seeds_inside_the_unit_range() {
-    let (first, second) = (seeds_of(0), seeds_of(1));
+    let (first, second) = (indexed_seeds::<2>(0), indexed_seeds::<2>(1));
     assert_ne!(first, second);
     assert!(
         first
@@ -326,23 +339,46 @@ fn two_tracers_get_different_seeds_inside_the_unit_range() {
     );
 }
 
+/// Each appearance flag the tracer reads by name is an option of Halo 4's
+/// `tracerAppearanceFlags`, at the bit its place gives, so the word packed
+/// by name is the word the game packs (WP17b-04). A misspelt or misplaced
+/// name fails here; `has_flag` alone would read it as never set.
+#[test]
+fn appearance_flags_are_the_definitions_options_at_their_places() {
+    let path = crate::core::bundled::locate_definitions_root().join("halo4_mcc/tracer_system.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the tracer definitions"))
+            .expect("JSON");
+    let options: Vec<&str> = json
+        .pointer("/enums_flags/tracerAppearanceFlags/options")
+        .and_then(serde_json::Value::as_array)
+        .expect("tracerAppearanceFlags")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    for (name, bit) in super::properties::APPEARANCE_FLAGS {
+        let place = options.iter().position(|option| *option == name);
+        assert_eq!(place.map(|place| 1u32 << place), Some(bit), "{name}");
+    }
+    assert_eq!(options.len(), super::properties::APPEARANCE_FLAGS.len(), "every option is read");
+}
+
 /// With `BLAM_TEST_H4EK`: the beam hole's tracer reads, draws its
 /// profiles from one marker to the other, and the kit's point-to-point
 /// systems all read onto their materials.
 #[test]
 fn kit_halo_4_tracers_read_and_run_between_their_markers() {
-    let Some(root) = kit_root(GameId::Halo4) else {
+    let Some(source) = kit_source(GameId::Halo4) else {
         return;
     };
-    let source = super::super::super::particles::loose_kit(&root, crate::core::game::GameId::Halo4);
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!("a kit is a loose folder")
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
     let path = "environments\\solo\\m90_sacrifice\\fx\\beams\\parts\\beam_beamhole";
-    let tag = load_referenced_tag_from_source(&source, path, "tracer_system", b"trac").expect(path);
+    let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
-    let tracer = read_tracer(
-        &crate::app::model_preview::load::TagReader::new(&source),
-        element,
-    )
-    .expect("its tracer");
+    let tracer = read_tracer(&reader, element).expect("its tracer");
     assert!(
         tracer
             .material
@@ -351,7 +387,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
             .contains("vs_tracer_profile_state_buffer")
     );
     assert!(
-        tracer.appearance & ORIGIN_FADED != 0,
+        tracer.tracer.appearance & ORIGIN_FADED != 0,
         "the beam hole fades from its origin"
     );
     let at = H4TracerAt {
@@ -363,11 +399,12 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),
-        seeds: seeds_of(0),
+        seeds: indexed_seeds(0),
         times: Arc::new(EffectTimes::read_nothing()),
         event: 0,
         lod: TracerLod::read(tag.root()),
         definition: Arc::new(tracer),
+        world_oriented: false,
     };
     let draw = at
         .draw(None, None, [10.0, 0.0, 0.0], 1.0, 0.0)
@@ -387,40 +424,21 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     );
     // Every point-to-point tracer in the kit reads onto its material.
     let (mut read, mut disabled, mut failures) = (0, 0, Vec::new());
-    let mut stack = vec![std::path::PathBuf::from(&root)];
-    while let Some(folder) = stack.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
+    for relative in tags_under(root, root, "tracer_system") {
+        let tag =
+            load_referenced_tag_from_source(&source, &relative, "tracer_system", *b"trac").unwrap();
+        if !has_flag(tag.root(), "tracer system flags", "point-to-point") {
+            continue;
+        }
+        for element in elements(tag.root(), "tracers") {
+            // The postprocess deletes these.
+            if has_flag(element, "flags", "disabled for debugging") {
+                disabled += 1;
                 continue;
             }
-            if path
-                .extension()
-                .is_none_or(|extension| extension != "tracer_system")
-            {
-                continue;
-            }
-            let relative = path.strip_prefix(&root).unwrap().with_extension("");
-            let relative = relative.to_string_lossy().replace('/', "\\");
-            let tag = load_referenced_tag_from_source(&source, &relative, "tracer_system", b"trac")
-                .unwrap();
-            if !has_flag(tag.root(), "tracer system flags", "point-to-point") {
-                continue;
-            }
-            for element in elements(tag.root(), "tracers") {
-                // The postprocess deletes these.
-                if has_flag(element, "flags", "disabled for debugging") {
-                    disabled += 1;
-                    continue;
-                }
-                match read_tracer(
-                    &crate::app::model_preview::load::TagReader::new(&source),
-                    element,
-                ) {
-                    Some(_) => read += 1,
-                    None => failures.push(relative.clone()),
-                }
+            match read_tracer(&reader, element) {
+                Some(_) => read += 1,
+                None => failures.push(relative.clone()),
             }
         }
     }

@@ -9,8 +9,8 @@
 
 use super::*;
 use crate::core::tag_path_completion::{
-    Catalog, FolderListing, Suggestion, SuggestionKind, Wanted, list_folder, split_typed,
-    suggestions,
+    Catalog, FolderListing, Suggestion, SuggestionKind, Wanted, add_seed_folders, list_folder,
+    split_typed, suggestions,
 };
 
 /// The most rows the list holds. A folder can hold thousands of tags; typing
@@ -30,6 +30,10 @@ pub(in crate::app) struct TagPathCompletion<'a> {
     /// A picked tag's text carries its extension. Tool command arguments
     /// name a tag without one, as their Browse button gives it.
     pub(in crate::app) extensions: bool,
+    /// Folders a container kit holds with no tag in them yet (its pending
+    /// folders), listed beside the entries' own. Moving a tag into one is
+    /// how such a folder becomes real, so a Move dialog has to offer it.
+    pub(in crate::app) seed_folders: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 /// When a box's list may open: once its text has been changed, so focusing
@@ -75,22 +79,31 @@ impl<'a> TagPathCompletion<'a> {
     ) -> Option<Self> {
         let catalog = match (entries, tags_root) {
             (Some(entries), _) => Catalog::Entries(entries),
-            (None, Some(root)) => Catalog::Loose { root, names },
+            (None, Some(root)) => Catalog::Loose { root, names, game },
             (None, None) => return None,
         };
-        Some(Self { catalog, wanted, game, extensions: true })
+        Some(Self { catalog, wanted, game, extensions: true, seed_folders: None })
     }
 
     /// What the kit at `kit` in `model` offers, for a dialog raised on it.
     pub(in crate::app) fn for_model_kit(model: &'a Model, kit: usize, wanted: Wanted<'a>) -> Option<Self> {
         let kit = model.kits.get(kit)?;
         let source = kit.source.as_ref()?;
-        let catalog = match &source.source {
-            TagSource::LooseFolder { root, .. } => Catalog::Loose { root, names: Some(&kit.names) },
-            TagSource::IoStoreContainerSet { .. } => Catalog::Entries(&source.entries),
+        let (catalog, seed_folders) = match &source.source {
+            TagSource::LooseFolder { root, .. } => (
+                Catalog::Loose {
+                    root,
+                    names: Some(&kit.names),
+                    game: source.game,
+                },
+                None,
+            ),
+            TagSource::IoStoreContainerSet { .. } => {
+                (Catalog::Entries(&source.entries), Some(&kit.pending_container_folders))
+            }
             _ => return None,
         };
-        Some(Self { catalog, wanted, game: source.game, extensions: true })
+        Some(Self { catalog, wanted, game: source.game, extensions: true, seed_folders })
     }
 
     /// Picked tags go in without their extension.
@@ -125,19 +138,27 @@ impl<'a> TagPathCompletion<'a> {
     }
 
     /// One folder's listing, read again at most once a second: the list is
-    /// drawn every frame it is open.
-    fn listing(&self, ctx: &egui::Context, folder: &str) -> FolderListing {
+    /// drawn every frame it is open. Shared, so a frame's read is a reference
+    /// count rather than two copies of a folder that can hold thousands of
+    /// tags.
+    fn listing(&self, ctx: &egui::Context, folder: &str) -> std::sync::Arc<FolderListing> {
         let catalog = self.catalog;
         match catalog {
-            Catalog::Loose { root, .. } => crate::app::shell::frame::recheck_cached(
+            Catalog::Loose { root, .. } => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
                 ("tag_path_completion", root, folder),
-                || list_folder(catalog, folder),
+                || std::sync::Arc::new(list_folder(catalog, folder)),
             ),
-            Catalog::Entries(entries) => crate::app::shell::frame::recheck_cached(
+            Catalog::Entries(entries) => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
-                ("tag_path_completion", entries.as_ptr() as usize, entries.len(), folder),
-                || list_folder(catalog, folder),
+                ("tag_path_completion", entries.as_ptr() as usize, entries.len(), folder, self.seed_folders),
+                || {
+                    let mut listing = list_folder(catalog, folder);
+                    if let Some(seeds) = self.seed_folders {
+                        add_seed_folders(&mut listing, folder, seeds.iter().map(String::as_str));
+                    }
+                    std::sync::Arc::new(listing)
+                },
             ),
         }
     }
@@ -295,10 +316,15 @@ mod tests {
             self.time += 1.0 / 60.0;
             let mut changed = false;
             let mut completion = TagPathCompletion {
-                catalog: Catalog::Loose { root: &self.fixture.root, names: Some(&self.names) },
+                catalog: Catalog::Loose {
+                    root: &self.fixture.root,
+                    names: Some(&self.names),
+                    game: None,
+                },
                 wanted: self.wanted,
                 game: Some(GameId::Halo3),
                 extensions: true,
+                seed_folders: None,
             };
             if self.bare {
                 completion = completion.without_extensions();
@@ -400,7 +426,16 @@ mod tests {
         assert!(TagPathCompletion::for_model_kit(&app.model, 0, Wanted::Folders).is_none());
         fixture.install(&mut app);
         let completion = TagPathCompletion::for_model_kit(&app.model, 0, Wanted::Folders).unwrap();
-        assert!(matches!(completion.catalog, Catalog::Loose { root, names: Some(_) } if root == fixture.root));
+        // The catalog carries the kit's game, which is what makes a loose
+        // `.shader` file Halo 3's `rmsh` rather than Halo 2's `shad`.
+        assert!(matches!(
+            completion.catalog,
+            Catalog::Loose {
+                root,
+                names: Some(_),
+                game: Some(GameId::Halo3)
+            } if root == fixture.root
+        ));
         assert_eq!(completion.game, Some(GameId::Halo3));
         assert!(TagPathCompletion::for_model_kit(&app.model, 5, Wanted::Folders).is_none());
     }

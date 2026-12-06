@@ -4,6 +4,16 @@
 use super::*;
 use crate::app::editor::field_display_meta;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum HelpPanelTab {
+    About,
+    Doc,
+    Tutorials,
+    ScriptDoc,
+    TagCompat,
+    MapNames,
+}
+
 pub(in crate::app) mod docs;
 pub(in crate::app) use docs::*;
 mod markdown;
@@ -30,6 +40,38 @@ pub(in crate::app) const SOUND_PLAYER_HELP_SECTION: &str = "Sound Player";
 pub(in crate::app) const BLOCK_EDITING_HELP_SECTION: &str = "Block and array editing";
 pub(in crate::app) const COMPARING_TAGS_HELP_SECTION: &str = "Comparing tags";
 
+/// A bundled SQLite database a Help tab opens on first use: not yet tried,
+/// open, or refused with the reason the tab shows instead.
+enum LazyDatabase {
+    Unloaded,
+    Loaded(rusqlite::Connection),
+    Failed(String),
+}
+
+impl LazyDatabase {
+    /// Why the database could not be opened or read, once it failed.
+    fn error(&self) -> Option<&str> {
+        match self {
+            LazyDatabase::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// `text` made literal for a SQL `LIKE ... ESCAPE '\'` pattern. Tag group
+/// and HaloScript names are full of underscores, which `LIKE` would otherwise
+/// read as "any one character".
+fn escape_like(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 /// Help: the About and help windows, tutorials, HaloScript and field docs, tag
 /// compatibility and map names.
 pub(in crate::app) struct HelpFeature {
@@ -39,7 +81,7 @@ pub(in crate::app) struct HelpFeature {
     pub(in crate::app) tutorials: Rc<TutorialsState>,
     /// Parsed-once documentation overlay (help/units + explanations) per group
     /// JSON, keyed by definition file path. Built lazily during render.
-    pub(in crate::app) def_docs_cache: HashMap<PathBuf, Rc<DefDocs>>,
+    pub(in crate::app) def_docs_cache: HashMap<PathBuf, std::sync::Arc<DefDocs>>,
 }
 
 /// What Help can be asked to do.
@@ -51,8 +93,8 @@ pub(in crate::app) enum HelpCommand {
     /// Open Help on the compatibility of one tag group crossing from one game
     /// to another.
     ShowTagCompat {
-        source_game: String,
-        target_game: String,
+        source_game: GameId,
+        target_game: GameId,
         group: String,
     },
     /// Ask where to write the compatibility rows on show, and write them.
@@ -62,9 +104,13 @@ pub(in crate::app) enum HelpCommand {
 impl Baboon {
     pub(in crate::app) fn apply_help_command(&mut self, command: HelpCommand) {
         match command {
+            // Only a feature's About button lifts Help above dialogs. Opened
+            // any other way it is an ordinary window again, so it does not
+            // stay over every modal shown for as long as it is open.
             HelpCommand::Open(tab) => {
                 let help = self.help_window();
                 help.tab = tab;
+                help.above_dialogs = false;
             }
             HelpCommand::ShowDocSection(section) => {
                 let help = self.help_window();
@@ -80,8 +126,9 @@ impl Baboon {
             } => {
                 let help = self.help_window();
                 help.tag_compat.ensure_loaded(&locate_help_docs_root());
-                help.tag_compat.focus(&source_game, &target_game, &group);
+                help.tag_compat.focus(source_game, target_game, &group);
                 help.tab = HelpPanelTab::TagCompat;
+                help.above_dialogs = false;
             }
             HelpCommand::ExportTagCompatSheet => self.export_tag_compat_sheet(),
         }

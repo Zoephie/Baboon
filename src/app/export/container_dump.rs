@@ -86,7 +86,7 @@ pub(in crate::app) fn dump_shipped_container_tags(
                         if cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        match write_shipped_entry(source, entry, output) {
+                        match catching_panics(|| write_shipped_entry(source, entry, output)) {
                             Ok(Some(size)) => {
                                 written.fetch_add(1, Ordering::Relaxed);
                                 bytes.fetch_add(size, Ordering::Relaxed);
@@ -107,10 +107,18 @@ pub(in crate::app) fn dump_shipped_container_tags(
                 })
             })
             .collect();
+        // Each tag's panic is caught where it is written, so a join error is
+        // a crash outside one; it is still a failure, never a silent loss.
         handles
             .into_iter()
-            .filter_map(|handle| handle.join().ok())
-            .flatten()
+            .flat_map(|handle| {
+                handle.join().unwrap_or_else(|panic| {
+                    vec![format!(
+                        "an extraction worker crashed: {}",
+                        crate::app::shell::worker::panic_detail(panic.as_ref())
+                    )]
+                })
+            })
             .collect()
     });
 
@@ -146,6 +154,18 @@ pub(in crate::app) fn dump_shipped_container_tags(
     })
 }
 
+/// Run one tag's write, a panic in it (a bad memory-mapped `.ucas` read)
+/// turned into that tag's failure, so the rest of its worker's share is still
+/// written and counted.
+fn catching_panics(write: impl FnOnce() -> anyhow::Result<Option<u64>>) -> anyhow::Result<Option<u64>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|panic| {
+        Err(anyhow::anyhow!(
+            "reading it crashed: {}",
+            crate::app::shell::worker::panic_detail(panic.as_ref())
+        ))
+    })
+}
+
 /// `Ok(None)` when no shipped pack carries this tag; otherwise the byte count.
 fn write_shipped_entry(
     source: &TagSource,
@@ -155,8 +175,12 @@ fn write_shipped_entry(
     let Some(bytes) = crate::core::source::read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    let relative = safe_relative_path(&entry.display_path)
-        .with_context(|| format!("no usable file name for {}", entry.display_path))?;
+    // Display paths come from container entries, never from a filesystem. A
+    // group with no friendly name falls back to its space-padded FOURCC, and a
+    // `..` joined onto the user's folder would write outside it; the engine's one
+    // rule takes the first as Windows writes it and refuses the second.
+    let relative = contained_path(&entry.display_path)
+        .map_err(|refused| anyhow::anyhow!("no usable file name: {refused}"))?;
     let path = output.join(relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -166,76 +190,133 @@ fn write_shipped_entry(
     Ok(Some(bytes.len() as u64))
 }
 
-/// A display path turned into a relative path safe to join onto an output root.
-///
-/// Display paths come from container entries rather than from a filesystem, so
-/// nothing has ever checked them against one. Two things bite on Windows: a
-/// group with no friendly name falls back to the space-padded FOURCC, which
-/// makes a file name ending in a space that cannot be created; and a `..` in a
-/// path joined onto the user's chosen folder writes outside it.
-fn safe_relative_path(display_path: &str) -> Option<PathBuf> {
-    let mut path = PathBuf::new();
-    let mut any = false;
-    // Split on both separators, not just a tag path's: the result is written to
-    // disk, where Windows reads either as one, so a `/` left inside a component
-    // could still carry a `..` out of the folder.
-    for component in display_path.split(['/', '\\']) {
-        let component = component.trim().trim_end_matches([' ', '.']);
-        if component.is_empty() || component == ".." || component.contains(':') {
-            continue;
-        }
-        path.push(component);
-        any = true;
-    }
-    any.then_some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A tag whose read panics is one failure with the panic in it, and the
+    /// writes after it in the same worker still run.
     #[test]
-    fn mirrors_the_display_path() {
-        assert_eq!(
-            safe_relative_path("levels/solo/c10/c10.scenario"),
-            Some(
-                PathBuf::from("levels")
-                    .join("solo")
-                    .join("c10")
-                    .join("c10.scenario")
+    fn a_tag_whose_read_panics_is_counted_as_failed() {
+        let crashed = catching_panics(|| panic!("ucas read out of range"));
+        let message = format!("{:#}", crashed.unwrap_err());
+        assert!(message.contains("ucas read out of range"), "{message}");
+        assert_eq!(catching_panics(|| Ok(Some(4))).unwrap(), Some(4));
+    }
+
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        use super::*;
+        use crate::core::test_kits::mount_ce_paks;
+
+        /// Bulk extraction writes the *shipped* payload to a mirror of the browser
+        /// tree.
+        ///
+        /// Run over a slice of the install rather than all of it: the layout, the
+        /// choice of payload, and the skip accounting are what can be wrong, and none of
+        /// them need forty thousand tags to show it.
+        #[test]
+        fn extracting_container_tags_mirrors_the_tree_with_shipped_bytes() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let sample = loaded
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
+                // Deliberately small. What can be wrong here is the layout, the choice
+                // of payload, and the skip accounting, and none of them need volume to
+                // show it — while a fixture that writes hundreds of files makes the
+                // whole suite's disk busy, and the index tests share one SQLite file.
+                .take(24)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!sample.is_empty(), "the mount enumerated container tags");
+
+            let output = crate::core::test_kits::unique_temp_path("dump");
+            let _ = std::fs::remove_dir_all(&output);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let report = crate::app::export::container_dump::dump_shipped_container_tags(
+                &loaded.source,
+                &sample,
+                &output,
+                &cancel,
+                &|_, _| {},
             )
-        );
-    }
+            .expect("extract sample");
 
-    #[test]
-    fn trims_a_padded_fourcc_extension() {
-        // `format_group_tag` pads a three-letter group to four, and a file name
-        // ending in a space cannot be created on Windows.
-        assert_eq!(
-            safe_relative_path("objects/foo.mat "),
-            Some(PathBuf::from("objects").join("foo.mat"))
-        );
-    }
+            assert_eq!(
+                report.written + report.skipped + report.failed,
+                sample.len(),
+                "every sampled tag is accounted for"
+            );
+            assert!(report.written > 0, "the sample produced files");
+            assert!(!report.cancelled);
+            // Failures are named rather than swallowed. Not asserted to be zero: a run
+            // over the whole install turns up a handful of payloads the Oodle decoder
+            // rejects, and the contract is that those are reported and the rest are
+            // still written — not that the game decompresses perfectly.
+            assert_eq!(
+                report.failures.len(),
+                report.failed.min(20),
+                "every failure up to the report cap is named"
+            );
 
-    #[test]
-    fn refuses_to_escape_the_output_root() {
-        assert_eq!(
-            safe_relative_path("../../windows/system32/foo.scenario"),
-            Some(
-                PathBuf::from("windows")
-                    .join("system32")
-                    .join("foo.scenario")
+            for entry in &sample {
+                let path = output.join(&entry.display_path);
+                let shipped = match crate::core::source::read_shipped_entry_bytes(&loaded.source, entry) {
+                    Ok(shipped) => shipped,
+                    // Unreadable here means unreadable for the extraction too, and it is
+                    // already counted in `failed`.
+                    Err(_) => continue,
+                };
+                let Some(shipped) = shipped else {
+                    // Mod-only: counted as skipped, and nothing written for it.
+                    assert!(!path.exists(), "{} is mod-only", entry.display_path);
+                    continue;
+                };
+                // `display_path` is the browser's own path, so joining it onto the
+                // output root is the whole layout claim.
+                let written =
+                    std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                assert_eq!(
+                    written, shipped,
+                    "{} was extracted verbatim from the shipped pack",
+                    entry.display_path
+                );
+            }
+            let _ = std::fs::remove_dir_all(&output);
+        }
+
+        /// Cancelling stops the run and still reports what it managed, rather than
+        /// failing outright — a partial extraction has files on disk worth naming.
+        #[test]
+        fn a_cancelled_extraction_reports_what_it_wrote() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let sample = loaded
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
+                .take(24)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!sample.is_empty());
+            let output = crate::core::test_kits::unique_temp_path("dump-cancel");
+            let _ = std::fs::remove_dir_all(&output);
+            // Already cancelled: every worker breaks on its first check, so nothing is
+            // read and the run is still a reported outcome rather than an error.
+            let cancel = std::sync::atomic::AtomicBool::new(true);
+            let report = crate::app::export::container_dump::dump_shipped_container_tags(
+                &loaded.source,
+                &sample,
+                &output,
+                &cancel,
+                &|_, _| {},
             )
-        );
-        assert_eq!(
-            safe_relative_path("c:/absolute/foo.scenario"),
-            Some(PathBuf::from("absolute").join("foo.scenario"))
-        );
-    }
-
-    #[test]
-    fn rejects_a_path_with_nothing_left() {
-        assert_eq!(safe_relative_path("../.."), None);
-        assert_eq!(safe_relative_path(""), None);
+            .expect("a cancelled run is not a failure");
+            assert!(report.cancelled);
+            assert_eq!(report.written, 0);
+            assert_eq!(report.failed, 0);
+            let _ = std::fs::remove_dir_all(&output);
+        }
     }
 }

@@ -25,6 +25,14 @@ pub(in crate::app) trait Dialog: Any {
     fn instance(&self) -> u64 {
         0
     }
+
+    /// Whether an open dialog stays as it is when another of its type and
+    /// instance is opened, instead of being replaced. A dialog holding a draft
+    /// the user has not saved says so: replacing it dropped the draft without
+    /// a prompt, and with it the state its close path restores.
+    fn kept_when_reopened(&self) -> bool {
+        false
+    }
 }
 
 /// Other features' state a dialog may read while it draws, lent by the
@@ -35,6 +43,8 @@ pub(in crate::app) struct AppReads<'a> {
     pub(in crate::app) search: &'a SearchFeature,
     pub(in crate::app) shell: &'a ShellFeature,
     pub(in crate::app) editor: &'a crate::app::editor::EditorFeature,
+    /// Whether the focused kit's terminal is running a command.
+    pub(in crate::app) terminal_running: bool,
 }
 
 /// The [`AppReads`] of an application, borrowed beside its dialogs.
@@ -45,6 +55,7 @@ macro_rules! app_reads {
             search: &$app.search,
             shell: &$app.shell,
             editor: &$app.editor,
+            terminal_running: $app.terminal().running,
         }
     };
 }
@@ -71,6 +82,7 @@ impl DialogHost {
     pub(in crate::app) fn open_boxed(&mut self, dialog: Box<dyn Dialog>) {
         let key = key_of(&*dialog);
         match self.open.iter_mut().find(|open| key_of(&***open) == key) {
+            Some(slot) if slot.kept_when_reopened() => {}
             Some(slot) => *slot = dialog,
             None => self.open.push(dialog),
         }
@@ -151,6 +163,29 @@ mod tests {
         fn show(&mut self, _cx: &Ctx, _: &AppReads) -> bool {
             true
         }
+    }
+
+    /// A dialog holding a draft of its own.
+    struct Draft(u32);
+
+    impl Dialog for Draft {
+        fn show(&mut self, _cx: &Ctx, _: &AppReads) -> bool {
+            true
+        }
+
+        fn kept_when_reopened(&self) -> bool {
+            true
+        }
+    }
+
+    /// A dialog that keeps its draft is left as it is when opened again.
+    #[test]
+    fn a_dialog_that_keeps_its_draft_is_not_replaced_by_reopening() {
+        let mut host = DialogHost::default();
+        host.open(Draft(1));
+        host.open(Draft(2));
+        assert_eq!(host.open.len(), 1);
+        assert_eq!(host.get::<Draft>().map(|draft| draft.0), Some(1));
     }
 
     /// Opening a dialog of an open type and instance replaces it in place; a

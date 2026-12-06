@@ -9,9 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parse::{
-    Direction, Expression, Function, Program, Scalar, Statement, TextureKind, Type, Variable,
+    Direction, Expression, Function, Interpolation, Program, Scalar, Statement, TextureKind, Type, Variable,
 };
 use super::pre::number_value;
+use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -30,10 +31,15 @@ pub(crate) struct Interface {
 #[derive(Debug, Clone)]
 pub(crate) struct Translated {
     pub(crate) source: String,
-    /// Uniforms the entry point reads: name, then type.
+    /// Uniforms the entry point reads: name, then type. Names are as the
+    /// GLSL declares them, which is the HLSL name but for one GLSL reserves
+    /// (`texture`), which gains a trailing `_`.
     pub(crate) uniforms: Vec<(String, Type)>,
+    /// Textures the entry point reads, named as [`Translated::uniforms`] are.
     pub(crate) textures: Vec<(String, TextureKind)>,
-    /// What a caller must feed; the preview binds these by name.
+    /// The vertex inputs the entry reads. The preview binds its attributes
+    /// by the GLSL names the source declares, so only tests and the shader
+    /// sweeps read this list.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) attributes: Vec<Interface>,
 }
@@ -63,7 +69,9 @@ void hlsl_clip(vec3 x) { if (any(lessThan(x, vec3(0.0)))) discard; }
 void hlsl_clip(vec4 x) { if (any(lessThan(x, vec4(0.0)))) discard; }
 ";
 
-const RESERVED_FIELDS: [&str; 22] = [
+/// HLSL names that GLSL reserves or defines as a built-in, which a struct
+/// field, uniform or texture of that name would break or shadow.
+const RESERVED_NAMES: [&str; 22] = [
     "input", "output", "sample", "texture", "filter", "common", "partition", "active", "smooth", "flat",
     "noise", "half", "fixed", "precision", "attribute", "varying", "buffer", "shared", "patch",
     "subroutine", "image", "resource",
@@ -188,6 +196,24 @@ fn array_suffix(ty: &Type) -> String {
     }
 }
 
+/// The item of a flat-stored nested array starting at `offset` in `base`.
+/// An item that is itself an array reads as a constructor over all the leaves
+/// it holds (GLSL 4.10 has no arrays of arrays, so every level is the same
+/// flat run), remembering where it starts so it can be indexed further.
+fn flat_item(base: &str, offset: String, item: &Type) -> Code {
+    let Some(length) = flat_length(item) else {
+        return Code::new(format!("{base}[{offset}]"), item.clone());
+    };
+    let mut leaf = item;
+    while let Type::Array(inner, _) = leaf {
+        leaf = inner;
+    }
+    let items: Vec<_> = (0..length).map(|at| format!("{base}[{offset} + {at}]")).collect();
+    let mut code = Code::new(format!("{}[{length}]({})", glsl_base(leaf), items.join(", ")), item.clone());
+    code.flat = Some((base.to_owned(), offset));
+    code
+}
+
 fn flat_length(ty: &Type) -> Option<usize> {
     let Type::Array(element, length) = ty else {
         return None;
@@ -227,7 +253,7 @@ fn number_code(text: &str) -> Code {
 struct Emitter<'a> {
     program: &'a Program,
     stage: Stage,
-    /// Vertex input semantics fed as integers ([`translate_with_integer_inputs`]).
+    /// Vertex input semantics fed as integers ([`TranslateOptions::integer_inputs`]).
     integer_inputs: &'a [&'a str],
     scopes: Vec<HashMap<Arc<str>, Code>>,
     functions: HashMap<usize, String>,
@@ -251,44 +277,29 @@ struct Emitter<'a> {
     returns: Type,
 }
 
-pub(crate) fn translate(program: &Program, entry: &str, stage: Stage) -> Result<Translated, String> {
-    translate_with(program, entry, stage, &[])
+/// What a translation takes beyond the program, entry and stage. The
+/// default is a plain entry point: no arguments, every input a float.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TranslateOptions<'a> {
+    /// An effect pass's arguments to `entry`: its `uniform` parameters take
+    /// them in order, as fxc binds them. With none they are left unset.
+    pub(crate) arguments: &'a [Expression],
+    /// Vertex input semantics (upper case, `POSITION1`) the caller's buffer
+    /// holds as integers: an input HLSL types as an integer arrives as one,
+    /// its bits intact, where every other arrives as a float. A packed
+    /// `uint` past 24 bits is not a float.
+    pub(crate) integer_inputs: &'a [&'a str],
 }
 
-/// [`translate`] for a vertex stage whose `integer_inputs` (semantics,
-/// upper case, `POSITION1`) the caller's buffer holds as integers: an input
-/// HLSL types as an integer arrives as one, its bits intact, where every
-/// other arrives as a float. A packed `uint` past 24 bits is not a float.
-pub(crate) fn translate_with_integer_inputs(
+/// `entry` of `program` as GLSL for `stage`, with `options`' arguments and
+/// integer inputs.
+pub(crate) fn translate(
     program: &Program,
     entry: &str,
     stage: Stage,
-    integer_inputs: &[&str],
+    options: &TranslateOptions<'_>,
 ) -> Result<Translated, String> {
-    translate_full(program, entry, stage, &[], integer_inputs)
-}
-
-/// [`translate`] for an effect pass that compiles `entry` with `arguments`:
-/// its `uniform` parameters take them in order, as fxc binds them. With
-/// none, they are left as [`translate`] leaves them, unset.
-pub(crate) fn translate_with(
-    program: &Program,
-    entry: &str,
-    stage: Stage,
-    arguments: &[Expression],
-) -> Result<Translated, String> {
-    translate_full(program, entry, stage, arguments, &[])
-}
-
-/// [`translate_with`] and [`translate_with_integer_inputs`] at once: an
-/// effect pass's `arguments`, and the inputs fed as integers.
-pub(crate) fn translate_full(
-    program: &Program,
-    entry: &str,
-    stage: Stage,
-    arguments: &[Expression],
-    integer_inputs: &[&str],
-) -> Result<Translated, String> {
+    let TranslateOptions { arguments, integer_inputs } = *options;
     let index = program
         .functions
         .iter()
@@ -354,12 +365,26 @@ fn identifier_count(text: &str, identifier: &str) -> usize {
         .count()
 }
 
-/// A system value semantic with its index 0 written out (`SV_Position0`, as
-/// Halo 4's particle interpolators spell it), as it is without.
-fn system_semantic(upper: &str) -> String {
-    match upper.strip_suffix('0') {
-        Some(base) if base.starts_with("SV_") && !base.ends_with(|c: char| c.is_ascii_digit()) && base != "SV_TARGET" => base.to_owned(),
-        _ => upper.to_owned(),
+/// An upper-cased semantic in the one spelling the stages share. D3D reads
+/// `TEXCOORD` and `TEXCOORD0` (and `COLOR`/`COLOR0`, ...) as one semantic,
+/// so a vertex stage writing one spelling and a pixel stage reading the other
+/// must still meet: an ordinary semantic always carries its index
+/// (`TEXCOORD0`), the spelling the kits' shaders and the preview's own
+/// stages use most. A system value goes the other way, its index 0 dropped
+/// (`SV_Position0`, as Halo 4's particle interpolators spell it, is
+/// `SV_POSITION`), since those name GL built-ins rather than attributes; a
+/// target keeps its spelling, which [`target_index`] reads either way.
+fn canonical_semantic(upper: &str) -> String {
+    let indexed = upper.ends_with(|c: char| c.is_ascii_digit());
+    if upper.starts_with("SV_") {
+        match upper.strip_suffix('0') {
+            Some(base) if !base.ends_with(|c: char| c.is_ascii_digit()) && base != "SV_TARGET" => base.to_owned(),
+            _ => upper.to_owned(),
+        }
+    } else if indexed {
+        upper.to_owned()
+    } else {
+        format!("{upper}0")
     }
 }
 
@@ -368,18 +393,73 @@ fn varying_name(semantic: &str) -> String {
     format!("v_{}", semantic.to_ascii_uppercase())
 }
 
+/// A whole row of a nested array (`n[i]` of `float4 n[4][3]`) is read as a
+/// constructor over the flat storage, which is no place to write to. Element
+/// writes (`n[i][j]`) go to the storage itself and are fine.
+fn refuse_row_write(target: &Code) -> Result<(), String> {
+    if target.flat.is_some() && matches!(target.ty, Type::Array(..)) {
+        return Err("assignment to a whole row of a nested array".to_owned());
+    }
+    Ok(())
+}
+
+/// An array-typed vertex input, interpolant or output (`float4 t[2] :
+/// TEXCOORD0`). HLSL gives each element the next semantic index; the stage
+/// interface here declares one value per semantic, so the array would lose
+/// its suffix and be assigned to a single vector, which GLSL rejects. Refused
+/// so the preview falls back rather than failing to compile.
+fn refuse_array_interface(ty: &Type, semantic: &str) -> Result<(), String> {
+    if matches!(ty, Type::Array(..)) {
+        return Err(format!("array interface values are not supported ({semantic})"));
+    }
+    Ok(())
+}
+
+/// How many sizes `GetDimensions` writes for a texture of `kind`: a layered
+/// texture's layer count is its last.
+fn size_axes(kind: TextureKind) -> usize {
+    match kind {
+        TextureKind::Line | TextureKind::Bytes => 1,
+        TextureKind::Flat | TextureKind::Cube => 2,
+        TextureKind::FlatArray | TextureKind::Volume => 3,
+    }
+}
+
+/// The integer texel offset a sample of `kind` takes, or `None` where GLSL
+/// allows none (a cube).
+fn texel_offset_type(kind: TextureKind) -> Option<Type> {
+    match kind {
+        TextureKind::Line => Some(Type::Scalar(Scalar::Int)),
+        TextureKind::Flat | TextureKind::FlatArray => Some(Type::Vector(Scalar::Int, 2)),
+        TextureKind::Volume => Some(Type::Vector(Scalar::Int, 3)),
+        TextureKind::Cube | TextureKind::Bytes => None,
+    }
+}
+
+/// The gradient `SampleGrad` takes for `kind`: one per texel dimension.
+fn gradient_type(kind: TextureKind) -> Type {
+    match kind {
+        TextureKind::Line | TextureKind::Bytes => Type::Scalar(Scalar::Float),
+        TextureKind::Flat | TextureKind::FlatArray => Type::Vector(Scalar::Float, 2),
+        TextureKind::Volume | TextureKind::Cube => Type::Vector(Scalar::Float, 3),
+    }
+}
+
 fn target_index(semantic: &str) -> Option<usize> {
     let upper = semantic.to_ascii_uppercase();
     let digits = upper.strip_prefix("SV_TARGET").or_else(|| upper.strip_prefix("COLOR"))?;
     if digits.is_empty() { Some(0) } else { digits.parse().ok() }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     fn resolved(&mut self, variable: &Variable) -> Result<Type, String> {
         let mut ty = variable.ty.clone();
         for dimension in variable.dimensions.iter().rev() {
             let length = dimension.as_ref().map(|dimension| self.constant(dimension)).transpose()?;
-            ty = Type::Array(Box::new(ty), length.map(|length| length as usize));
+            let length = length
+                .map(|length| usize::try_from(length).map_err(|_| format!("array length {length} is negative")))
+                .transpose()?;
+            ty = Type::Array(Box::new(ty), length);
         }
         Ok(ty)
     }
@@ -397,15 +477,23 @@ impl Emitter<'_> {
                 self.constant(&init)
             }
             Expression::Cast(_, value) => self.constant(value),
-            Expression::Unary(mark, value) if &**mark == "-" => Ok(-self.constant(value)?),
+            Expression::Unary(mark, value) if &**mark == "-" => {
+                self.constant(value)?.checked_neg().ok_or_else(|| "a constant overflows".to_owned())
+            }
             Expression::Binary(mark, left, right) => {
                 let (left, right) = (self.constant(left)?, self.constant(right)?);
+                // Kit source can hold any constant: an overflow is an error,
+                // never a panic or a silently wrapped length.
+                let overflow = || "a constant overflows".to_owned();
                 match &**mark {
-                    "+" => Ok(left + right),
-                    "-" => Ok(left - right),
-                    "*" => Ok(left * right),
+                    "+" => left.checked_add(right).ok_or_else(overflow),
+                    "-" => left.checked_sub(right).ok_or_else(overflow),
+                    "*" => left.checked_mul(right).ok_or_else(overflow),
                     "/" => left.checked_div(right).ok_or_else(|| "divides by zero".to_owned()),
-                    "<<" => Ok(left << right),
+                    "<<" => u32::try_from(right)
+                        .ok()
+                        .and_then(|shift| left.checked_shl(shift))
+                        .ok_or_else(overflow),
                     _ => Err(format!("{mark} in a constant")),
                 }
             }
@@ -431,7 +519,7 @@ impl Emitter<'_> {
                 Type::Vector(_, width) => width,
                 ref other => return Err(format!("assignment to a constructed part of {other:?}")),
             };
-            let share = Code::new(format!("{temporary}.{}", &"xyzw"[at..at + width]), match width {
+            let share = Code::new(format!("{temporary}.{}", swizzle(at..at + width)?), match width {
                 1 => Type::Scalar(scalar),
                 width => Type::Vector(scalar, width),
             });
@@ -464,7 +552,7 @@ impl Emitter<'_> {
         for field in fields {
             let ty = self.resolved(field)?;
             self.use_type(&ty)?;
-            text.push_str(&format!("    {};\n", declaration(&ty, &field_name(&field.name))));
+            let _ = writeln!(text, "    {};", declaration(&ty, &field_name(&field.name)));
         }
         text.push_str("};\n");
         self.structs.push(name.clone());
@@ -480,7 +568,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn struct_fields(&self, name: &str) -> Result<&[Variable], String> {
+    fn struct_fields(&self, name: &str) -> Result<&'a [Variable], String> {
         let found = self.program.structs.iter().find(|(known, _)| &**known == name);
         found.map(|(_, fields)| fields.as_slice()).ok_or_else(|| format!("no struct {name}"))
     }
@@ -505,6 +593,9 @@ impl Emitter<'_> {
         let ty = self.resolved(variable)?;
         self.use_type(&ty)?;
         let name = variable.name.to_string();
+        // What a uniform or texture is declared as; a GLSL keyword or
+        // built-in (`texture`, `sample`) would fail to compile or shadow it.
+        let uniform = glsl_safe_name(&name);
         if let Type::Named(pair) = &ty
             && pair_kind(pair).is_some()
         {
@@ -525,9 +616,9 @@ impl Emitter<'_> {
                 return Ok(code);
             }
             Type::Texture(kind) => {
-                self.global_lines.push((index, format!("uniform {} {name};\n", sampler_type(*kind))));
-                self.textures.push((name.clone(), *kind));
-                let code = Code::new(name, ty);
+                self.global_lines.push((index, format!("uniform {} {uniform};\n", sampler_type(*kind))));
+                self.textures.push((uniform.clone(), *kind));
+                let code = Code::new(uniform, ty);
                 self.globals.insert(index, code.clone());
                 return Ok(code);
             }
@@ -535,18 +626,29 @@ impl Emitter<'_> {
             // `ByteAddressBuffer` is.
             Type::Structured(element) => {
                 self.use_type(element)?;
-                self.global_lines.push((index, format!("uniform usamplerBuffer {name};\n")));
-                self.textures.push((name.clone(), TextureKind::Bytes));
-                let code = Code::new(name, ty.clone());
+                self.global_lines.push((index, format!("uniform usamplerBuffer {uniform};\n")));
+                self.textures.push((uniform.clone(), TextureKind::Bytes));
+                let code = Code::new(uniform, ty.clone());
                 self.globals.insert(index, code.clone());
                 return Ok(code);
             }
             _ => {}
         }
+        if variable.init.is_none() && variable.is_static {
+            // A private global the shader writes: zeroed at `main`, as HLSL
+            // starts it. As a uniform, a write to it failed to compile.
+            let glsl = format!("g_{name}");
+            let code = Code::new(glsl.clone(), ty.clone());
+            self.globals.insert(index, code.clone());
+            self.global_lines.push((index, format!("{};\n", declaration(&ty, &glsl))));
+            let zero = self.zero(&ty)?;
+            self.global_inits.push((index, format!("    {glsl} = {zero};\n")));
+            return Ok(code);
+        }
         let Some(init) = &variable.init else {
-            self.global_lines.push((index, format!("uniform {};\n", declaration(&ty, &name))));
-            self.uniforms.push((name.clone(), ty.clone()));
-            let code = Code::new(name, ty);
+            self.global_lines.push((index, format!("uniform {};\n", declaration(&ty, &uniform))));
+            self.uniforms.push((uniform.clone(), ty.clone()));
+            let code = Code::new(uniform, ty);
             self.globals.insert(index, code.clone());
             return Ok(code);
         };
@@ -560,11 +662,20 @@ impl Emitter<'_> {
         let value = self.convert_init(init, &ty);
         self.scopes = scopes;
         let value = value?;
+        // A write-back of an `out` argument would have to follow the
+        // assignment, and there is nowhere to put it in an initializer list;
+        // it used to be dropped, leaving the variable unwritten.
+        if !self.after.is_empty() {
+            (self.before, self.after) = saved;
+            return Err(format!(
+                "the initializer of {name} passes an out argument of another shape, which is not supported"
+            ));
+        }
         let mut line = String::new();
         for hoisted in std::mem::take(&mut self.before) {
             line.push_str(&hoisted);
         }
-        line.push_str(&format!("    {glsl} = {};\n", value.text));
+        let _ = writeln!(line, "    {glsl} = {};", value.text);
         (self.before, self.after) = saved;
         self.global_inits.push((index, line));
         Ok(code)
@@ -619,6 +730,34 @@ impl Emitter<'_> {
             return self.convert(value, ty);
         };
         match ty {
+            // A nested array is stored flat, so its initializer is one run of
+            // leaves whatever its braces: `{{a, b}, {c, d}}` for `float2 g[2][2]`
+            // is `vec2[4](a, b, c, d)`, matching the declaration `vec2 g[4]`.
+            Type::Array(element, length) if matches!(**element, Type::Array(..)) => {
+                let mut leaf: &Type = element;
+                while let Type::Array(inner, _) = leaf {
+                    leaf = inner;
+                }
+                let mut flat = Vec::new();
+                self.flatten(items, &mut flat)?;
+                let mut leaves = Vec::new();
+                if flat.iter().all(|code| code.ty == *leaf) {
+                    leaves.extend(flat.into_iter().map(|code| code.text));
+                } else if flat.iter().all(|code| matches!(code.ty, Type::Scalar(_))) {
+                    for chunk in flat.chunks(component_count(leaf).max(1)) {
+                        let inner: Vec<_> = chunk.iter().map(|code| code.text.clone()).collect();
+                        leaves.push(format!("{}({})", glsl_base(leaf), inner.join(", ")));
+                    }
+                } else {
+                    return Err("a nested array initializer mixing shapes".to_owned());
+                }
+                let per_item = flat_length(element).unwrap_or(1).max(1);
+                let outer = length.unwrap_or(leaves.len().div_ceil(per_item));
+                Ok(Code::new(
+                    format!("{}[{}]({})", glsl_base(leaf), leaves.len(), leaves.join(", ")),
+                    Type::Array(element.clone(), Some(outer)),
+                ))
+            }
             Type::Array(element, length) => {
                 let length = length.unwrap_or(items.len());
                 let mut parts = Vec::with_capacity(length);
@@ -644,6 +783,23 @@ impl Emitter<'_> {
                 self.use_struct(name)?;
                 let program = self.program;
                 let (_, fields) = program.structs.iter().find(|(known, _)| known == name).ok_or("no struct")?;
+                if items.len() != fields.len() {
+                    // HLSL reads the list as one run of scalars across the
+                    // members: `{0.5, 0.25, 1}` for `{ float2 uv; float w; }`
+                    // is `uv = (0.5, 0.25)`, `w = 1`.
+                    let mut flat = Vec::new();
+                    self.flatten(items, &mut flat)?;
+                    let mut scalars = Vec::with_capacity(flat.len());
+                    for code in flat {
+                        self.split_into_scalars(code, &mut scalars)?;
+                    }
+                    let mut scalars = scalars.into_iter();
+                    let text = self.init_from_scalars(ty, &mut scalars)?;
+                    if scalars.next().is_some() {
+                        return Err(format!("too many values to initialize {name}"));
+                    }
+                    return Ok(Code::new(text, ty.clone()));
+                }
                 let mut parts = Vec::new();
                 for (field, item) in fields.iter().zip(items) {
                     let ty = self.resolved(field)?;
@@ -666,6 +822,59 @@ impl Emitter<'_> {
         }
     }
 
+    /// `code`'s scalars, in order: itself, or a vector's components.
+    fn split_into_scalars(&mut self, code: Code, output: &mut Vec<Code>) -> Result<(), String> {
+        match &code.ty {
+            Type::Scalar(_) => output.push(code),
+            Type::Vector(scalar, size) => {
+                for axis in 0..*size {
+                    output.push(Code::new(format!("({}).{}", code.text, swizzle(axis..axis + 1)?), Type::Scalar(*scalar)));
+                }
+            }
+            other => return Err(format!("a {other:?} in a flattened initializer")),
+        }
+        Ok(())
+    }
+
+    /// The next of `scalars`, as a `scalar`.
+    fn next_scalar(&mut self, scalar: Scalar, scalars: &mut impl Iterator<Item = Code>) -> Result<String, String> {
+        let value = scalars.next().ok_or("too few values in an initializer")?;
+        Ok(self.convert(value, &Type::Scalar(scalar))?.text)
+    }
+
+    /// The GLSL value of `ty` built from the next scalars of `scalars`, as
+    /// HLSL fills a flattened initializer list member by member.
+    fn init_from_scalars(&mut self, ty: &Type, scalars: &mut impl Iterator<Item = Code>) -> Result<String, String> {
+        match ty {
+            Type::Scalar(scalar) => self.next_scalar(*scalar, scalars),
+            Type::Vector(scalar, _) | Type::Matrix(scalar, ..) => {
+                let mut parts = Vec::with_capacity(component_count(ty));
+                for _ in 0..component_count(ty) {
+                    parts.push(self.next_scalar(*scalar, scalars)?);
+                }
+                Ok(format!("{}({})", glsl_base(ty), parts.join(", ")))
+            }
+            Type::Named(name) => {
+                self.use_struct(name)?;
+                let fields = self.struct_fields(name)?;
+                let mut parts = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let field_type = self.resolved(field)?;
+                    parts.push(self.init_from_scalars(&field_type, scalars)?);
+                }
+                Ok(format!("T_{name}({})", parts.join(", ")))
+            }
+            Type::Array(element, Some(length)) if !matches!(**element, Type::Array(..)) => {
+                let mut parts = Vec::with_capacity(*length);
+                for _ in 0..*length {
+                    parts.push(self.init_from_scalars(element, scalars)?);
+                }
+                Ok(format!("{}[{length}]({})", glsl_base(element), parts.join(", ")))
+            }
+            other => Err(format!("cannot fill {other:?} from a flattened initializer")),
+        }
+    }
+
     fn convert(&mut self, value: Code, to: &Type) -> Result<Code, String> {
         if value.ty == *to {
             return Ok(value);
@@ -673,7 +882,11 @@ impl Emitter<'_> {
         let done = |text: String| Ok(Code::new(text, to.clone()));
         match (&value.ty, to) {
             (Type::Scalar(from), Type::Scalar(scalar)) => match (from, scalar) {
-                (Scalar::Int, Scalar::Float) => done(if value.text.parse::<i64>().is_ok() {
+                // A leading zero makes an integer literal octal, which a
+                // float literal would read as decimal.
+                (Scalar::Int, Scalar::Float) => done(if value.text.parse::<i64>().is_ok()
+                    && !(value.text.len() > 1 && value.text.starts_with('0'))
+                {
                     float_text(&value.text)
                 } else {
                     format!("float({})", value.text)
@@ -689,13 +902,13 @@ impl Emitter<'_> {
                 let parts = vec![single.text; rows * columns];
                 done(format!("{}({})", glsl_base(to), parts.join(", ")))
             }
-            (Type::Vector(..), Type::Scalar(scalar)) => {
+            (Type::Vector(from, _), Type::Scalar(scalar)) => {
                 let first = format!("{}.x", value.text);
-                self.convert(Code::new(first, with_scalar(&Type::Scalar(scalar_of(&value.ty).unwrap()), scalar_of(&value.ty).unwrap())), &Type::Scalar(*scalar))
+                self.convert(Code::new(first, Type::Scalar(*from)), &Type::Scalar(*scalar))
             }
             (Type::Vector(from, size), Type::Vector(scalar, wanted)) => {
                 let shape = if wanted < size {
-                    format!("{}.{}", value.text, &"xyzw"[..*wanted])
+                    format!("{}.{}", value.text, swizzle(0..*wanted)?)
                 } else if wanted == size {
                     value.text.clone()
                 } else {
@@ -708,11 +921,19 @@ impl Emitter<'_> {
                 done(format!("{}({shape})", glsl_base(to)))
             }
             (Type::Matrix(..), Type::Matrix(..)) => done(format!("{}({})", glsl_base(to), value.text)),
-            (Type::Matrix(_, 1, _), Type::Vector(..)) => {
-                let row = Code::new(format!("{}[0]", value.text), Type::Vector(Scalar::Float, 4));
+            (Type::Matrix(scalar, 1, columns), Type::Vector(..)) => {
+                // The row has the matrix's own width and scalar, so a
+                // narrower row still widens to the wanted vector.
+                let row = Code::new(format!("{}[0]", value.text), Type::Vector(*scalar, *columns));
                 self.convert(row, to)
             }
+            // HLSL's `(S)x` fills every member with x; only zero is
+            // spelled here, so any other value is refused, not zeroed.
             (Type::Scalar(_), Type::Named(_) | Type::Array(..)) => {
+                let literal = value.text.trim_end_matches(['u', 'U', 'f', 'F', 'h', 'H', 'l', 'L']);
+                if literal.parse::<f64>().ok() != Some(0.0) {
+                    return Err(format!("filling {to:?} with {} is not supported", value.text));
+                }
                 let zero = self.zero(to)?;
                 done(zero)
             }
@@ -850,11 +1071,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn flushed(&mut self, line: String, text: &mut String) {
+    fn flushed(&mut self, line: &str, text: &mut String) {
         for hoisted in std::mem::take(&mut self.before) {
             text.push_str(&hoisted);
         }
-        text.push_str(&line);
+        text.push_str(line);
         for hoisted in std::mem::take(&mut self.after) {
             text.push_str(&hoisted);
         }
@@ -902,20 +1123,21 @@ impl Emitter<'_> {
                         Some(value) => format!("{} = {};\n", declaration(&ty, &glsl), value.text),
                         None => format!("{};\n", declaration(&ty, &glsl)),
                     };
-                    self.flushed(line, text);
+                    self.flushed(&line, text);
                     self.declare(&variable.name, Code::new(glsl, ty));
                 }
             }
             Statement::Expression(expression) => {
                 let value = self.expression(expression)?;
                 if !value.text.is_empty() {
-                    self.flushed(format!("{};\n", value.text), text);
+                    self.flushed(&format!("{};\n", value.text), text);
                 }
             }
-            Statement::Block(statements) => self.scoped_statement(&Statement::Block(statements.clone()), text)?,
+            Statement::Block(_) => self.scoped_statement(statement, text)?,
             Statement::If(condition, then, otherwise) => {
                 let condition = self.truth(condition)?;
-                self.flushed(format!("if ({condition})\n"), text);
+                let condition = self.settled(condition, text);
+                let _ = writeln!(text, "if ({condition})");
                 self.scoped_statement(then, text)?;
                 if let Some(otherwise) = otherwise {
                     text.push_str("else\n");
@@ -929,39 +1151,98 @@ impl Emitter<'_> {
                     self.statement(init, text)?;
                 }
                 let condition = match condition {
-                    Some(condition) => self.truth(condition)?,
-                    None => String::new(),
+                    Some(condition) => Some(self.truth(condition)?),
+                    None => None,
                 };
+                let condition_hoists = self.take_hoists();
                 let step = match step {
                     Some(step) => self.expression(step)?.text,
                     None => String::new(),
                 };
-                self.flushed(format!("for (; {condition}; {step})\n"), text);
+                let step_hoists = self.take_hoists();
+                if condition_hoists.0.is_empty()
+                    && condition_hoists.1.is_empty()
+                    && step_hoists.0.is_empty()
+                    && step_hoists.1.is_empty()
+                {
+                    let condition = condition.as_ref().map_or("", |condition| condition.text.as_str());
+                    let _ = writeln!(text, "for (; {condition}; {step})");
+                } else {
+                    // A hoist in the header would run once, before the loop,
+                    // and a write-back after it would become the loop's body.
+                    // The step goes at the top, skipped on the first pass, so
+                    // `continue` still reaches it; the test follows it.
+                    let first = self.temporary();
+                    let _ = writeln!(text, "for (bool {first} = true; ; {first} = false) {{");
+                    if !step.is_empty() {
+                        let _ = writeln!(text, "if (!{first}) {{");
+                        (self.before, self.after) = step_hoists;
+                        self.flushed(&format!("{step};\n"), text);
+                        text.push_str("}\n");
+                    }
+                    if let Some(condition) = condition {
+                        (self.before, self.after) = condition_hoists;
+                        let condition = self.settled(condition, text);
+                        let _ = writeln!(text, "if (!({condition})) break;");
+                    }
+                    self.scoped_statement(body, text)?;
+                    text.push_str("}\n");
+                    text.push_str("}\n");
+                    self.scopes.pop();
+                    return Ok(());
+                }
                 self.scoped_statement(body, text)?;
                 text.push_str("}\n");
                 self.scopes.pop();
             }
             Statement::While(condition, body) => {
                 let condition = self.truth(condition)?;
-                self.flushed(format!("while ({condition})\n"), text);
-                self.scoped_statement(body, text)?;
+                if self.before.is_empty() && self.after.is_empty() {
+                    let _ = writeln!(text, "while ({})", condition.text);
+                    self.scoped_statement(body, text)?;
+                } else {
+                    // The test's hoists run on every pass, not once before
+                    // the loop, and its write-back cannot become the body.
+                    text.push_str("for (;;) {\n");
+                    let condition = self.settled(condition, text);
+                    let _ = writeln!(text, "if (!({condition})) break;");
+                    self.scoped_statement(body, text)?;
+                    text.push_str("}\n");
+                }
             }
             Statement::DoWhile(body, condition) => {
-                text.push_str("do\n");
-                self.scoped_statement(body, text)?;
+                let mut body_text = String::new();
+                self.scoped_statement(body, &mut body_text)?;
                 let condition = self.truth(condition)?;
-                self.flushed(format!("while ({condition});\n"), text);
+                if self.before.is_empty() && self.after.is_empty() {
+                    text.push_str("do\n");
+                    text.push_str(&body_text);
+                    let _ = writeln!(text, "while ({});", condition.text);
+                } else {
+                    // Nothing may stand between a `do` body and its `while`.
+                    // The test runs at the top of every pass after the first,
+                    // which is also where `continue` lands.
+                    let first = self.temporary();
+                    let _ = writeln!(text, "for (bool {first} = true; ; {first} = false) {{");
+                    let _ = writeln!(text, "if (!{first}) {{");
+                    let condition = self.settled(condition, text);
+                    let _ = writeln!(text, "if (!({condition})) break;");
+                    text.push_str("}\n");
+                    text.push_str(&body_text);
+                    text.push_str("}\n");
+                }
             }
             Statement::Switch(value, cases) => {
                 let value = self.expression(value)?;
                 let value = self.convert(value, &Type::Scalar(Scalar::Int))?;
-                self.flushed(format!("switch ({}) {{\n", value.text), text);
+                let value = self.settled(value, text);
+                let _ = writeln!(text, "switch ({value}) {{");
                 self.scopes.push(HashMap::new());
                 for (label, statements) in cases {
                     match label {
                         Some(label) => {
                             let label = self.expression(label)?;
-                            text.push_str(&format!("case {}:\n", label.text));
+                            let _ = writeln!(text, "case {}:", label.text);
                         }
                         None => text.push_str("default:\n"),
                     }
@@ -981,13 +1262,13 @@ impl Emitter<'_> {
                         } else {
                             let name = self.temporary();
                             let hold = format!("{} = {};\n", declaration(&returns, &name), value.text);
-                            self.flushed(hold, text);
+                            self.flushed(&hold, text);
                             format!("return {name};\n")
                         }
                     }
                     None => "return;\n".to_owned(),
                 };
-                self.flushed(line, text);
+                self.flushed(&line, text);
             }
             Statement::Discard => text.push_str("discard;\n"),
             Statement::Break => text.push_str("break;\n"),
@@ -996,13 +1277,34 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// `value`, with every hoist it made written to `text` now: when there
+    /// are any, the value is held in a temporary of its own type between its
+    /// `before` and `after` hoists, and the temporary's name is returned.
+    ///
+    /// A control line (`if (...)`, `switch (...)`) cannot carry hoists:
+    /// written after it, a write-back became the `if`'s body and the real one
+    /// ran every time, or landed before the first `case`.
+    fn settled(&mut self, value: Code, text: &mut String) -> String {
+        if self.before.is_empty() && self.after.is_empty() {
+            return value.text;
+        }
+        let name = self.temporary();
+        self.flushed(&format!("{} = {};\n", declaration(&value.ty, &name), value.text), text);
+        name
+    }
+
+    /// The hoists made so far, taken out to be written somewhere else.
+    fn take_hoists(&mut self) -> (Vec<String>, Vec<String>) {
+        (std::mem::take(&mut self.before), std::mem::take(&mut self.after))
+    }
+
     fn declare(&mut self, name: &Arc<str>, code: Code) {
         self.scopes.last_mut().expect("statements run in a scope").insert(name.clone(), code);
     }
 
-    fn truth(&mut self, expression: &Expression) -> Result<String, String> {
+    fn truth(&mut self, expression: &Expression) -> Result<Code, String> {
         let value = self.expression(expression)?;
-        Ok(self.truth_of(value)?.text)
+        self.truth_of(value)
     }
 
     fn truth_of(&mut self, value: Code) -> Result<Code, String> {
@@ -1018,7 +1320,7 @@ impl Emitter<'_> {
     }
 
     /// Shapes HLSL's rules give two operands, and the numeric type they share.
-    fn common(&mut self, left: Code, right: Code) -> Result<(Code, Code, Type), String> {
+    fn common(&mut self, left: &Code, right: &Code) -> Result<(Code, Code, Type), String> {
         let scalar = wider(
             scalar_of(&left.ty).ok_or_else(|| format!("{:?} is not numeric", left.ty))?,
             scalar_of(&right.ty).ok_or_else(|| format!("{:?} is not numeric", right.ty))?,
@@ -1038,15 +1340,23 @@ impl Emitter<'_> {
                 this.convert(code.clone(), shape)
             }
         };
-        let left = keep(&left, self, &shape)?;
-        let right = keep(&right, self, &shape)?;
+        let left = keep(left, self, &shape)?;
+        let right = keep(right, self, &shape)?;
         Ok((left, right, shape))
     }
 
     fn binary(&mut self, mark: &str, left: Code, right: Code) -> Result<Code, String> {
         if matches!(mark, "&&" | "||") {
             let (left, right) = (self.truth_of(left)?, self.truth_of(right)?);
-            if let Type::Vector(_, size) = left.ty {
+            // Either side may be the vector; the scalar side splats, and two
+            // vectors meet at the narrower width, as in arithmetic.
+            let size = match (&left.ty, &right.ty) {
+                (Type::Vector(_, a), Type::Vector(_, b)) => Some((*a).min(*b)),
+                (Type::Vector(_, size), _) | (_, Type::Vector(_, size)) => Some(*size),
+                _ => None,
+            };
+            if let Some(size) = size {
+                let left = self.convert(left, &Type::Vector(Scalar::Bool, size))?;
                 let right = self.convert(right, &Type::Vector(Scalar::Bool, size))?;
                 let glsl = if mark == "&&" { "min" } else { "max" };
                 let text = format!(
@@ -1060,7 +1370,7 @@ impl Emitter<'_> {
                 Type::Scalar(Scalar::Bool),
             ));
         }
-        let (mut left, mut right, shape) = self.common(left, right)?;
+        let (mut left, mut right, shape) = self.common(&left, &right)?;
         if matches!(mark, "==" | "!=" | "<" | ">" | "<=" | ">=") {
             if let Type::Vector(_, size) = shape {
                 left = self.convert(left, &shape)?;
@@ -1137,7 +1447,13 @@ impl Emitter<'_> {
                 self.assign_parts(ty, parts, value)
             }
             Expression::Assign(mark, target, value) => {
+                // A compound assignment writes the target's text on both sides
+                // of `=`, so a side effect in it would run twice.
+                if &**mark != "=" && self.has_side_effect(target) {
+                    return Err(format!("side effect in an assigned value ({mark})"));
+                }
                 let target = self.expression(target)?;
+                refuse_row_write(&target)?;
                 let mut value = self.convert_init(value, &target.ty)?;
                 if &**mark != "=" {
                     let operation = mark.trim_end_matches('=');
@@ -1151,7 +1467,7 @@ impl Emitter<'_> {
                 let condition = self.truth_of(condition)?;
                 let (first, second) = (self.expression(first)?, self.expression(second)?);
                 let (first, second, shape) = if is_numeric(&first.ty) && is_numeric(&second.ty) {
-                    let (first, second, shape) = self.common(first, second)?;
+                    let (first, second, shape) = self.common(&first, &second)?;
                     (self.convert(first, &shape)?, self.convert(second, &shape)?, shape)
                 } else {
                     let shape = first.ty.clone();
@@ -1164,6 +1480,16 @@ impl Emitter<'_> {
                     };
                     let first = self.convert(first, &wide)?;
                     let second = self.convert(second, &wide)?;
+                    // `mix` selects by a `bvec` only for floats before GLSL
+                    // 4.50; other shapes pick each component themselves.
+                    if scalar_of(&wide) != Some(Scalar::Float) {
+                        let parts: Vec<String> = ["x", "y", "z", "w"][..size]
+                            .iter()
+                            .map(|c| format!("(({}).{c} ? ({}).{c} : ({}).{c})", condition.text, first.text, second.text))
+                            .collect();
+                        let text = format!("{}({})", glsl_base(&wide), parts.join(", "));
+                        return Ok(Code::new(text, wide));
+                    }
                     let text = format!("mix({}, {}, {})", second.text, first.text, condition.text);
                     return Ok(Code::new(text, wide));
                 }
@@ -1192,7 +1518,7 @@ impl Emitter<'_> {
                 let object = self.expression(object)?;
                 let index = self.expression(index)?;
                 let index = self.convert(index, &Type::Scalar(Scalar::Int))?;
-                self.index(object, index)
+                self.index(&object, &index)
             }
             Expression::List(_) => Err("a list outside an initializer".to_owned()),
         }
@@ -1235,9 +1561,8 @@ impl Emitter<'_> {
                 .struct_fields(&structure)?
                 .iter()
                 .find(|field| &*field.name == name)
-                .cloned()
                 .ok_or_else(|| format!("{structure} has no {name}"))?;
-            let ty = self.resolved(&field)?;
+            let ty = self.resolved(field)?;
             return Ok(Code::new(format!("{}.{}", object.text, field_name(name)), ty));
         }
         if let Type::Matrix(scalar, ..) = object.ty
@@ -1250,10 +1575,22 @@ impl Emitter<'_> {
                 .map(|digit| (digit - b'0') as usize)
                 .collect();
             let base = usize::from(!rest.starts_with('m'));
-            let parts: Vec<_> = digits
-                .chunks(2)
-                .map(|pair| format!("{}[{}][{}]", object.text, pair[0] - base, pair[1] - base))
-                .collect();
+            // Pairs of digits, one-based for `_11` and zero-based for `_m00`;
+            // a lone digit or a `_00` is malformed source, not a panic.
+            if digits.is_empty() || !digits.len().is_multiple_of(2) || digits.len() > 8 {
+                return Err(format!("matrix swizzle .{name}"));
+            }
+            let parts = digits
+                .as_chunks::<2>().0.iter()
+                .map(|pair| {
+                    let row = pair[0].checked_sub(base);
+                    let column = pair[1].checked_sub(base);
+                    match (row, column) {
+                        (Some(row), Some(column)) => Ok(format!("{}[{row}][{column}]", object.text)),
+                        _ => Err(format!("matrix swizzle .{name}")),
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             return Ok(match parts.len() {
                 1 => Code::new(parts[0].clone(), Type::Scalar(scalar)),
                 size => Code::new(format!("{}({})", vector_name(scalar, size), parts.join(", ")), Type::Vector(scalar, size)),
@@ -1272,25 +1609,23 @@ impl Emitter<'_> {
         Ok(Code::new(format!("{}.{name}", object.text), ty))
     }
 
-    fn index(&mut self, object: Code, index: Code) -> Result<Code, String> {
+    fn index(&mut self, object: &Code, index: &Code) -> Result<Code, String> {
         if let Some((base, offset)) = &object.flat {
-            let at = format!("{offset} + {}", index.text);
             let Type::Array(element, _) = &object.ty else {
                 return Err("flat value is not an array".to_owned());
             };
-            return Ok(Code::new(format!("{base}[{at}]"), (**element).clone()));
+            // One step of a nested array advances by everything an item holds.
+            let at = match flat_length(element) {
+                Some(stride) => format!("{offset} + ({}) * {stride}", index.text),
+                None => format!("{offset} + {}", index.text),
+            };
+            return Ok(flat_item(base, at, element));
         }
         match &object.ty {
             Type::Array(element, _) => {
-                if let Type::Array(inner, Some(length)) = &**element {
-                    let offset = format!("({}) * {length}", index.text);
-                    let items: Vec<_> = (0..*length)
-                        .map(|item| format!("{}[{offset} + {item}]", object.text))
-                        .collect();
-                    let text = format!("{}[{length}]({})", glsl_base(inner), items.join(", "));
-                    let mut code = Code::new(text, (**element).clone());
-                    code.flat = Some((object.text.clone(), offset));
-                    return Ok(code);
+                if let Some(stride) = flat_length(element) {
+                    let offset = format!("({}) * {stride}", index.text);
+                    return Ok(flat_item(&object.text, offset, element));
                 }
                 Ok(Code::new(format!("{}[{}]", object.text, index.text), (**element).clone()))
             }
@@ -1301,10 +1636,39 @@ impl Emitter<'_> {
                 Ok(Code::new(format!("{}[{}]", object.text, index.text), Type::Vector(*scalar, *columns)))
             }
             Type::Structured(element) => {
-                let loader = self.structured_loader(&object.text, element)?;
-                Ok(Code::new(format!("{loader}({})", index.text), (**element).clone()))
+                let loader = self.structured_loader(element)?;
+                Ok(Code::new(format!("{loader}({}, {})", object.text, index.text), (**element).clone()))
             }
             other => Err(format!("cannot index {other:?}")),
+        }
+    }
+
+    /// Whether evaluating `expression` changes something: an increment or
+    /// decrement, an assignment, or a call to one of the program's own
+    /// functions (intrinsics have no side effects). Such an expression cannot
+    /// be written twice where HLSL evaluates it once.
+    fn has_side_effect(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::Number(_) | Expression::Name(_) => false,
+            Expression::Unary(mark, inner) => matches!(&**mark, "++" | "--") || self.has_side_effect(inner),
+            Expression::Postfix(..) | Expression::Assign(..) => true,
+            Expression::Call(name, arguments) => {
+                self.program.functions.iter().any(|function| *function.name == **name)
+                    || arguments.iter().any(|argument| self.has_side_effect(argument))
+            }
+            Expression::Binary(_, left, right) | Expression::Comma(left, right) | Expression::Index(left, right) => {
+                self.has_side_effect(left) || self.has_side_effect(right)
+            }
+            Expression::Ternary(condition, first, second) => {
+                self.has_side_effect(condition) || self.has_side_effect(first) || self.has_side_effect(second)
+            }
+            Expression::Cast(_, inner) | Expression::Member(inner, _) => self.has_side_effect(inner),
+            Expression::Construct(_, parts) | Expression::List(parts) => {
+                parts.iter().any(|part| self.has_side_effect(part))
+            }
+            Expression::Method(object, _, arguments) => {
+                self.has_side_effect(object) || arguments.iter().any(|argument| self.has_side_effect(argument))
+            }
         }
     }
 
@@ -1334,15 +1698,22 @@ impl Emitter<'_> {
             }
             if parameter.direction == Direction::In {
                 passed.push(self.convert(value, &ty)?.text);
+            } else if refuse_row_write(&value).is_err() {
+                return Err("a whole row of a nested array passed as an out argument".to_owned());
             } else if value.ty == ty {
                 passed.push(value.text);
             } else {
-                // `out` through a different shape needs somewhere to land.
+                // `out` through a different shape needs somewhere to land, and
+                // the argument is then written twice: read into the temporary
+                // and written back from it. HLSL evaluates it once.
+                if arguments.get(at).is_some_and(|argument| self.has_side_effect(argument)) {
+                    return Err(format!("side effect in an {} argument", if parameter.direction == Direction::InOut { "inout" } else { "out" }));
+                }
                 let temporary = self.temporary();
                 let mut line = format!("{};\n", declaration(&ty, &temporary));
                 if parameter.direction == Direction::InOut {
                     let held = self.convert(value.clone(), &ty)?;
-                    line.push_str(&format!("{temporary} = {};\n", held.text));
+                    let _ = writeln!(line, "{temporary} = {};", held.text);
                 }
                 self.before.push(line);
                 let back = self.convert(Code::new(temporary.clone(), ty.clone()), &value.ty)?;
@@ -1366,7 +1737,7 @@ impl Emitter<'_> {
                 kind = Some(kind.map_or(element, |kind| wider(kind, element)));
             }
         }
-        let kind = kind.expect("an intrinsic takes arguments");
+        let kind = kind.ok_or("an intrinsic takes arguments")?;
         let kind = if kind == Scalar::Bool { Scalar::Int } else { kind };
         let ty = match (size, values.iter().find(|value| matches!(value.ty, Type::Matrix(..)))) {
             (_, Some(matrix)) => with_scalar(&matrix.ty, kind),
@@ -1381,6 +1752,13 @@ impl Emitter<'_> {
     }
 
     fn intrinsic(&mut self, name: &str, mut values: Vec<Code>) -> Result<Code, String> {
+        // Every arm below reads its arguments by position; checked once here,
+        // `saturate()` or `lerp(a, t)` in kit source is an error, not a panic.
+        if let Some(wanted) = intrinsic_arity(name)
+            && values.len() != wanted
+        {
+            return Err(format!("{name} takes {wanted} argument(s), given {}", values.len()));
+        }
         let float = Some(Scalar::Float);
         let single = Type::Scalar(Scalar::Float);
         let bool_type = Type::Scalar(Scalar::Bool);
@@ -1389,8 +1767,11 @@ impl Emitter<'_> {
             "ddx" | "ddx_fine" | "ddx_coarse" => Some("dFdx"),
             "ddy" | "ddy_fine" | "ddy_coarse" => Some("dFdy"),
             "abs" | "sign" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
-            | "exp" | "exp2" | "log" | "log2" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fwidth"
+            | "exp" | "exp2" | "log" | "log2" | "sqrt" | "floor" | "ceil" | "trunc" | "fwidth"
             | "radians" | "degrees" | "normalize" => Some(name),
+            // HLSL rounds a half to the even neighbour; GLSL's `round` leaves
+            // that direction to the driver, `roundEven` does not.
+            "round" => Some("roundEven"),
             _ => None,
         };
         if let Some(glsl) = renamed {
@@ -1411,16 +1792,26 @@ impl Emitter<'_> {
                 Ok(Code::new(format!("clamp({}, 0.0, 1.0)", texts[0]), ty))
             }
             "lerp" => {
-                let t = values.pop().ok_or("lerp takes three")?;
+                // A vector weight widens scalar ends to its shape, as HLSL
+                // promotes all three; a scalar weight stays scalar, which
+                // GLSL's `mix` takes against vector ends.
+                if matches!(values[2].ty, Type::Scalar(_)) {
+                    let t = values.pop().ok_or("lerp takes three")?;
+                    let (texts, ty) = self.unified(values, float)?;
+                    let t = self.convert(t, &single)?;
+                    return Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], t.text), ty));
+                }
                 let (texts, ty) = self.unified(values, float)?;
-                let t = match t.ty {
-                    Type::Scalar(_) => self.convert(t, &single)?,
-                    _ => self.convert(t, &ty)?,
-                };
-                Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], t.text), ty))
+                Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], texts[2]), ty))
+            }
+            // HLSL's `ldexp` takes a float exponent and returns x * 2^e;
+            // GLSL's wants an integer one, so the product is spelled out.
+            "ldexp" => {
+                let (texts, ty) = self.unified(values, float)?;
+                Ok(Code::new(format!("({} * exp2({}))", texts[0], texts[1]), ty))
             }
             "min" | "max" | "clamp" | "step" | "smoothstep" | "pow" | "atan2" | "fmod" | "reflect"
-            | "ldexp" | "distance" => {
+            | "distance" => {
                 let integers = matches!(name, "min" | "max" | "clamp");
                 let (texts, ty) = self.unified(values, if integers { None } else { float })?;
                 let glsl = match name {
@@ -1520,11 +1911,28 @@ impl Emitter<'_> {
                     Type::Void,
                 ))
             }
-            "modf" | "frexp" => {
+            "modf" => {
                 let [value, out]: [Code; 2] = values.try_into().map_err(|_| "takes two")?;
                 let ty = value.ty.clone();
                 let text = format!("{name}({}, {})", value.text, out.text);
                 Ok(Code::new(text, ty))
+            }
+            "frexp" => {
+                // GLSL's exponent is an `out` integer of the value's shape,
+                // where HLSL's is a float: it lands in a temporary and is
+                // written back converted, as `call` does for shape-changing
+                // outs.
+                // The argument is written once, after the call, so it is
+                // still evaluated once.
+                let [value, out]: [Code; 2] = values.try_into().map_err(|_| "frexp takes two")?;
+                let ty = with_scalar(&value.ty, Scalar::Float);
+                let value = self.convert(value, &ty)?;
+                let exponent_type = with_scalar(&ty, Scalar::Int);
+                let temporary = self.temporary();
+                self.before.push(format!("{};\n", declaration(&exponent_type, &temporary)));
+                let back = self.convert(Code::new(temporary.clone(), exponent_type), &out.ty)?;
+                self.after.push(format!("{} = {};\n", out.text, back.text));
+                Ok(Code::new(format!("frexp({}, {temporary})", value.text), ty))
             }
             "asfloat" => {
                 let value = values.pop().ok_or("asfloat takes one")?;
@@ -1543,8 +1951,19 @@ impl Emitter<'_> {
                 let unsigned = name == "asuint";
                 let scalar = if unsigned { Scalar::Uint } else { Scalar::Int };
                 let ty = with_scalar(&value.ty, scalar);
-                let glsl = if unsigned { "floatBitsToUint" } else { "floatBitsToInt" };
-                Ok(Code::new(format!("{glsl}({})", value.text), ty))
+                // Only a float needs its bits reinterpreted; the other
+                // integer kind keeps its bits through a plain constructor.
+                match scalar_of(&value.ty) {
+                    Some(from) if from == scalar => Ok(Code::new(value.text, ty)),
+                    Some(Scalar::Int | Scalar::Uint) => {
+                        Ok(Code::new(format!("{}({})", glsl_base(&ty), value.text), ty))
+                    }
+                    _ => {
+                        let value = self.convert(value, &with_scalar(&ty, Scalar::Float))?;
+                        let glsl = if unsigned { "floatBitsToUint" } else { "floatBitsToInt" };
+                        Ok(Code::new(format!("{glsl}({})", value.text), ty))
+                    }
+                }
             }
             "tex2D" | "tex3D" | "texCUBE" => {
                 let (texture, coordinate) = two(values)?;
@@ -1582,20 +2001,25 @@ impl Emitter<'_> {
         }
     }
 
-    /// The function that reads element `i` of `StructuredBuffer` `buffer`: its
-    /// fields' words in order, packed as D3D packs a structured buffer
-    /// (4-byte aligned, no padding to 16).
-    fn structured_loader(&mut self, buffer: &str, element: &Type) -> Result<String, String> {
-        let name = format!("hlsl_load_{buffer}");
+    /// The function that reads element `i` of a `StructuredBuffer` of
+    /// `element`: its fields' words in order, packed as D3D packs a structured
+    /// buffer (4-byte aligned, no padding to 16).
+    ///
+    /// The buffer is the loader's parameter and the loader is named for the
+    /// element type, not the buffer: a buffer reached through a function's
+    /// parameter is not in scope in a global function, and two parameters
+    /// sharing a name could hold different element types.
+    fn structured_loader(&mut self, element: &Type) -> Result<String, String> {
+        let base = glsl_base(element);
+        let name = format!("hlsl_load_{base}");
         if self.loaders.contains(&name) {
             return Ok(name);
         }
         let mut body = String::new();
         let mut word = 0usize;
-        self.load_fields(buffer, element, "r", &mut word, &mut body)?;
-        let base = glsl_base(element);
+        self.load_fields("hlsl_buffer", element, "r", &mut word, &mut body)?;
         let text = format!(
-            "{base} {name}(int i) {{\n    {base} r;\n    int w = i * {word};\n{body}    return r;\n}}\n"
+            "{base} {name}(usamplerBuffer hlsl_buffer, int i) {{\n    {base} r;\n    int w = i * {word};\n{body}    return r;\n}}\n"
         );
         self.function_text.push(text);
         self.loaders.insert(name.clone());
@@ -1606,8 +2030,8 @@ impl Emitter<'_> {
         let fetch = |at: usize| format!("texelFetch({buffer}, w + {at}).r");
         match ty {
             Type::Named(name) => {
-                for field in self.struct_fields(name)?.to_vec() {
-                    let field_ty = self.resolved(&field)?;
+                for field in self.struct_fields(name)? {
+                    let field_ty = self.resolved(field)?;
                     let place = format!("{place}.{}", field_name(&field.name));
                     self.load_fields(buffer, &field_ty, &place, word, body)?;
                 }
@@ -1623,7 +2047,7 @@ impl Emitter<'_> {
                     Scalar::Uint => raw,
                     Scalar::Int | Scalar::Bool => format!("{}({raw})", glsl_base(ty)),
                 };
-                body.push_str(&format!("    {place} = {value};\n"));
+                let _ = writeln!(body, "    {place} = {value};");
                 Ok(())
             }
             other => Err(format!("a structured buffer of {other:?}")),
@@ -1685,10 +2109,17 @@ impl Emitter<'_> {
                     _ => 1,
                 };
                 let offset = (rest.len() > count).then(|| rest.remove(count));
-                let offset = offset.map(|offset| self.convert(offset, &Type::Vector(Scalar::Int, 2))).transpose()?;
+                let offset = offset
+                    .map(|offset| {
+                        let wanted = texel_offset_type(kind).ok_or_else(|| format!("{name} with an offset on a {kind:?} texture"))?;
+                        self.convert(offset, &wanted)
+                    })
+                    .transpose()?;
                 let mut inputs = vec![texture, coordinate.text];
                 for extra in rest {
-                    let wanted = if name == "SampleGrad" { coordinate.ty.clone() } else { Type::Scalar(Scalar::Float) };
+                    // A gradient spans the texel space, not the coordinate: a
+                    // layered texture's layer takes none.
+                    let wanted = if name == "SampleGrad" { gradient_type(kind) } else { Type::Scalar(Scalar::Float) };
                     inputs.push(self.convert(extra, &wanted)?.text);
                 }
                 let base = match name {
@@ -1718,9 +2149,9 @@ impl Emitter<'_> {
                 };
                 let whole = Type::Vector(Scalar::Int, position + 1);
                 let location = self.convert(location, &whole)?;
-                let swizzle = &"xyzw"[..position];
+                let swizzle = swizzle(0..position)?;
                 let offset_type = if position == 1 { Type::Scalar(Scalar::Int) } else { Type::Vector(Scalar::Int, position) };
-                let (held, lod) = (location.text.clone(), &"xyzw"[level..=level]);
+                let (held, lod) = (location.text, self::swizzle(level..level + 1)?);
                 let mut text = format!("{held}.{swizzle}");
                 if let Some(offset) = offset {
                     let offset = self.convert(offset, &offset_type)?;
@@ -1762,19 +2193,46 @@ impl Emitter<'_> {
             }
             "GetDimensions" => {
                 let rest: Vec<Code> = parts.collect();
-                // (mip, width, height, levels) or (width, height).
-                let (level, sizes) = match rest.len() {
-                    4 | 5 => (rest[0].text.clone(), &rest[1..3]),
-                    _ => ("0".to_owned(), &rest[..2.min(rest.len())]),
+                // `(width[, height[, depth or elements]])`, or the same sizes
+                // between a mip and a level count, as many as the kind has.
+                let axes = size_axes(kind);
+                // HLSL's mip is a uint; `textureSize` takes an int and GLSL
+                // converts neither way on its own.
+                let (level, sizes, levels) = if rest.len() == axes + 2 {
+                    let level = self.convert(rest[0].clone(), &Type::Scalar(Scalar::Int))?.text;
+                    (level, &rest[1..=axes], rest.get(axes + 1))
+                } else if rest.len() == axes {
+                    ("0".to_owned(), &rest[..], None)
+                } else {
+                    return Err(format!(
+                        "GetDimensions of a {kind:?} texture takes {axes} sizes, or a mip, {axes} sizes and a level count"
+                    ));
                 };
+                let component = |axis: usize| if axes == 1 { String::new() } else { format!(".{}", &"xyz"[axis..=axis]) };
                 let mut writes = Vec::new();
                 for (axis, size) in sizes.iter().enumerate() {
                     let read = Code::new(
-                        format!("textureSize({texture}, {level}).{}", &"xy"[axis..=axis]),
+                        format!("textureSize({texture}, {level}){}", component(axis)),
                         Type::Scalar(Scalar::Int),
                     );
                     let read = self.convert(read, &size.ty)?;
                     writes.push(format!("({} = {})", size.text, read.text));
+                }
+                if let Some(levels) = levels {
+                    // GLSL 4.10 has no `textureQueryLevels`. The count is the
+                    // full chain below the base size (a layered texture's
+                    // layers aside), which is what a texture whose mips were
+                    // generated holds; leaving it unwritten left garbage.
+                    let extent = match kind {
+                        TextureKind::Line => format!("textureSize({texture}, 0)"),
+                        TextureKind::Volume => {
+                            format!("max(max(textureSize({texture}, 0).x, textureSize({texture}, 0).y), textureSize({texture}, 0).z)")
+                        }
+                        _ => format!("max(textureSize({texture}, 0).x, textureSize({texture}, 0).y)"),
+                    };
+                    let count = Code::new(format!("(1 + int(floor(log2(float({extent})))))"), Type::Scalar(Scalar::Int));
+                    let count = self.convert(count, &levels.ty)?;
+                    writes.push(format!("({} = {})", levels.text, count.text));
                 }
                 Ok(Code::new(format!("({})", writes.join(", ")), Type::Void))
             }
@@ -1805,16 +2263,16 @@ impl Emitter<'_> {
         for (at, parameter) in function.parameters.iter().enumerate() {
             let ty = self.resolved(&parameter.variable)?;
             let local = format!("hlsl_p{at}");
-            body.push_str(&format!("    {};\n", declaration(&ty, &local)));
+            let _ = writeln!(body, "    {};", declaration(&ty, &local));
             call.push(local.clone());
             if binds && parameter.uniform {
                 let argument = arguments.next().ok_or_else(|| format!("{symbol}: no argument for {}", parameter.variable.name))?;
                 let value = self.convert_init(argument, &ty)?;
-                body.push_str(&format!("    {local} = {};\n", value.text));
+                let _ = writeln!(body, "    {local} = {};", value.text);
                 continue;
             }
             if parameter.direction != Direction::In {
-                self.wire_output(&ty, parameter.variable.semantic.as_deref(), &local, &mut header, &mut after)?;
+                self.wire_output(&ty, Slot::of(&parameter.variable), &local, &mut header, &mut after)?;
             }
             // A vertex input the entry never reads is no attribute: Halo 2's
             // asm-converted shaders declare every input of the vertex they
@@ -1825,7 +2283,7 @@ impl Emitter<'_> {
             if parameter.direction != Direction::Out && !unread {
                 self.wire_input(
                     &ty,
-                    parameter.variable.semantic.as_deref(),
+                    Slot::of(&parameter.variable),
                     &local,
                     &mut header,
                     &mut body,
@@ -1838,10 +2296,11 @@ impl Emitter<'_> {
         }
         let call = format!("{symbol}({})", call.join(", "));
         if function.returns == Type::Void {
-            body.push_str(&format!("    {call};\n"));
+            let _ = writeln!(body, "    {call};");
         } else {
-            body.push_str(&format!("    {} = {call};\n", declaration(&function.returns, "hlsl_result")));
-            self.wire_output(&function.returns, function.semantic.as_deref(), "hlsl_result", &mut header, &mut after)?;
+            let _ = writeln!(body, "    {} = {call};", declaration(&function.returns, "hlsl_result"));
+            let slot = Slot { semantic: function.semantic.as_deref(), interpolation: None };
+            self.wire_output(&function.returns, slot, "hlsl_result", &mut header, &mut after)?;
         }
         body.push_str(&after);
         Ok((attributes, format!("{header}void main() {{\n{body}}}\n")))
@@ -1850,28 +2309,34 @@ impl Emitter<'_> {
     fn wire_input(
         &mut self,
         ty: &Type,
-        semantic: Option<&str>,
+        slot: Slot<'_>,
         target: &str,
         header: &mut String,
         body: &mut String,
         attributes: &mut Vec<Interface>,
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
-            let fields = self.struct_fields(name)?.to_vec();
+            let fields = self.struct_fields(name)?;
             for field in fields {
-                let ty = self.resolved(&field)?;
+                let ty = self.resolved(field)?;
                 let place = format!("{target}.{}", field_name(&field.name));
-                self.wire_input(&ty, field.semantic.as_deref(), &place, header, body, attributes)?;
+                self.wire_input(&ty, Slot::of(field), &place, header, body, attributes)?;
             }
             return Ok(());
         }
-        let Some(semantic) = semantic else {
+        let Some(semantic) = slot.semantic else {
             return Ok(());
         };
-        let upper = system_semantic(&semantic.to_ascii_uppercase());
+        refuse_array_interface(ty, semantic)?;
+        let upper = canonical_semantic(&semantic.to_ascii_uppercase());
         let source = match (self.stage, upper.as_str()) {
-            (Stage::Pixel, "SV_POSITION" | "VPOS") => "gl_FragCoord".to_owned(),
-            (Stage::Pixel, "SV_ISFRONTFACE" | "VFACE") => "gl_FrontFacing".to_owned(),
+            // D3D's position carries clip-space w, where GL's carries 1/w;
+            // D3D9's VPOS is the pixel's corner, GL's the pixel's center.
+            (Stage::Pixel, "SV_POSITION") => "vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w)".to_owned(),
+            (Stage::Pixel, "VPOS0") => "floor(gl_FragCoord.xy)".to_owned(),
+            (Stage::Pixel, "SV_ISFRONTFACE") => "gl_FrontFacing".to_owned(),
+            // D3D9's VFACE is a sign: negative for a back face.
+            (Stage::Pixel, "VFACE0") => "(gl_FrontFacing ? 1.0 : -1.0)".to_owned(),
             (Stage::Pixel, "SV_CLIPDISTANCE") => return Ok(()),
             (Stage::Vertex, "SV_VERTEXID") => "gl_VertexID".to_owned(),
             (Stage::Vertex, "SV_INSTANCEID") => "gl_InstanceID".to_owned(),
@@ -1880,16 +2345,19 @@ impl Emitter<'_> {
                 // them, but for the integers a caller says it feeds.
                 let glsl = format!("a_{upper}");
                 let integer = matches!(scalar_of(ty), Some(Scalar::Int | Scalar::Uint))
-                    && self.integer_inputs.contains(&upper.as_str());
+                    && self
+                        .integer_inputs
+                        .iter()
+                        .any(|name| canonical_semantic(&name.to_ascii_uppercase()) == upper);
                 let attribute = if integer { ty.clone() } else { with_scalar(ty, Scalar::Float) };
-                header.push_str(&format!("in {} {glsl};\n", glsl_base(&attribute)));
+                let _ = writeln!(header, "in {} {glsl};", glsl_base(&attribute));
                 attributes.push(Interface { semantic: upper.clone(), glsl: glsl.clone(), ty: attribute });
                 if integer || attribute_is_float(ty) { glsl } else { format!("{}({glsl})", glsl_base(ty)) }
             }
             (Stage::Pixel, _) => {
                 let glsl = varying_name(&upper);
-                let flat = if matches!(scalar_of(ty), Some(Scalar::Float)) { "" } else { "flat " };
-                let line = format!("{flat}in {} {glsl};\n", glsl_base(ty));
+                let qualifier = interpolation_qualifier(ty, slot.interpolation);
+                let line = format!("{qualifier}in {} {glsl};\n", glsl_base(ty));
                 if !header.contains(&line) {
                     header.push_str(&line);
                 }
@@ -1897,69 +2365,101 @@ impl Emitter<'_> {
             }
         };
         let source_type = match upper.as_str() {
-            "SV_POSITION" | "VPOS" => Type::Vector(Scalar::Float, 4),
-            "SV_ISFRONTFACE" | "VFACE" => Type::Scalar(Scalar::Bool),
+            "SV_POSITION" => Type::Vector(Scalar::Float, 4),
+            "VPOS0" => Type::Vector(Scalar::Float, 2),
+            "SV_ISFRONTFACE" => Type::Scalar(Scalar::Bool),
+            "VFACE0" => Type::Scalar(Scalar::Float),
             "SV_VERTEXID" | "SV_INSTANCEID" => Type::Scalar(Scalar::Int),
             _ => ty.clone(),
         };
         let value = self.convert(Code::new(source, source_type), ty)?;
-        body.push_str(&format!("    {target} = {};\n", value.text));
+        let _ = writeln!(body, "    {target} = {};", value.text);
         Ok(())
     }
 
     fn wire_output(
         &mut self,
         ty: &Type,
-        semantic: Option<&str>,
+        slot: Slot<'_>,
         source: &str,
         header: &mut String,
         after: &mut String,
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
-            let fields = self.struct_fields(name)?.to_vec();
+            let fields = self.struct_fields(name)?;
             for field in fields {
-                let ty = self.resolved(&field)?;
+                let ty = self.resolved(field)?;
                 let place = format!("{source}.{}", field_name(&field.name));
-                self.wire_output(&ty, field.semantic.as_deref(), &place, header, after)?;
+                self.wire_output(&ty, Slot::of(field), &place, header, after)?;
             }
             return Ok(());
         }
-        let Some(semantic) = semantic else {
+        let Some(semantic) = slot.semantic else {
             return Ok(());
         };
-        let upper = system_semantic(&semantic.to_ascii_uppercase());
+        refuse_array_interface(ty, semantic)?;
+        let upper = canonical_semantic(&semantic.to_ascii_uppercase());
         match (self.stage, upper.as_str()) {
-            (Stage::Vertex, "SV_POSITION" | "POSITION" | "POSITION0") => {
-                after.push_str(&format!("    gl_Position = {source};\n"));
+            (Stage::Vertex, "SV_POSITION" | "POSITION0") => {
+                let _ = writeln!(after, "    gl_Position = {source};");
             }
             (_, "SV_CLIPDISTANCE") => {}
-            (Stage::Pixel, "SV_DEPTH" | "DEPTH") => {
-                after.push_str(&format!("    gl_FragDepth = {source};\n"));
+            (Stage::Pixel, "SV_DEPTH" | "DEPTH0") => {
+                let _ = writeln!(after, "    gl_FragDepth = {source};");
             }
             (Stage::Vertex, _) => {
                 let glsl = varying_name(&upper);
-                let flat = if matches!(scalar_of(ty), Some(Scalar::Float)) { "" } else { "flat " };
-                header.push_str(&format!("{flat}out {} {glsl};\n", glsl_base(ty)));
-                after.push_str(&format!("    {glsl} = {source};\n"));
+                let qualifier = interpolation_qualifier(ty, slot.interpolation);
+                let _ = writeln!(header, "{qualifier}out {} {glsl};", glsl_base(ty));
+                let _ = writeln!(after, "    {glsl} = {source};");
             }
             (Stage::Pixel, _) => {
                 let index = target_index(&upper).ok_or_else(|| format!("output {semantic}"))?;
-                header.push_str(&format!("layout(location = {index}) out vec4 o_target{index};\n"));
+                let _ = writeln!(header, "layout(location = {index}) out vec4 o_target{index};");
                 let wide = Type::Vector(Scalar::Float, 4);
                 let value = match ty {
                     Type::Vector(_, 4) => Code::new(source, ty.clone()),
                     Type::Scalar(_) => Code::new(format!("vec4({source}, 0.0, 0.0, 0.0)"), wide.clone()),
                     Type::Vector(_, size) => {
-                        let padding = vec!["0.0"; 4 - size].join(", ");
+                        let padding = vec!["0.0"; 4usize.checked_sub(*size).ok_or("output wider than four")?].join(", ");
                         Code::new(format!("vec4({source}, {padding})"), wide.clone())
                     }
                     other => return Err(format!("output of {other:?}")),
                 };
                 let value = self.convert(value, &wide)?;
-                after.push_str(&format!("    o_target{index} = {};\n", value.text));
+                let _ = writeln!(after, "    o_target{index} = {};", value.text);
             }
         }
         Ok(())
+    }
+}
+
+/// A stage interface value's semantic and interpolation, as its declaration
+/// wrote them.
+#[derive(Clone, Copy)]
+struct Slot<'a> {
+    semantic: Option<&'a str>,
+    interpolation: Option<Interpolation>,
+}
+
+impl<'a> Slot<'a> {
+    fn of(variable: &'a Variable) -> Self {
+        Self { semantic: variable.semantic.as_deref(), interpolation: variable.interpolation }
+    }
+}
+
+/// The GLSL qualifier a varying of `ty` takes. An integer one must be `flat`
+/// whatever HLSL said; a float one follows its interpolation modifier, so a
+/// `nointerpolation` value keeps its provoking vertex's value on both stages.
+fn interpolation_qualifier(ty: &Type, interpolation: Option<Interpolation>) -> &'static str {
+    if !matches!(scalar_of(ty), Some(Scalar::Float)) {
+        return "flat ";
+    }
+    match interpolation {
+        Some(Interpolation::Flat) => "flat ",
+        Some(Interpolation::NoPerspective) => "noperspective ",
+        Some(Interpolation::Centroid) => "centroid ",
+        None => "",
     }
 }
 
@@ -1987,8 +2487,36 @@ fn texture_kind(ty: &Type) -> Result<TextureKind, String> {
     }
 }
 
+/// `name` as GLSL can declare it: a reserved word gets a trailing `_`.
+fn glsl_safe_name(name: &str) -> String {
+    if RESERVED_NAMES.contains(&name) { format!("{name}_") } else { name.to_owned() }
+}
+
 fn field_name(name: &str) -> String {
-    if RESERVED_FIELDS.contains(&name) { format!("{name}_") } else { name.to_owned() }
+    glsl_safe_name(name)
+}
+
+/// The components `range` names, as a swizzle: `0..3` is `xyz`. A range past
+/// four components is malformed source, reported rather than sliced.
+fn swizzle(range: std::ops::Range<usize>) -> Result<&'static str, String> {
+    let text = format!("components {}..{}", range.start, range.end);
+    "xyzw".get(range).ok_or(text)
+}
+
+/// How many arguments an intrinsic with a fixed count takes; `None` for
+/// those checked where they are handled.
+fn intrinsic_arity(name: &str) -> Option<usize> {
+    Some(match name {
+        "frac" | "ddx" | "ddx_fine" | "ddx_coarse" | "ddy" | "ddy_fine" | "ddy_coarse" | "abs" | "sign"
+        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "exp2"
+        | "log" | "log2" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fwidth" | "radians"
+        | "degrees" | "normalize" | "f16tof32" | "saturate" | "length" | "rcp" | "rsqrt" | "log10"
+        | "transpose" | "determinant" | "all" | "any" | "isnan" | "isinf" | "clip" => 1,
+        "min" | "max" | "step" | "pow" | "atan2" | "fmod" | "reflect" | "ldexp" | "distance" | "dot"
+        | "cross" | "mul" => 2,
+        "lerp" | "mad" | "clamp" | "smoothstep" | "sincos" => 3,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -2000,12 +2528,73 @@ mod tests {
     fn glsl(source: &str, entry: &str, stage: Stage) -> Translated {
         let mut include = |_: &str, _: &str| None;
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
-        translate(&parse(&tokens).unwrap(), entry, stage).unwrap()
+        translate(&parse(&tokens).unwrap(), entry, stage, &TranslateOptions::default()).unwrap()
     }
 
     fn pixel(body: &str) -> String {
         let source = format!("float4 m[2]; float4x3 t;\n{body}\n");
         glsl(&source, "main_ps", Stage::Pixel).source
+    }
+
+    /// An assigned value with a side effect is refused where it would be
+    /// written twice: a compound assignment, and an `inout` argument of
+    /// another shape (read into a temporary and written back). Plain
+    /// assignment and side-effect-free indices still translate.
+    #[test]
+    fn a_side_effect_in_a_twice_written_value_is_refused() {
+        let attempt = |body: &str| {
+            let source = format!("static float4 m[2];\n{body}\n");
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).map(|done| done.source)
+        };
+        let error = attempt(
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 0; m[i++] += a; return m[0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("side effect"), "{error}");
+        let error = attempt(
+            "void f(inout float3 x) { x += 1; }\n\
+             float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 0; f(m[i++]); return m[0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("side effect"), "{error}");
+        attempt("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 1; m[i] += a; m[i++] = a; return m[0]; }")
+            .expect("a compound assignment through a plain index, and a plain assignment, translate");
+    }
+
+    /// An array interpolant would be declared as one vector and assigned an
+    /// array, which GLSL rejects; it is refused instead, on either stage.
+    #[test]
+    fn an_array_interface_value_is_refused() {
+        let attempt = |source: &str, entry: &str, stage: Stage| {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
+            translate(&parse(&tokens).unwrap(), entry, stage, &TranslateOptions::default())
+        };
+        let vertex = "struct O { float4 p : SV_Position; float4 t[2] : TEXCOORD0; };\n\
+            O main_vs(float4 p : POSITION) { O o; o.p = p; o.t[0] = p; o.t[1] = p; return o; }\n";
+        let error = attempt(vertex, "main_vs", Stage::Vertex).map(|done| done.source).unwrap_err();
+        assert!(error.contains("array interface"), "{error}");
+        let pixel = "struct I { float4 t[2] : TEXCOORD0; };\n\
+            float4 main_ps(I i) : SV_Target { return i.t[0] + i.t[1]; }\n";
+        let error = attempt(pixel, "main_ps", Stage::Pixel).map(|done| done.source).unwrap_err();
+        assert!(error.contains("array interface"), "{error}");
+    }
+
+    #[test]
+    fn a_uniform_or_texture_named_like_a_glsl_keyword_is_renamed_everywhere() {
+        let translated = glsl(
+            "Texture2D texture; SamplerState s; float4 sample; float4 main(float2 u : TEXCOORD0) : SV_Target { return texture.Sample(s, u) * sample; }\n",
+            "main",
+            Stage::Pixel,
+        );
+        let source = &translated.source;
+        assert!(source.contains("uniform sampler2D texture_;"), "{source}");
+        assert!(source.contains("uniform vec4 sample_;"), "{source}");
+        assert!(!source.contains(" texture;") && !source.contains("(texture,"), "{source}");
+        assert_eq!(translated.textures[0].0, "texture_");
+        assert_eq!(translated.uniforms[0].0, "sample_");
     }
 
     #[test]
@@ -2019,6 +2608,87 @@ mod tests {
         assert!(translated.source.contains("texture(t, "), "{}", translated.source);
         assert!(translated.source.contains("texelFetch(t, "), "{}", translated.source);
         assert!(!translated.source.contains("vec2(u"), "a line reads one coordinate: {}", translated.source);
+    }
+
+    /// Malformed kit source is an error, not a panic: missing intrinsic
+    /// arguments, too many components assigned through a constructor, a bad
+    /// matrix swizzle and an oversized template vector all used to panic.
+    #[test]
+    fn malformed_shader_source_is_refused_rather_than_panicking() {
+        fn attempt(source: &str) -> Result<Translated, String> {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source)?;
+            translate(&parse(&tokens)?, "main_ps", Stage::Pixel, &TranslateOptions::default())
+        }
+        let shaders = [
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return saturate(); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return abs(); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return lerp(a, 0.5); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return mad(a, a); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { float3 b; float3 c; float4(b, c) = a; return a; }",
+            "float4x4 m; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return m._m0; }",
+            "float4x4 m; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return m._00; }",
+            "vector<float, 7> v; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return a; }",
+        ];
+        for source in shaders {
+            assert!(attempt(source).is_err(), "{source}");
+        }
+    }
+
+    /// `static float4 g;` is a private global that starts at zero. It was
+    /// emitted as a uniform, so a shader writing it failed to compile.
+    #[test]
+    fn a_static_global_without_an_initializer_is_private_and_zeroed() {
+        let source = pixel("static float4 g; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { g = a; return g; }");
+        assert!(!source.contains("uniform vec4 g"), "{source}");
+        assert!(source.contains("vec4 g_g;"), "{source}");
+        assert!(source.contains("g_g = vec4(0);"), "{source}");
+    }
+
+    /// An `out` argument of another shape is written back after the call.
+    /// In a condition that write-back used to be emitted straight after the
+    /// control line, where it became the `if`'s body (the real body then ran
+    /// every time) or the loop's.
+    #[test]
+    fn a_write_back_in_a_condition_lands_before_the_branch() {
+        let call = "bool f(out float3 v) { v = 1; return true; }";
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; if (f(b)) {{ b = 2; }} return b; }}"
+        ));
+        let write_back = source.find("l_b = vec4(hlsl_t").unwrap_or_else(|| panic!("a write-back: {source}"));
+        let branch = source.find("if (hlsl_t").unwrap_or_else(|| panic!("the branch: {source}"));
+        assert!(write_back < branch, "{source}");
+
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; while (f(b)) {{ b.x -= 1; }} return b; }}"
+        ));
+        assert!(!source.contains("while ("), "{source}");
+        let write_back = source.find("l_b = vec4(hlsl_t").unwrap_or_else(|| panic!("a write-back: {source}"));
+        let test = source.find("break;").expect("the test");
+        assert!(source.find("for (;;)").is_some_and(|top| top < write_back && write_back < test), "{source}");
+
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; int i = 0; do {{ i++; }} while (f(b)); return b; }}"
+        ));
+        assert!(!source.contains("do\n"), "nothing may sit between `do` and `while`: {source}");
+    }
+
+    /// An initializer cannot hold a write-back; it is refused rather than
+    /// dropped.
+    #[test]
+    fn a_write_back_in_a_global_initializer_is_refused() {
+        let source = "bool f(out float3 v) { v = 1; return true; } static float4 b; static bool g = f(b);\n\
+                      float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return g ? a : 0; }\n";
+        let attempt = |source: &str| {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default())
+        };
+        assert!(attempt(source).is_err());
+        // The same initializer with an argument of the parameter's own shape
+        // needs no write-back, and translates.
+        let same_shape = source.replace("static float4 b;", "static float3 b;");
+        assert!(attempt(&same_shape).is_ok(), "{:?}", attempt(&same_shape).err());
     }
 
     #[test]
@@ -2037,14 +2707,14 @@ mod tests {
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
         let program = parse(&tokens).unwrap();
         let arguments = &program.pass_function("t", "p", "ps").unwrap().arguments;
-        let text = translate_with(&program, "main_ps", Stage::Pixel, arguments).unwrap().source;
-        assert!(text.contains("hlsl_p0 = gl_FragCoord;"), "{text}");
+        let text = translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments, ..TranslateOptions::default() }).unwrap().source;
+        assert!(text.contains("hlsl_p0 = vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w);"), "{text}");
         assert!(text.contains("hlsl_p1 = true;"), "{text}");
         assert!(text.contains("hlsl_p2 = 2.0;"), "{text}");
-        assert!(translate_with(&program, "main_ps", Stage::Pixel, &arguments[..1]).is_err());
+        assert!(translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments: &arguments[..1], ..TranslateOptions::default() }).is_err());
         let extra = [arguments.clone(), arguments[..1].to_vec()].concat();
-        assert!(translate_with(&program, "main_ps", Stage::Pixel, &extra).is_err());
-        let unbound = translate(&program, "main_ps", Stage::Pixel).unwrap().source;
+        assert!(translate(&program, "main_ps", Stage::Pixel, &TranslateOptions { arguments: &extra, ..TranslateOptions::default() }).is_err());
+        let unbound = translate(&program, "main_ps", Stage::Pixel, &TranslateOptions::default()).unwrap().source;
         assert!(!unbound.contains("hlsl_p1 = true;"), "no arguments leaves them unset: {unbound}");
     }
 
@@ -2053,13 +2723,40 @@ mod tests {
     /// a varying.
     #[test]
     fn an_indexed_position_semantic_is_the_position() {
-        assert_eq!(system_semantic("SV_POSITION0"), "SV_POSITION");
-        assert_eq!(system_semantic("SV_TARGET0"), "SV_TARGET0");
-        assert_eq!(system_semantic("TEXCOORD0"), "TEXCOORD0");
+        assert_eq!(canonical_semantic("SV_POSITION0"), "SV_POSITION");
+        assert_eq!(canonical_semantic("SV_TARGET0"), "SV_TARGET0");
+        assert_eq!(canonical_semantic("TEXCOORD0"), "TEXCOORD0");
         let source = "struct o { float4 p : SV_Position0; float4 t : TEXCOORD0; };\nvoid main_vs(uint id : SV_VertexID, out o r) { r.p = float4(id, 0, 0, 1); r.t = 0; }\n";
         let text = glsl(source, "main_vs", Stage::Vertex).source;
         assert!(text.contains("gl_Position = hlsl_p1.p;"), "{text}");
         assert!(text.contains("v_TEXCOORD0 = hlsl_p1.t;"), "{text}");
+    }
+
+    /// D3D reads `TEXCOORD` and `TEXCOORD0` as one semantic, so a vertex
+    /// stage writing one spelling feeds a pixel stage reading the other, and
+    /// a bare vertex input is the attribute its indexed spelling names.
+    #[test]
+    fn a_bare_semantic_and_its_index_zero_spelling_are_one_varying() {
+        assert_eq!(canonical_semantic("TEXCOORD"), "TEXCOORD0");
+        assert_eq!(canonical_semantic("TEXCOORD1"), "TEXCOORD1");
+        assert_eq!(canonical_semantic("TEXCOORD10"), "TEXCOORD10");
+        let vertex = glsl(
+            "struct o { float4 p : SV_Position; float2 t : TEXCOORD; };\nvoid main_vs(float3 p : POSITION, float3 n : NORMAL0, out o r) { r.p = float4(p + n, 1); r.t = 0; }\n",
+            "main_vs",
+            Stage::Vertex,
+        );
+        let pixel = glsl("float4 main_ps(float2 t : TEXCOORD0) : SV_Target { return t.xyxy; }\n", "main_ps", Stage::Pixel);
+        assert!(vertex.source.contains("out vec2 v_TEXCOORD0;"), "{}", vertex.source);
+        assert!(pixel.source.contains("in vec2 v_TEXCOORD0;"), "{}", pixel.source);
+        let inputs: Vec<&str> = vertex.attributes.iter().map(|attribute| attribute.glsl.as_str()).collect();
+        assert_eq!(inputs, ["a_POSITION0", "a_NORMAL0"]);
+        // A caller naming an input in either spelling feeds the same one.
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include)
+            .run("float4 main_vs(uint p : POSITION) : SV_Position { return float4(p, 0, 0, 1); }\n")
+            .unwrap();
+        let fed = translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions { integer_inputs: &["POSITION0"], ..TranslateOptions::default() }).unwrap();
+        assert!(fed.source.contains("in uint a_POSITION0;"), "{}", fed.source);
     }
 
     #[test]
@@ -2096,6 +2793,19 @@ mod tests {
         assert_eq!(translated.textures, [("b".to_owned(), TextureKind::Flat)]);
     }
 
+    /// A buffer passed to a function is read through that function's own
+    /// parameter, and two buffers of one element type share one loader.
+    #[test]
+    fn a_structured_buffer_parameter_is_passed_to_its_loader() {
+        let source = "struct s { float4 pos; };\nStructuredBuffer<s> b;\nStructuredBuffer<s> c;\n\
+                      float4 at(StructuredBuffer<s> l, int i) { return l[i].pos; }\n\
+                      float4 main_vs(uint id : SV_VertexID) : SV_Position { return at(b, id) + c[id].pos; }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("hlsl_load_T_s(l_l, "), "the parameter is passed in: {text}");
+        assert!(text.contains("hlsl_load_T_s(c, "), "{text}");
+        assert_eq!(text.matches("T_s hlsl_load_T_s(").count(), 1, "one loader per element type: {text}");
+    }
+
     /// A `StructuredBuffer<T>[i]` reads `T`'s fields from `i` times its
     /// size in words, each word a texel; a field of a type it cannot hold
     /// fails.
@@ -2107,15 +2817,16 @@ mod tests {
         let text = &translated.source;
         assert!(text.contains("uniform usamplerBuffer b;"), "{text}");
         assert!(text.contains("int w = i * 7;"), "seven words to an element: {text}");
-        assert!(text.contains("r.pos = uintBitsToFloat(uvec4(texelFetch(b, w + 0).r, texelFetch(b, w + 1).r, texelFetch(b, w + 2).r, texelFetch(b, w + 3).r));"), "{text}");
-        assert!(text.contains("r.vel = uvec2(texelFetch(b, w + 4).r, texelFetch(b, w + 5).r);"), "{text}");
-        assert!(text.contains("r.k = int(texelFetch(b, w + 6).r);"), "{text}");
-        assert!(text.contains("hlsl_load_b("), "{text}");
+        assert!(text.contains("r.pos = uintBitsToFloat(uvec4(texelFetch(hlsl_buffer, w + 0).r, texelFetch(hlsl_buffer, w + 1).r, texelFetch(hlsl_buffer, w + 2).r, texelFetch(hlsl_buffer, w + 3).r));"), "{text}");
+        assert!(text.contains("r.vel = uvec2(texelFetch(hlsl_buffer, w + 4).r, texelFetch(hlsl_buffer, w + 5).r);"), "{text}");
+        assert!(text.contains("r.k = int(texelFetch(hlsl_buffer, w + 6).r);"), "{text}");
+        assert!(text.contains("T_s hlsl_load_T_s(usamplerBuffer hlsl_buffer, int i)"), "{text}");
+        assert!(text.contains("hlsl_load_T_s(b, "), "the global buffer is passed in: {text}");
         assert_eq!(translated.textures, [("b".to_owned(), TextureKind::Bytes)]);
         let mut include = |_: &str, _: &str| None;
         let matrix = "struct m { float4x4 x; };\nStructuredBuffer<m> b;\nfloat4 main_vs(uint id : SV_VertexID) : SV_Position { return b[id].x[0]; }\n";
         let tokens = Preprocessor::new(&[], &mut include).run(matrix).unwrap();
-        assert!(translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex).is_err(), "a matrix field is not read");
+        assert!(translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions::default()).is_err(), "a matrix field is not read");
     }
 
     #[test]
@@ -2152,19 +2863,77 @@ mod tests {
         assert!(!translated.source.contains("nope"));
     }
 
+    /// Three levels flatten as two do: a row steps over everything it holds,
+    /// and an initializer is one run of leaves matching the flat declaration.
+    #[test]
+    fn a_three_level_array_is_indexed_and_initialized_flat() {
+        let source = "float4 a[2][3][4];\nfloat4 main_vs(float4 p : POSITION) : SV_Position { return a[1][2][3]; }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("uniform vec4 a[24];"), "{text}");
+        assert!(text.contains("a[(1) * 12 + (2) * 4 + 3]"), "the element read: {text}");
+
+        let source = "float4 main_vs(float4 p : POSITION) : SV_Position { float2 g[2][2] = {{p.xy, p.zw}, {p.xy, p.zw}}; return float4(g[1][0], 0, 1); }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("vec2 l_g[4]"), "{text}");
+        assert!(!text.contains("vec2[2](vec2[2]"), "no array of arrays: {text}");
+        assert!(text.contains("vec2[4]("), "one run of leaves: {text}");
+    }
+
     #[test]
     fn nested_arrays_are_stored_flat() {
         let source = "float4 n[4][3];\nfloat4 main_vs(float4 p : POSITION) : SV_Position { float4 r[3] = n[1]; return n[2][1]; }\n";
         let text = glsl(source, "main_vs", Stage::Vertex).source;
         assert!(text.contains("uniform vec4 n[12];"), "{text}");
-        assert!(text.contains("n[(1) * 3 + 1 ]") || text.contains("n[(2) * 3 + 1]"), "{text}");
+        assert!(text.contains("vec4[3](n[(1) * 3 + 0], n[(1) * 3 + 1], n[(1) * 3 + 2])"), "the row copy: {text}");
+        assert!(text.contains("n[(2) * 3 + 1]"), "the element read: {text}");
+    }
+
+    /// A whole row of a flattened nested array cannot be written: the write
+    /// is refused, rather than assigning to the constructor that reads it.
+    /// Writing one element still translates.
+    #[test]
+    fn writing_a_whole_row_of_a_nested_array_is_refused() {
+        let attempt = |body: &str| {
+            let source = format!("static float4 n[4][3];\nvoid f(out float4 r[3]) {{ r[0] = 0; r[1] = 0; r[2] = 0; }}\n{body}\n");
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &TranslateOptions::default()).map(|done| done.source)
+        };
+        let error = attempt(
+            "float4 main_vs(float4 p : POSITION) : SV_Position { float4 row[3] = { p, p, p }; n[1] = row; return n[1][0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("whole row"), "{error}");
+        let error = attempt("float4 main_vs(float4 p : POSITION) : SV_Position { f(n[1]); return n[1][0]; }").unwrap_err();
+        assert!(error.contains("whole row"), "{error}");
+        let text = attempt("float4 main_vs(float4 p : POSITION) : SV_Position { n[1][2] = p; return n[1][2]; }")
+            .expect("an element write translates");
+        assert!(text.contains("n[(1) * 3 + 2] = "), "{text}");
+    }
+
+    #[test]
+    fn a_nointerpolation_varying_is_flat_on_both_stages() {
+        let vertex = glsl(
+            "struct o { float4 p : SV_Position; nointerpolation float4 a : TEXCOORD0; noperspective float2 b : TEXCOORD1; };\no main_vs(float4 p : POSITION) { o r; r.p = p; r.a = p; r.b = p.xy; return r; }\n",
+            "main_vs",
+            Stage::Vertex,
+        );
+        assert!(vertex.source.contains("flat out vec4 v_TEXCOORD0;"), "{}", vertex.source);
+        assert!(vertex.source.contains("noperspective out vec2 v_TEXCOORD1;"), "{}", vertex.source);
+        let pixel = glsl(
+            "float4 main_ps(nointerpolation float4 a : TEXCOORD0, float4 c : TEXCOORD2) : SV_Target { return a + c; }\n",
+            "main_ps",
+            Stage::Pixel,
+        );
+        assert!(pixel.source.contains("flat in vec4 v_TEXCOORD0;"), "{}", pixel.source);
+        assert!(pixel.source.contains("\nin vec4 v_TEXCOORD2;"), "{}", pixel.source);
     }
 
     #[test]
     fn an_entry_wires_its_semantics() {
         let source = "struct v { float4 p : SV_Position; float2 uv : TEXCOORD0; };\nstruct a { float3 p : POSITION; };\nv main_vs(in a i) { v o; o.p = float4(i.p, 1); o.uv = 0; return o; }\n";
         let translated = glsl(source, "main_vs", Stage::Vertex);
-        assert_eq!(translated.attributes[0].semantic, "POSITION");
+        assert_eq!(translated.attributes[0].semantic, "POSITION0");
         assert!(translated.source.contains("gl_Position = hlsl_result.p;"), "{}", translated.source);
         assert!(translated.source.contains("out vec2 v_TEXCOORD0;"), "{}", translated.source);
     }
@@ -2189,16 +2958,167 @@ mod tests {
         let mut include = |_: &str, _: &str| None;
         let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let fed = translate_with_integer_inputs(&program, "main_vs", Stage::Vertex, &["POSITION1"]).unwrap();
+        let fed = translate(&program, "main_vs", Stage::Vertex, &TranslateOptions { integer_inputs: &["POSITION1"], ..TranslateOptions::default() }).unwrap();
         assert!(fed.source.contains("in uint a_POSITION1;"), "{}", fed.source);
         assert!(fed.source.contains("in vec4 a_COLOR2;"), "only what the caller names: {}", fed.source);
-        let plain = translate(&program, "main_vs", Stage::Vertex).unwrap();
+        let plain = translate(&program, "main_vs", Stage::Vertex, &TranslateOptions::default()).unwrap();
         assert!(plain.source.contains("in float a_POSITION1;"), "{}", plain.source);
     }
 
     #[test]
     fn writing_out_through_another_shape_goes_by_way_of_a_copy() {
         let source = pixel("void f(out float3 a) { a = 1; } float4 main_ps() : SV_Target { float4 b = 0; f(b); return b; }");
-        assert!(source.contains("hlsl_t1"), "{source}");
+        let at = |text: &str| source.find(text).unwrap_or_else(|| panic!("no {text} in {source}"));
+        let (declared, called, written) = (at("vec3 hlsl_t1;"), at("(hlsl_t1)"), at("l_b = vec4(hlsl_t1, 0);"));
+        assert!(declared < called && called < written, "declared, called, then written back: {source}");
+    }
+
+    fn attempt(source: &str) -> Result<Translated, String> {
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include).run(source)?;
+        translate(&parse(&tokens)?, "main_ps", Stage::Pixel, &TranslateOptions::default())
+    }
+
+    #[test]
+    fn a_one_row_matrix_widens_its_row_to_a_wider_vector() {
+        let source = pixel("float1x3 r; float4 main_ps() : SV_Target { float4 v = r; return v; }");
+        assert!(source.contains("vec4(r[0], 0)"), "{source}");
+    }
+
+    #[test]
+    fn an_integer_vector_ternary_picks_each_component_without_mix() {
+        let source = pixel(
+            "float4 main_ps(int4 a : TEXCOORD0, int4 b : TEXCOORD1, float4 c : TEXCOORD2) : SV_Target { int4 r = (c > 0) ? a : b; return r; }",
+        );
+        assert!(source.contains("ivec4(("), "{source}");
+        assert!(!source.contains("mix(l_b, l_a"), "{source}");
+    }
+
+    #[test]
+    fn a_struct_filled_from_a_nonzero_scalar_is_refused_rather_than_zeroed() {
+        let shader = |value: &str| {
+            format!(
+                "struct S {{ float a; float b; }};\nfloat4 main_ps() : SV_Target {{ S s = (S){value}; return s.a; }}\n"
+            )
+        };
+        assert!(attempt(&shader("0")).is_ok());
+        assert!(attempt(&shader("1")).is_err());
+    }
+
+    #[test]
+    fn vface_is_negative_for_a_back_face() {
+        let source = pixel("float4 main_ps(float f : VFACE) : SV_Target { return f; }");
+        assert!(source.contains("(gl_FrontFacing ? 1.0 : -1.0)"), "{source}");
+    }
+
+    #[test]
+    fn vpos_is_the_pixels_corner() {
+        let source = pixel("float4 main_ps(float2 p : VPOS) : SV_Target { return p.xyxy; }");
+        assert!(source.contains("floor(gl_FragCoord.xy)"), "{source}");
+    }
+
+    #[test]
+    fn round_rounds_halves_to_even() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return round(a); }");
+        assert!(source.contains("roundEven(l_a)"), "{source}");
+    }
+
+    #[test]
+    fn a_vector_weight_widens_scalar_lerp_ends() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return lerp(0, 1, a); }");
+        assert!(source.contains("mix(vec4(0.0), vec4(1.0), l_a)"), "{source}");
+    }
+
+    #[test]
+    fn ldexp_scales_by_a_power_of_two_without_an_integer_exponent() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return ldexp(a, 2); }");
+        assert!(source.contains("(l_a * exp2(vec4(2.0)))"), "{source}");
+    }
+
+    #[test]
+    fn asuint_of_an_integer_keeps_its_bits_without_a_float_reinterpretation() {
+        let source = pixel("float4 main_ps(int4 i : TEXCOORD0) : SV_Target { uint4 u = asuint(i); return u; }");
+        assert!(source.contains("uvec4(l_i)"), "{source}");
+        assert!(!source.contains("floatBitsToUint(l_i)"), "{source}");
+    }
+
+    #[test]
+    fn a_scalar_and_a_vector_combine_logically_as_vectors() {
+        let source = pixel(
+            "float4 main_ps(float4 a : TEXCOORD0, float b : TEXCOORD1) : SV_Target { bool4 c = (b > 0) && (a > 0); return c; }",
+        );
+        assert!(source.contains("bvec4(min(ivec4(bvec4("), "{source}");
+    }
+
+    #[test]
+    fn a_struct_initializer_list_is_read_as_one_run_of_scalars() {
+        let source = pixel(
+            "struct S { float2 uv; float w; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25, 1}; return s.uv.xyxy * s.w; }",
+        );
+        assert!(source.contains("T_S(vec2(0.5, 0.25), 1.0)"), "{source}");
+        let mut include = |_: &str, _: &str| None;
+        for short_or_long in [
+            "struct S { float2 uv; float w; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25, 1, 2}; return s.w; }\n",
+            "struct S { float2 uv; float w; float z; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25}; return s.w; }\n",
+        ] {
+            let tokens = Preprocessor::new(&[], &mut include).run(short_or_long).unwrap();
+            assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).is_err(), "{short_or_long}");
+        }
+    }
+
+    #[test]
+    fn frexp_writes_its_exponent_through_an_integer_temporary() {
+        let source = pixel("float4 main_ps(float2 v : TEXCOORD0) : SV_Target { float2 e; float2 m = frexp(v, e); return m.xyxy + e.xyxy; }");
+        assert!(source.contains("ivec2 hlsl_t"), "{source}");
+        assert!(source.contains("frexp(l_v, hlsl_t"), "{source}");
+        assert!(source.contains("l_e = vec2(hlsl_t"), "{source}");
+    }
+
+    #[test]
+    fn get_dimensions_hands_texture_size_an_integer_mip() {
+        let source = pixel(
+            "Texture2D t; float4 main_ps() : SV_Target { uint w; uint h; uint l; t.GetDimensions(1u, w, h, l); return w; }",
+        );
+        assert!(source.contains("textureSize(t, int(1u))"), "{source}");
+    }
+
+    #[test]
+    fn texture_methods_take_the_argument_shapes_their_kind_has() {
+        let levels = pixel(
+            "Texture2D q; float4 main_ps() : SV_Target { uint w; uint h; uint l; q.GetDimensions(0u, w, h, l); return l; }",
+        );
+        assert!(levels.contains("l_l = "), "the level count is written: {levels}");
+        assert!(levels.contains("floor(log2(float(max(textureSize(q, 0).x, textureSize(q, 0).y))))"), "{levels}");
+        let line = pixel("Texture1D q; float4 main_ps() : SV_Target { uint w; uint l; q.GetDimensions(0u, w, l); return w; }");
+        assert!(line.contains("textureSize(q, int(0u))") && !line.contains("textureSize(q, int(0u)).x"), "{line}");
+        assert!(line.contains("l_l = "), "the 1D form writes its level count, not its mip: {line}");
+        let volume = pixel(
+            "Texture3D q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.Sample(s, u, int3(1, 0, 0)); }",
+        );
+        assert!(volume.contains("textureOffset(") && !volume.contains("ivec2"), "{volume}");
+        let layered = pixel(
+            "Texture2DArray q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.SampleGrad(s, u, u.xy, u.xy); }",
+        );
+        assert!(!layered.contains("vec3(l_u.xy"), "a layered texture's gradient is two-wide: {layered}");
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include)
+            .run("TextureCube q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.Sample(s, u, int2(1, 0)); }\n")
+            .unwrap();
+        assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel, &TranslateOptions::default()).is_err(), "a cube takes no offset");
+    }
+
+    #[test]
+    fn a_negative_or_overflowing_array_length_is_refused_rather_than_wrapped() {
+        assert!(attempt("float4 n[-1];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err());
+        assert!(
+            attempt("float4 n[9223372036854775807 * 2];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err()
+        );
+        assert!(attempt("float4 n[1 << 99];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err());
+    }
+
+    #[test]
+    fn an_octal_integer_literal_keeps_its_value_as_a_float() {
+        let source = pixel("float4 main_ps() : SV_Target { float f = 010; return f; }");
+        assert!(source.contains("float(010)"), "{source}");
     }
 }

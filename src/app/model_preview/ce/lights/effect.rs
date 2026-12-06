@@ -1,9 +1,10 @@
 //! The lights an effect brings.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::light::CeLight;
 use super::point::read_light_tag;
 use super::transition_evaluate;
+use crate::app::model_preview::ce::options::{CeOption, TransitionFunction};
 
 /// A light an effect's part makes with `light_new_unattached`: it lives for
 /// the tag's `duration`, fading by its `falloff function`.
@@ -12,7 +13,7 @@ pub(crate) struct CeEffectLightDef {
     pub(crate) light: CeLight,
     /// In ticks, as tool's postprocess (`sub_49CF90`) leaves it.
     pub(super) duration: f32,
-    pub(super) falloff: i32,
+    pub(super) falloff: TransitionFunction,
 }
 
 pub(in crate::app::model_preview) fn read_effect_light(
@@ -20,14 +21,14 @@ pub(in crate::app::model_preview) fn read_effect_light(
     path: &str,
 ) -> Option<CeEffectLightDef> {
     let mut light = read_light_tag(reader, path)?;
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     // Its flags are made 3 whatever the tag's: it is always dynamic.
     light.dynamic = true;
     Some(CeEffectLightDef {
         light,
-        duration: root.read_real("duration").unwrap_or(0.0) * 30.0,
-        falloff: root.read_int_any("falloff function").unwrap_or(0) as i32,
+        duration: root.read_real("duration").unwrap_or(0.0) * crate::app::model_preview::common::time::TICKS_PER_SECOND,
+        falloff: TransitionFunction::read(root, "falloff function").unwrap_or_default(),
     })
 }
 

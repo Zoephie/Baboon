@@ -1,20 +1,22 @@
 //! Halo CE's hooks into the dx9 pipeline, and its state for each slot.
 
-use super::super::common::slots::GameSlots;
-use super::super::common::view::ViewFrame;
-use super::super::dx9::binds::Dx9Binds;
-use super::super::dx9::passes::Dx9Layer;
-use super::super::dx9::pipeline::Dx9Game;
-use super::super::dx9::sprites::Dx9Sprites;
-use super::super::renderer::FrameCx;
-use super::super::{ModelGpuFrame, RenderCore};
+use crate::app::model_preview::dx9::draw::Dx9Batches;
+use crate::app::model_preview::common::slots::GameSlots;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::dx9::binds::Dx9Binds;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::dx9::pipeline::Dx9Game;
+use crate::app::model_preview::dx9::sprites::Dx9Sprites;
+use crate::app::model_preview::renderer::FrameCx;
+use crate::app::model_preview::{frame::ModelGpuFrame, renderer::RenderCore};
 use super::draw::{
-    CE_EVENTS_RUNNING, CeEffectGl, advance_ce_effects, ce_groups, ce_has_groups,
+    CeEffectGl, advance_ce_effects, ce_groups, ce_has_groups,
     ce_sorts_transparents, draw_ce_group, draw_ce_transparents,
 };
 use super::lights::CePointBinds;
 use super::slot::CeSlot;
 use crate::app::model_preview::common::sprite_gl::{draw_flare_sprites, sprite_occlusion};
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 /// Halo CE's own part of the dx9 shading: its flags and effects, its
@@ -24,9 +26,19 @@ use eframe::glow::{self, HasContext as _};
 pub(in crate::app::model_preview) struct CeGame {
     slots: GameSlots<CeSlot>,
     /// The `effect` shader's program, made on first use.
-    effect_gl: Option<Option<CeEffectGl>>,
+    effect_gl: Tried<CeEffectGl>,
     /// Its passes' point lights.
     points: CePointBinds,
+}
+
+impl CeGame {
+    /// Whether a played event effect still ran in `slot`, for its
+    /// `uploads`th model, when its last frame stepped the effects.
+    pub(in crate::app::model_preview) fn events_running(&self, slot: usize, uploads: u64) -> bool {
+        self.slots
+            .current(slot, uploads)
+            .is_some_and(|ce| ce.events_running)
+    }
 }
 
 impl Dx9Game for CeGame {
@@ -34,10 +46,13 @@ impl Dx9Game for CeGame {
         &self.points
     }
 
-    fn begin(&mut self, frame: &ModelGpuFrame) {
-        // Set again if this frame steps the effects and something runs on,
-        // so a frame that finds no slot leaves nothing asking for frames.
-        CE_EVENTS_RUNNING.with(|running| running.borrow_mut().remove(&frame.geometry_id));
+    /// A slot that took another model, an H2 or H3 one included, lets go of
+    /// this one's sprite sheets and maps: they were deleted only when the
+    /// slot next took a Halo CE geometry.
+    unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
+        if let Some(ce) = self.slots.held_mut(slot) {
+            unsafe { ce.release_textures(gl) };
+        }
     }
 
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
@@ -50,16 +65,15 @@ impl Dx9Game for CeGame {
             }
             // Halo CE's effects advance once a frame, here, before anything
             // draws or lights by them.
+            ce.frame_lights.clear();
+            // Set again if this frame steps effects and a played one runs on.
+            ce.events_running = false;
             if !frame.preview.ce.effects.is_empty() {
                 let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
                 advance_ce_effects(ce, frame, bones);
-                let made: Vec<super::lights::CeLight> = ce
-                    .simulations
-                    .particles
-                    .lights(&frame.preview.ce.effects)
-                    .into_iter()
-                    .map(|(_, _, light)| light)
-                    .collect();
+                ce.frame_lights = ce.simulations.particles.lights(&frame.preview.ce.effects);
+                let made: Vec<super::lights::CeLight> =
+                    ce.frame_lights.iter().map(|(_, _, light)| light.clone()).collect();
                 if !made.is_empty() {
                     self.points.now = Some(frame.ce_point_lights_with(&made));
                 }
@@ -68,6 +82,8 @@ impl Dx9Game for CeGame {
             // draw the effects' groups.
             if cx.core.draws_object_sprites(frame) {
                 ce.sync_textures(gl, frame);
+            } else {
+                ce.release_textures(gl);
             }
         }
     }
@@ -93,9 +109,7 @@ impl Dx9Game for CeGame {
             } else {
                 cx.core.draw_dx9_layer(
                     cx.gl,
-                    cx.frame,
-                    cx.slot,
-                    order,
+                    Dx9Batches { frame: cx.frame, slot: cx.slot, order },
                     Dx9Layer::Transparent,
                     None,
                     &self.points,
@@ -156,48 +170,40 @@ impl Dx9Game for CeGame {
         let view: &ViewFrame = view;
         let camera = &frame.camera;
         let ce = self.slots.of(slot, uploads);
-        unsafe {
-            for (index, light) in frame.preview.ce.lights.iter().enumerate() {
-                let state = frame.ce.objects.get(usize::from(light.object));
-                let outputs = state.map_or([0.0; 4], |state| state.outputs);
-                let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
-                let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
-                    continue;
-                };
-                let Some(occlusion) = sprite_occlusion(gl, flares, camera, view, &patch) else {
-                    continue;
-                };
-                let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
-                let Some(textures) = ce.textures.light_flares.get(index) else {
-                    continue;
-                };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
-            }
-            for (effect, def, light) in ce.simulations.particles.lights(&frame.preview.ce.effects) {
-                let state = frame.ce.objects.get(usize::from(light.object));
-                let outputs = state.map_or([0.0; 4], |state| state.outputs);
-                let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
-                let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
-                    continue;
-                };
-                let Some(occlusion) = sprite_occlusion(gl, flares, camera, view, &patch) else {
-                    continue;
-                };
-                let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
-                let Some(textures) = ce
-                    .textures
-                    .effect_flares
-                    .get(&effect)
-                    .and_then(|lights| lights.get(def))
-                else {
-                    continue;
-                };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
-            }
+        // One light's flare: its occlusion asked for first, then drawn with
+        // `textures` where it has them.
+        let flare = |light: &super::lights::CeLight,
+                     textures: Option<&[Option<glow::NativeTexture>]>| {
+            let (outputs, colors) = frame.ce.state_of(light.object);
+            let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
+                return;
+            };
+            let Some(occlusion) = light.flare_seen(|| unsafe {
+                sprite_occlusion(gl, flares, camera, view, &patch)
+            }) else {
+                return;
+            };
+            let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
+            let Some(textures) = textures else {
+                return;
+            };
+            unsafe { draw_flare_sprites(gl, flares, camera, view, &sprites, textures) };
+        };
+        for (index, light) in frame.preview.ce.lights.iter().enumerate() {
+            flare(light, ce.textures.light_flares.get(index).map(Vec::as_slice));
+        }
+        for (effect, def, light) in &ce.frame_lights {
+            let textures = ce
+                .textures
+                .effect_flares
+                .get(effect)
+                .and_then(|lights| lights.get(*def))
+                .map(Vec::as_slice);
+            flare(light, textures);
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,
@@ -220,20 +226,36 @@ pub(in crate::app::model_preview) unsafe fn move_ce_flags(
 ) {
     let uploaded = &mut core.slots[slot];
     let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
-    let lowest = frame
-        .preview
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position[2]);
-    let ground = lowest.fold(0.0, f32::min);
+    let ground = ce.ground(&frame.preview);
     let written = ce
         .simulations
         .flags
-        .advance(&frame.preview.ce.flags, bones, ground, frame.time);
+        .advance(&frame.preview.ce.flags, bones, ground, frame.time, frame.geometry_id);
     for (first, moved) in written {
         let moved = moved
             .into_iter()
             .map(|(position, normal)| (position, normal, None));
         unsafe { uploaded.rewrite_vertices(gl, frame, first, moved) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether played event effects run on is kept by slot, for the model
+    /// the slot holds: another slot, or the slot's next model, has none
+    /// running, so no closed model or other view keeps the viewport drawing.
+    #[test]
+    fn running_events_are_kept_by_slot_and_go_with_its_model() {
+        let mut game = CeGame::default();
+        assert!(!game.events_running(0, 1), "nothing has run");
+        game.slots.of(0, 1).events_running = true;
+        assert!(game.events_running(0, 1));
+        assert!(!game.events_running(1, 1), "another slot");
+        assert!(!game.events_running(0, 2), "the slot's next model");
+        game.slots.of(0, 2);
+        assert!(!game.events_running(0, 2), "taking the next model starts over");
+        assert!(!game.events_running(0, 1));
     }
 }

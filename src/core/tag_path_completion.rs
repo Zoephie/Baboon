@@ -23,6 +23,7 @@ pub(crate) enum Catalog<'a> {
     Loose {
         root: &'a Path,
         names: Option<&'a TagNameIndex>,
+        game: Option<crate::core::game::GameId>,
     },
     /// Every tag a container source holds.
     Entries(&'a [TagEntry]),
@@ -49,7 +50,7 @@ pub(crate) struct ListedTag {
 /// top of the tags folder). A folder that can't be read lists nothing.
 pub(crate) fn list_folder(catalog: Catalog<'_>, folder: &str) -> FolderListing {
     let mut listing = match catalog {
-        Catalog::Loose { root, names } => list_loose_folder(root, names, folder),
+        Catalog::Loose { root, names, game } => list_loose_folder(root, names, game, folder),
         Catalog::Entries(entries) => list_entries_folder(entries, folder),
     };
     listing.folders.sort_by_cached_key(|name| natural_key(name));
@@ -59,8 +60,18 @@ pub(crate) fn list_folder(catalog: Catalog<'_>, folder: &str) -> FolderListing {
     listing
 }
 
-fn list_loose_folder(root: &Path, names: Option<&TagNameIndex>, folder: &str) -> FolderListing {
+fn list_loose_folder(
+    root: &Path,
+    names: Option<&TagNameIndex>,
+    game: Option<crate::core::game::GameId>,
+    folder: &str,
+) -> FolderListing {
     let mut listing = FolderListing::default();
+    // A typed folder is the user's text: `..\..\` must not list outside
+    // the tags folder.
+    if !tag_path::stays_inside(folder) {
+        return listing;
+    }
     let Ok(read) = std::fs::read_dir(root.join(tag_path::to_relative(folder))) else {
         return listing;
     };
@@ -75,19 +86,26 @@ fn list_loose_folder(root: &Path, names: Option<&TagNameIndex>, folder: &str) ->
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        // A link is followed, as the browser follows it.
-        let is_dir = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
-        if is_dir {
+        // A link is passed over, as the browser and the scans pass over it,
+        // so completion never offers a tag the kit can't list.
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             listing.folders.push(file_name.to_owned());
             continue;
         }
         let Some((name, extension)) = tag_path::split_extension(file_name) else {
             continue;
         };
-        let group_tag = match names {
-            Some(names) => names.group_tag_for(extension),
-            None => crate::core::document::value::extension_to_group_tag(extension),
-        };
+        // This game's definitions first: the kit's index is merged across every
+        // game with first-write-wins, so it answers Halo 2 for all of them, and
+        // `.shader` is Campaign Evolved's `shdr` and Halo 3's `rmsh` too. The
+        // group names are lowercase, and the browser lists `Rock.Bitmap` too.
+        let lower = extension.to_ascii_lowercase();
+        let group_tag = crate::core::document::value::extension_to_group_tag_in_game(&lower, game)
+            .or_else(|| names.and_then(|names| names.group_tag_for(&lower)))
+            .or_else(|| crate::core::document::value::extension_to_group_tag(&lower));
         if let Some(group_tag) = group_tag {
             listing.tags.push(ListedTag {
                 name: name.to_owned(),
@@ -118,7 +136,7 @@ fn list_entries_folder(entries: &[TagEntry], folder: &str) -> FolderListing {
             None => {
                 let (name, extension) = match tag_path::split_extension(rest) {
                     Some((name, extension)) => (name, extension.to_owned()),
-                    None => (rest, entry.group_name.clone().unwrap_or_default()),
+                    None => (rest, entry.group_name.as_deref().unwrap_or_default().to_owned()),
                 };
                 listing.tags.push(ListedTag {
                     name: name.to_owned(),
@@ -133,14 +151,38 @@ fn list_entries_folder(entries: &[TagEntry], folder: &str) -> FolderListing {
 }
 
 /// What follows `folder` and its separator in `path`, ignoring case.
+/// Add to `listing` the folders directly inside `folder` that `seeds` name:
+/// folders made in a container kit that hold no tag yet, which no entry
+/// lists. Kept in the order and first spelling the listing uses.
+pub(crate) fn add_seed_folders<'s>(
+    listing: &mut FolderListing,
+    folder: &str,
+    seeds: impl IntoIterator<Item = &'s str>,
+) {
+    let mut folders: BTreeMap<String, String> = listing
+        .folders
+        .drain(..)
+        .map(|name| (name.to_ascii_lowercase(), name))
+        .collect();
+    for seed in seeds {
+        let Some(rest) = strip_folder(seed, folder) else {
+            continue;
+        };
+        let child = rest.split(tag_path::SEPARATOR).next().unwrap_or_default();
+        if !child.is_empty() {
+            folders
+                .entry(child.to_ascii_lowercase())
+                .or_insert_with(|| child.to_owned());
+        }
+    }
+    listing.folders = folders.into_values().collect();
+}
+
 fn strip_folder<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
     if folder.is_empty() {
         return Some(path);
     }
-    let head = path.get(..folder.len())?;
-    let rest = &path[folder.len()..];
-    (head.eq_ignore_ascii_case(folder) && rest.starts_with(tag_path::SEPARATOR))
-        .then(|| &rest[1..])
+    tag_path::strip_prefix_ignore_ascii_case(path, folder)?.strip_prefix(tag_path::SEPARATOR)
 }
 
 /// What an input takes.
@@ -271,8 +313,8 @@ fn ranked_rows(mut ranked: Vec<(u8, Suggestion)>) -> Vec<Suggestion> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
-    use crate::core::source::TagEntryLocation;
 
     const SKY: u32 = u32::from_be_bytes(*b"sky ");
     const BITMAP: u32 = u32::from_be_bytes(*b"bitm");
@@ -280,13 +322,7 @@ mod tests {
     const SCENERY: u32 = u32::from_be_bytes(*b"scen");
 
     fn entry(display_path: &str, group_tag: u32) -> TagEntry {
-        TagEntry {
-            key: display_path.to_owned(),
-            display_path: display_path.to_owned(),
-            group_tag,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(display_path.into()),
-        }
+        crate::core::test_kits::loose_entry(display_path, display_path, group_tag, None)
     }
 
     fn labels(rows: &[Suggestion]) -> Vec<&str> {
@@ -320,6 +356,21 @@ mod tests {
         let top = list_folder(Catalog::Entries(&entries), "");
         assert_eq!(top.folders, ["altis"]);
         assert!(top.tags.is_empty());
+    }
+
+    /// A container kit's pending folders hold no tag, so no entry lists
+    /// them; seeded in, the folder directly inside the one typed is offered
+    /// beside the entries' own, once, and nothing deeper or elsewhere.
+    #[test]
+    fn seeded_empty_folders_are_listed_beside_the_entries_own() {
+        let entries = snow_folder();
+        let mut listing = list_folder(Catalog::Entries(&entries), r"altis\sky\snow");
+        add_seed_folders(
+            &mut listing,
+            r"altis\sky\snow",
+            [r"altis\sky\snow\avalanche", r"altis\sky\snow\avalanche\deep", r"altis\sky\snow\FX", r"other\place"],
+        );
+        assert_eq!(listing.folders, ["avalanche", "fx", "Snowdrift"]);
     }
 
     #[test]
@@ -384,11 +435,12 @@ mod tests {
 
     #[test]
     fn a_loose_folder_is_read_from_disk() {
-        let root = std::env::temp_dir().join(format!("baboon-completion-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir("completion");
         let folder = root.join("altis").join("sky");
         std::fs::create_dir_all(folder.join("snow")).unwrap();
         std::fs::write(folder.join("clear.sky"), b"").unwrap();
         std::fs::write(folder.join("clear.bitmap"), b"").unwrap();
+        std::fs::write(folder.join("Rock.Bitmap"), b"").unwrap();
         std::fs::write(folder.join("notes.txt"), b"").unwrap();
         std::fs::write(folder.join(".DS_Store"), b"").unwrap();
         let names = TagNameIndex::load_game(
@@ -396,15 +448,24 @@ mod tests {
             crate::core::game::GameId::Halo2,
         )
         .expect("Halo 2's bundled names load");
-        let catalog = Catalog::Loose { root: &root, names: Some(&names) };
+        let catalog = Catalog::Loose {
+            root: &root,
+            names: Some(&names),
+            game: None,
+        };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("altis"), folder.join("linked")).unwrap();
         let listing = list_folder(catalog, r"altis\sky");
+        let outside = list_folder(catalog, r"altis\sky\snow\..\..");
         std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(outside, FolderListing::default(), "a folder that climbs out lists nothing");
         assert_eq!(listing.folders, ["snow"]);
         assert_eq!(
             listing.tags,
             [
                 ListedTag { name: "clear".into(), extension: "bitmap".into(), group_tag: BITMAP },
                 ListedTag { name: "clear".into(), extension: "sky".into(), group_tag: SKY },
+                ListedTag { name: "Rock".into(), extension: "Bitmap".into(), group_tag: BITMAP },
             ]
         );
         assert_eq!(

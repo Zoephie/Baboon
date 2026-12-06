@@ -7,13 +7,17 @@ use super::*;
 /// Close transaction retained while the save/discard prompt spans UI frames.
 /// Key-bearing variants use the same stable keys as `parsed_tags` and tabs.
 pub(in crate::app) enum PendingCloseAction {
-    CloseApp,
-    CloseTab(String),
-    CloseAllTabs,
+    App,
+    /// One tab of the named kit. The kit travels with the request so the
+    /// close resolves its documents there, whichever kit is active when it
+    /// runs, instead of relying on a focus change queued just before it.
+    Tab { kit: KitId, key: String },
+    /// Every tab of the named kit.
+    AllTabs { kit: KitId },
     /// Exact membership of the clicked tab group, retained through a save prompt.
-    CloseTabGroup { kit: KitId, keys: Vec<String>, keep: Option<String> },
+    TabGroup { kit: KitId, keys: Vec<String>, keep: Option<String> },
     /// Close a whole kit, discarding its documents and caches.
-    CloseKit(KitId),
+    Kit(KitId),
 }
 
 pub(in crate::app) struct DirtyTagEntry {

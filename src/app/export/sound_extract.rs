@@ -1,8 +1,8 @@
 //! Sound-tag audio *extraction*: dump a `.sound` tag's permutations to disk in
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //! a layout the game's `tool.exe` can reimport, closing the audition→edit→
 //! reimport loop. No tool has a first-class audio export verb, so this fills
 //! that gap by reusing the same decoders the audition path uses.
+//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //!
 //! Fidelity depends on the game (see the `audio` module notes):
 //! - **CE** — the tag holds a *complete inline Ogg Vorbis* stream, so a raw
@@ -36,7 +36,8 @@ pub(in crate::app) enum ExtractSource {
     /// `chunk_offsets` = H2 per-chunk byte offsets (empty = single stream / CE).
     Inline {
         bytes: Vec<u8>,
-        codec: InlineCodec,
+        /// The decoder, or the error to report for a compression with none.
+        codec: Result<InlineCodec, String>,
         channels: u16,
         sample_rate: u32,
         chunk_offsets: Vec<usize>,
@@ -72,30 +73,84 @@ pub(in crate::app) struct ExtractRequest {
     pub(in crate::app) tags_root: Option<PathBuf>,
     /// Human label for the resulting status line (tag or permutation name).
     pub(in crate::app) label: String,
+    /// Sounds the request meant to cover but could not read, so have no
+    /// items. The status line names them, rather than reporting the rest as
+    /// if they were everything.
+    pub(in crate::app) skipped: usize,
+}
+
+/// The status line once a batch has run: `ok` of `total` items written, the
+/// first error if any, and the `skipped` sounds left out before it started.
+pub(in crate::app) fn extract_status_line(
+    label: &str,
+    ok: usize,
+    total: usize,
+    skipped: usize,
+    first_err: Option<&str>,
+) -> String {
+    let skipped = match skipped {
+        0 => String::new(),
+        count => format!(", skipped {count} (unreadable)"),
+    };
+    match first_err {
+        None => format!("extracted {ok}/{total}{skipped} \u{2014} {label}"),
+        Some(err) => format!("extracted {ok}/{total}{skipped} \u{2014} {label} ({err})"),
+    }
 }
 
 /// Turn a filesystem-unsafe permutation/pitch-range string-id into a clean file
 /// stem (tool names permutations by filename, so keep it faithful but legal).
 ///
-/// A name Windows reserves for a device (`con`, `nul`, `com1`, ...) gets a
-/// leading underscore: as a file stem it names the device, so writing
-/// `nul.wav` there writes nowhere and `con.wav` fails.
+/// The engine's one rule for an untrusted name
+/// ([`blam_tags::paths::safe_file_name`]): a name Windows reserves for a
+/// device (`con`, `nul`, `com1`, ...) gets a leading underscore, since as a
+/// file stem it names the device, so writing `nul.wav` there writes nowhere
+/// and `con.wav` fails.
 pub(in crate::app) fn sanitize_component(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c => c,
+    blam_tags::paths::safe_file_name(name, "sound")
+}
+
+/// One WAV item per Campaign Evolved media file, in `base`, named after the
+/// file's authoring name. The sound panel's Extract All and a referenced
+/// sound's extract share it.
+pub(in crate::app) fn ce_media_extract_items(
+    base: &Path,
+    paks_root: &Path,
+    media: impl IntoIterator<Item = crate::core::source::ce_audio::CeSoundMedia>,
+) -> Vec<ExtractItem> {
+    let media: Vec<_> = media.into_iter().collect();
+    let stems = unique_stems(media.iter().map(|m| sanitize_component(&m.display_name())));
+    media
+        .into_iter()
+        .zip(stems)
+        .map(|(m, stem)| ExtractItem {
+            out_path: base.join(format!("{stem}.wav")),
+            source: ExtractSource::CeMedia {
+                paks_root: paks_root.to_path_buf(),
+                media: Box::new(m),
+            },
         })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "sound".to_owned()
-    } else if crate::app::kits::is_windows_reserved_name(trimmed) {
-        format!("_{trimmed}")
-    } else {
-        trimmed.to_owned()
-    }
+        .collect()
+}
+
+/// File stems for a batch written to one folder, each distinct. Two media of
+/// one event can share an authoring name, and the second would overwrite the
+/// first, so a repeat gets `_2`, `_3`... Compared ignoring letter case, since
+/// Windows does.
+fn unique_stems(stems: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    stems
+        .into_iter()
+        .map(|stem| {
+            let mut candidate = stem.clone();
+            let mut n = 2;
+            while !used.insert(candidate.to_lowercase()) {
+                candidate = format!("{stem}_{n}");
+                n += 1;
+            }
+            candidate
+        })
+        .collect()
 }
 
 /// The reimport-layout base directory for a tag: `data[_<language>]\<tag path
@@ -129,9 +184,22 @@ pub(in crate::app) fn write_wav_pcm16(
         std::fs::create_dir_all(parent)?;
     }
     let channels = channels.max(1);
+    // The rate and channel count come from the tag, so a corrupt one must be
+    // refused rather than wrap into a header that lies about the data. A WAV's
+    // sizes are 32-bit, which also caps how much audio one file can hold.
+    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
     let block_align = u32::from(channels) * 2;
-    let byte_rate = sample_rate * block_align;
-    let data_len = (samples.len() * 2) as u32;
+    let block_align_u16 =
+        u16::try_from(block_align).map_err(|_| invalid("too many channels for a WAV file"))?;
+    let byte_rate = sample_rate
+        .checked_mul(block_align)
+        .ok_or_else(|| invalid("the sample rate is too high for a WAV file"))?;
+    let data_len = samples
+        .len()
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .filter(|bytes| bytes.checked_add(36).is_some())
+        .ok_or_else(|| invalid("too much audio for one WAV file"))?;
     let mut buf = Vec::with_capacity(44 + samples.len() * 2);
     buf.extend_from_slice(b"RIFF");
     buf.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -142,7 +210,7 @@ pub(in crate::app) fn write_wav_pcm16(
     buf.extend_from_slice(&channels.to_le_bytes());
     buf.extend_from_slice(&sample_rate.to_le_bytes());
     buf.extend_from_slice(&byte_rate.to_le_bytes());
-    buf.extend_from_slice(&(block_align as u16).to_le_bytes());
+    buf.extend_from_slice(&block_align_u16.to_le_bytes());
     buf.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&data_len.to_le_bytes());
@@ -156,10 +224,41 @@ pub(in crate::app) fn write_wav_pcm16(
 mod tests {
     use super::*;
 
+    /// Sounds a request left out because they would not read are counted on
+    /// the status line, so "extracted 2/2" never hides a third that was
+    /// skipped.
+    #[test]
+    fn a_request_with_skipped_sounds_says_so_on_its_status_line() {
+        assert_eq!(
+            extract_status_line("loop", 2, 2, 1, None),
+            "extracted 2/2, skipped 1 (unreadable) \u{2014} loop"
+        );
+        assert_eq!(
+            extract_status_line("loop", 1, 2, 1, Some("bad bank")),
+            "extracted 1/2, skipped 1 (unreadable) \u{2014} loop (bad bank)"
+        );
+        assert_eq!(extract_status_line("loop", 2, 2, 0, None), "extracted 2/2 \u{2014} loop");
+    }
+
+    /// A batch never writes two files to one path: a repeated name, in any
+    /// letter case, gets the next free number.
+    #[test]
+    fn repeated_extract_names_get_numbered_rather_than_overwritten() {
+        let stems = unique_stems(["a", "b", "A", "a_2", "a"].map(str::to_owned));
+        assert_eq!(stems, ["a", "b", "A_2", "a_2_2", "a_3"]);
+    }
+
+    #[test]
+    fn a_corrupt_sample_rate_is_refused_rather_than_wrapped() {
+        let path = std::env::temp_dir().join(format!("baboon_wav_overflow_{}.wav", std::process::id()));
+        let error = write_wav_pcm16(&path, &[0, 1], 2, u32::MAX).expect_err("byte rate overflows");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!path.exists(), "nothing is written for a header that cannot be right");
+    }
+
     #[test]
     fn wav_header_is_canonical_pcm16() {
-        let dir = std::env::temp_dir().join("baboon_wav_test");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::core::test_kits::unique_temp_dir("wav-test");
         let path = dir.join("t.wav");
         write_wav_pcm16(&path, &[0, 1, -1, 32767], 2, 44_100).unwrap();
         let bytes = std::fs::read(&path).unwrap();

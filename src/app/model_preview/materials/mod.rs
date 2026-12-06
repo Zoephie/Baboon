@@ -9,10 +9,10 @@ use super::common::image::Image;
 use super::dx9::passes::Dx9Layer;
 use super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
 use super::gen3::shaders::{Gen3Material, Gen3Shield, Gen3Sources};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 use super::gen3::materials::{
-    Gen3Bitmap, gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,
+    gen3_xform, prepare_gen3_material, reference_shader, shader_version_update,
 };
 
 mod slots;

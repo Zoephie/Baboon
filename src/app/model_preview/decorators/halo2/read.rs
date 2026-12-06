@@ -1,7 +1,8 @@
 //! Reading a Halo 2 decorator set, its shaders' sprite plates too.
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::decorators::read::unsigned_short;
 use super::{Class, ClassKind, Halo2Set, Permutation, Plate, RawVertex, Sprite};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
@@ -32,20 +33,21 @@ pub(in crate::app::model_preview) fn read_halo_2_set(
     let models = elements(root, "models")
         .iter()
         .map(|model| {
-            let start = model.read_int_any("index start").unwrap_or(0).max(0) as usize;
-            let count = model.read_int_any("index count").unwrap_or(0).max(0) as usize;
+            // Shorts in the tag, starts and counts into a `u16` buffer.
+            let start = unsigned_short(model.read_int_any("index start").unwrap_or(0));
+            let count = unsigned_short(model.read_int_any("index count").unwrap_or(0));
             start..start + count
         })
         .collect();
     let vertices = elements(root, "raw vertices")
         .iter()
         .map(|vertex| read_vertex(*vertex))
-        .collect();
+        .collect::<Vec<_>>();
     let indices = elements(root, "indices")
         .iter()
         // `short_integer`s, read unsigned as an index buffer of `u16`s is.
         .map(|index| index.read_int_any("index").unwrap_or(0) as u16 as u32)
-        .collect();
+        .collect::<Vec<_>>();
     let plates = shaders
         .iter()
         .map(|shader| reader.and_then(|reader| read_plate(reader, shader)))
@@ -55,8 +57,8 @@ pub(in crate::app::model_preview) fn read_halo_2_set(
         plates,
         classes,
         models,
-        vertices,
-        indices,
+        vertices: vertices.into(),
+        indices: indices.into(),
         records: Vec::new(),
     })
 }
@@ -146,7 +148,7 @@ fn read_vertex(element: TagStruct<'_>) -> RawVertex {
 
 /// The sprites of the base map `shader`'s `parameters` name.
 fn read_plate(reader: &TagReader, shader: &str) -> Option<Plate> {
-    let shader = reader.load(shader, "shader", b"shad").ok()?;
+    let shader = reader.load(shader, "shader", *b"shad").ok()?;
     let parameters = elements(shader.root(), "parameters");
     let path = parameters
         .iter()
@@ -154,7 +156,7 @@ fn read_plate(reader: &TagReader, shader: &str) -> Option<Plate> {
         .read_tag_ref_path("bitmap")
         .map(|path| path.trim().to_owned())
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&path, "bitmap", *b"bitm").ok()?;
     let definition = BitmapDefinition::from_tag(&bitmap);
     let size = definition.images.first().map_or([0.0; 2], |image| {
         [f32::from(image.width), f32::from(image.height)]

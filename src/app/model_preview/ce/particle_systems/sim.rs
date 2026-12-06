@@ -1,20 +1,20 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
-use super::super::super::{frame_steps, resume_point};
-use super::draw::{CePctlQuad, system_quads};
+use crate::app::model_preview::common::clock::{SimClock, frame_steps, resume_point};
+use crate::app::model_preview::ce::effects::CeAdvanceTo;
+use crate::app::model_preview::ce::ticks::{PRE_ROLL, STEP};
+use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
-    ANIMATION, COLOR, CeParticleSystemAt, CePctlDef, CreationPhysics, MINIMUM, ParticleType,
-    ParticleVariables, RADIUS, RATE, ROTATION, SCALE, TypeVariables,
+    CeParticleSystemAt, CePctlDef, CreationPhysics, ParticleType, ParticleVariables,
+    TypeVariables,
 };
 use super::{
     CeRandom, CeSecondaryMap, CeSpriteSheet, FramebufferBlend, PointPhysics, ViewFrame, cross,
     posed_on,
 };
+use crate::app::model_preview::common::math::plus;
 use std::collections::VecDeque;
 use std::sync::Arc;
-
-/// How long a system runs before the preview first shows it.
-const PRE_ROLL: f32 = 4.0;
 
 /// `particle_system_new_particles` makes at most this many a call.
 const MOST_A_CALL: usize = 128;
@@ -38,9 +38,10 @@ pub(super) struct TypeState {
 pub(super) struct CeParticleState {
     pub(super) duration: [f32; 2],
     pub(super) transition: [f32; 2],
-    pub(super) sheet: Arc<CeSpriteSheet>,
-    /// Which of the system's sheets it is, for the textures.
-    pub(super) sheet_index: usize,
+    /// Its sprite sheet, and which of the system's sheets it is, for the
+    /// textures. None for a state with no bitmap, or one that won't read:
+    /// it draws nothing, but keeps its place and time in the state list.
+    pub(super) sheet: Option<(Arc<CeSpriteSheet>, usize)>,
     pub(super) sequence: i32,
     pub(super) scale: [f32; 2],
     pub(super) animation_rate: [f32; 2],
@@ -72,6 +73,68 @@ fn caught_up(changes: &mut u32, time_left: &mut f32) -> bool {
         return true;
     }
     false
+}
+
+/// What [`advance_state`] steps: a type's or a particle's state, the
+/// transition it is in (if any), which way it runs through the list, and the
+/// time left of the state or transition and its whole length.
+pub(super) struct StateRun<'a> {
+    pub(super) state: &'a mut Option<usize>,
+    pub(super) transition: &'a mut Option<usize>,
+    pub(super) forward: &'a mut bool,
+    pub(super) time_left: &'a mut f32,
+    pub(super) length: &'a mut f32,
+}
+
+/// The states [`advance_state`] steps through: how many, whether they go
+/// round again or come back, and each one's duration bounds (`false`) or
+/// transition bounds (`true`).
+pub(super) struct StateList<B: Fn(usize, bool) -> [f32; 2]> {
+    pub(super) count: usize,
+    pub(super) looping: bool,
+    pub(super) bounce: bool,
+    pub(super) bounds: B,
+}
+
+/// `particle_system_update`'s state loop, which types and particles share:
+/// while time is owed, a state passes into its transition (to the next
+/// state, or out of all states when there is none) for a random time within
+/// its transition bounds, and a transition ends in its state for a random
+/// time within that state's duration. `entered` hears the transition each
+/// change leaves running, after its time is drawn.
+pub(super) fn advance_state<B: Fn(usize, bool) -> [f32; 2]>(
+    run: &mut StateRun<'_>,
+    list: &StateList<B>,
+    random: &mut CeRandom,
+    mut entered: impl FnMut(Option<usize>, &mut CeRandom),
+) {
+    let mut changes = 0;
+    while let Some(state) = *run.state {
+        if *run.time_left >= 0.0 {
+            break;
+        }
+        if caught_up(&mut changes, run.time_left) {
+            break;
+        }
+        let bounds = match *run.transition {
+            None => {
+                *run.transition = next_state(state, run.forward, list.count, list.looping, list.bounce);
+                if run.transition.is_none() {
+                    *run.state = None;
+                }
+                (list.bounds)(state, true)
+            }
+            Some(next) => {
+                *run.state = Some(next);
+                *run.transition = None;
+                (list.bounds)(next, false)
+            }
+        };
+        let length = random.range(bounds[0], bounds[1]);
+        *run.time_left += length;
+        *run.length = length;
+        entered(*run.transition, random);
+    }
 }
 
 /// `ps_particle_datum`.
@@ -134,9 +197,14 @@ impl CeRunningSystem {
 /// Every particle system of the object, carried from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct CeParticleSystemField {
-    time: Option<f32>,
+    clock: SimClock,
     systems: Vec<CeRunningSystem>,
-    random: Option<CeRandom>,
+    /// Seeded at each restart.
+    random: CeRandom,
+    /// What drawing picks at random (a particle's first sprite), apart from
+    /// `random`, so that drawing a frame more than once (a tiled snapshot)
+    /// leaves the simulation's draws where they were.
+    draw_random: CeRandom,
 }
 
 /// `randomize_particle_variables`: scale, rates and alpha at random, the
@@ -148,15 +216,17 @@ fn randomize(state: &CeParticleState, random: &mut CeRandom) -> ParticleVariable
     let scale = random.range(state.scale[0], state.scale[1]);
     let [low, high] = state.colors;
     let alpha = random.range(low[0], high[0]);
-    [
+    ParticleVariables {
         scale,
         animation,
         rotation,
-        alpha,
-        (high[1] - low[1]) * together + low[1],
-        (high[2] - low[2]) * together + low[2],
-        (high[3] - low[3]) * together + low[3],
-    ]
+        color: [
+            alpha,
+            (high[1] - low[1]) * together + low[1],
+            (high[2] - low[2]) * together + low[2],
+            (high[3] - low[3]) * together + low[3],
+        ],
+    }
 }
 
 /// `particle_system_next_type_state_index` and
@@ -198,33 +268,31 @@ impl CeParticleSystemField {
             .sum()
     }
 
-    /// Step every system to `time`, a frame at a time as `game_frame` runs
+    /// Step every system to `to.time`, a frame at a time as `game_frame` runs
     /// `particle_systems_update`; `others` particles of the shared array are
     /// in effects' systems.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance(
         &mut self,
         systems: &[CeParticleSystemAt],
         inputs: impl Fn(u8) -> ([f32; 4], [bool; 4], [[f32; 3]; 4]),
-        bones: Option<&[[f32; 4]]>,
-        ground: f32,
-        time: f32,
+        to: CeAdvanceTo<'_>,
         others: usize,
     ) {
-        if self.systems.len() != systems.len() || self.time.is_none_or(|last| time < last) {
-            let mut random = CeRandom(0x5eed_1234);
+        let CeAdvanceTo { bones, ground, time, load } = to;
+        if self.clock.needs_reset(time, load) {
+            self.random = CeRandom(0x5eed_1234);
+            self.draw_random = CeRandom(0x5eed_d4a4);
             self.systems = systems
                 .iter()
-                .map(|system| new_system(&system.def, true, &mut random))
+                .map(|system| new_system(&system.def, true, &mut self.random))
                 .collect();
-            self.random = Some(random);
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
-        let Some(now) = self.time else {
+        let Some(now) = self.clock.last() else {
             return;
         };
         let now = resume_point(now, time, PRE_ROLL);
-        let mut random = self.random.take().unwrap_or(CeRandom(1));
+        let mut random = self.random;
         for step in frame_steps(now, time) {
             let mut room = MOST_SYSTEM_PARTICLES.saturating_sub(self.particle_count() + others);
             for (system, running) in systems.iter().zip(&mut self.systems) {
@@ -236,16 +304,15 @@ impl CeParticleSystemField {
                     running,
                     inputs,
                     bones,
-                    ground,
-                    dt,
+                    SystemStep { ground, dt },
                     &mut random,
                     &mut room,
                 );
                 running.first = false;
             }
         }
-        self.time = Some(time);
-        self.random = Some(random);
+        self.clock.record(time);
+        self.random = random;
     }
 
     /// `particle_system_render`: each particle a sprite, or two while it
@@ -260,21 +327,17 @@ impl CeParticleSystemField {
         pixel: impl Fn([f32; 3]) -> f32,
     ) -> Vec<CePctlQuad> {
         let mut quads = Vec::new();
-        let mut random = self.random.take().unwrap_or(CeRandom(1));
-        let time = self.time.unwrap_or(0.0);
+        let mut random = self.draw_random;
+        let time = self.clock.last().unwrap_or(0.0);
         for (index, (system, running)) in systems.iter().zip(&mut self.systems).enumerate() {
-            system_quads(
-                &system.def,
-                running,
-                index,
+            let seen = SeenAt {
                 view,
-                &pixel,
-                &mut random,
+                pixel: &pixel,
                 time,
-                &mut quads,
-            );
+            };
+            system_quads(&system.def, running, index, seen, &mut random, &mut quads);
         }
-        self.random = Some(random);
+        self.draw_random = random;
         quads
     }
 }
@@ -310,21 +373,33 @@ fn new_system(def: &CePctlDef, attached: bool, random: &mut CeRandom) -> CeRunni
     }
 }
 
+/// How an effect's part starts a system on no object: where, going how fast,
+/// tinted and scaled.
+#[derive(Clone, Copy)]
+pub(crate) struct UnattachedStart {
+    pub(crate) position: [f32; 3],
+    pub(crate) velocity: [f32; 3],
+    pub(crate) color: [f32; 4],
+    pub(crate) scale: f32,
+}
+
 /// `particle_system_new_unattached`, as an effect's part makes one: at a
 /// point, going, tinted and scaled as the effect says, lit by what
 /// `light_particle` finds below it, which in a preview is nothing: grey.
 /// `particle_system_initialize` steps it a thousandth of a second at once.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn new_unattached(
     def: &CePctlDef,
-    position: [f32; 3],
-    velocity: [f32; 3],
-    color: [f32; 4],
-    scale: f32,
+    start: UnattachedStart,
     ground: f32,
     random: &mut CeRandom,
     room: &mut usize,
 ) -> CeRunningSystem {
+    let UnattachedStart {
+        position,
+        velocity,
+        color,
+        scale,
+    } = start;
     let mut running = new_system(def, false, random);
     running.position = position;
     running.velocity = velocity;
@@ -367,17 +442,24 @@ pub(crate) fn update_unattached(
 /// and its change colors.
 type SystemInputs<'a> = (&'a [f32; 4], &'a [bool; 4], &'a [[f32; 3]; 4]);
 
-#[allow(clippy::too_many_arguments)]
+/// One step of a system: the height of the ground its particles land on,
+/// and how long the step is.
+#[derive(Clone, Copy)]
+struct SystemStep {
+    ground: f32,
+    dt: f32,
+}
+
 fn update_system(
     system: &CeParticleSystemAt,
     running: &mut CeRunningSystem,
     (outputs, active, change_colors): SystemInputs<'_>,
     bones: Option<&[[f32; 4]]>,
-    ground: f32,
-    dt: f32,
+    step: SystemStep,
     random: &mut CeRandom,
     room: &mut usize,
 ) {
+    let SystemStep { ground, dt } = step;
     // `object_get_function_value`: none is on at one.
     (running.scale, running.on) = match system.primary {
         Some(slot) => (outputs[slot], active[slot]),
@@ -418,39 +500,27 @@ fn step_types(
             continue;
         }
         run.time_left -= dt;
-        let mut changes = 0;
-        while let Some(state) = run.state {
-            if run.time_left >= 0.0 {
-                break;
-            }
-            if caught_up(&mut changes, &mut run.time_left) {
-                break;
-            }
-            let bounds = match run.transition {
-                None => {
-                    run.transition = next_state(
-                        state,
-                        &mut run.forward,
-                        kind.states.len(),
-                        // A system on no object never goes round again.
-                        kind.flags.type_states_loop && attached,
-                        kind.flags.type_states_bounce,
-                    );
-                    if run.transition.is_none() {
-                        run.state = None;
-                    }
-                    kind.states[state].transition
-                }
-                Some(next) => {
-                    run.state = Some(next);
-                    run.transition = None;
-                    kind.states[next].duration
-                }
-            };
-            let length = random.range(bounds[0], bounds[1]);
-            run.time_left += length;
-            run.length = length;
-        }
+        advance_state(
+            &mut StateRun {
+                state: &mut run.state,
+                transition: &mut run.transition,
+                forward: &mut run.forward,
+                time_left: &mut run.time_left,
+                length: &mut run.length,
+            },
+            &StateList {
+                count: kind.states.len(),
+                // A system on no object never goes round again.
+                looping: kind.flags.type_states_loop && attached,
+                bounce: kind.flags.type_states_bounce,
+                bounds: |at, into_transition| {
+                    let state = &kind.states[at];
+                    if into_transition { state.transition } else { state.duration }
+                },
+            },
+            random,
+            |_, _| {},
+        );
         let Some(state) = run.state else {
             continue;
         };
@@ -462,42 +532,36 @@ fn step_types(
                 } else {
                     0.0
                 };
-                std::array::from_fn(|at| {
-                    kind.states[state].variables[at] * t
-                        + kind.states[next].variables[at] * (1.0 - t)
-                })
+                kind.states[state].variables.mix(&kind.states[next].variables, t)
             }
         };
         if kind.flags.tint_by_effect_color {
             for channel in 0..4 {
-                run.variables[COLOR + channel] *= running.color[channel];
+                run.variables.color[channel] *= running.color[channel];
             }
         }
         let scale = running.scale;
         let flags = &kind.flags;
-        for (scales, at) in [
-            (flags.minimum_count_scales, MINIMUM),
-            (flags.creation_rate_scales, RATE),
-            (flags.scale_scales, SCALE),
-            (flags.animation_rate_scales, ANIMATION),
-            (flags.rotation_rate_scales, ROTATION),
+        let variables = &mut run.variables;
+        for (scales, value) in [
+            (flags.minimum_count_scales, &mut variables.minimum),
+            (flags.creation_rate_scales, &mut variables.rate),
+            (flags.scale_scales, &mut variables.scale),
+            (flags.animation_rate_scales, &mut variables.animation),
+            (flags.rotation_rate_scales, &mut variables.rotation),
         ] {
             if scales {
-                run.variables[at] *= scale;
+                *value *= scale;
             }
         }
         if running.on {
-            new_particles(
-                kind,
-                run,
-                running.first,
+            let from = MakingSystem {
+                first: running.first,
                 scale,
                 markers,
                 velocity,
-                dt,
-                random,
-                room,
-            );
+            };
+            new_particles(kind, run, from, dt, random, room);
         }
         update_particles(kind, run, ground, dt, random);
         active = true;
@@ -505,21 +569,34 @@ fn step_types(
     active
 }
 
+/// The system a type makes particles for: whether this is its first step,
+/// its scale, the markers it makes them at, and its own velocity, which they
+/// start with.
+#[derive(Clone, Copy)]
+struct MakingSystem<'a> {
+    first: bool,
+    scale: f32,
+    markers: &'a [([f32; 3], [f32; 3])],
+    velocity: [f32; 3],
+}
+
 /// `particle_system_new_particles`: the type's initial count the first time,
 /// else what its creation rate makes of the time, at random among the
 /// attachment's markers.
-#[allow(clippy::too_many_arguments)]
 fn new_particles(
     kind: &ParticleType,
     run: &mut RunningType,
-    first: bool,
-    scale: f32,
-    markers: &[([f32; 3], [f32; 3])],
-    system_velocity: [f32; 3],
+    from: MakingSystem<'_>,
     dt: f32,
     random: &mut CeRandom,
     room: &mut usize,
 ) {
+    let MakingSystem {
+        first,
+        scale,
+        markers,
+        velocity: system_velocity,
+    } = from;
     let Some(state) = run.state else {
         return;
     };
@@ -530,7 +607,7 @@ fn new_particles(
             kind.initial_count
         }
     } else {
-        let made = run.variables[RATE] * dt;
+        let made = run.variables.rate * dt;
         let whole = made as i32;
         let mut wanted = run.particles.len() as i32 + whole;
         run.fractional += made - whole as f32;
@@ -555,13 +632,16 @@ fn new_particles(
         *room -= 1;
         let rotation = random.range(0.0, std::f32::consts::TAU);
         let (position, forward) = markers[random.index(markers.len())];
-        let (position, mut velocity, axis) = match physics {
-            CreationPhysics::Explosion => explosion(kind, position, random),
-            CreationPhysics::Jet => jet(kind, position, forward, random),
-            CreationPhysics::Default => (position, [0.0; 3], [0.0; 3]),
+        // Each creation adds the system's own velocity; a jet adds it before
+        // it works out its axis.
+        let (position, velocity, axis) = match physics {
+            CreationPhysics::Explosion => {
+                let (position, velocity, axis) = explosion(kind, position, random);
+                (position, plus(velocity, system_velocity), axis)
+            }
+            CreationPhysics::Jet => jet(kind.constants, position, forward, system_velocity, random),
+            CreationPhysics::Default => (position, system_velocity, [0.0; 3]),
         };
-        // Each creation adds the system's own velocity.
-        velocity = std::array::from_fn(|axis| velocity[axis] + system_velocity[axis]);
         run.particles.push_front(PsParticle {
             forward: true,
             valid: true,
@@ -574,12 +654,12 @@ fn new_particles(
             axis,
             rotation,
             sprite: -1.0,
-            variables: [0.0; 7],
-            transition_variables: [0.0; 7],
+            variables: ParticleVariables::default(),
+            transition_variables: ParticleVariables::default(),
         });
     }
     // Short of the minimum, the state hurries on.
-    if (run.particles.len() as f32) < run.variables[MINIMUM] {
+    if (run.particles.len() as f32) < run.variables.minimum {
         run.time_left *= 0.3;
     }
 }
@@ -593,7 +673,7 @@ fn explosion(
     random: &mut CeRandom,
 ) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let [across, up, speed] = kind.constants;
-    let direction = random.direction();
+    let direction = random.direction3d();
     let out = [
         direction[0] * across,
         direction[1] * across,
@@ -606,23 +686,25 @@ fn explosion(
     (position, velocity, axis)
 }
 
-/// `particle_system_new_particle_jet`: along the marker's forward at the
-/// first constant per tick, a share (the second) of it at random; the axis
-/// is square to the way it goes and the forward, or to up when the third
-/// constant is set.
-fn jet(
-    kind: &ParticleType,
+/// `particle_system_new_particle_jet` (HCEX 0x8373B830): along the marker's
+/// forward at the first constant per tick, a share (the second) of it at
+/// random, plus the system's velocity; the axis is square to the way it then
+/// goes (the system's velocity included, as the game crosses after the add)
+/// and the forward, or to up when the third constant is set.
+pub(super) fn jet(
+    [speed, spread, upright]: [f32; 3],
     marker: [f32; 3],
     forward: [f32; 3],
+    system_velocity: [f32; 3],
     random: &mut CeRandom,
 ) -> ([f32; 3], [f32; 3], [f32; 3]) {
-    let [speed, spread, upright] = kind.constants;
-    let per_tick = speed * 0.033_333_335;
+    let per_tick = speed * STEP;
     let scattered = spread * per_tick;
     let straight = (1.0 - spread) * per_tick;
-    let direction = random.direction();
-    let velocity: [f32; 3] =
-        std::array::from_fn(|axis| direction[axis] * scattered + forward[axis] * straight);
+    let direction = random.direction3d();
+    let velocity: [f32; 3] = std::array::from_fn(|axis| {
+        direction[axis] * scattered + forward[axis] * straight + system_velocity[axis]
+    });
     let axis = if upright == 0.0 {
         cross(forward, velocity)
     } else {
@@ -654,42 +736,33 @@ fn update_particles(
         if !particle.valid {
             particle.state = None;
         }
-        let mut changes = 0;
-        while let Some(state) = particle.state {
-            if particle.time_left >= 0.0 {
-                break;
-            }
-            if caught_up(&mut changes, &mut particle.time_left) {
-                break;
-            }
-            let bounds = match particle.transition {
-                None => {
-                    particle.transition = next_state(
-                        state,
-                        &mut particle.forward,
-                        states.len(),
-                        kind.flags.particle_states_loop,
-                        kind.flags.particle_states_bounce,
-                    );
-                    if particle.transition.is_none() {
-                        particle.state = None;
-                    }
-                    states[state].transition
-                }
-                Some(next) => {
-                    particle.state = Some(next);
-                    particle.transition = None;
-                    states[next].duration
-                }
-            };
-            let length = random.range(bounds[0], bounds[1]);
-            particle.time_left += length;
-            particle.length = length;
-            match particle.transition {
-                None => particle.variables = particle.transition_variables,
-                Some(next) => particle.transition_variables = randomize(&states[next], random),
-            }
-        }
+        let (variables, transition_variables) =
+            (&mut particle.variables, &mut particle.transition_variables);
+        advance_state(
+            &mut StateRun {
+                state: &mut particle.state,
+                transition: &mut particle.transition,
+                forward: &mut particle.forward,
+                time_left: &mut particle.time_left,
+                length: &mut particle.length,
+            },
+            &StateList {
+                count: states.len(),
+                looping: kind.flags.particle_states_loop,
+                bounce: kind.flags.particle_states_bounce,
+                bounds: |at, into_transition| {
+                    let state = &states[at];
+                    if into_transition { state.transition } else { state.duration }
+                },
+            },
+            random,
+            // Into a transition, the next state's variables are drawn; out
+            // of it, they become the particle's.
+            |transition, random| match transition {
+                None => *variables = *transition_variables,
+                Some(next) => *transition_variables = randomize(&states[next], random),
+            },
+        );
         let Some(state) = particle.state else {
             return false;
         };
@@ -698,20 +771,25 @@ fn update_particles(
         } else {
             0.0
         };
-        let rate = |at: usize| match particle.transition {
-            None => particle.variables[at],
-            Some(_) => particle.transition_variables[at] * (1.0 - t) + particle.variables[at] * t,
+        let rates = match particle.transition {
+            None => particle.variables,
+            Some(_) => particle.variables.mix(&particle.transition_variables, t),
         };
-        particle.rotation += rate(ROTATION) * multipliers[ROTATION] * dt;
-        particle.sprite += rate(ANIMATION) * multipliers[ANIMATION] * dt;
+        particle.rotation += rates.rotation * multipliers.rotation * dt;
+        particle.sprite += rates.animation * multipliers.animation * dt;
         // `particle_system_update_particle_default`.
         let current = &states[state];
         let (physics, radius) = match particle.transition.map(|next| &states[next]) {
             None => (
                 current.physics,
-                current.radius * multipliers[RADIUS] * kind.radius,
+                current.radius * multipliers.radius * kind.radius,
             ),
             Some(next) => {
+                // The physics and the radius blend in opposite directions on
+                // purpose: `point_physics_definition_interpolate(current,
+                // next, t)` (HCEX 0x836E06C0) gives `current * (1 - t) + next
+                // * t`, while the radius is `current * t + next * (1 - t)`.
+                // That is the game's, so it stays.
                 let physics = match (current.physics, next.physics) {
                     (Some(a), Some(b)) => Some(a.lerp(&b, t)),
                     (a, b) => a.or(b),
@@ -719,7 +797,7 @@ fn update_particles(
                 (
                     physics,
                     (current.radius * t + next.radius * (1.0 - t))
-                        * multipliers[RADIUS]
+                        * multipliers.radius
                         * kind.radius,
                 )
             }

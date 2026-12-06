@@ -1,14 +1,15 @@
 //! Cheap particle emitters: the emitter tag, its spawn maths, the definitions and their markers on an object.
 
-use super::super::super::{RenderModelPreviewMarker, TagReader};
-use super::super::rules::particle_game_time;
-use super::super::sim::Random;
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::app::model_preview::particles::rules::particle_game_time;
+use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::view::PartFollow;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
     ALPHA, CHEAP_PARTICLE_EMITTER, CORRELATE, DEFAULT_POSITION, DEFAULT_VELOCITY, EffectTimes,
     FunctionValues, MarkerFrame, NORMALIZE, PHYSICS, POSITION_LOCAL, ROTATE_UP, VELOCITY_LOCAL,
     attached, clamped_unit, cross, dot, for_each_attached_part, frac, has_flag, object_value,
-    part_frame, posed_on, read_part_placement, tag_function_at,
+    part_frame, read_part_placement, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
@@ -99,7 +100,9 @@ impl CheapEmitterTag {
 
     /// `postprocess`'s `spawn_params0` to `4`, with the library's type
     /// `names`.
-    pub(super) fn spawn_parameters(&self, names: &[String]) -> [[f32; 4]; 5] {
+    /// `type_offset` is what the game takes off the first type step (Halo
+    /// 4's 128).
+    pub(super) fn spawn_parameters(&self, names: &[String], type_offset: i32) -> [[f32; 4]; 5] {
         let modifier = self.scale_modifier.clamp(0.0, 2.0) * 4.0 * 127.0 / 2.0;
         let inverse = |lifetime: f32| (if lifetime <= 0.0001 { 0.0001 } else { lifetime }).recip();
         let [directionality, speed, subframe] = [self.directionality, self.speed, self.subframe];
@@ -108,7 +111,7 @@ impl CheapEmitterTag {
             .types
             .each_ref()
             .map(|name| names.iter().position(|known| known == name));
-        let (thresholds, steps) = type_thresholds(indices, self.weights);
+        let (thresholds, steps) = type_thresholds(indices, self.weights, type_offset);
         [
             [
                 self.position_scale,
@@ -137,10 +140,10 @@ impl CheapEmitterTag {
 /// What tool's `c_function_definition_editor` makes of a constant: function
 /// type 1, clamped to `value` at both ends.
 pub(super) fn constant_function(value: f32) -> Option<TagFunction> {
-    use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
-    let mut function = H2Function::new(FunctionType::Constant);
-    function.set_clamp_range(value, value).ok()?;
-    TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()
+    crate::app::model_preview::common::named_function::clamped_function(
+        blam_tags::tag_function::FunctionType::Constant,
+        value,
+    )
 }
 
 /// `postprocess`'s distance fade: the scale and bias `calculate_LOD_scale`
@@ -170,6 +173,7 @@ pub(super) fn manhattan(a: [f32; 3], b: [f32; 3]) -> f32 {
 pub(super) fn type_thresholds(
     mut indices: [Option<usize>; 4],
     mut weights: [f32; 4],
+    type_offset: i32,
 ) -> ([f32; 4], [f32; 4]) {
     let mut total = 0.0;
     for (index, weight) in indices.iter().zip(&weights) {
@@ -183,7 +187,8 @@ pub(super) fn type_thresholds(
         total = 1.0;
     }
     let first = indices[0].unwrap_or(0);
-    let (mut thresholds, mut steps) = ([0.0; 4], [first as f32, 0.0, 0.0, 0.0]);
+    let (mut thresholds, mut steps) =
+        ([0.0; 4], [first as f32 - type_offset as f32, 0.0, 0.0, 0.0]);
     let mut previous = first as f32;
     for at in 1..4 {
         match indices[at] {
@@ -313,6 +318,8 @@ pub(crate) struct CheapEmitterDefinition {
     pub(super) lighting: [f32; 4],
     pub(super) position: Arc<CheapTexels>,
     pub(super) velocity: Arc<CheapTexels>,
+    /// What it runs by: the global library ([`CheapLibrary::global`]), or
+    /// its own where no rasterizer globals name one.
     pub(super) library: Arc<CheapLibrary>,
 }
 
@@ -320,19 +327,21 @@ impl CheapEmitterDefinition {
     fn read(
         reader: &TagReader,
         path: &str,
+        global: Option<&Arc<CheapLibrary>>,
         libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
         maps: &mut HashMap<String, Option<Arc<CheapTexels>>>,
     ) -> Option<Self> {
-        let tag = reader.load(path, "cheap_particle_emitter", b"cpem").ok()?;
+        let tag = reader.load(path, "cheap_particle_emitter", *b"cpem").ok()?;
         let root = tag.root();
         let emitter = CheapEmitterTag::read(root).upgraded();
         let library_path = root
             .read_tag_ref_path("global type library")
             .filter(|path| !path.is_empty())?;
-        let library = libraries
-            .entry(library_path.to_ascii_lowercase())
-            .or_insert_with(|| CheapLibrary::read(reader, &library_path).map(Arc::new))
-            .clone()?;
+        // Its spawn parameters name types of the library it names, which
+        // tool's postprocess numbers them by; the game runs them by the
+        // global one, which every kit emitter names anyway.
+        let own = CheapLibrary::cached(reader, &library_path, libraries)?;
+        let library = global.cloned().unwrap_or_else(|| Arc::clone(&own));
         let mut map = |field: &str, default: &str| {
             let path = root
                 .read_tag_ref_path(field)
@@ -363,7 +372,7 @@ impl CheapEmitterDefinition {
             input: variable("Input Variable"),
             range: variable("Range Variable"),
             lod: distance_fade(emitter.fade),
-            parameters: emitter.spawn_parameters(&library.names),
+            parameters: emitter.spawn_parameters(&own.names, own.type_offset),
             lighting: emitter.lighting,
             position,
             velocity,
@@ -423,7 +432,9 @@ impl CheapEmitterDefinition {
             .filter(|&at| random[3] >= thresholds[at])
             .map(|at| steps[at])
             .sum();
-        let physics = library.row(kind as usize, PHYSICS);
+        let physics = library
+            .type_index(kind as i32)
+            .map_or([0.0; 4], |kind| library.row(kind, PHYSICS));
         let (drag, gravity) = (physics[0], -physics[1]);
         // The subframe offset: an update without collision.
         let subframe = (times[0] + times[1] * random[2]) * dt;
@@ -478,6 +489,10 @@ pub(crate) struct CheapEmitterAt {
     pub(super) times: Arc<EffectTimes>,
     pub(super) event: usize,
     pub(super) definition: Arc<CheapEmitterDefinition>,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward and up still, as the particle systems' are, and on
+    /// a Reach object's own marker moves it by the node's origin alone.
+    pub(super) follow: PartFollow,
 }
 
 /// The cheap particle emitters an object's attached effects run, one at each
@@ -492,14 +507,19 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
     let mut emitters = Vec::new();
     let (mut definitions, mut libraries, mut maps) =
         (HashMap::new(), HashMap::new(), HashMap::new());
+    // Read with the first cheap part: an object without one reads no globals.
+    let mut global = None;
     for_each_attached_part(reader, object, |part| {
         if part.group != CHEAP_PARTICLE_EMITTER {
             return;
         }
+        let global = global
+            .get_or_insert_with(|| CheapLibrary::global(reader, &mut libraries))
+            .clone();
         let definition = definitions
             .entry(part.path.to_ascii_lowercase())
             .or_insert_with(|| {
-                CheapEmitterDefinition::read(reader, &part.path, &mut libraries, &mut maps)
+                CheapEmitterDefinition::read(reader, &part.path, global.as_ref(), &mut libraries, &mut maps)
                     .map(Arc::new)
             })
             .clone();
@@ -509,7 +529,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
         let (offset, yaw, pitch) = read_part_placement(part.part);
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
             let (place, node) = frame(marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node, follow) = part.placed(place, node);
             let place = part_frame(&place, offset, yaw, pitch);
             emitters.push(CheapEmitterAt {
                 object: owner,
@@ -525,6 +545,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
                 times: Arc::clone(&part.times),
                 event: part.event,
                 definition: Arc::clone(&definition),
+                follow,
             });
         }
     });
@@ -576,8 +597,9 @@ impl CheapEmitterAt {
         let effect_b = object_value(values, &self.secondary_by);
         let scale = (if self.scaled { effect_a } else { 1.0 })
             * (if self.b_scaled { effect_b } else { 1.0 });
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
-        let (_, up) = posed_on(self.node, self.position, self.up, bones);
+        let posed = |direction| self.follow.pose(self.node, self.position, direction, bones);
+        let (position, forward) = posed(self.forward);
+        let (_, up) = posed(self.up);
         let scale = scale * lod_scale(self.definition.lod, manhattan(position, eye));
         (scale > 0.0).then_some(CheapSubmission {
             position,

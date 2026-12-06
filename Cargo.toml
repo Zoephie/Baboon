@@ -22,8 +22,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-atomic-write-file = "0.3"
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "b4e48a98327a8cc42363a32cc1c968ef1de3028a", features = ["audio", "iostore", "halo5"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "2e45a3ed8a1ce561e1ff0a07672edbef56f6ea92", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
 # 0.37 made the clipboard a feature; without it copy and paste do nothing.
@@ -43,7 +42,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 memchr = "2.8"
 notify = "8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 walkdir = "2"
 uuid = { version = "1", features = ["v4"] }
@@ -53,7 +52,7 @@ xcb = "1.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSWorkspace", "NSImage", "NSBitmapImageRep"] }
+objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSWorkspace", "NSImage", "NSBitmapImageRep", "NSPasteboard"] }
 objc2-foundation = "0.3"
 
 [target.'cfg(windows)'.dependencies]
@@ -62,6 +61,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
@@ -71,6 +71,15 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The audit's agreed lints (2026-12-04), beyond clippy's defaults. CI runs clippy with
+# -D warnings, so these fail the build too.
+[lints.clippy]
+redundant_clone = "warn"
+assigning_clones = "warn"
+format_push_string = "warn"
+trivially_copy_pass_by_ref = "warn"
+needless_pass_by_value = "warn"
 
 [profile.test]
 opt-level = 1

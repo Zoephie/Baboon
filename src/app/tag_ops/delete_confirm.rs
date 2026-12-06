@@ -3,8 +3,8 @@
 //! [`TagOpsCommand::Delete`].
 
 use super::*;
-use crate::app::browser::bulk_rename::{
-    ITEM_ROW_HEIGHT, RenameIcon, ScriptRows, draw_item_row, draw_references_box, missing_references_title,
+use crate::app::ui_kit::review_rows::{
+    ITEM_ROW_HEIGHT, RowIcon, ScriptRows, draw_item_row, draw_references_box, missing_references_title,
     references_box_height, referrer_rows,
 };
 
@@ -14,7 +14,8 @@ impl Dialog for DeleteConfirm {
         // Scripts that name the tag lose it too. A container tag has none.
         let scripts = match self.kind {
             DeleteKind::Loose => {
-                let path = self.display_path.clone();
+                // Runs only when the check starts, so the path is borrowed there.
+                let path = &self.display_path;
                 super::script_fixes::ScriptCheck::rows_for(&mut self.scripts, cx, self.kit, |_| {
                     crate::core::script_paths::ScriptChanges::deleting([path.as_str()])
                 })
@@ -24,7 +25,7 @@ impl Dialog for DeleteConfirm {
         let confirm = &*self;
         let source = cx.model.kit_index(confirm.kit).and_then(|index| cx.model.kits[index].source.as_ref());
         let game = source.and_then(|source| source.source.game());
-        let group = confirm.display_path.rsplit_once('.')
+        let group = crate::core::tag_path::split_extension(&confirm.display_path)
             .and_then(|(_, extension)| source.and_then(|source| source.names.group_tag_for(extension)));
         let rows = source.map(|source| referrer_rows(&confirm.referrers, &source.names)).unwrap_or_default();
         let notes: Vec<String> = confirm.referrers_unavailable
@@ -43,11 +44,10 @@ impl Dialog for DeleteConfirm {
         let response = egui::Modal::new(egui::Id::unique("delete_tag_confirm"))
             .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
-                ui.set_width(window_width(ctx, 480.0));
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Garbage);
-                ui.add_space(12.0);
-                crate::app::browser::bulk_rename::padded_body(ui, |ui| {
-                    draw_item_row(ui, RenameIcon::Tag(group), game, &confirm.display_path, ITEM_ROW_HEIGHT);
+                WindowHeader::new(title).icon(ButtonIcon::Garbage)
+                    .width(window_width(ctx, 480.0)).gap(12.0).draw(ui);
+                crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
+                    draw_item_row(ui, RowIcon::Tag(group), game, &confirm.display_path, ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);
                     match &container_target {
                         Some(target_label) => {

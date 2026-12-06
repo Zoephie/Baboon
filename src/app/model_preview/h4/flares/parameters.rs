@@ -2,8 +2,9 @@
 
 use super::read::{
     FEWEST_SAMPLES, H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4Reflection,
-    H4ReflectionColor, MINIMUM_VISIBLE, OCCLUSION_PIXELS, SMALLEST, corona_rotation,
+    H4ReflectionColor, MINIMUM_VISIBLE, OCCLUSION_PIXELS, SMALLEST,
 };
+use crate::app::model_preview::common::flares::corona_rotation;
 use super::{
     FunctionValues, OcclusionOffset, dot, object_value, posed_on, unit_unless_under_micro,
 };
@@ -21,6 +22,17 @@ struct H4FlareParameters {
     scale: [f32; 2],
     position: [f32; 3],
     color: [f32; 3],
+}
+
+/// A flare as created and placed this frame: its `scale` and `tint`, its
+/// marker's `position` and `forward`, and its centre on screen (`center`).
+#[derive(Clone, Copy)]
+struct FlarePlaced {
+    scale: f32,
+    tint: [f32; 3],
+    position: [f32; 3],
+    forward: [f32; 3],
+    center: [f32; 2],
 }
 
 impl H4FlareAt {
@@ -44,9 +56,10 @@ impl H4FlareAt {
         };
         moving(&flare.time_brightness)
             || moving(&flare.time_rotation)
-            || flare.time_color.as_ref().is_some_and(|curve| {
-                curve.input.is_empty() && curve.function.as_constant().is_none()
-            })
+            || flare
+                .time_color
+                .as_ref()
+                .is_some_and(|curve| curve.runs_on_the_clock(true))
     }
 
     /// `render_object_attachments`' `lens` and `lens_flares_create_internal`
@@ -81,21 +94,23 @@ impl H4FlareAt {
     }
 
     /// `LensFlareEvaluateParameters` (X360 0x83AE9730) for `reflection`, at
-    /// visibility `opacity`, the flare's centre at `center` on screen.
-    #[allow(clippy::too_many_arguments)]
+    /// visibility `opacity`, the flare's centre at `placed.center` on screen.
     fn parameters(
         &self,
         reflection: &H4Reflection,
-        scale: f32,
-        tint: [f32; 3],
-        position: [f32; 3],
-        forward: [f32; 3],
-        center: [f32; 2],
+        placed: FlarePlaced,
         opacity: f32,
         values: Option<&FunctionValues>,
         view: &H4FlareView<'_>,
         time: f32,
     ) -> Option<H4FlareParameters> {
+        let FlarePlaced {
+            scale,
+            tint,
+            position,
+            forward,
+            center,
+        } = placed;
         let flare = &*self.flare;
         let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
         let depth = dot(view.forward, to_flare);
@@ -139,7 +154,7 @@ impl H4FlareAt {
             flare.rotation_scale,
             position,
             forward,
-            view,
+            &view.frame(),
         );
         let left = view.right.map(|axis| -axis);
         // [inferred, as Halo 3's: the projection's +56, +68 and +80 are its
@@ -148,16 +163,9 @@ impl H4FlareAt {
         let mut tint3 = [1.0; 3];
         for (curve, input) in [(&flare.time_color, clock), (&flare.age_color, age)] {
             if let Some(curve) = curve {
-                let mut at = curve.function.evaluate(input, 0.0);
-                if !curve.input.is_empty() {
-                    at = object_value(values, &curve.input);
-                }
-                let color = curve.function.evaluate_color(at, 1.0);
-                tint3 = [
-                    tint3[0] * color.red,
-                    tint3[1] * color.green,
-                    tint3[2] * color.blue,
-                ];
+                // Every Halo 4 flare is an object's attachment.
+                let color = curve.at(input, true, values);
+                tint3 = std::array::from_fn(|channel| tint3[channel] * color[channel]);
             }
         }
         if let Some(function) = &flare.time_rotation {
@@ -246,12 +254,17 @@ impl H4FlareAt {
         let opacity = transition_function_evaluate(flare.falloff_function, 1.0);
         // Past the last, the last.
         let reflection = flare
-            .reflections
-            .get(flare.occlusion_reflection)
+            .occlusion_reflection
+            .and_then(|at| flare.reflections.get(at))
             .or(flare.reflections.last())?;
-        let parameters = self.parameters(
-            reflection, scale, tint, position, forward, center, opacity, values, view, time,
-        )?;
+        let placed = FlarePlaced {
+            scale,
+            tint,
+            position,
+            forward,
+            center,
+        };
+        let parameters = self.parameters(reflection, placed, opacity, values, view, time)?;
         // `LensFlareProjectBillboard` at radius 1: the half size in pixels,
         // before the projection's own scale.
         let half = [
@@ -318,7 +331,6 @@ impl H4FlareAt {
 
     /// `lens_flare_render_internal`'s reflections at `visibility`, none below
     /// the least visible share.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draws(
         &self,
         values: Option<&FunctionValues>,
@@ -353,9 +365,15 @@ impl H4FlareAt {
             let Some((center, _)) = (view.project)(position) else {
                 continue;
             };
-            let Some(parameters) = self.parameters(
-                reflection, scale, tint, position, forward, center, opacity, values, view, time,
-            ) else {
+            let placed = FlarePlaced {
+                scale,
+                tint,
+                position,
+                forward,
+                center,
+            };
+            let Some(parameters) = self.parameters(reflection, placed, opacity, values, view, time)
+            else {
                 continue;
             };
             let Some((at, focal)) = (view.project)(parameters.position) else {

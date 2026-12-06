@@ -9,29 +9,50 @@ use blam_tags::jms_generation::Halo1Permutation;
 /// Write `jms` the way `target`'s tools import it.
 ///
 /// Halo 2 and later take one file, `<dir>/<file_name>`, at the target's JMS
-/// version. Halo CE takes a permutation from a file's name, so an H2/H3-form
-/// JMS is split into one `<halo1_dir>/<permutation>.jms` per permutation; one
-/// that is already Halo CE's (a collision JMS built from a Halo CE tag) is
-/// written as it is. Whatever the target cannot hold is added to `notes`.
+/// version. Halo CE takes a permutation from a file's name, so the JMS is
+/// split into one `<halo1_dir>/<permutation>.jms` per permutation, the
+/// shader on each material line and the region in the region list. Every
+/// JMS that reaches here carries its permutation and region in its material
+/// labels, a Halo CE collision JMS included (built that way so the preview
+/// can tell its permutations apart), so the split goes by that form and not
+/// by the source game: Halo CE tool.exe's collision import makes one
+/// permutation per file, named by its lowercased stem (haloce_mcc_tool.exe
+/// sub_43BB70), and a merged file would come in as one. Whatever the target
+/// cannot hold is added to `notes`.
 fn write_jms_for_target(
     jms: &JmsFile,
-    source: Game,
     target: Game,
     dir: &Path,
     file_name: &str,
     halo1_dir: &Path,
     notes: &mut Vec<String>,
 ) -> anyhow::Result<Vec<PathBuf>> {
-    if target == Game::Halo1 && source != Game::Halo1 {
+    if target == Game::Halo1 {
         let (permutations, warnings) = jms.split_for_halo1();
         notes.extend(warnings);
         return write_halo1_permutations(&permutations, halo1_dir);
     }
     fs::create_dir_all(dir)?;
     let path = dir.join(file_name);
-    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-    jms.write(&mut file, target.jms_version())?;
+    write_buffered(&path, |file| {
+        jms.write(file, target.jms_version())?;
+        Ok(())
+    })?;
     Ok(vec![path])
+}
+
+/// Create `path` and write it through a buffer, flushed before returning.
+///
+/// A `BufWriter` dropped unflushed swallows the error of its last write, so a
+/// full disk would leave a truncated file that was reported as written.
+fn write_buffered(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut file = std::io::BufWriter::new(fs::File::create(path)?);
+    write(&mut file)?;
+    std::io::Write::flush(&mut file)?;
+    Ok(())
 }
 
 /// One Halo CE JMS per permutation, named for it, in `dir`.
@@ -43,10 +64,10 @@ fn write_halo1_permutations(
     let mut written = Vec::with_capacity(permutations.len());
     for permutation in permutations {
         let path = dir.join(permutation.file_name());
-        let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-        permutation
-            .jms
-            .write(&mut file, Game::Halo1.jms_version())?;
+        write_buffered(&path, |file| {
+            permutation.jms.write(file, Game::Halo1.jms_version())?;
+            Ok(())
+        })?;
         written.push(path);
     }
     Ok(written)
@@ -69,7 +90,6 @@ fn write_render_geometry(
         let jms = render_jms_for_game(tag)?;
         return write_jms_for_target(
             &jms,
-            source,
             target,
             dir,
             &format!("{stem}.render.jms"),
@@ -92,12 +112,18 @@ fn write_render_geometry(
     write_jms_for_target(
         &jms,
         target,
-        target,
         dir,
         &format!("{stem}.render.jms"),
         halo1_dir,
         notes,
     )
+}
+
+/// Whether `target`'s tools import render geometry from an ASS: the Halo 3
+/// family's do; Halo CE's read no ASS, and Halo 2's take one only for
+/// structure.
+fn takes_render_ass(target: Game) -> bool {
+    target == Game::Halo3
 }
 
 /// The ASS version `target` reads, or — Halo CE has no ASS — the source's,
@@ -117,7 +143,7 @@ fn ass_version_for(source: Game, target: Game, notes: &mut Vec<String>) -> u32 {
 /// `message`, with `notes` after it.
 fn with_notes(mut message: String, notes: &[String]) -> String {
     if !notes.is_empty() {
-        message.push_str(&format!(" — {}", notes.join("; ")));
+        let _ = write!(message, " — {}", notes.join("; "));
     }
     message
 }
@@ -133,8 +159,10 @@ fn display_paths(paths: &[PathBuf]) -> String {
 
 /// Extract `entry`'s geometry for `target`'s tools: the JMS and ASS versions
 /// that game imports, and for Halo CE one JMS per permutation (see
-/// [`write_jms_for_target`]). Level and particle geometry keep the source
-/// game's form.
+/// [`write_jms_for_target`]). A render model with instance placements is
+/// written as an ASS only for the Halo 3 family; Halo CE and Halo 2 get its
+/// JMS, which bakes the placements in. Level and particle geometry keep the
+/// source game's form.
 pub(in crate::app) fn extract_geometry_for_entry(
     source: &TagSource,
     entry: &TagEntry,
@@ -146,7 +174,12 @@ pub(in crate::app) fn extract_geometry_for_entry(
         b"scnr" => extract_scenario_geometry(source, entry, output, target),
         b"sbsp" => {
             let tag = read_entry(source, entry)?;
-            extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target)
+            let shaders = kit_shader_collections(source);
+            let shaders: &dyn blam_tags::shader_collections::ShaderResolver = match &shaders {
+                Some(shaders) => shaders,
+                None => &blam_tags::shader_collections::NoShaders,
+            };
+            extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target, shaders)
         }
         b"mode" | b"mod2" => {
             let tag = read_entry(source, entry)?;
@@ -204,7 +237,6 @@ pub(in crate::app) fn extract_geometry_for_entry(
             }
             let written = write_jms_for_target(
                 &jms,
-                source_game,
                 target,
                 output,
                 &format!("{stem}.{kind}.jms"),
@@ -301,16 +333,15 @@ pub(in crate::app) fn owning_model_skeleton(
     entry: &TagEntry,
 ) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", b"hlmt") {
-        if let Some(skeleton) = model_skeleton(source, &model) {
+    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt")
+        && let Some(skeleton) = model_skeleton(source, &model) {
             return Some(skeleton);
         }
-    }
     // No `.model` beside the tag (or it named no usable skeleton) — a render
     // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
     // and calls that tag `gbxmodel`; later engines call it `render_model`.
-    let render = load_referenced_tag_from_source(source, &reference, "render_model", b"mode")
-        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", b"mod2"))
+    let render = load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
+        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2"))
         .ok()?;
     Some(ModelSkeleton {
         nodes: render_model_skeleton(&render).ok()?,
@@ -323,21 +354,18 @@ pub(in crate::app) fn owning_model_skeleton(
 /// which ships no render_model at all.
 pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Option<ModelSkeleton> {
     let root = model.root();
-    if let Some(reference) = tag_ref_path(&root, "render model") {
-        if let Ok(render) =
-            load_referenced_tag_from_source(source, &reference, "render_model", b"mode")
-        {
-            if let Ok(nodes) = render_model_skeleton(&render) {
+    if let Some(reference) = tag_ref_path(&root, "render model")
+        && let Ok(render) =
+            load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
+            && let Ok(nodes) = render_model_skeleton(&render) {
                 return Some(ModelSkeleton {
                     nodes,
                     campaign_evolved: None,
                 });
             }
-        }
-    }
     let reference = tag_ref_path(&root, "skeleton model")?;
     let skeleton =
-        load_referenced_tag_from_source(source, &reference, "skeleton_model", b"skel").ok()?;
+        load_referenced_tag_from_source(source, &reference, "skeleton_model", *b"skel").ok()?;
     // Deliberately the raw rest pose — see the note in `extract_model_geometry`
     // on why the reorientation is applied after the geometry is placed.
     let nodes = JmsFile::skeleton_rest_pose(&skeleton).ok()?;
@@ -407,12 +435,12 @@ fn render_model_skeleton_nodes(model: &RenderModel) -> Vec<blam_tags::JmsNode> {
 fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
     let extension = entry
         .group_name
-        .clone()
-        .or_else(|| group_tag_to_extension(entry.group_tag).map(str::to_owned))?;
+        .as_deref()
+        .or_else(|| group_tag_to_extension(entry.group_tag))?;
     let strip = |path: &str| -> Option<String> {
         let reference = path
             .strip_suffix(&format!(".{extension}"))
-            .unwrap_or_else(|| path.rsplit_once('.').map_or(path, |(stem, _)| stem));
+            .unwrap_or_else(|| crate::core::tag_path::without_extension(path));
         (!reference.is_empty()).then(|| reference.to_owned())
     };
     match &entry.location {
@@ -549,10 +577,12 @@ fn halo1_collision_jms(
             };
             append_halo1_collision_bsp(
                 &bsp,
-                node_index,
-                region_index,
-                &region_name,
-                &permutation_name,
+                BspPlacement {
+                    node_index,
+                    region_index,
+                    region_name: &region_name,
+                    permutation_name: &permutation_name,
+                },
                 &collision_materials,
                 skeleton,
                 skeleton_map.as_deref(),
@@ -563,18 +593,25 @@ fn halo1_collision_jms(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_halo1_collision_bsp(
-    bsp: &TagStruct<'_>,
+/// Where a Halo 1 collision BSP sits in the model: the node it moves with,
+/// and the region and permutation its surfaces belong to.
+#[derive(Clone, Copy)]
+struct BspPlacement<'a> {
     node_index: usize,
     region_index: i32,
-    region_name: &str,
-    permutation_name: &str,
+    region_name: &'a str,
+    permutation_name: &'a str,
+}
+
+fn append_halo1_collision_bsp(
+    bsp: &TagStruct<'_>,
+    placement: BspPlacement<'_>,
     collision_materials: &TagBlock<'_>,
     skeleton: Option<&[blam_tags::JmsNode]>,
     skeleton_map: Option<&[Option<usize>]>,
     out: &mut JmsFile,
 ) {
+    let BspPlacement { node_index, region_index, region_name, permutation_name } = placement;
     let Some(surfaces) = bsp.field("surfaces").and_then(|field| field.as_block()) else {
         return;
     };
@@ -621,11 +658,11 @@ fn append_halo1_collision_bsp(
             }
         })
         .collect::<Vec<_>>();
-    let target_node = skeleton_map
-        .and_then(|map| map.get(node_index))
-        .copied()
-        .flatten()
-        .unwrap_or(node_index) as i16;
+    // The weight names the node in `out.nodes`, which is the collision tag's
+    // own node list (only its transforms were copied from the skeleton). The
+    // skeleton index would point at the wrong node, or past the end, whenever
+    // the gbxmodel orders its nodes differently.
+    let weight_node = node_index as i16;
 
     for surface_index in 0..surfaces.len() {
         let Some(surface) = surfaces.element(surface_index) else {
@@ -673,7 +710,7 @@ fn append_halo1_collision_bsp(
                     },
                     tangent: None,
                     binormal: None,
-                    node_sets: vec![(target_node, 1.0)],
+                    node_sets: vec![(weight_node, 1.0)],
                     uvs: vec![blam_tags::math::RealPoint2d::ZERO],
                     color: None,
                 });
@@ -758,7 +795,7 @@ pub(in crate::app) fn extract_model_geometry(
 
     let render_tag = match render_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "render_model", b"mode") {
+            match load_referenced_tag_from_source(source, reference, "render_model", *b"mode") {
                 Ok(tag) => Some(tag),
                 Err(error) => {
                     skipped.push(format!("render: {error}"));
@@ -775,21 +812,25 @@ pub(in crate::app) fn extract_model_geometry(
                 match crate::app::model_preview::campaign_evolved::campaign_evolved_render_jms(
                     &model, entry, source, skel_ref,
                 ) {
-                    Ok(jms) => {
+                    Ok((jms, missing)) => {
+                        // The meshes that would not read are absent from the
+                        // JMS; say which rather than export a quietly partial
+                        // model.
+                        skipped.extend(missing.into_iter().map(|why| format!("render (CE): {why}")));
                         // Campaign Evolved runs on the Halo Reach engine, whose
                         // toolset uses the Halo 3-era JMS form — N-influence
                         // vertices with region/permutation in the material slot
                         // names — so that is what this JMS is built in.
                         let written = write_jms_for_target(
                             &jms,
-                            Game::Halo3,
                             target,
                             &output.join("render"),
                             &format!("{stem}.render.jms"),
                             &output.join("models"),
                             &mut notes,
-                        )?;
-                        emitted.push(format!("render {}", display_paths(&written)));
+                        )
+                        .map(|written| format!("render {}", display_paths(&written)));
+                        record_part("render (CE)", written, &mut emitted, &mut skipped);
                     }
                     Err(error) => skipped.push(format!("render (CE): {error}")),
                 }
@@ -816,7 +857,7 @@ pub(in crate::app) fn extract_model_geometry(
     // `skeleton model` holds the same rest pose the render path uses.
     let campaign_evolved_skeleton = match (render_tag.as_ref(), skeleton_ref.as_deref()) {
         (None, Some(reference)) => {
-            match load_referenced_tag_from_source(source, reference, "skeleton_model", b"skel") {
+            match load_referenced_tag_from_source(source, reference, "skeleton_model", *b"skel") {
                 Ok(tag) => Some(tag),
                 Err(error) => {
                     skipped.push(format!("skeleton: {error}"));
@@ -842,46 +883,67 @@ pub(in crate::app) fn extract_model_geometry(
     if let Some(tag) = render_tag.as_ref() {
         let render_dir = output.join("render");
         let game = Game::of(tag);
-        if matches!(game, Game::Halo3) && render_model_prefers_ass(tag) {
+        let prefers_ass = matches!(game, Game::Halo3) && render_model_prefers_ass(tag);
+        // Only the Halo 3 family's tools import render geometry from an ASS.
+        // Halo CE's read no ASS at all, and Halo 2 MCC tool.exe reads an ASS
+        // only for structure (its render, collision and physics verbs all take
+        // a JMS), so those targets get the JMS this tag also builds, with the
+        // instance placements baked into it as plain triangles.
+        let writes_render_ass = prefers_ass && takes_render_ass(target);
+        if prefers_ass && !writes_render_ass {
+            let target_name = if target == Game::Halo1 { "Halo CE" } else { "Halo 2" };
+            notes.push(format!(
+                "{target_name} imports render geometry only as JMS, so this render model is \
+                 written as JMS with its instance placements baked in"
+            ));
+        }
+        if writes_render_ass {
             let version = ass_version_for(game, target, &mut notes);
-            let ass = AssFile::from_render_model(tag)?;
-            fs::create_dir_all(&render_dir)?;
-            let path = render_dir.join(format!("{stem}.render.ASS"));
-            let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-            ass.write_version(&mut file, version)?;
-            emitted.push(format!("render {}", path.display()));
+            let written = (|| -> anyhow::Result<String> {
+                let ass = AssFile::from_render_model(tag)?;
+                fs::create_dir_all(&render_dir)?;
+                let path = render_dir.join(format!("{stem}.render.ASS"));
+                write_buffered(&path, |file| {
+                    ass.write_version(file, version)?;
+                    Ok(())
+                })?;
+                Ok(format!("render {}", path.display()))
+            })();
+            record_part("render", written, &mut emitted, &mut skipped);
         } else if let Some(jms) = render_jms_for_skeleton.as_ref() {
             let written = write_jms_for_target(
                 jms,
-                game,
                 target,
                 &render_dir,
                 &format!("{stem}.render.jms"),
                 &output.join("models"),
                 &mut notes,
-            )?;
-            emitted.push(format!("render {}", display_paths(&written)));
+            )
+            .map(|written| format!("render {}", display_paths(&written)));
+            record_part("render", written, &mut emitted, &mut skipped);
         }
     }
 
     match collision_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "collision_model", b"coll") {
+            match load_referenced_tag_from_source(source, reference, "collision_model", *b"coll") {
                 Ok(tag) => {
-                    let mut jms = collision_jms_for_game(&tag, skeleton)?;
-                    if let Some(skel) = campaign_evolved_skeleton.as_ref() {
-                        jms.reorient_for_campaign_evolved(skel);
-                    }
-                    let written = write_jms_for_target(
-                        &jms,
-                        Game::of(&tag),
-                        target,
-                        &output.join("collision"),
-                        &format!("{stem}.collision.jms"),
-                        &output.join("physics"),
-                        &mut notes,
-                    )?;
-                    emitted.push(format!("collision {}", display_paths(&written)));
+                    let written = (|| -> anyhow::Result<String> {
+                        let mut jms = collision_jms_for_game(&tag, skeleton)?;
+                        if let Some(skel) = campaign_evolved_skeleton.as_ref() {
+                            jms.reorient_for_campaign_evolved(skel);
+                        }
+                        let written = write_jms_for_target(
+                            &jms,
+                            target,
+                            &output.join("collision"),
+                            &format!("{stem}.collision.jms"),
+                            &output.join("physics"),
+                            &mut notes,
+                        )?;
+                        Ok(format!("collision {}", display_paths(&written)))
+                    })();
+                    record_part("collision", written, &mut emitted, &mut skipped);
                 }
                 Err(error) => skipped.push(format!("collision: {error}")),
             }
@@ -891,21 +953,26 @@ pub(in crate::app) fn extract_model_geometry(
 
     match physics_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "physics_model", b"phmo") {
+            match load_referenced_tag_from_source(source, reference, "physics_model", *b"phmo") {
                 Ok(_) if target == Game::Halo1 => {
                     skipped.push("physics: Halo CE has no physics model".to_owned());
                 }
                 Ok(tag) => {
-                    let physics_dir = output.join("physics");
-                    fs::create_dir_all(&physics_dir)?;
-                    let mut jms = physics_jms_for_game(&tag, skeleton)?;
-                    if let Some(skel) = campaign_evolved_skeleton.as_ref() {
-                        jms.reorient_for_campaign_evolved(skel);
-                    }
-                    let path = physics_dir.join(format!("{stem}.physics.jms"));
-                    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-                    jms.write(&mut file, target.jms_version())?;
-                    emitted.push(format!("physics {}", path.display()));
+                    let written = (|| -> anyhow::Result<String> {
+                        let physics_dir = output.join("physics");
+                        fs::create_dir_all(&physics_dir)?;
+                        let mut jms = physics_jms_for_game(&tag, skeleton)?;
+                        if let Some(skel) = campaign_evolved_skeleton.as_ref() {
+                            jms.reorient_for_campaign_evolved(skel);
+                        }
+                        let path = physics_dir.join(format!("{stem}.physics.jms"));
+                        write_buffered(&path, |file| {
+                            jms.write(file, target.jms_version())?;
+                            Ok(())
+                        })?;
+                        Ok(format!("physics {}", path.display()))
+                    })();
+                    record_part("physics", written, &mut emitted, &mut skipped);
                 }
                 Err(error) => skipped.push(format!("physics: {error}")),
             }
@@ -925,18 +992,35 @@ pub(in crate::app) fn extract_model_geometry(
         output.display()
     );
     if !skipped.is_empty() {
-        message.push_str(&format!("; skipped {}", skipped.join("; ")));
+        let _ = write!(message, "; skipped {}", skipped.join("; "));
     }
     Ok(with_notes(message, &notes))
+}
+
+/// One part of a model's geometry, as written or as the reason it was not.
+///
+/// A part that fails to build or write is skipped, like one whose tag would not
+/// load, rather than ending the whole extraction: the parts before it are
+/// already on disk, and an error that hides them reports less than happened.
+fn record_part(
+    part: &str,
+    written: anyhow::Result<String>,
+    emitted: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) {
+    match written {
+        Ok(line) => emitted.push(line),
+        Err(error) => skipped.push(format!("{part}: {error:#}")),
+    }
 }
 
 pub(in crate::app) fn load_referenced_tag_from_source(
     source: &TagSource,
     reference: &str,
     extension: &str,
-    group_tag: &[u8; 4],
+    group_tag: [u8; 4],
 ) -> anyhow::Result<TagFile> {
-    let group_tag = u32::from_be_bytes(*group_tag);
+    let group_tag = u32::from_be_bytes(group_tag);
     match source {
         TagSource::LooseFolder { root, .. } => {
             let path = resolve_tag_path(root, reference, extension);
@@ -944,11 +1028,13 @@ pub(in crate::app) fn load_referenced_tag_from_source(
                 key: file_entry_key(&path),
                 display_path: format!("{reference}.{extension}"),
                 group_tag,
-                group_name: Some(extension.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(extension)),
                 location: TagEntryLocation::LooseFile(path.clone()),
             };
-            read_entry(source, &entry)
-                .map_err(|error| anyhow::anyhow!("read {} failed: {error}", path.display()))
+            // Flattened with the whole chain: `read_entry` already names the
+            // path in its outer context, and callers format with plain
+            // `{error}`, which would show only that and drop the cause.
+            read_entry(source, &entry).map_err(|error| anyhow::anyhow!("{error:#}"))
         }
         TagSource::SingleFile { path } => {
             let root = derive_tags_root(path)
@@ -1004,6 +1090,15 @@ pub(in crate::app) fn render_model_prefers_ass(tag: &TagFile) -> bool {
 /// cache- and classic-aware loader.
 struct SourceResolver<'a> {
     source: &'a TagSource,
+    /// The kit's shader collections, when the export writes structure BSPs
+    /// (see [`kit_shader_collections`]).
+    shaders: Option<blam_tags::shader_collections::ShaderCollections>,
+}
+
+impl<'a> SourceResolver<'a> {
+    fn new(source: &'a TagSource) -> Self {
+        Self { source, shaders: None }
+    }
 }
 
 impl blam_tags::extract::TagResolver for SourceResolver<'_> {
@@ -1013,9 +1108,28 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
         group_ext: &str,
         group_tag: u32,
     ) -> Result<TagFile, blam_tags::extract::ExtractError> {
-        load_referenced_tag_from_source(self.source, reference, group_ext, &group_tag.to_be_bytes())
+        load_referenced_tag_from_source(self.source, reference, group_ext, group_tag.to_be_bytes())
             .map_err(|error| blam_tags::extract::ExtractError::resolve(error.to_string()))
     }
+
+    fn shaders(&self) -> &dyn blam_tags::shader_collections::ShaderResolver {
+        match &self.shaders {
+            Some(shaders) => shaders,
+            None => &blam_tags::shader_collections::NoShaders,
+        }
+    }
+}
+
+/// A loose kit's shader collections (`tags\levels\shader_collections.txt`
+/// and the shader tags under each), so an exported structure BSP names each
+/// material as tool will resolve it on re-import: `<collection> <name>` for
+/// a shader only a named collection reaches. `None` for a source with no
+/// tags folder or game, whose materials keep their shaders' own names.
+fn kit_shader_collections(source: &TagSource) -> Option<blam_tags::shader_collections::ShaderCollections> {
+    let (tags, game, definitions) = (source.loose_root()?, source.game()?, source.definitions_root()?);
+    let groups = crate::app::import::blam_workflow::render_method_groups(definitions, game);
+    let groups: Vec<(&str, u32)> = groups.iter().map(|(name, group)| (name.as_str(), *group)).collect();
+    Some(blam_tags::shader_collections::ShaderCollections::read(tags, &groups))
 }
 
 /// The `.model` that owns a selected `model_animation_graph`, when swapping it
@@ -1031,19 +1145,39 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
 /// cinematic object graphs among them); the other 34 have no model beside them
 /// and keep today's behaviour. Halo 3's 50 short graphs have no sibling model
 /// at all, so nothing there changes.
+///
+/// A Campaign Evolved graph always goes through its model, complete rest pose
+/// or not: the jmad carries nothing that marks it as Campaign Evolved, and the
+/// extractor only reorients Campaign Evolved bones when it reaches them through
+/// a `.model`. Exported on its own, the same animations came out with the
+/// MetaHuman-splayed bones the model path corrects.
 fn animation_graph_owner(source: &TagSource, entry: &TagEntry, jmad: &TagFile) -> Option<TagFile> {
     if entry.group_tag != u32::from_be_bytes(*b"jmad") {
         return None;
     }
     let skeleton = blam_tags::Skeleton::from_tag(jmad);
-    if skeleton.is_empty() || animation_rest_pose_is_complete(jmad, &skeleton) {
+    if skeleton.is_empty() {
+        return None;
+    }
+    let complete = animation_rest_pose_is_complete(jmad, &skeleton);
+    if !animation_graph_wants_its_owner(source.game(), complete) {
         return None;
     }
     let reference = entry_reference_path(source, entry)?;
-    let model = load_referenced_tag_from_source(source, &reference, "model", b"hlmt").ok()?;
+    let model = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt").ok()?;
     let names_this_graph = tag_ref_path(&model.root(), "animation")
         .is_some_and(|r| r.eq_ignore_ascii_case(&reference));
     names_this_graph.then_some(model)
+}
+
+/// Whether a graph should be exported through its owning `.model` rather than
+/// on its own: always for Campaign Evolved, whose reorientation only the model
+/// path applies, and otherwise only when the graph lacks a full rest pose.
+fn animation_graph_wants_its_owner(
+    game: Option<crate::core::game::GameId>,
+    rest_pose_complete: bool,
+) -> bool {
+    game == Some(crate::core::game::GameId::CampaignEvolved) || !rest_pose_complete
 }
 
 /// Whether the jmad's own `additional node data` gives every skeleton bone a
@@ -1073,7 +1207,7 @@ pub(in crate::app) fn extract_animations_for_entry(
     target: Game,
 ) -> anyhow::Result<String> {
     let tag = read_entry(source, entry)?;
-    let resolver = SourceResolver { source };
+    let resolver = SourceResolver::new(source);
     let stem = tag_file_stem(entry);
     // A graph extracted on its own names no render_model, so its rest pose can
     // only come from `additional node data` — the denormalised copy inside the
@@ -1092,23 +1226,27 @@ pub(in crate::app) fn extract_animations_for_entry(
         target.jma_version(),
     );
     if summary.skipped > 0 {
-        message.push_str(&format!(" ({} skipped)", summary.skipped));
+        let _ = write!(message, " ({} skipped)", summary.skipped);
     }
+    // The engine's notes say what was skipped and which names collided; a
+    // count alone gave the user nothing to act on.
+    message.push_str(&listed_summary("note(s)", &summary.warnings));
     Ok(message)
 }
 
-/// Extract per-BSP scenario geometry — one ASS (Halo 2 / Halo 3) or render +
-/// collision JMS (Halo CE) per structure BSP — under
-/// `<output>/<stem>/structure/`, in-process via `blam_tags::extract`.
 /// Write a structure BSP's geometry in its own game's form, as the scenario
 /// export does for each of a level's BSPs: Halo CE as render and collision JMS,
 /// Halo 2 as a version 2 ASS, Halo 3 on as an ASS at `target`'s version. Reading
 /// every game's BSP with the Halo 3 reader failed on Halo CE and Halo 2 ones.
+///
+/// `shaders` names each Halo 3-on material as tool will resolve it on
+/// re-import ([`kit_shader_collections`]).
 fn extract_bsp_geometry(
     tag: &TagFile,
     stem: &str,
     output: &Path,
     target: Game,
+    shaders: &dyn blam_tags::shader_collections::ShaderResolver,
 ) -> anyhow::Result<String> {
     let source = Game::of(tag);
     let mut notes = Vec::new();
@@ -1124,14 +1262,20 @@ fn extract_bsp_geometry(
         Game::Halo2 => {
             let path = output.join(format!("{stem}.ASS"));
             let ass = AssFile::from_scenario_structure_bsp_h2(tag)?;
-            ass.write_version(&mut std::io::BufWriter::new(fs::File::create(&path)?), 2)?;
+            write_buffered(&path, |file| {
+                ass.write_version(file, 2)?;
+                Ok(())
+            })?;
             vec![path]
         }
         _ => {
             let version = ass_version_for(source, target, &mut notes);
             let path = output.join(format!("{stem}.ASS"));
-            let ass = AssFile::from_scenario_structure_bsp(tag)?;
-            ass.write_version(&mut std::io::BufWriter::new(fs::File::create(&path)?), version)?;
+            let ass = AssFile::from_scenario_structure_bsp_naming(tag, shaders)?;
+            write_buffered(&path, |file| {
+                ass.write_version(file, version)?;
+                Ok(())
+            })?;
             vec![path]
         }
     };
@@ -1141,6 +1285,9 @@ fn extract_bsp_geometry(
     ))
 }
 
+/// Extract per-BSP scenario geometry — one ASS (Halo 2 / Halo 3) or render +
+/// collision JMS (Halo CE) per structure BSP — under
+/// `<output>/<stem>/structure/`, in-process via `blam_tags::extract`.
 pub(in crate::app) fn extract_scenario_geometry(
     source: &TagSource,
     entry: &TagEntry,
@@ -1148,7 +1295,7 @@ pub(in crate::app) fn extract_scenario_geometry(
     target: Game,
 ) -> anyhow::Result<String> {
     let tag = read_entry(source, entry)?;
-    let resolver = SourceResolver { source };
+    let resolver = SourceResolver { shaders: kit_shader_collections(source), ..SourceResolver::new(source) };
     let stem = tag_file_stem(entry);
     let summary =
         blam_tags::extract::geometry::scenario_geometry_to_dir(&tag, &resolver, output, &stem)?;
@@ -1158,9 +1305,7 @@ pub(in crate::app) fn extract_scenario_geometry(
         entry.display_path,
         output.display(),
     );
-    if !summary.warnings.is_empty() {
-        message.push_str(&format!(" ({} warning(s))", summary.warnings.len()));
-    }
+    message.push_str(&listed_summary("warning(s)", &summary.warnings));
     if target != Game::of(&tag) {
         message.push_str(" — level geometry is written in this game's own form");
     }
@@ -1169,6 +1314,7 @@ pub(in crate::app) fn extract_scenario_geometry(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use blam_tags::JmsFile;
     use blam_tags::game::Game;
@@ -1176,9 +1322,66 @@ mod tests {
     use crate::app::export::{extract_animations_for_entry, extract_geometry_for_entry};
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::game::GameId;
+
+    /// A loose kit's export names a shader only a named collection reaches
+    /// `<collection> <name>`, which is what tool re-imports to that shader;
+    /// a source without a tags folder names it by itself.
+    #[test]
+    fn a_loose_kits_bsp_export_names_shaders_through_its_collections() {
+        use blam_tags::extract::TagResolver as _;
+        use blam_tags::shader_collections::ShaderTag;
+        let tags = std::env::temp_dir().join(format!("baboon-kit-shader-collections-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tags);
+        for file in ["levels/shared/shaders/rock.shader", "levels/solo/jungle/shaders/moss.shader"] {
+            let path = tags.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        std::fs::write(
+            tags.join("levels/shader_collections.txt"),
+            "*\tlevels\\shared\\shaders\njun\tlevels\\solo\\jungle\n",
+        )
+        .unwrap();
+        let source = TagSource::LooseFolder {
+            root: tags.clone(),
+            game: Some(GameId::Halo3),
+            definitions_root: crate::core::game_cache::bundled_definitions_root().to_path_buf(),
+        };
+        let resolver = SourceResolver { shaders: kit_shader_collections(&source), ..SourceResolver::new(&source) };
+        let rmsh = u32::from_be_bytes(*b"rmsh");
+        let name = |path: &str| resolver.shaders().ass_name(&ShaderTag { group_tag: rmsh, path: path.to_owned() });
+        assert_eq!(name(r"levels\solo\jungle\shaders\moss"), "jun moss");
+        assert_eq!(name(r"levels\shared\shaders\rock"), "rock");
+        let bare = SourceResolver::new(&source);
+        assert_eq!(bare.shaders().ass_name(&ShaderTag { group_tag: rmsh, path: r"levels\solo\jungle\shaders\moss".into() }), "moss");
+        let _ = std::fs::remove_dir_all(&tags);
+    }
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
     use crate::core::tag_key::file_entry_key;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_part_that_fails_to_build_is_skipped_rather_than_ending_the_extraction() {
+        let (mut emitted, mut skipped) = (Vec::new(), Vec::new());
+        record_part("render", Ok("render a.jms".to_owned()), &mut emitted, &mut skipped);
+        record_part("collision", Err(anyhow::anyhow!("bad hull")), &mut emitted, &mut skipped);
+        assert_eq!(emitted, ["render a.jms"]);
+        assert_eq!(skipped, ["collision: bad hull"]);
+    }
+
+    #[test]
+    fn a_buffered_write_reaches_the_file_before_it_returns() {
+        let dir = std::env::temp_dir().join(format!("baboon-write-buffered-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.jms");
+        write_buffered(&path, |file| {
+            std::io::Write::write_all(file, b"content")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"content");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// A Halo CE or Halo 2 structure BSP extracts in its own game's form. The
     /// single-BSP export read every BSP with the Halo 3 reader, so it failed on
@@ -1192,13 +1395,13 @@ mod tests {
         };
 
         let ce = bsp("haloce_mcc/scenario_structure_bsp.json", ClassicEngine::HaloCe);
-        let message = extract_bsp_geometry(&ce, "level", &output.join("ce"), Game::Halo1)
+        let message = extract_bsp_geometry(&ce, "level", &output.join("ce"), Game::Halo1, &blam_tags::shader_collections::NoShaders)
             .unwrap_or_else(|error| panic!("Halo CE: {error:#}"));
         assert!(output.join("ce/level.render.jms").is_file(), "{message}");
         assert!(output.join("ce/level.collision.jms").is_file(), "{message}");
 
         let h2 = bsp("halo2_mcc/scenario_structure_bsp.json", ClassicEngine::Halo2V4);
-        let message = extract_bsp_geometry(&h2, "level", &output.join("h2"), Game::Halo2)
+        let message = extract_bsp_geometry(&h2, "level", &output.join("h2"), Game::Halo2, &blam_tags::shader_collections::NoShaders)
             .unwrap_or_else(|error| panic!("Halo 2: {error:#}"));
         assert!(output.join("h2/level.ASS").is_file(), "{message}");
         let _ = std::fs::remove_dir_all(&output);
@@ -1213,13 +1416,9 @@ mod tests {
             .unwrap_or_else(|error| panic!("set {path} to {value:?}: {error}"));
     }
 
-    /// CE's collision hierarchy is node -> BSP index, with the node selecting
-    /// a region and the BSP index selecting one of that region's permutations.
-    /// The old generic export instead wrote the node name into the material
-    /// label, which made Model Setup show `pelvis` / `bip01` and left the
-    /// node-local hull at the origin. Exercise the complete synthetic tag path.
-    #[test]
-    fn halo1_collision_uses_region_permutation_names_and_gbxmodel_pose() {
+    /// A CE collision tag with one node, `bip01 pelvis`, holding one
+    /// triangle in the `base` permutation of region `body`.
+    fn single_triangle_ce_collision() -> TagFile {
         let mut tag = TagFile::new(test_definition_path(
             "haloce_mcc/model_collision_geometry.json",
         ))
@@ -1269,7 +1468,17 @@ mod tests {
                 point,
             );
         }
+        tag
+    }
 
+    /// CE's collision hierarchy is node -> BSP index, with the node selecting
+    /// a region and the BSP index selecting one of that region's permutations.
+    /// The old generic export instead wrote the node name into the material
+    /// label, which made Model Setup show `pelvis` / `bip01` and left the
+    /// node-local hull at the origin. Exercise the complete synthetic tag path.
+    #[test]
+    fn halo1_collision_uses_region_permutation_names_and_gbxmodel_pose() {
+        let tag = single_triangle_ce_collision();
         let skeleton = vec![blam_tags::JmsNode {
             name: "bip01 pelvis".to_owned(),
             parent: -1,
@@ -1290,6 +1499,29 @@ mod tests {
         assert_eq!(jms.vertices[0].position.x, 250.0);
         assert_eq!(jms.vertices[0].node_sets, [(0, 1.0)]);
         assert_eq!(jms.nodes[0].translation.x, 250.0);
+    }
+
+    /// The JMS lists the collision tag's nodes, so a vertex weight must index
+    /// that list even when the gbxmodel puts the same node elsewhere.
+    #[test]
+    fn a_collision_vertex_is_weighted_to_its_collision_node_when_the_skeleton_orders_nodes_differently() {
+        let tag = single_triangle_ce_collision();
+        let node = |name: &str, x: f32| blam_tags::JmsNode {
+            name: name.to_owned(),
+            parent: -1,
+            rotation: blam_tags::math::RealQuaternion::IDENTITY,
+            translation: blam_tags::math::RealPoint3d { x, y: 0.0, z: 0.0 },
+        };
+        let skeleton = vec![node("bip01", 0.0), node("bip01 pelvis", 250.0)];
+        let jms = halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
+
+        assert_eq!(jms.nodes.len(), 1);
+        assert_eq!(jms.nodes[0].name, "bip01 pelvis");
+        assert_eq!(jms.nodes[0].translation.x, 250.0);
+        assert_eq!(jms.vertices[0].position.x, 250.0);
+        for vertex in &jms.vertices {
+            assert_eq!(vertex.node_sets, [(0, 1.0)]);
+        }
     }
 
     #[test]
@@ -1342,7 +1574,7 @@ mod tests {
             key: relative.to_owned(),
             display_path: relative.to_owned(),
             group_tag: u32::from_be_bytes(*b"coll"),
-            group_name: Some("collision_model".to_owned()),
+            group_name: Some("collision_model".into()),
             location: TagEntryLocation::LooseFile(root.join(relative)),
         };
 
@@ -1366,7 +1598,7 @@ mod tests {
             key: "cache:coll:x".to_owned(),
             display_path: "objects/gear/crate_1.collision_model".to_owned(),
             group_tag: u32::from_be_bytes(*b"coll"),
-            group_name: Some("collision_model".to_owned()),
+            group_name: Some("collision_model".into()),
             location: TagEntryLocation::Monolithic {
                 name: "objects\\gear\\crate_1.5".to_owned(),
                 group_tag: u32::from_be_bytes(*b"coll"),
@@ -1387,16 +1619,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo 3 tag tree.
     ///
     /// Run with:
-    ///   H3_TAGS=~/Halo/halo3_mcc/tags \
+    ///   BLAM_TEST_H3EK=~/Halo/halo3_mcc/tags \
     ///     cargo test standalone_collision -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo 3 tag tree; set H3_TAGS"]
+    #[ignore = "requires a loose Halo 3 tag tree; set BLAM_TEST_H3EK"]
     fn standalone_collision_and_physics_export_is_posed_by_the_owning_model() {
-        let Ok(root) = std::env::var("H3_TAGS") else {
-            eprintln!("skipping: set H3_TAGS to a loose Halo 3 tags directory");
+        let root = crate::core::test_kits::h3ek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::Halo3),
@@ -1413,7 +1645,7 @@ mod tests {
                 key: file_entry_key(&path),
                 display_path: format!("{stem}.{extension}"),
                 group_tag: u32::from_be_bytes(group_tag),
-                group_name: Some(extension.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(extension)),
                 location: TagEntryLocation::LooseFile(path),
             };
 
@@ -1504,8 +1736,7 @@ mod tests {
 
             // And the same through the entry point the browser's Extract
             // Geometry menu actually calls.
-            let out = std::env::temp_dir().join("baboon_standalone_geometry_test");
-            let _ = std::fs::remove_dir_all(&out);
+            let out = crate::core::test_kits::unique_temp_path("standalone-geometry-test");
             let message = extract_geometry_for_entry(&source, &entry, &out, Game::Halo3)
                 .expect("extract geometry");
             println!("{message}");
@@ -1516,6 +1747,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_campaign_evolved_graph_with_a_full_rest_pose_still_exports_through_its_model() {
+        assert!(animation_graph_wants_its_owner(Some(GameId::CampaignEvolved), true));
+        assert!(animation_graph_wants_its_owner(Some(GameId::CampaignEvolved), false));
+        // Other games keep exporting a complete graph on its own.
+        assert!(!animation_graph_wants_its_owner(Some(GameId::HaloReach), true));
+        assert!(animation_graph_wants_its_owner(Some(GameId::HaloReach), false));
+        assert!(!animation_graph_wants_its_owner(None, true));
+    }
+
     /// A `model_animation_graph` that stores no `additional node data` has no
     /// rest pose reachable from the graph alone, so extracting it on its own
     /// wrote every bone at identity. Guards that the owning `.model` is now
@@ -1524,16 +1765,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo Reach tag tree.
     ///
     /// Run with:
-    ///   REACH_TAGS=~/Halo/haloreach_mcc/tags \
+    ///   BLAM_TEST_HREK=~/Halo/haloreach_mcc/tags \
     ///     cargo test animation_graph_without -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo Reach tag tree; set REACH_TAGS"]
+    #[ignore = "requires a loose Halo Reach tag tree; set BLAM_TEST_HREK"]
     fn animation_graph_without_its_own_rest_pose_borrows_the_owning_models() {
-        let Ok(root) = std::env::var("REACH_TAGS") else {
-            eprintln!("skipping: set REACH_TAGS to a loose Halo Reach tags directory");
+        let root = crate::core::test_kits::hrek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::HaloReach),
@@ -1548,7 +1789,7 @@ mod tests {
             key: file_entry_key(&path),
             display_path: format!("{stem}.model_animation_graph"),
             group_tag: u32::from_be_bytes(*b"jmad"),
-            group_name: Some("model_animation_graph".to_owned()),
+            group_name: Some("model_animation_graph".into()),
             location: TagEntryLocation::LooseFile(path),
         };
 
@@ -1563,7 +1804,7 @@ mod tests {
             .expect("the magnum's .model should be found and should name this graph");
         let resolved = blam_tags::extract::animation::resolve_animation_inputs(
             &owner,
-            &SourceResolver { source: &source },
+            &SourceResolver::new(&source),
         )
         .expect("resolve through the owning model");
         let render = resolved
@@ -1617,16 +1858,16 @@ mod tests {
     /// Ignored by default — it needs the shipped game.
     ///
     /// Run with:
-    ///   CE_ROOT="D:/SteamLibrary/steamapps/common/Halo Campaign Evolved" \
+    ///   BLAM_TEST_CE="D:/SteamLibrary/steamapps/common/Halo Campaign Evolved" \
     ///     cargo test ce_structure_bsp -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_ROOT"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE"]
     fn ce_structure_bsp_and_scenario_export_geometry() {
-        let Ok(root) = std::env::var("CE_ROOT") else {
-            eprintln!("skipping: set CE_ROOT to the Campaign Evolved install root");
+        let root = crate::core::test_kits::ce_install();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE to the Campaign Evolved install root");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let paks = crate::core::source::find_paks_dir(&root)
             .unwrap_or_else(|| panic!("no Paks dir under {}", root.display()));
 
@@ -1649,9 +1890,7 @@ mod tests {
                 .cloned()
         };
 
-        let out = std::env::temp_dir().join("baboon_ce_geometry_test");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create out dir");
+        let out = crate::core::test_kits::unique_temp_dir("ce-geometry-test");
 
         // Single BSP → one ASS.
         let bsp = find("c10/_generated_/level_a", b"sbsp")
@@ -1724,31 +1963,32 @@ mod tests {
         }
     }
 
-    fn entry_for(root: &Path, rel: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry_for(root: &Path, rel: &str, group: [u8; 4]) -> TagEntry {
         let path = root.join(rel);
         TagEntry {
             key: file_entry_key(&path),
             display_path: rel.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: Some(
-                match group {
+                match &group {
                     b"mod2" => "gbxmodel",
                     b"mode" => "render_model",
                     b"vehi" => "vehicle",
+                    b"hlmt" => "model",
+                    b"coll" => "model_collision_geometry",
                     b"jmad" => "model_animation_graph",
                     other => panic!("no group name for {other:?}"),
                 }
-                .to_owned(),
+                .into(),
             ),
             location: TagEntryLocation::LooseFile(path),
         }
     }
 
+    /// An empty output folder of this test's own, so parallel runs never
+    /// share one.
     fn fresh_dir(name: &str) -> PathBuf {
-        let out = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
-        out
+        crate::core::test_kits::unique_temp_dir(name)
     }
 
     fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
@@ -1838,7 +2078,7 @@ mod tests {
         let out = fresh_dir("baboon_extract_target_ce_ce");
         let message = extract_geometry_for_entry(
             &loose_source(&root, "haloce_mcc"),
-            &entry_for(&root, CE_WARTHOG, b"mod2"),
+            &entry_for(&root, CE_WARTHOG, *b"mod2"),
             &out,
             Game::Halo1,
         )
@@ -1851,6 +2091,38 @@ mod tests {
         }
     }
 
+    /// Halo CE's warthog collision for its own tools: one 8200 file per
+    /// permutation under `physics/`, as Halo CE tool.exe's collision import
+    /// takes a permutation from each file's name. Before, the labelled
+    /// preview form went out as one merged file at the root.
+    #[test]
+    fn halo1_collision_for_halo1_is_one_file_per_permutation() {
+        const CE_WARTHOG_COLLISION: &str = "vehicles/warthog/warthog.model_collision_geometry";
+        let Some(root) = kit_tag(crate::core::test_kits::hceek_tags(), CE_WARTHOG_COLLISION) else {
+            return;
+        };
+        let out = fresh_dir("extract-target-ce-ce-collision");
+        let message = extract_geometry_for_entry(
+            &loose_source(&root, "haloce_mcc"),
+            &entry_for(&root, CE_WARTHOG_COLLISION, *b"coll"),
+            &out,
+            Game::Halo1,
+        )
+        .expect("extract");
+        assert!(
+            !out.join("warthog.collision.jms").exists(),
+            "a merged collision JMS was written: {message}"
+        );
+        let files = files_with_extension(&out.join("physics"), "jms");
+        assert!(!files.is_empty(), "no permutation files: {message}");
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(text.starts_with("8200"), "{}: not Halo CE's JMS", file.display());
+            let jms = read_halo1_jms(file);
+            assert!(jms.triangles > 0 && !jms.regions.is_empty(), "{}", file.display());
+        }
+    }
+
     /// The same warthog for Halo 2 and Halo 3's tools: one modern file at each
     /// version, every triangle of every permutation in it, with material lines
     /// naming the permutation and region each came from.
@@ -1860,7 +2132,7 @@ mod tests {
             return;
         };
         let source = loose_source(&root, "haloce_mcc");
-        let entry = entry_for(&root, CE_WARTHOG, b"mod2");
+        let entry = entry_for(&root, CE_WARTHOG, *b"mod2");
         let halo1 = fresh_dir("baboon_extract_target_ce_ce_count");
         extract_geometry_for_entry(&source, &entry, &halo1, Game::Halo1).expect("extract for CE");
         let per_permutation: Vec<(String, Halo1Jms)> =
@@ -1906,7 +2178,7 @@ mod tests {
             return;
         };
         let source = loose_source(&root, "halo2_mcc");
-        let entry = entry_for(&root, H2_ELITE, b"mode");
+        let entry = entry_for(&root, H2_ELITE, *b"mode");
         let own = fresh_dir("baboon_extract_target_h2_h2");
         extract_geometry_for_entry(&source, &entry, &own, Game::Halo2).expect("extract for H2");
         let (modern, version) =
@@ -1940,6 +2212,67 @@ mod tests {
         assert_eq!(triangles, modern.triangles.len());
     }
 
+    /// The first Halo 3 `.model` under `root`'s `objects` whose render model
+    /// has instance placements (the kind the Halo 3 family exports as a
+    /// render ASS), as a tags-relative path.
+    fn first_model_preferring_ass(root: &Path) -> Option<String> {
+        files_with_extension(&root.join("objects"), "model")
+            .into_iter()
+            .find_map(|path| {
+                let model = crate::core::source::read_tag_at_path(
+                    &path,
+                    Some(GameId::Halo3),
+                    None,
+                    u32::from_be_bytes(*b"hlmt"),
+                )
+                .ok()?;
+                let render = blam_tags::paths::tag_ref_path(&model.root(), "render model")?;
+                let render_path = root.join(format!("{}.render_model", render.replace('\\', "/")));
+                let render = crate::core::source::read_tag_at_path(
+                    &render_path,
+                    Some(GameId::Halo3),
+                    None,
+                    u32::from_be_bytes(*b"mode"),
+                )
+                .ok()?;
+                render_model_prefers_ass(&render).then(|| {
+                    path.strip_prefix(root)
+                        .ok()
+                        .map(|rel| rel.to_string_lossy().into_owned())
+                })?
+            })
+    }
+
+    /// Halo 2 tool.exe imports render geometry only from a JMS (an ASS only
+    /// for structure), so a Halo 3 model whose render model the Halo 3 family
+    /// would export as an ASS is written for Halo 2 as the JMS, with a note.
+    #[test]
+    fn an_instanced_render_model_for_halo_2_is_written_as_jms_not_ass() {
+        let root = crate::core::test_kits::h3ek_tags();
+        let Some(model_rel) = first_model_preferring_ass(&root) else {
+            eprintln!(
+                "skipping: no model with instance placements under {} (set BLAM_TEST_H3EK)",
+                root.display()
+            );
+            return;
+        };
+        let source = loose_source(&root, "halo3_mcc");
+        let entry = entry_for(&root, &model_rel, *b"hlmt");
+        let out = fresh_dir("extract-h3-instanced-for-h2");
+        let message =
+            extract_geometry_for_entry(&source, &entry, &out, Game::Halo2).expect("extract");
+        assert!(
+            files_with_extension(&out, "ass").is_empty(),
+            "{model_rel}: an ASS was written for Halo 2: {message}"
+        );
+        let jms = files_with_extension(&out.join("render"), "jms");
+        assert_eq!(jms.len(), 1, "{model_rel}: {message}");
+        let (_, version) =
+            JmsFile::parse(&std::fs::read_to_string(&jms[0]).unwrap()).expect("parse");
+        assert_eq!(version, 8210);
+        assert!(message.contains("only as JMS"), "{model_rel}: {message}");
+    }
+
     /// Animations take the target's JMA version: 16392 for Halo CE, 16394 —
     /// with the node checksum second and parent links — for Halo 2 on, whatever
     /// game the graph came from.
@@ -1965,7 +2298,7 @@ mod tests {
                 let out = fresh_dir(&format!("baboon_extract_target_anim_{game}_{version}"));
                 extract_animations_for_entry(
                     &loose_source(&root, game),
-                    &entry_for(&root, rel, group),
+                    &entry_for(&root, rel, *group),
                     &out,
                     target,
                 )
@@ -2002,7 +2335,7 @@ mod tests {
         let out = fresh_dir("baboon_extract_jmrx");
         extract_animations_for_entry(
             &loose_source(&root, "halo3_mcc"),
-            &entry_for(&root, rel, b"jmad"),
+            &entry_for(&root, rel, *b"jmad"),
             &out,
             Game::Halo3,
         )
@@ -2038,13 +2371,13 @@ mod tests {
     // Skips, saying so, when the tag set is absent: set `BLAM_TEST_HREK` and
     // `BLAM_TEST_H2EK` (see `crate::core::test_kits`).
 
-    fn particle_model_entry(root: &Path, rel: &str, group: &[u8; 4]) -> TagEntry {
+    fn particle_model_entry(root: &Path, rel: &str, group: [u8; 4]) -> TagEntry {
         let path = root.join(rel);
         TagEntry {
             key: file_entry_key(&path),
             display_path: rel.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
-            group_name: Some("particle_model".to_owned()),
+            group_tag: u32::from_be_bytes(group),
+            group_name: Some("particle_model".into()),
             location: TagEntryLocation::LooseFile(path),
         }
     }
@@ -2054,20 +2387,18 @@ mod tests {
     #[test]
     fn extracting_a_gen3_particle_model_writes_a_resolvable_jmi() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(b"pmdf")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"pmdf"), None),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "fx/particles/models/debris/generic_shards/generic_shards.particle_model";
         let Some(root) = kit_tag(crate::core::test_kits::hrek_tags(), rel) else {
             return;
         };
-        let out = std::env::temp_dir().join("baboon_pm_extract_gen3");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
+        let out = crate::core::test_kits::unique_temp_dir("pm-extract-gen3");
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "haloreach_mcc"),
-            &particle_model_entry(&root, rel, b"pmdf"),
+            &particle_model_entry(&root, rel, *b"pmdf"),
             &out,
             blam_tags::game::Game::Halo3,
         )
@@ -2122,20 +2453,18 @@ mod tests {
     #[test]
     fn extracting_a_halo2_particle_model_keeps_its_object_names() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(b"PRTM")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"PRTM"), None),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "effects/particle_models/urban_debris/urban_debris.particle_model";
         let Some(root) = kit_tag(crate::core::test_kits::h2ek_tags(), rel) else {
             return;
         };
-        let out = std::env::temp_dir().join("baboon_pm_extract_h2");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
+        let out = crate::core::test_kits::unique_temp_dir("pm-extract-h2");
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "halo2_mcc"),
-            &particle_model_entry(&root, rel, b"PRTM"),
+            &particle_model_entry(&root, rel, *b"PRTM"),
             &out,
             blam_tags::game::Game::Halo2,
         )

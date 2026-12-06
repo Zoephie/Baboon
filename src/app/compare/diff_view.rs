@@ -27,7 +27,7 @@ enum Row<'a> {
     /// (`variants › permutations`).
     Group {
         group: &'a DiffGroup,
-        label: String,
+        label: &'a str,
     },
     Entry {
         entry: &'a DiffEntry,
@@ -63,109 +63,133 @@ fn field_height(field: &DiffField) -> f32 {
     }
 }
 
-/// Hand each row shown, in order, to `visit`, until it returns false (then
-/// false). `trail` is the heading the nodes sit under, for naming the
-/// headings inside their entries.
-fn flatten<'a>(
-    nodes: &'a [DiffNode],
+/// One shown row, as the layout keeps it: where its node sits in the tree (a
+/// child index per level) and what the walk decided about it. A group's label
+/// (`variants › permutations`) is built here, once, not on every frame.
+#[derive(Clone)]
+struct RowRef {
+    path: Box<[u32]>,
+    side: Option<DiffSide>,
+    toggle: Option<bool>,
+    lone: bool,
+    label: Option<std::sync::Arc<str>>,
+}
+
+/// The node `path` leads to from `nodes`.
+fn node_at<'a>(nodes: &'a [DiffNode], path: &[u32]) -> Option<&'a DiffNode> {
+    let (&first, rest) = path.split_first()?;
+    let node = nodes.get(first as usize)?;
+    if rest.is_empty() {
+        return Some(node);
+    }
+    match node {
+        DiffNode::Group(group) => node_at(&group.children, rest),
+        DiffNode::Entry(entry) => node_at(&entry.children, rest),
+        DiffNode::Field(_) => None,
+    }
+}
+
+impl RowRef {
+    /// The row this names in `tree`.
+    fn row<'a>(&'a self, tree: &'a DiffTree) -> Option<Row<'a>> {
+        Some(match node_at(&tree.nodes, &self.path)? {
+            DiffNode::Group(group) => Row::Group { group, label: self.label.as_deref().unwrap_or(&group.label) },
+            DiffNode::Entry(entry) => Row::Entry { entry, side: self.side, toggle: self.toggle, lone: self.lone },
+            DiffNode::Field(field) => Row::Field { field },
+        })
+    }
+}
+
+/// Every row shown, in order. `trail` is the heading the nodes sit under, for
+/// naming the headings inside their entries; `path` is where `nodes` sit.
+fn flatten(
+    nodes: &[DiffNode],
     side: Option<DiffSide>,
     trail: &str,
     view: &DiffViewState,
-    visit: &mut dyn FnMut(Row<'a>) -> bool,
-) -> bool {
+    path: &mut Vec<u32>,
+    rows: &mut Vec<(RowRef, f32)>,
+) {
     let lone = super::is_lone(nodes);
-    for node in nodes {
+    for (index, node) in nodes.iter().enumerate() {
+        path.push(index as u32);
+        let mut push = |row: Row<'_>, side, toggle, lone, label| {
+            let height = row.height();
+            rows.push((RowRef { path: path.as_slice().into(), side, toggle, lone, label }, height));
+        };
         match node {
             DiffNode::Group(group) => {
-                let label = if trail.is_empty() {
-                    group.label.clone()
+                let label: std::sync::Arc<str> = if trail.is_empty() {
+                    group.label.as_str().into()
                 } else {
-                    format!("{trail} › {}", group.label)
+                    format!("{trail} › {}", group.label).into()
                 };
-                if !visit(Row::Group { group, label: label.clone() })
-                    || !flatten(&group.children, side, &label, view, visit)
-                {
-                    return false;
-                }
+                push(Row::Group { group, label: &label }, None, None, false, Some(label.clone()));
+                flatten(&group.children, side, &label, view, path, rows);
             }
-            DiffNode::Entry(entry) => match (side, entry.only_side()) {
+            // `side` is the column an opened entry is shown in, already
+            // swapped when the view is.
+            DiffNode::Entry(entry) => match (side, entry.only_side_shown(view.swapped)) {
                 // An added or removed entry, or one in the blocks of an
                 // opened one: a row that opens. Inside an opened entry, one
                 // alone in its block starts open.
                 (Some(_), _) | (None, Some(_)) => {
-                    let only = side.or(entry.only_side());
+                    let only = side.or(entry.only_side_shown(view.swapped));
                     let lone = side.is_some() && lone;
                     let open = view.is_open(entry.id, lone);
-                    if !visit(Row::Entry {
-                        entry,
-                        side: only,
-                        toggle: Some(open),
-                        lone,
-                    }) || (open && !flatten(&entry.children, only, trail, view, visit))
-                    {
-                        return false;
+                    push(Row::Entry { entry, side: only, toggle: Some(open), lone }, only, Some(open), lone, None);
+                    if open {
+                        flatten(&entry.children, only, trail, view, path, rows);
                     }
                 }
                 (None, None) => {
-                    if !visit(Row::Entry {
-                        entry,
-                        side: None,
-                        toggle: None,
-                        lone: false,
-                    }) || !flatten(&entry.children, None, trail, view, visit)
-                    {
-                        return false;
-                    }
+                    push(Row::Entry { entry, side: None, toggle: None, lone: false }, None, None, false, None);
+                    flatten(&entry.children, None, trail, view, path, rows);
                 }
             },
-            DiffNode::Field(field) => {
-                if !visit(Row::Field { field }) {
-                    return false;
-                }
-            }
+            DiffNode::Field(field) => push(Row::Field { field }, None, None, false, None),
         }
+        path.pop();
     }
-    true
 }
 
-/// Where each shown row ends, from the top: worked out again only when the
-/// comparison, its way round or its open entries change, not every frame.
+/// The shown rows and where each ends, from the top: worked out again only
+/// when the comparison, its way round or its open entries change, not every
+/// frame. The draw then indexes the rows in view and stops at the bottom,
+/// rather than walking the tree from the top.
 #[derive(Clone, Default)]
 struct RowLayout {
-    key: (u64, bool, usize, usize, u64, u64),
+    key: (u64, bool, u64),
     bottoms: std::sync::Arc<Vec<f32>>,
+    rows: std::sync::Arc<Vec<RowRef>>,
 }
 
 /// What the rows' layout depends on: the comparison, which way round, and
-/// which entries are open (a sum, which any change to the sets moves).
-fn row_layout_key(tree: &DiffTree, view: &DiffViewState) -> (u64, bool, usize, usize, u64, u64) {
-    let sum = |set: &HashSet<u64>| set.iter().fold(0u64, |sum, id| sum.wrapping_add(id.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-    (
-        tree.generation,
-        view.swapped,
-        view.expanded.len(),
-        view.closed.len(),
-        sum(&view.expanded),
-        sum(&view.closed),
-    )
+/// which entries are open, by the view's revision. A sum over the open sets
+/// walked both every frame, and two sets of one size and sum collided.
+fn row_layout_key(tree: &DiffTree, view: &DiffViewState) -> (u64, bool, u64) {
+    (tree.generation, view.swapped, view.revision)
 }
 
-fn row_bottoms(tree: &DiffTree, view: &DiffViewState, id: egui::Id, ctx: &egui::Context) -> std::sync::Arc<Vec<f32>> {
+fn row_layout(tree: &DiffTree, view: &DiffViewState, id: egui::Id, ctx: &egui::Context) -> RowLayout {
     let key = row_layout_key(tree, view);
     let cached = ctx.data(|data| data.get_temp::<RowLayout>(id));
     if let Some(layout) = cached.filter(|layout| layout.key == key) {
-        return layout.bottoms;
+        return layout;
     }
-    let mut bottoms = Vec::new();
+    let mut found = Vec::new();
+    flatten(&tree.nodes, None, "", view, &mut Vec::new(), &mut found);
     let mut total = 0.0;
-    flatten(&tree.nodes, None, "", view, &mut |row| {
-        total += row.height() + 1.0;
+    let mut bottoms = Vec::with_capacity(found.len());
+    let mut rows = Vec::with_capacity(found.len());
+    for (row, height) in found {
+        total += height + 1.0;
         bottoms.push(total);
-        true
-    });
-    let bottoms = std::sync::Arc::new(bottoms);
-    ctx.data_mut(|data| data.insert_temp(id, RowLayout { key, bottoms: bottoms.clone() }));
-    bottoms
+        rows.push(row);
+    }
+    let layout = RowLayout { key, bottoms: std::sync::Arc::new(bottoms), rows: std::sync::Arc::new(rows) };
+    ctx.data_mut(|data| data.insert_temp(id, layout.clone()));
+    layout
 }
 
 /// Where the three columns sit across a row.
@@ -297,7 +321,6 @@ fn paint_entry_label(
 
 /// Paint `text` in `rect`, cut to fit, and say whether it was cut. Paths keep
 /// their end, the file name; everything else keeps its start.
-#[allow(clippy::too_many_arguments)]
 fn paint_fitted(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -308,27 +331,40 @@ fn paint_fitted(
     align: Align2,
 ) -> bool {
     let width = rect.width().max(0.0);
-    let measure = |text: &str| measure(painter, text, &font);
-    let shown = if keep_end {
-        super::tag_compare::truncate_start(text, width, measure)
+    // The galley measured to see whether the text fits is the one painted,
+    // so text that fits (most of it) is laid out once, not twice.
+    let whole = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    let (galley, cut) = if whole.size().x <= width {
+        (whole, false)
     } else {
-        super::tag_compare::truncate_end(text, width, measure)
+        let measure = |text: &str| measure(painter, text, &font);
+        let shown = if keep_end {
+            crate::app::ui_kit::text_fit::truncate_start(text, width, measure)
+        } else {
+            crate::app::ui_kit::text_fit::truncate_end(text, width, measure)
+        };
+        let cut = shown != text;
+        (painter.layout_no_wrap(shown, font, color), cut)
     };
-    let cut = shown != text;
     let pos = match align {
         Align2::CENTER_CENTER => rect.center(),
         Align2::RIGHT_CENTER => rect.right_center(),
         _ => rect.left_center(),
     };
+    // Placed as `Painter::text` places it.
+    let at = align.anchor_size(pos, galley.size()).min;
     painter
         .with_clip_rect(rect.intersect(painter.clip_rect()))
-        .text(pos, align, shown, font, color);
+        .galley(at, galley, color);
     cut
 }
 
 struct Painting<'a> {
     ui: &'a Ui,
     game: Option<GameId>,
+    /// The comparison is read the other way round: its after side on the
+    /// left.
+    swapped: bool,
     /// The view's own id, so two views' rows never share one.
     id: egui::Id,
 }
@@ -430,7 +466,7 @@ impl Painting<'_> {
     fn group(&self, rect: egui::Rect, group: &DiffGroup, label: &str, index: usize) {
         let painter = self.painter();
         painter.rect_filled(rect, 0.0, foundation_block_bar());
-        let counts = group.counts.map(entry_counts_text);
+        let counts = group.counts_shown(self.swapped).map(entry_counts_text);
         let counts_width = counts
             .as_ref()
             .map_or(0.0, |counts| measure(painter, counts, &FontId::proportional(12.0)) + 12.0);
@@ -475,10 +511,10 @@ impl Painting<'_> {
         match side {
             None => {
                 painter.rect_filled(rect, 0.0, foundation_group_bg());
-                let (Some(before), Some(after)) = (&entry.before, &entry.after) else {
+                let (Some(before), Some(after)) = entry.sides(self.swapped) else {
                     return false;
                 };
-                match entry.moved_by() {
+                match entry.moved_by_shown(self.swapped) {
                     Some(by) => {
                         for (column, label) in [(columns.before, before), (columns.after, after)] {
                             let inner = column.shrink2(Vec2::new(4.0, 0.0));
@@ -529,9 +565,10 @@ impl Painting<'_> {
                 }
             }
             Some(side) => {
+                let (left, right) = entry.sides(self.swapped);
                 let label = match side {
-                    DiffSide::Before => entry.before.as_ref(),
-                    DiffSide::After => entry.after.as_ref(),
+                    DiffSide::Before => left,
+                    DiffSide::After => right,
                 };
                 let Some(label) = label else {
                     return false;
@@ -548,7 +585,7 @@ impl Painting<'_> {
                         .interact(rect, self.id.with(("diff_entry", entry.id)), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     clicked = response.clicked();
-                    let summary = one_sided_entry_text(entry);
+                    let summary = one_sided_entry_text(entry, self.swapped);
                     let gap_column = columns.side(other(side)).shrink2(Vec2::new(4.0, 0.0));
                     paint_fitted(
                         painter,
@@ -613,9 +650,12 @@ impl Painting<'_> {
         let columns = Columns::of(rect);
         let height = flag_panel_height(field.flags.len(), false);
         for side in [DiffSide::Before, DiffSide::After] {
-            let state = |flag: &super::FlagChange| match side {
-                DiffSide::Before => flag.before,
-                DiffSide::After => flag.after,
+            let state = |flag: &super::FlagChange| {
+                let (left, right) = flag.sides(self.swapped);
+                match side {
+                    DiffSide::Before => left,
+                    DiffSide::After => right,
+                }
             };
             if !field.flags.iter().any(|flag| state(flag).is_some()) {
                 continue;
@@ -652,7 +692,8 @@ impl Painting<'_> {
     fn field(&self, rect: egui::Rect, field: &DiffField, index: usize) {
         let painter = self.painter();
         let columns = Columns::of(rect);
-        let one_side = match (&field.before, &field.after) {
+        let (left, right) = field.sides(self.swapped);
+        let one_side = match (left, right) {
             (None, Some(_)) => Some(DiffSide::After),
             (Some(_), None) => Some(DiffSide::Before),
             _ => None,
@@ -704,14 +745,14 @@ impl Painting<'_> {
                 Vec2::new(column.width(), BOX_HEIGHT),
             )
         };
-        if let Some(before) = &field.before {
+        if let Some(before) = left {
             self.value_box(box_for(columns.before), before, (index, 0));
         }
-        if let Some(after) = &field.after {
+        if let Some(after) = right {
             self.value_box(box_for(columns.after), after, (index, 1));
         }
         let diff_rect = box_for(columns.diff);
-        if let (Some(before), Some(after)) = (&field.before, &field.after)
+        if let (Some(before), Some(after)) = (left, right)
             && let Some((direction, change)) = numeric_change(&before.text(), &after.text())
         {
             let color = if direction == Ordering::Greater {
@@ -756,7 +797,7 @@ pub(in crate::app) fn diff_menu(
     before_label: &str,
     after_label: &str,
 ) {
-    let tree = results.shown(view.swapped);
+    let tree = &*results.tree;
     view.follow(tree);
     right_aligned_icon_menu_button(ui, ButtonIcon::Other, "Comparison options", 200.0, |ui| {
         style_list_menu(ui);
@@ -769,13 +810,11 @@ pub(in crate::app) fn diff_menu(
             .on_hover_text("Show the fields of every added and removed entry")
             .clicked()
         {
-            view.closed.clear();
-            view.expanded.extend(collapsible.iter().copied());
+            view.expand_all(&collapsible);
             close_menu(ui);
         }
         if icon_text_button(ui, ButtonIcon::Closed, "Collapse All", any_open).clicked() {
-            view.expanded.clear();
-            view.closed.extend(lone.iter().copied());
+            view.collapse_all(&lone);
             close_menu(ui);
         }
         ui.separator();
@@ -791,7 +830,7 @@ pub(in crate::app) fn diff_menu(
             .clicked()
         {
             let (left, right) = sides(view.swapped, before_label, after_label);
-            ui.copy_text(tree.copy_text(left, right));
+            ui.copy_text(tree.copy_text_shown(view.swapped, left, right));
             close_menu(ui);
         }
     });
@@ -802,25 +841,32 @@ fn sides<'a>(swapped: bool, before: &'a str, after: &'a str) -> (&'a str, &'a st
 }
 
 /// Draw the comparison, filling the space below it (or up to `max_height`).
-#[allow(clippy::too_many_arguments)]
+/// What a diff calls its two sides, in its column headers.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DiffLabels<'a> {
+    pub(in crate::app) before: &'a str,
+    pub(in crate::app) after: &'a str,
+}
+
 pub(in crate::app) fn draw_diff(
     ui: &mut Ui,
     results: &TagDiffResults,
     view: &mut DiffViewState,
-    before_label: &str,
-    after_label: &str,
+    labels: DiffLabels<'_>,
     game: Option<GameId>,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     max_height: Option<f32>,
 ) {
-    let tree = results.shown(view.swapped);
+    let DiffLabels { before: before_label, after: after_label } = labels;
+    let tree = &*results.tree;
+    let swapped = view.swapped;
     view.follow(tree);
     if tree.is_empty() {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(SIDE_PAD);
             ui.label(
-                RichText::new(match tree.whole_tag {
+                RichText::new(match tree.whole_tag_shown(swapped) {
                     Some(DiffSide::After) => "A new tag, with nothing in it yet.",
                     Some(DiffSide::Before) => "A removed tag, which held nothing.",
                     None => "No differences.",
@@ -842,11 +888,12 @@ pub(in crate::app) fn draw_diff(
         (rect, response)
     };
     let (header, _) = claim(ui, HEADER_HEIGHT);
-    Painting { ui, game, id }.header(header, left, right);
+    Painting { ui, game, swapped, id }.header(header, left, right);
 
-    let bottoms = row_bottoms(tree, view, id.with("row_layout"), ui.ctx());
+    let layout = row_layout(tree, view, id.with("row_layout"), ui.ctx());
+    let bottoms = &layout.bottoms;
     let total = bottoms.last().copied().unwrap_or(0.0);
-    let notice = tree.whole_tag.map(|side| match side {
+    let notice = tree.whole_tag_shown(swapped).map(|side| match side {
         DiffSide::After => format!("A new tag, only in {right}: everything in it is listed."),
         DiffSide::Before => format!("Only in {left}: everything in it is listed."),
     });
@@ -876,28 +923,25 @@ pub(in crate::app) fn draw_diff(
         }
         let (area, _) = claim(ui, total);
         let visible = ui.clip_rect();
-        let painting = Painting { ui, game, id };
+        let painting = Painting { ui, game, swapped, id };
         // The rows in view, the first reaching into it to the last
         // starting in it: rows' bottoms only grow. Only those are drawn,
         // and the walk stops after the last.
         let first = bottoms.partition_point(|bottom| area.top() + bottom - 1.0 < visible.top());
-        let mut index = 0;
-        flatten(&tree.nodes, None, "", view, &mut |row| {
-            let at = index;
-            index += 1;
-            if at < first {
-                return true;
-            }
+        for (at, cached) in layout.rows.iter().enumerate().skip(first) {
             let top = area.top() + if at == 0 { 0.0 } else { bottoms[at - 1] };
             if top > visible.bottom() {
-                return false;
+                break;
             }
+            let Some(row) = cached.row(tree) else {
+                continue;
+            };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(area.left(), top),
                 Vec2::new(width, row.height()),
             );
             match row {
-                Row::Group { group, label } => painting.group(rect, group, &label, at),
+                Row::Group { group, label } => painting.group(rect, group, label, at),
                 Row::Entry {
                     entry,
                     side,
@@ -910,10 +954,99 @@ pub(in crate::app) fn draw_diff(
                 }
                 Row::Field { field } => painting.field(rect, field, at),
             }
-            true
-        });
+        }
     });
     if let Some((id, lone)) = toggled {
         view.toggle(id, lone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(label: &str) -> DiffNode {
+        DiffNode::Field(DiffField {
+            label: label.to_owned(),
+            before: Some(DiffValue::Text("1".to_owned())),
+            after: Some(DiffValue::Text("2".to_owned())),
+            flags: Vec::new(),
+        })
+    }
+
+    fn group(label: &str, children: Vec<DiffNode>) -> DiffNode {
+        DiffNode::Group(DiffGroup { label: label.to_owned(), counts: None, children })
+    }
+
+    /// Opening a different set of entries lays the rows out again, even
+    /// when the new set has the old one's size and id sum (which a key made
+    /// of a sum could not tell apart).
+    #[test]
+    fn opening_other_entries_changes_the_row_layout_key() {
+        let tree = DiffTree::default();
+        let mut view = DiffViewState::default();
+        view.expand_all(&[1, 4]);
+        let first = row_layout_key(&tree, &view);
+        view.clear();
+        view.expand_all(&[2, 3]);
+        assert_ne!(row_layout_key(&tree, &view), first);
+        let before = row_layout_key(&tree, &view);
+        view.toggle(2, false);
+        assert_ne!(row_layout_key(&tree, &view), before);
+    }
+
+    /// A swapped view reads the one tree the other way round: an added
+    /// entry is laid out in the left column, with nothing copied.
+    #[test]
+    fn a_swapped_view_lays_an_added_entry_out_in_the_left_column() {
+        let tree = DiffTree {
+            nodes: vec![DiffNode::Entry(DiffEntry {
+                id: 1,
+                before: None,
+                after: Some(EntrySide { index: 0, label: "0.".to_owned(), named_by_path: false }),
+                moved: false,
+                fields: 1,
+                children: Vec::new(),
+            })],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let side = |view: &DiffViewState| row_layout(&tree, view, egui::Id::unique("swap"), &ctx).rows[0].side;
+        let mut view = DiffViewState::default();
+        assert_eq!(side(&view), Some(DiffSide::After));
+        view.swapped = true;
+        assert_eq!(side(&view), Some(DiffSide::Before));
+    }
+
+    /// The layout keeps the rows themselves, not only their heights: each
+    /// resolves to its node, a heading inside another is named after both,
+    /// and the same comparison and view hand back the same rows, so a frame
+    /// indexes them rather than walking the tree again.
+    #[test]
+    fn the_row_layout_keeps_each_row_and_reuses_them() {
+        let tree = DiffTree {
+            nodes: vec![
+                group("variants", vec![field("name"), group("permutations", vec![field("scale")])]),
+                field("flags"),
+            ],
+            ..Default::default()
+        };
+        let view = DiffViewState::default();
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("layout");
+        let layout = row_layout(&tree, &view, id, &ctx);
+        let shown: Vec<String> = layout
+            .rows
+            .iter()
+            .map(|cached| match cached.row(&tree).expect("each row resolves") {
+                Row::Group { label, .. } => format!("# {label}"),
+                Row::Field { field } => field.label.clone(),
+                Row::Entry { .. } => "entry".to_owned(),
+            })
+            .collect();
+        assert_eq!(shown, ["# variants", "name", "# variants › permutations", "scale", "flags"]);
+        assert_eq!(layout.bottoms.len(), layout.rows.len());
+        let again = row_layout(&tree, &view, id, &ctx);
+        assert!(std::sync::Arc::ptr_eq(&layout.rows, &again.rows), "the rows were walked again");
     }
 }

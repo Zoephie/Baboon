@@ -1,14 +1,16 @@
 //! Reading a Halo CE effect: its particle definitions, parts, events and their flags.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::events::Distribution;
 use super::sim::created_here;
 use super::{
     CeEffectLightDef, CePctlDef, CeSecondaryMap, CeSpriteFrame, CeSpriteSheet, FramebufferBlend,
     Image, PointPhysics, argb, elements, has_flag, read_effect_light, read_pctl_def,
-    read_secondary_map, read_sprite_sheet, rgb_interpolation_flags,
+    read_secondary_map, read_sprite_sheet, RgbInterpolation,
 };
 use blam_tags::{TagFieldData, TagStruct};
+use crate::app::model_preview::ce::options::{CeOption, FadeMode, ParticleOrientation};
+use crate::app::model_preview::common::fields::bounds as bounds_of;
 use std::sync::Arc;
 
 /// A `particle`'s `flags`, by name.
@@ -52,9 +54,9 @@ pub(super) struct EffectParticleFlags {
     pub(super) stay_attached: bool,
     pub(super) random_initial_angle: bool,
     pub(super) tint_from_object: bool,
-    /// `rgb_colors_interpolate`'s word: `interpolate tint as HSV` in bit 0,
-    /// `... across the long hue path` in bit 1.
-    pub(super) tint_interpolation: i128,
+    /// `rgb_colors_interpolate`'s flags: `interpolate tint as HSV` and
+    /// `... across the long hue path`.
+    pub(super) tint_interpolation: RgbInterpolation,
 }
 
 impl EffectParticleFlags {
@@ -64,10 +66,10 @@ impl EffectParticleFlags {
             stay_attached: set("stay attached to marker"),
             random_initial_angle: set("random initial angle"),
             tint_from_object: set("tint from object color"),
-            tint_interpolation: rgb_interpolation_flags(
-                set("interpolate tint as HSV"),
-                set("... across the long hue path"),
-            ),
+            tint_interpolation: RgbInterpolation {
+                hsv: set("interpolate tint as HSV"),
+                long_way: set("... across the long hue path"),
+            },
         }
     }
 }
@@ -119,10 +121,10 @@ pub(crate) struct CeParticleDef {
     pub(super) fade_end_size: f32,
     pub(super) first_sequence: i32,
     pub(super) sequence_counts: [i32; 3],
-    pub(super) orientation: i32,
+    pub(super) orientation: ParticleOrientation,
     /// `framebuffer blend function`, `framebuffer fade mode`.
     pub(crate) blend: FramebufferBlend,
-    pub(super) fade_mode: i32,
+    pub(super) fade_mode: FadeMode,
     pub(crate) nonlinear_tint: bool,
     /// `shader flags`' `sort bias`: sorted a quarter unit nearer.
     pub(crate) sort_bias: bool,
@@ -141,29 +143,47 @@ pub(crate) struct CeParticleDef {
 
 /// The path of the `n`th field named `name` that has one.
 fn nth_field_path(holder: TagStruct<'_>, name: &str, n: usize) -> Option<String> {
-    let field = holder
-        .fields()
-        .filter(|field| field.name() == name)
-        .nth(n)?;
+    let field = crate::app::model_preview::common::fields::nth_field(holder, name, n)?;
     Some(format!("{name}#{}", field.ordinal()))
 }
 
-/// Effects read so far, by path; none while one is being read, so an effect
-/// whose particles lead back to it stops there.
+/// Effects and particle systems read so far, by path, for everything one
+/// object load reads: an effect both attached and named for an event, or a
+/// system on two attachments, is decoded once, and its maps uploaded once
+/// (the textures are kept by the definition's `Arc`). An effect is none
+/// while it is being read, so one whose particles lead back to it stops
+/// there.
 #[derive(Default)]
-pub(in crate::app::model_preview) struct CeEffectCache(
-    std::collections::HashMap<String, Option<Arc<CeEffectDef>>>,
-);
+pub(in crate::app::model_preview) struct CeEffectCache {
+    effects: std::collections::HashMap<String, Option<Arc<CeEffectDef>>>,
+    systems: std::collections::HashMap<String, Option<Arc<CePctlDef>>>,
+}
 
 impl CeEffectCache {
-    pub(super) fn effect(&mut self, reader: &TagReader, path: &str) -> Option<Arc<CeEffectDef>> {
-        if let Some(known) = self.0.get(path) {
+    pub(in crate::app::model_preview) fn effect(
+        &mut self,
+        reader: &TagReader,
+        path: &str,
+    ) -> Option<Arc<CeEffectDef>> {
+        if let Some(known) = self.effects.get(path) {
             return known.clone();
         }
-        self.0.insert(path.to_owned(), None);
+        self.effects.insert(path.to_owned(), None);
         let def = read_effect_def(reader, path, self).map(Arc::new);
-        self.0.insert(path.to_owned(), def.clone());
+        self.effects.insert(path.to_owned(), def.clone());
         def
+    }
+
+    /// The particle system at `path`, read once.
+    pub(in crate::app::model_preview) fn system(
+        &mut self,
+        reader: &TagReader,
+        path: &str,
+    ) -> Option<Arc<CePctlDef>> {
+        self.systems
+            .entry(path.to_owned())
+            .or_insert_with(|| read_pctl_def(reader, path).map(Arc::new))
+            .clone()
     }
 }
 
@@ -189,12 +209,25 @@ impl CeParticleDef {
     }
 }
 
+/// How much of a particle's lifespan each frame of its final sequence takes
+/// off, as MCC tool's `part` postprocess (haloce_mcc tag_test `sub_528BD0`)
+/// does it: a thirtieth of a second (`0x3D088889`) for one animated once a
+/// frame, or else the raw upper `animation rate`, read before it is clamped.
+/// That is frames per second times frames, which is what the tool does.
+fn final_frame_step(once_per_frame: bool, rate_upper_raw: f32) -> f32 {
+    if once_per_frame {
+        1.0 / 30.0
+    } else {
+        rate_upper_raw
+    }
+}
+
 fn read_particle_def(
     reader: &TagReader,
     path: &str,
     cache: &mut CeEffectCache,
 ) -> Option<CeParticleDef> {
-    let tag = reader.load(path, "particle", b"part").ok()?;
+    let tag = reader.load(path, "particle", *b"part").ok()?;
     let root = tag.root();
     let flags = ParticleFlags::read(root);
     let bitmap_path = root
@@ -230,11 +263,7 @@ fn read_particle_def(
             rate_lower
         },
     ];
-    let frame_step = if flags.animate_once_per_frame {
-        0.04
-    } else {
-        rate_upper_raw
-    };
+    let frame_step = final_frame_step(flags.animate_once_per_frame, rate_upper_raw);
     let [_, looping, last] = sequence_counts;
     let final_frames = (0..last)
         .filter_map(|at| {
@@ -276,7 +305,7 @@ fn read_particle_def(
     let physics = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "point_physics", b"pphy").ok())
+        .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| PointPhysics::read(&tag));
     Some(CeParticleDef {
         flags,
@@ -294,9 +323,9 @@ fn read_particle_def(
         fade_end_size: fade_end,
         first_sequence,
         sequence_counts,
-        orientation: short("orientation"),
+        orientation: ParticleOrientation::read(root, "orientation").unwrap_or_default(),
         blend: FramebufferBlend::read(root),
-        fade_mode: short("framebuffer fade mode"),
+        fade_mode: FadeMode::read(root, "framebuffer fade mode").unwrap_or_default(),
         nonlinear_tint: has_flag(root, "shader flags", "nonlinear tint"),
         sort_bias: has_flag(root, "shader flags", "sort bias"),
         sprite_scale: if widest > 0.0 { 1.0 / widest } else { 1.0 },
@@ -386,19 +415,6 @@ pub(crate) struct CeEffectDef {
     pub(crate) systems: Vec<Arc<CePctlDef>>,
 }
 
-fn bounds_of(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
-    match holder.field(name).and_then(|field| field.value()) {
-        Some(
-            TagFieldData::RealBounds(bounds)
-            | TagFieldData::AngleBounds(bounds)
-            | TagFieldData::FractionBounds(bounds),
-        ) => [bounds.lower, bounds.upper],
-        Some(TagFieldData::ShortIntegerBounds(bounds)) => {
-            [f32::from(bounds.lower), f32::from(bounds.upper)]
-        }
-        _ => [0.0; 2],
-    }
-}
 
 /// What tool bakes from `relative direction` for the effect to read.
 fn direction_of(holder: TagStruct<'_>, name: &str) -> [f32; 3] {
@@ -431,7 +447,7 @@ fn read_effect_def(
     path: &str,
     cache: &mut CeEffectCache,
 ) -> Option<CeEffectDef> {
-    let tag = reader.load(path, "effect", b"effe").ok()?;
+    let tag = reader.load(path, "effect", *b"effe").ok()?;
     let root = tag.root();
     let index = |name: &str| usize::try_from(root.read_int_any(name).unwrap_or(-1)).ok();
     let locations = elements(root, "locations")
@@ -461,10 +477,10 @@ fn read_effect_def(
                 let system = match system_paths.iter().position(|known| *known == path) {
                     Some(at) => at,
                     None => {
-                        let Some(def) = read_pctl_def(reader, &path) else {
+                        let Some(def) = cache.system(reader, &path) else {
                             continue;
                         };
-                        systems.push(Arc::new(def));
+                        systems.push(def);
                         system_paths.push(path);
                         systems.len() - 1
                     }
@@ -573,4 +589,19 @@ fn read_effect_def(
         lights,
         systems,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::final_frame_step;
+
+    #[test]
+    fn a_once_a_frame_particle_loses_a_thirtieth_of_a_second_per_final_frame() {
+        let lifespan = 2.0f32;
+        let shortened = lifespan - 6.0 * final_frame_step(true, 15.0);
+        assert!((shortened - 1.8).abs() < 1e-6, "{shortened}");
+        assert_eq!(final_frame_step(true, 15.0).to_bits(), 0x3D08_8889);
+        // Otherwise the tool takes the raw upper rate as it is.
+        assert_eq!(final_frame_step(false, 15.0), 15.0);
+    }
 }

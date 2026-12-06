@@ -1,6 +1,9 @@
 //! Binding a slot to its bitmap: parameters, values and the bitmap cache.
 
-use super::super::{ResolveCaches, TagReader, TextureImage, decode_thumbnail};
+use crate::app::{
+    model_preview::{materials::{ResolveCaches, TextureImage}, load::TagReader},
+    browser::decode_thumbnail,
+};
 use super::gen3_xform;
 use super::slots::MAX_TEXTURE_EDGE;
 use blam_tags::render_method::{
@@ -17,7 +20,7 @@ pub(in crate::app::model_preview) struct Values<'a> {
     pub(in crate::app::model_preview) resolved: Option<&'a ResolvedRenderMethod>,
     pub(in crate::app::model_preview) method: &'a RenderMethod,
     /// `render_method`'s `sort layer`, by option name.
-    pub(in crate::app::model_preview) sort_layer: i32,
+    pub(in crate::app::model_preview) sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer,
 }
 
 /// What one slot binds to.
@@ -100,7 +103,7 @@ pub(in crate::app::model_preview) fn cached_bitmap(
 }
 
 fn decode_bound_bitmap(reader: &TagReader, binding: &SlotBitmap) -> Option<TextureImage> {
-    let tag = reader.load(&binding.path, "bitmap", b"bitm").ok()?;
+    let tag = reader.load(&binding.path, "bitmap", *b"bitm").ok()?;
     let image =
         decode_thumbnail(&tag, binding.image_index.max(0) as usize, MAX_TEXTURE_EDGE).ok()?;
     Some(TextureImage {

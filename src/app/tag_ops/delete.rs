@@ -11,10 +11,12 @@
 //! a container — that say which those are. The container cannot say: a copy in a
 //! pak is indistinguishable from a tag the game shipped.
 
+use std::fmt::Write as _;
 use super::*;
 use crate::core::created_tags::CreatedTagOrigin;
 
-use super::duplicate::{backup_paths_text, create_duplicate_backup};
+use super::duplicate::backup_paths_text;
+use crate::core::created_tags::create_duplicate_backup;
 
 /// Drop every per-kit trace of a tag that no longer exists.
 ///
@@ -52,12 +54,16 @@ fn move_to_trash(path: &Path, destination: &Path) -> Result<(), String> {
     // Rename first: on the same volume it is atomic and never touches the
     // bytes. A kit on a different drive from the storage root needs the copy,
     // and only once that has succeeded may the original go.
-    if fs::rename(path, destination).is_ok() {
-        return Ok(());
-    }
+    let rename_error = match fs::rename(path, destination) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
     fs::copy(path, destination).map_err(|error| {
+        // A copy that failed partway leaves a partial file, which the next
+        // attempt would refuse as "already exists".
+        let _ = fs::remove_file(destination);
         format!(
-            "Could not move {} to {}: {error}",
+            "Could not move {} to {}: {rename_error}; copying it failed too: {error}",
             path.display(),
             destination.display()
         )
@@ -79,15 +85,74 @@ pub(in crate::app) struct ContainerDeleteTarget {
     pub(in crate::app) minimum_appended_index: Option<u32>,
 }
 
-/// The chunk index above which each mounted container's contents were appended
-/// by Baboon, resolved once per container because it reads the directory.
+/// What Baboon's files beside one mounted container say about it, read once
+/// per container because it reads the disk.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct ContainerProvenance {
+    /// The chunk index above which the container's contents were appended by
+    /// Baboon, from its backups.
+    pub(in crate::app) threshold: Option<u32>,
+    /// Lowercased container paths of the shipped tags renamed in place inside
+    /// it, or why that list could not be read.
+    pub(in crate::app) renamed_shipped: Result<HashSet<String>, String>,
+}
+
+/// [`ContainerProvenance`] for each mounted container. The `Paks` folder they
+/// share is listed once, not once per container.
 pub(in crate::app) fn container_appended_thresholds(
     containers: &[crate::core::source::MountedContainer],
-) -> Vec<Option<u32>> {
-    containers
+) -> Vec<ContainerProvenance> {
+    let utocs: Vec<&Path> = containers
         .iter()
-        .map(|container| crate::core::created_tags::container_original_entry_count(&container.utoc_path))
+        .map(|container| container.utoc_path.as_path())
+        .collect();
+    crate::core::created_tags::container_original_entry_counts(&utocs)
+        .into_iter()
+        .zip(&utocs)
+        .map(|(threshold, utoc)| ContainerProvenance {
+            threshold,
+            renamed_shipped: crate::core::created_tags::renamed_shipped_tags(utoc),
+        })
         .collect()
+}
+
+/// The answer when the ledger has none: the renamed-shipped list beside the
+/// container refuses first, and only then may the backup line authorise the
+/// delete. `chunk_index` is asked only when the line is known.
+fn provenance_delete_verdict(
+    provenance: Option<&ContainerProvenance>,
+    rel_path: &str,
+    chunk_index: impl FnOnce() -> Result<u32, String>,
+) -> Result<u32, String> {
+    let provenance =
+        provenance.ok_or("Baboon has no record of creating any tag in this container")?;
+    // A shipped tag renamed in place sits past the line like a copy does; the
+    // ledger row that tells them apart may be lost, but this list stays with
+    // the container. An unreadable list could be hiding one, so it refuses.
+    match &provenance.renamed_shipped {
+        Ok(renamed) if renamed.contains(&rel_path.to_ascii_lowercase()) => {
+            return Err(
+                "This tag was renamed from one the game ships; deleting it would \
+                 remove the game's own content"
+                    .to_owned(),
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(format!(
+                "Baboon's list of renamed game tags for this container could not be read, \
+                 so it cannot tell whether deleting this tag is safe: {error}"
+            ));
+        }
+    }
+    let threshold = provenance
+        .threshold
+        .ok_or("Baboon has no record of creating any tag in this container")?;
+    let index = chunk_index()?;
+    if index < threshold {
+        return Err("Only tags duplicated by Baboon can be deleted".to_owned());
+    }
+    Ok(threshold)
 }
 
 /// What the ledger says about one container path: a target, a refusal, or
@@ -146,7 +211,7 @@ fn ledger_delete_verdict(
 /// indistinguishable from a tag the game shipped.
 pub(in crate::app) fn resolve_container_delete_target(
     containers: &[crate::core::source::MountedContainer],
-    thresholds: &[Option<u32>],
+    thresholds: &[ContainerProvenance],
     container: usize,
     rel_path: &str,
     ledger: &CreatedTagLedger,
@@ -159,18 +224,12 @@ pub(in crate::app) fn resolve_container_delete_target(
     if let Some(verdict) = ledger_delete_verdict(ledger, &target.utoc_path, rel_path) {
         return verdict;
     }
-    let threshold = thresholds
-        .get(container)
-        .copied()
-        .flatten()
-        .ok_or("Baboon has no record of creating any tag in this container")?;
-    let index = target
-        .archive
-        .chunk_index_for(rel_path)
-        .map_err(|_| "This tag is no longer in its container".to_owned())?;
-    if index < threshold {
-        return Err("Only tags duplicated by Baboon can be deleted".to_owned());
-    }
+    let threshold = provenance_delete_verdict(thresholds.get(container), rel_path, || {
+        target
+            .archive
+            .chunk_index_for(rel_path)
+            .map_err(|_| "This tag is no longer in its container".to_owned())
+    })?;
     let uasset_path = rel_path
         .strip_suffix(".ubulk")
         .map(|stem| format!("{stem}.uasset"))
@@ -189,7 +248,7 @@ pub(in crate::app) fn resolve_container_delete_target(
 pub(in crate::app) fn delete_eligibility(
     entry: &TagEntry,
     containers: &[crate::core::source::MountedContainer],
-    thresholds: &[Option<u32>],
+    thresholds: &[ContainerProvenance],
     ledger: &CreatedTagLedger,
 ) -> Result<(), String> {
     match &entry.location {
@@ -214,16 +273,87 @@ pub(in crate::app) fn delete_eligibility(
     }
 }
 
+/// A file's size and modified time, `None` when nothing is there; `Err` when
+/// that cannot be told (no modified time, or an error other than missing).
+type FileStamp = Option<(u64, std::time::SystemTime)>;
+
+/// Each container's `.utoc` and the [`FileStamp`]s of the three files its
+/// provenance is read from, in [`container_provenance_stamp`]'s order.
+type ProvenanceStamp = Vec<(PathBuf, [FileStamp; 3])>;
+
+fn file_stamp(path: &Path) -> Result<FileStamp, ()> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.modified().map(|time| Some((metadata.len(), time))).map_err(|_| ()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// What [`container_appended_thresholds`] reads, as it stands on disk, per
+/// container: its `.utoc` (whose chunk ids a backup is checked against), the
+/// folder its backups sit in (adding or removing one moves the folder's time;
+/// a backup itself is never rewritten) and its renamed-shipped list. `None`
+/// when any of it cannot be stamped, which reads everything afresh.
+fn container_provenance_stamp<'a>(
+    utocs: impl IntoIterator<Item = &'a Path>,
+) -> Option<ProvenanceStamp> {
+    utocs
+        .into_iter()
+        .map(|utoc| {
+            let folder = match utoc.parent() {
+                Some(folder) => file_stamp(folder).ok()?,
+                None => None,
+            };
+            let renamed = match crate::core::created_tags::renamed_shipped_list_path(utoc) {
+                Some(list) => file_stamp(&list).ok()?,
+                None => None,
+            };
+            Some((utoc.to_path_buf(), [file_stamp(utoc).ok()?, folder, renamed]))
+        })
+        .collect()
+}
+
+/// A workspace's [`ContainerProvenance`], kept for the browser's deletable
+/// set with the disk stamp it was read at. The set is resolved again on every
+/// generation bump, and listing the `Paks` folder and reading each backup's
+/// chunk ids each time was most of that; a stat per file now tells whether
+/// anything they read has moved. Deleting reads the provenance afresh.
+#[derive(Default)]
+pub(in crate::app) struct ProvenanceCache {
+    read: Option<(ProvenanceStamp, Vec<ContainerProvenance>)>,
+}
+
+impl ProvenanceCache {
+    /// The provenance of `containers`, read again only when a file it comes
+    /// from has moved since the last read.
+    fn provenance(&mut self, containers: &[crate::core::source::MountedContainer]) -> Vec<ContainerProvenance> {
+        // Stamped before reading: a change between the two leaves a stamp
+        // older than what was read, so the next call reads again.
+        let stamp = container_provenance_stamp(containers.iter().map(|container| container.utoc_path.as_path()));
+        if let (Some(stamp), Some((cached, provenance))) = (&stamp, &self.read)
+            && stamp == cached
+        {
+            return provenance.clone();
+        }
+        let provenance = container_appended_thresholds(containers);
+        self.read = stamp.map(|stamp| (stamp, provenance.clone()));
+        provenance
+    }
+}
+
 /// Browser keys for every tag in `source` that may be deleted.
 pub(in crate::app) fn deletable_container_keys(
     source: &LoadedSourceData,
     ledger: &CreatedTagLedger,
+    cache: &mut ProvenanceCache,
 ) -> HashSet<String> {
     let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
         return HashSet::new();
     };
-    let thresholds = container_appended_thresholds(containers);
-    if thresholds.iter().all(Option::is_none) && ledger.is_empty() {
+    let thresholds = cache.provenance(containers);
+    // Nothing to authorise a delete: no ledger row and no backup line. (A
+    // renamed-shipped list only ever refuses, so it cannot add a key.)
+    if thresholds.iter().all(|provenance| provenance.threshold.is_none()) && ledger.is_empty() {
         return HashSet::new();
     }
     source
@@ -264,13 +394,16 @@ impl Baboon {
         if self.views[self.model.kits[kit_index].id].browser.deletable_keys_generation == Some(generation) {
             return;
         }
+        let browser = &mut self.views[self.model.kits[kit_index].id].browser;
         let keys = self.model.kits[kit_index]
             .source
             .as_ref()
-            .map(|source| deletable_container_keys(source, &self.tag_ops.created_tags))
+            .map(|source| {
+                deletable_container_keys(source, &self.tag_ops.created_tags, &mut browser.deletable_provenance)
+            })
             .unwrap_or_default();
-        self.views[self.model.kits[kit_index].id].browser.deletable_keys = Arc::new(keys);
-        self.views[self.model.kits[kit_index].id].browser.deletable_keys_generation = Some(generation);
+        browser.deletable_keys = Arc::new(keys);
+        browser.deletable_keys_generation = Some(generation);
     }
 
     /// Open the delete confirmation for `key`, resolving everything the dialog
@@ -280,22 +413,19 @@ impl Baboon {
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let kit = self.model.active_kit_id();
-        if self.tag_ops.container_delete_running.contains(&kit)
-            || self.tag_ops.container_duplicate_running.contains(&kit)
-        {
-            self.model.status =
-                "A Campaign Evolved write is already running for this workspace".to_owned();
+        if self.tag_ops.container_write_running(kit) {
+            self.model.warning("A Campaign Evolved write is already running for this workspace");
             return;
         }
         let containers = self.model.mounted_containers().unwrap_or_default();
         let thresholds = container_appended_thresholds(&containers);
         if let Err(error) = delete_eligibility(&entry, &containers, &thresholds, &self.tag_ops.created_tags)
         {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let (referrers, referrers_unavailable) = match self.model.references_to_entry(&entry) {
@@ -335,7 +465,7 @@ impl Baboon {
             scripts: None,
             kit,
             key: key.to_owned(),
-            display_path: entry.display_path.clone(),
+            display_path: entry.display_path,
             kind,
             referrers,
             referrers_unavailable,
@@ -345,12 +475,12 @@ impl Baboon {
 
     /// Apply the confirmed deletion. Loose tags are moved on the spot; container
     /// tags go to a worker, because rewriting a pak's TOC is not a UI-thread job.
-    pub(in crate::app) fn begin_delete_tag(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_delete_tag(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.dialogs.close::<DeleteConfirm>() else {
             return;
         };
         if !self.focus_navigation_kit(confirm.kit) {
-            self.model.status = "The workspace this delete came from is closed".to_owned();
+            self.model.warning("The workspace this delete came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -360,37 +490,47 @@ impl Baboon {
         // confirmation outlives the frame that opened it, and the source can
         // have moved on underneath.
         let Some(entry) = self.model.entry_for_key(&confirm.key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let containers = self.model.mounted_containers().unwrap_or_default();
         let thresholds = container_appended_thresholds(&containers);
         if let Err(error) = delete_eligibility(&entry, &containers, &thresholds, &self.tag_ops.created_tags)
         {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         match &entry.location {
             TagEntryLocation::LooseFile(path) => {
                 let path = path.clone();
-                // A new file operation: the last import can no longer be undone.
-                self.forget_import_undo();
                 match self.delete_loose_tag(&entry, &path) {
                     Ok(destination) => {
-                        self.model.status = format!(
+                        // A new file operation: the last import can no longer
+                        // be undone. Only once the tag has moved; every refusal
+                        // comes before any file does, and leaves the undo valid.
+                        self.forget_import_undo();
+                        self.model.info(format!(
                             "Deleted {} — moved to {}",
                             entry.display_path,
                             destination.display()
-                        );
+                        ));
                     }
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
+            }
+            TagEntryLocation::Container { .. }
+                if self.tag_ops.container_write_running(self.model.active_kit_id()) =>
+            {
+                // Checked again here, not only when the window opened: the
+                // confirmation is modeless, and another write can have started
+                // in this workspace since.
+                self.model.warning("A Campaign Evolved write is already running for this workspace");
             }
             TagEntryLocation::Container {
                 container,
                 rel_path,
-            } => self.start_container_delete(&entry, *container, rel_path.clone(), ctx),
-            _ => self.model.status = "This tag cannot be deleted".to_owned(),
+            } => self.start_container_delete(&entry, *container, &rel_path.clone(), ctx),
+            _ => self.model.error("This tag cannot be deleted"),
         }
     }
 
@@ -401,11 +541,17 @@ impl Baboon {
         let relative = physical_path.strip_prefix(&physical_root)
             .map_err(|_| "This tag is outside its source folder")?.to_path_buf();
         let destination = crate::core::recovery::prepare_batch(&base, &origin, &relative, "delete tag", crate::core::recovery::now_secs())?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+        let moved = destination
+            .parent()
+            .map_or(Ok(()), |parent| {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("Could not create {}: {error}", parent.display()))
+            })
+            .and_then(|()| move_to_trash(path, &destination));
+        if let Err(error) = moved {
+            discard_unused_recovery_batch(&destination, &relative);
+            return Err(error);
         }
-        move_to_trash(path, &destination)?;
         self.forget_deleted_tag(self.model.active, &entry.key);
         Ok(destination)
     }
@@ -414,24 +560,24 @@ impl Baboon {
         &mut self,
         entry: &TagEntry,
         target_container: usize,
-        rel_path: String,
-        ctx: egui::Context,
+        rel_path: &str,
+        ctx: &egui::Context,
     ) {
         let kit = self.model.active_kit_id();
         let (root, containers, target_label, is_mod) = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source is loaded".to_owned();
+                self.model.warning("No source is loaded");
                 return;
             };
             let TagSource::IoStoreContainerSet {
                 root, containers, ..
             } = &source.source
             else {
-                self.model.status = "Source is not a Campaign Evolved container source".to_owned();
+                self.model.warning("Source is not a Campaign Evolved container source");
                 return;
             };
             let Some(target) = containers.get(target_container) else {
-                self.model.status = "Container provenance is stale".to_owned();
+                self.model.warning("Container provenance is stale");
                 return;
             };
             (
@@ -446,12 +592,12 @@ impl Baboon {
             &containers,
             &thresholds,
             target_container,
-            &rel_path,
+            rel_path,
             &self.tag_ops.created_tags,
         ) {
             Ok(target) => target,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -462,7 +608,7 @@ impl Baboon {
             .get(target_container)
             .map(|container| container.utoc_path.clone())
         else {
-            self.model.status = "Container provenance is stale".to_owned();
+            self.model.warning("Container provenance is stale");
             return;
         };
         let lease = match self
@@ -470,13 +616,13 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return;
             }
         };
         let lease_id = self.park_container_write_lease(lease);
         self.tag_ops.container_delete_running.insert(kit);
-        self.model.status = format!("Deleting {} from {target_label}…", entry.display_path);
+        self.model.info(format!("Deleting {} from {target_label}…", entry.display_path));
         let input = ContainerDeleteWorkerInput {
             root,
             containers,
@@ -494,16 +640,18 @@ impl Baboon {
         };
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ContainerDeleteFinished {
                 stamp,
                 lease: lease_id,
                 result: run_container_delete(input),
             },
+            // A crash cannot say how far it got: released as committed, see
+            // the duplicate's.
             move |error| WorkerMessage::ContainerDeleteFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(error),
+                result: Err(InPlaceWriteFailure::after_write(error)),
             },
         );
     }
@@ -512,28 +660,47 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerDeleteResult, String>,
-    ) -> bool {
+        result: Result<ContainerDeleteResult, InPlaceWriteFailure>,
+        ctx: &egui::Context,
+    ) {
+        // A failure after the write landed is still a committed write: see
+        // `InPlaceWriteFailure`.
         if let Some(lease) = self.take_container_write_lease(lease) {
-            let outcome = if result.is_ok() {
-                ContainerWriteOutcome::Committed
-            } else {
-                ContainerWriteOutcome::Unchanged
-            };
-            self.release_in_place_lease(lease, outcome);
+            let outcome = InPlaceWriteFailure::outcome(result.as_ref().err());
+            // Released with the context, as Duplicate and Rename are, so the
+            // Unreal workspaces a committed write idled remount now rather
+            // than on the next frame's lease sweep.
+            self.release_container_write_lease(lease, outcome, ctx);
         }
         let kit_index = self.model.kit_index(stamp.kit);
         self.tag_ops.container_delete_running.remove(&stamp.kit);
         let result = match result {
             Ok(result) => result,
-            Err(error) => {
+            Err(failure) => {
+                // The tag is out of the container even though this workspace
+                // could not reopen it: its ledger row and browser entry go,
+                // or they would keep offering a tag that is not there.
+                let mut ledger_error = None;
+                if let Some(retired) = &failure.retired {
+                    self.tag_ops.created_tags.forget(&retired.target_utoc, &retired.ubulk_path);
+                    ledger_error = self.tag_ops.created_tags.save().err();
+                    if let Some(kit_index) = kit_index {
+                        self.forget_deleted_tag(kit_index, &retired.key);
+                    }
+                }
+                let (title, message) = if failure.landed {
+                    ("Deleted — reload the source", format!("{}\n\nReload the source.", failure.message))
+                } else {
+                    ("Delete failed", failure.message.clone())
+                };
                 self.dialogs.open(OperationNotice {
-                    title: "Delete failed".to_owned(),
-                    message: error.clone(),
-                    failed: true,
+                    title: title.to_owned(),
+                    message,
+                    failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
-                self.model.status = error;
-                return false;
+                self.model.error(failure.message);
+                self.note_ledger_error(ledger_error.as_deref());
+                return;
             }
         };
         // Recorded even if the workspace is gone: the bytes are out of the
@@ -543,28 +710,44 @@ impl Baboon {
             .forget(&result.target_utoc, &result.ubulk_path);
         let ledger_error = self.tag_ops.created_tags.save().err();
         let Some(kit_index) = kit_index else {
-            return true;
+            // Not done: the closed workspace's project file may still stash
+            // an overlay for the tag, which its next load would bring back.
+            return;
         };
+        // Its overlay goes by identity, now, beside the ledger row: every
+        // copy is stashed when made, and a stashed overlay for a tag that no
+        // longer exists would resurrect it on the next project load. The
+        // returns below leave before `forget_deleted_tag`, which also forgets
+        // it but needs the entry it can no longer find there.
+        let identity = crate::app::mods::campaign_project_identity(result.group_tag, &result.display_path);
+        let had_overlay = self.model.kits[kit_index]
+            .project
+            .active
+            .as_mut()
+            .is_some_and(|project| project.overlays.remove(&identity).is_some());
+        if had_overlay {
+            self.refresh_open_mod_review(kit_index);
+        }
         let Some(target_container) = super::duplicate::container_index_for_utoc(
             self.model.kits[kit_index].source.as_ref(),
             result.target_container,
             &result.target_utoc,
         ) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Deleted {} from {}, but this workspace no longer has that container mounted — \
                  reload the source. Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            );
-            return false;
+            ));
+            return;
         };
         let mut result = result;
         result.target_container = target_container;
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                self.model.status = "Delete completed after its source was unloaded".to_owned();
-                return false;
+                self.model.warning("Delete completed after its source was unloaded");
+                return;
             };
             let TagSource::IoStoreContainerSet {
                 containers,
@@ -574,12 +757,12 @@ impl Baboon {
                 ..
             } = &mut source.source
             else {
-                self.model.status = "Delete completed against a non-container source".to_owned();
-                return false;
+                self.model.warning("Delete completed against a non-container source");
+                return;
             };
             let Some(target) = containers.get_mut(result.target_container) else {
-                self.model.status = "Delete completed with stale container provenance".to_owned();
-                return false;
+                self.model.warning("Delete completed with stale container provenance");
+                return;
             };
             target.archive = result.archive;
             // Mirrors the duplicate side so an add and a remove address the
@@ -596,33 +779,42 @@ impl Baboon {
             }
         }
         self.forget_deleted_tag(kit_index, &result.key);
+        let mut message = format!(
+            "{}\n\nRemoved from {}.\nThe UTOC changed; the retired bytes stay in the UCAS as \
+             dead space and the sibling PAK did not change.\nBackup: {}",
+            result.display_path,
+            result.target_label,
+            backup_paths_text(&result.backup)
+        );
+        // Said in the notice as well as the status line, which the notice
+        // would otherwise cover with plain success.
+        if let Some(error) = &ledger_error {
+            let _ = write!(
+                message,
+                "\n\nBaboon's record of its copies could not be updated ({error}); the file still \
+                 lists this tag until it is saved again."
+            );
+        }
         self.dialogs.open(OperationNotice {
             title: "Tag deleted".to_owned(),
-            message: format!(
-                "{}\n\nRemoved from {}.\nThe UTOC changed; the retired bytes stay in the UCAS as \
-                 dead space and the sibling PAK did not change.\nBackup: {}",
-                result.display_path,
-                result.target_label,
-                backup_paths_text(&result.backup)
-            ),
-            failed: false,
+            message,
+            failure_note: None,
         });
-        self.model.status = match ledger_error {
-            Some(error) => format!(
+        self.model.set_status(match ledger_error {
+            Some(error) => Status::error(format!(
                 "Deleted {} from {} (UTOC changed; UCAS bytes retained), but the duplicate \
                  record could not be updated ({error}). Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Deleted {} from {} (UTOC changed; UCAS bytes retained). Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-        };
-        false
+            )),
+        });
     }
 
     /// Drop every trace of a tag that no longer exists, for either source kind.
@@ -634,31 +826,56 @@ impl Baboon {
     fn forget_deleted_tag(&mut self, kit_index: usize, key: &str) {
         // First, while the entry is still resolvable: a stashed overlay for a
         // tag that no longer exists would resurrect it on the next project load.
-        self.forget_campaign_overlay(kit_index, key);
+        // An open Export Mod review listed that overlay; it is rebuilt so what
+        // is reviewed and what Export writes cannot disagree.
+        if self.forget_campaign_overlay(kit_index, key) {
+            self.refresh_open_mod_review(kit_index);
+        }
         self.kit_and_view(kit_index).close_tag_pane(key);
         forget_tag_in_kit(self.kit_and_view(kit_index), key);
-        self.refresh_recent_entries_for(kit_index);
+        // Favourites as well as recents: a favourited tag that was deleted
+        // would stay listed, and open a file that is gone.
+        self.refresh_favorite_entries_for(kit_index);
         // Navigation state names tags by key, and this key now names nothing.
-        if self
-            .browser.reveal_target
-            .as_ref()
-            .is_some_and(|reveal| reveal.key == key)
-        {
-            self.browser.reveal_target = None;
+        let browser = &mut self.views[self.model.kits[kit_index].id].browser;
+        if browser.reveal_target.as_ref().is_some_and(|reveal| reveal.key == key) {
+            browser.reveal_target = None;
         }
+    }
+}
+
+/// Remove the recovery batch `prepare_batch` reserved for `relative` (whose
+/// files go to `destination`) when the move into it failed and left nothing
+/// there. Otherwise its `recovery-info.json` would describe a deletion that
+/// never happened. A batch holding any file is left alone: a partial copy
+/// to another drive is the user's recovery copy.
+pub(in crate::app) fn discard_unused_recovery_batch(destination: &Path, relative: &Path) {
+    let mut batch = destination.to_path_buf();
+    // `<batch>/files/<relative>`: back up past the relative path and `files`.
+    for _ in 0..relative.components().count() + 1 {
+        if !batch.pop() {
+            return;
+        }
+    }
+    let holds_files = walkdir::WalkDir::new(batch.join("files"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|item| !item.file_type().is_dir());
+    if !holds_files {
+        let _ = fs::remove_dir_all(&batch);
     }
 }
 
 fn run_container_delete(
     input: ContainerDeleteWorkerInput,
-) -> Result<ContainerDeleteResult, String> {
+) -> Result<ContainerDeleteResult, InPlaceWriteFailure> {
     let target = input
         .containers
         .get(input.target_container)
-        .ok_or("Container provenance is stale")?;
-    let backup = create_duplicate_backup(&target.utoc_path)?;
+        .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
+    let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
-    let request = blam_tags::iostore::writer::InPlaceTagDeletion {
+    let request = blam_tags::iostore::container::writer::InPlaceTagDeletion {
         package_path: &input.target.package_path,
         // The container records nothing about who wrote a chunk, so this is what
         // keeps the operation off the game's own tags: anything below the count
@@ -668,25 +885,30 @@ fn run_container_delete(
         expected_ubulk_path: Some(&input.target.ubulk_path),
     };
     if let Err(error) =
-        blam_tags::iostore::writer::delete_tag_in_place_with(&archive, &target.utoc_path, &request)
+        blam_tags::iostore::container::writer::delete_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
-        return Err(format!(
+        return Err(InPlaceWriteFailure::unwritten(format!(
             "Delete from {} failed: {error}. The container was restored; backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        ));
+        )));
     }
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
         &input.containers,
         input.target_container,
     )
-    .map_err(|error| {
-        format!(
+    .map_err(|error| InPlaceWriteFailure {
+        retired: Some(RetiredTag {
+            key: input.key.clone(),
+            target_utoc: target.utoc_path.clone(),
+            ubulk_path: input.target.ubulk_path.clone(),
+        }),
+        ..InPlaceWriteFailure::after_write(format!(
             "Delete rewrote {}, but reopening failed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     Ok(ContainerDeleteResult {
         key: input.key,
@@ -717,6 +939,27 @@ mod tests {
     use super::*;
     use crate::app::kits::{KitMut, KitView};
 
+    /// A batch whose move failed and left nothing is removed; one holding a
+    /// file (a partial copy to another drive) is kept.
+    #[test]
+    fn an_unused_recovery_batch_is_removed_and_a_used_one_kept() {
+        let base = crate::core::test_kits::unique_temp_dir("unused-recovery-batch");
+        let relative = Path::new("objects").join("crate.model");
+        let empty = base.join("100");
+        fs::create_dir_all(empty.join("files").join("objects")).unwrap();
+        fs::write(empty.join("recovery-info.json"), b"{}").unwrap();
+        discard_unused_recovery_batch(&empty.join("files").join(&relative), &relative);
+        assert!(!empty.exists(), "nothing was moved into it");
+
+        let used = base.join("101");
+        fs::create_dir_all(used.join("files").join("objects")).unwrap();
+        fs::write(used.join("recovery-info.json"), b"{}").unwrap();
+        fs::write(used.join("files").join(&relative), b"copied").unwrap();
+        discard_unused_recovery_batch(&used.join("files").join(&relative), &relative);
+        assert!(used.join("files").join(&relative).exists(), "a recovery copy is never removed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn single_file_recovery_preserves_the_physical_extension_and_original_parent() {
         let kit = crate::app::loose_fixture::LooseKit::new("single-file-recovery", "halo3_mcc");
@@ -728,24 +971,22 @@ mod tests {
         let entry = source.entries[0].clone();
         assert!(entry.display_path.ends_with(".model"));
         app.model.kits[0].source = Some(source);
+        // Recovered inside the fixture rather than the user's own data folder.
+        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, &kit.base.clone());
         let destination = app.delete_loose_tag(&entry, &raw).unwrap();
+        assert!(destination.starts_with(recovery.canonicalize().unwrap()));
         assert!(!raw.exists());
         assert_eq!(destination.file_name().unwrap(), "single.hlmt");
-        assert!(
-            destination
-                .ancestors()
-                .any(|p| p.file_name().is_some_and(|n| n == "misc"))
-        );
         let batch = destination.parent().unwrap().parent().unwrap();
         let info: serde_json::Value =
             serde_json::from_slice(&fs::read(batch.join("recovery-info.json")).unwrap()).unwrap();
         assert_eq!(info["origin"]["source"], "single_file");
-        fs::remove_dir_all(batch).unwrap();
+        let _ = fs::remove_dir_all(&kit.base);
     }
 
     fn record_at(utoc: &str, ubulk: &str) -> CreatedTagRecord {
         CreatedTagRecord {
-            utoc_path: utoc.to_owned(),
+            utoc_path: PathBuf::from(utoc),
             chunk_label: "pakchunk240-WinGDK".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: 7,
@@ -779,6 +1020,36 @@ mod tests {
         }
     }
 
+    /// The browser's provenance is read again when a backup appears beside a
+    /// container, its renamed-shipped list is written, or the container
+    /// itself changes, and not otherwise.
+    #[test]
+    fn the_provenance_stamp_moves_with_each_file_provenance_reads() {
+        let dir = crate::core::test_kits::unique_temp_dir("provenance-stamp");
+        let utoc = dir.join("pakchunk240-WinGDK.utoc");
+        std::fs::write(&utoc, b"toc").unwrap();
+        let stamp = || container_provenance_stamp([utoc.as_path()]).expect("stampable");
+        let first = stamp();
+        assert_eq!(stamp(), first, "nothing moved");
+
+        // Directory times are coarse on some file systems: wait out a tick
+        // so each change is one the stamp can see.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        tick();
+        std::fs::write(dir.join("pakchunk240-WinGDK.utoc.baboon-duplicate-backup-1"), b"backup").unwrap();
+        let with_backup = stamp();
+        assert_ne!(with_backup, first, "a backup was added to the folder");
+        tick();
+        let list = crate::core::created_tags::renamed_shipped_list_path(&utoc).unwrap();
+        std::fs::write(&list, b"{}").unwrap();
+        let with_list = stamp();
+        assert_ne!(with_list, with_backup, "the renamed-shipped list was written");
+        tick();
+        std::fs::write(&utoc, b"toc grown").unwrap();
+        assert_ne!(stamp(), with_list, "the container changed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn only_recorded_container_copies_are_deletable() {
         let ubulk = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
@@ -789,6 +1060,19 @@ mod tests {
         // against, so nothing is deletable.
         assert!(delete_eligibility(&container_entry(0, ubulk), &[], &[], &ledger).is_err());
         assert!(delete_eligibility(&container_entry(0, ubulk), &[], &[], &empty).is_err());
+
+        // Against the ledger itself: a recorded copy is Baboon's to delete,
+        // and an unrecorded tag gets no answer to authorise anything.
+        let utoc = Path::new("C:/Game/Paks/pakchunk240-WinGDK.utoc");
+        let target = ledger_delete_verdict(&ledger, utoc, ubulk)
+            .expect("the copy is recorded")
+            .expect("and Baboon authored it");
+        assert_eq!(target.ubulk_path, ubulk);
+        assert!(ledger_delete_verdict(&empty, utoc, ubulk).is_none());
+        assert!(
+            ledger_delete_verdict(&ledger, utoc, "Meteorite/Content/Tags/objects/other.ubulk").is_none(),
+            "another tag in the same container is not covered by this record"
+        );
     }
 
     /// The hole this closes. A renamed tag's chunks are appended like any
@@ -803,7 +1087,7 @@ mod tests {
         ledger.record_rename(
             "Meteorite/Content/Tags/objects/shipped-biped.ubulk",
             CreatedTagRecord {
-                utoc_path: utoc.display().to_string(),
+                utoc_path: utoc.to_path_buf(),
                 ubulk_path: ubulk.to_owned(),
                 ..record_at(utoc.to_str().unwrap(), ubulk)
             },
@@ -813,6 +1097,47 @@ mod tests {
             .expect("the rename is recorded, so the ledger has an answer");
         let error = verdict.expect_err("and the answer is no");
         assert!(error.contains("the game ships"), "{error}");
+    }
+
+    fn provenance(threshold: u32, renamed: &[&str]) -> ContainerProvenance {
+        ContainerProvenance {
+            threshold: Some(threshold),
+            renamed_shipped: Ok(renamed.iter().map(|path| path.to_ascii_lowercase()).collect()),
+        }
+    }
+
+    /// The ledger row is gone (lost, or left on another machine), but the
+    /// list beside the container still names the tag: past the line or not,
+    /// it is the game's own and stays undeletable.
+    #[test]
+    fn a_renamed_shipped_tag_without_its_ledger_row_is_refused() {
+        let ubulk = "Meteorite/Content/Tags/objects/renamed-biped.ubulk";
+        let listed = provenance(12, &[ubulk]);
+        let error = provenance_delete_verdict(Some(&listed), ubulk, || Ok(40))
+            .expect_err("listed as renamed from the game");
+        assert!(error.contains("the game ships"), "{error}");
+        // Matched whatever the container's casing.
+        assert!(provenance_delete_verdict(Some(&listed), &ubulk.to_ascii_uppercase(), || Ok(40)).is_err());
+        // A list that cannot be read could be hiding it.
+        let unreadable = ContainerProvenance {
+            threshold: Some(12),
+            renamed_shipped: Err("damaged".to_owned()),
+        };
+        assert!(provenance_delete_verdict(Some(&unreadable), ubulk, || Ok(40)).is_err());
+    }
+
+    /// The backup line still authorises a copy Baboon made with no row, when
+    /// the list does not name it.
+    #[test]
+    fn a_copy_past_the_line_with_no_row_is_still_deletable() {
+        let copy = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
+        let other = provenance(12, &["Meteorite/Content/Tags/objects/renamed-biped.ubulk"]);
+        assert_eq!(provenance_delete_verdict(Some(&other), copy, || Ok(40)), Ok(12));
+        assert!(
+            provenance_delete_verdict(Some(&other), copy, || Ok(3)).is_err(),
+            "below the line is the game's"
+        );
+        assert!(provenance_delete_verdict(None, copy, || Ok(40)).is_err());
     }
 
     /// An origin a newer build wrote is not `Authored`, so it is not deletable.
@@ -921,28 +1246,8 @@ mod tests {
             display_path: "objects/keep.biped".to_owned(),
             ..container_entry(0, "Meteorite/Content/Tags/objects/keep-biped.ubulk")
         };
-        let entries = vec![entry.clone(), other.clone()];
-        kit.source = Some(LoadedSourceData {
-            label: "delete test".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/Game/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            tree: crate::core::source::build_tree(&entries),
-            group_tree: crate::core::source::build_group_tree(&entries),
-            entries,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        });
+        let entries = vec![entry, other.clone()];
+        kit.source = Some(crate::app::tag_ops::container_test_source("C:/Game/Paks", entries));
         kit.selected_key = Some(key.clone());
         let generation_before = kit.generation;
 
@@ -969,13 +1274,22 @@ mod tests {
         );
     }
 
+    /// A move that can neither rename nor copy says why both failed and
+    /// leaves nothing behind at the destination.
+    #[test]
+    fn a_failed_move_to_trash_reports_the_rename_error_and_leaves_no_file() {
+        let root = crate::core::test_kits::unique_temp_dir("delete-trash-failure");
+        let source = root.join("missing.biped");
+        let destination = root.join("moved.biped");
+        let error = move_to_trash(&source, &destination).unwrap_err();
+        assert!(error.contains("copying it failed too"), "{error}");
+        assert!(!destination.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn moving_a_deleted_tag_never_overwrites_what_is_already_there() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-delete-trash-{}-{}",
-            std::process::id(),
-            crate::core::recovery::now_secs()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("delete-trash");
         fs::create_dir_all(&root).unwrap();
         let source = root.join("tag.biped");
         let destination = root.join("moved.biped");
@@ -1006,9 +1320,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let utoc = PathBuf::from("/game/Paks/pakchunk0-WinGDK.utoc");
         let lease = app
-            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
-            .ok()
-            .expect("a free container leases");
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace).expect("a free container leases");
         let lease_id = app.park_container_write_lease(lease);
         assert!(
             app.acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
@@ -1017,12 +1329,49 @@ mod tests {
         );
 
         let stamp = app.model.kit_stamp();
-        app.handle_container_delete_finished(stamp, lease_id, Err("disk full".to_owned()));
+        app.handle_container_delete_finished(
+            stamp,
+            lease_id,
+            Err(InPlaceWriteFailure::unwritten("disk full")),
+            &egui::Context::default(),
+        );
 
         let again = app
-            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
-            .ok()
-            .expect("free again once it finished");
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace).expect("free again once it finished");
         app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
+    }
+
+    /// A write that landed before a later step failed is released as
+    /// committed, so the Unreal workspace remounts the rewritten TOC; only a
+    /// failure before the write leaves the container unchanged.
+    #[test]
+    fn a_failure_after_the_write_landed_releases_the_lease_as_committed() {
+        assert_eq!(InPlaceWriteFailure::outcome(None), ContainerWriteOutcome::Committed);
+        let before = InPlaceWriteFailure::unwritten("no backup");
+        assert_eq!(InPlaceWriteFailure::outcome(Some(&before)), ContainerWriteOutcome::Unchanged);
+        let after = InPlaceWriteFailure::after_write("reopening failed");
+        assert_eq!(InPlaceWriteFailure::outcome(Some(&after)), ContainerWriteOutcome::Committed);
+    }
+
+    /// A delete that landed and then failed to reopen says the tag was
+    /// deleted and asks for a reload, not that the container is unchanged.
+    #[test]
+    fn a_delete_that_landed_then_failed_does_not_say_the_container_is_unchanged() {
+        let mut app = Baboon::for_test();
+        let utoc = PathBuf::from("/game/Paks/pakchunk0-WinGDK.utoc");
+        let lease = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace).expect("a free container leases");
+        let lease_id = app.park_container_write_lease(lease);
+        let stamp = app.model.kit_stamp();
+        app.handle_container_delete_finished(
+            stamp,
+            lease_id,
+            Err(InPlaceWriteFailure::after_write("Delete rewrote pakchunk0, but reopening failed: gone.")),
+            &egui::Context::default(),
+        );
+        assert!(app.mods.container_write_leases.is_empty(), "the lease was given back");
+        let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
+        assert_eq!(notice.title, "Deleted — reload the source");
+        assert_eq!(notice.failure_note, None);
     }
 }

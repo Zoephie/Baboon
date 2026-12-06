@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The files an export named `stem` wrote, as the window lists them: the
+/// `.utoc` Export Mod is given and the `.ucas` and `.pak` beside it.
+fn exported_mod_files(stem: &str) -> [String; 3] {
+    ["utoc", "ucas", "pak"].map(|extension| format!("{stem}.{extension}"))
+}
+
 /// What to do with a mod that was just exported.
 ///
 /// A mod is three files and only the `.pak` looks like one, so copying that
@@ -16,26 +22,21 @@ impl Dialog for ExportedMod {
         let exported = &*self;
         let stem = exported.stem.clone();
         let directory = exported.directory.clone();
-        // The mod's own folder under `~mods`, which is what has to be copied.
-        let mod_folder = directory
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| stem.clone());
+        // Export Mod writes the three files straight into the chosen folder,
+        // with nothing appended to it, so the files are what to copy: that
+        // folder may be a Desktop or a folder of other mods.
+        let files = exported_mod_files(&stem);
         let count = exported.count;
         let skipped = exported.skipped;
-        let mut open = true;
         let mut close = false;
         let mut reveal = false;
-        egui::Window::new("Mod exported")
-            .id(egui::Id::unique("exported_mod"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(window_width(ctx, 560.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Mod exported", ButtonIcon::HaloMods, &mut open);
-                ui.add_space(8.0);
+        let open = crate::app::ui_kit::window_header::confirm_window(
+            ctx,
+            "Mod exported",
+            "exported_mod",
+            560.0,
+            ButtonIcon::HaloMods,
+            |ui| {
                 ui.label(
                     RichText::new(format!(
                         "{count} tag(s) exported. The base game is unchanged."
@@ -53,17 +54,17 @@ impl Dialog for ExportedMod {
                     );
                 }
                 ui.add_space(10.0);
-                // The mod is a folder now, so the instruction is to copy the
-                // folder — moving the three files loose still works, but it
-                // puts them back among the game's own containers.
                 ui.label(
-                    RichText::new("Copy this folder, with all three files in it, into the game:")
-                        .color(text_dark()),
+                    RichText::new(format!(
+                        "Copy these three files from {} into the game:",
+                        directory.display()
+                    ))
+                    .color(text_dark()),
                 );
                 ui.add_space(4.0);
-                for extension in ["utoc", "ucas", "pak"] {
+                for file in &files {
                     ui.label(
-                        RichText::new(format!("    {mod_folder}/{stem}.{extension}"))
+                        RichText::new(format!("    {file}"))
                             .color(text_dark())
                             .monospace(),
                     );
@@ -103,10 +104,37 @@ impl Dialog for ExportedMod {
                         close = true;
                     }
                 });
-            });
+            },
+        );
         if reveal {
             cx.open_folder(directory, "mod");
         }
         open && !close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The listed files are the very triplet written beside the chosen
+    /// `.utoc`, not a folder named after where they were written.
+    #[test]
+    fn the_files_to_copy_are_the_ones_the_export_wrote() {
+        let output = PathBuf::from("D:/Mods/my_mod_P.utoc");
+        let stem = output.file_stem().and_then(|stem| stem.to_str()).unwrap();
+        let written: Vec<String> = ["utoc", "ucas", "pak"]
+            .iter()
+            .map(|extension| {
+                output
+                    .with_extension(extension)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(exported_mod_files(stem).to_vec(), written);
+        assert!(exported_mod_files(stem).iter().all(|file| !file.contains("Mods")));
     }
 }

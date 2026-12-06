@@ -27,8 +27,8 @@ impl BrowserSelection {
         } else {
             (toggle, range)
         };
-        if range {
-            if let (Some(a), Some(b)) = (
+        if range
+            && let (Some(a), Some(b)) = (
                 self.anchor
                     .as_ref()
                     .and_then(|key| self.rows.iter().position(|row| &row.0 == key)),
@@ -45,7 +45,6 @@ impl BrowserSelection {
                 self.focus = Some(key.into());
                 return;
             }
-        }
         if !toggle {
             self.keys.clear();
         }
@@ -128,6 +127,15 @@ pub(super) fn operation_read_only(ui: &Ui) -> bool {
     ui.data(|data| data.get_temp::<bool>(slot().with("readonly")))
         .unwrap_or(true)
 }
+/// Change the selection being drawn where it is shared, rather than clone it
+/// out and publish a new one. `false` when no selection is being drawn.
+pub(super) fn update_multi(ui: &Ui, change: impl FnOnce(&mut MultiDraw)) -> bool {
+    let Some(shared) = ui.data(|data| data.get_temp::<Arc<std::sync::Mutex<MultiDraw>>>(slot())) else {
+        return false;
+    };
+    change(&mut shared.lock().unwrap_or_else(|e| e.into_inner()));
+    true
+}
 pub(super) fn end_multi(ui: &Ui) -> Option<MultiDraw> {
     let result = multi(ui);
     ui.data_mut(|data| data.remove::<Arc<std::sync::Mutex<MultiDraw>>>(slot()));
@@ -141,23 +149,35 @@ pub(super) fn set_operation_entries(
     ui: &Ui,
     kit: KitId,
     generation: u64,
-    entries: &[TagEntry],
+    entries: Arc<Vec<TagEntry>>,
     readonly: bool,
     complete: bool,
 ) {
     let id = egui::Id::unique(("browser_operation_entries", kit));
     let snapshot = ui.data_mut(|data| {
         let value = data.get_temp_mut_or_default::<(u64, Arc<Vec<TagEntry>>)>(id);
+        // Shared with the source, not copied; still kept until the
+        // generation or the count moves, as when it was a copy.
         if value.0 != generation || value.1.len() != entries.len() {
-            *value = (generation, Arc::new(entries.to_vec()));
+            *value = (generation, entries);
         }
         value.1.clone()
     });
+    set_drag_kit(ui, kit);
     ui.data_mut(|data| {
         data.insert_temp(slot().with("entries"), snapshot);
         data.insert_temp(slot().with("readonly"), readonly);
         data.insert_temp(slot().with("complete"), complete);
     });
+}
+/// Record which kit the browser being drawn shows, so a tag dragged from
+/// it carries that kit. Every browser sets it before drawing rows.
+pub(super) fn set_drag_kit(ui: &Ui, kit: KitId) {
+    ui.data_mut(|data| data.insert_temp(slot().with("kit"), kit));
+}
+/// The kit [`set_drag_kit`] recorded for the browser being drawn.
+pub(super) fn drag_kit(ui: &Ui) -> Option<KitId> {
+    ui.data(|data| data.get_temp::<KitId>(slot().with("kit")))
 }
 pub(super) fn operation_entries(ui: &Ui) -> Option<Arc<Vec<TagEntry>>> {
     ui.data(|data| data.get_temp::<Arc<Vec<TagEntry>>>(slot().with("entries")))
@@ -175,19 +195,22 @@ pub(in crate::app) fn selection_entries<'a>(
         .filter(|key| !is_folder_pane_key(key))
         .map(String::as_str)
         .collect();
-    let folders: Vec<_> = keys
+    // Folder keys are already tag paths (`\\`); each prefix ends in the
+    // separator so `props` does not take `propsx`. Compared without case and
+    // without lowercasing every entry's path, which this did per entry, per
+    // frame the selection menu was open.
+    let folders: Vec<String> = keys
         .iter()
         .filter_map(|key| key.strip_prefix(FOLDER_PANE_PREFIX))
-        .map(|path| path.replace('/', "\\").to_ascii_lowercase() + "\\")
+        .map(|path| format!("{path}\\"))
         .collect();
     entries
         .iter()
         .filter(|entry| {
             tags.contains(entry.key.as_str())
-                || (!folders.is_empty() && {
-                    let path = entry.display_path.to_ascii_lowercase();
-                    folders.iter().any(|prefix| path.starts_with(prefix))
-                })
+                || folders
+                    .iter()
+                    .any(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(&entry.display_path, prefix).is_some())
         })
         .collect()
 }
@@ -197,7 +220,7 @@ pub(in crate::app) fn export_keys(action: BulkAction, entries: &[&TagEntry]) -> 
         .filter(|entry| match action {
             BulkAction::Bitmaps => is_bitmap_tag(entry),
             BulkAction::Sounds => crate::app::editor::is_sound_group(entry.group_tag),
-            BulkAction::Shaders => is_material_shader_browser_tag(entry),
+            BulkAction::Shaders => crate::app::editor::is_material_shader_tag(entry),
             BulkAction::Includes => is_hlsl_include_tag(entry),
             BulkAction::Raw => matches!(entry.location, TagEntryLocation::Container { .. }),
             BulkAction::Json => true,
@@ -328,15 +351,15 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     let writable = browser_loose_source(ui) && !operation_read_only(ui);
     let primary: Vec<_> = if state.assets {
         vec![
-            ("Rename", BulkAction::Rename),
-            ("Delete", BulkAction::Delete),
+            (ButtonIcon::Rename, "Rename", BulkAction::Rename),
+            (ButtonIcon::Garbage, "Delete", BulkAction::Delete),
         ]
     } else {
         vec![
-            ("Rename", BulkAction::Rename),
-            ("Move", BulkAction::Move),
-            ("Copy To", BulkAction::Copy),
-            ("Delete", BulkAction::Delete),
+            (ButtonIcon::Rename, "Rename", BulkAction::Rename),
+            (ButtonIcon::Move, "Move", BulkAction::Move),
+            (ButtonIcon::Copy, "Copy To", BulkAction::Copy),
+            (ButtonIcon::Garbage, "Delete", BulkAction::Delete),
         ]
     };
     let width = (ui.available_width() - 4.0 * (primary.len() - 1) as f32) / primary.len() as f32;
@@ -347,9 +370,11 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (label, action) in primary {
-            if context_menu_primary_button(ui, label, writable, width)
-                .on_disabled_hover_text("Every selected item must support this action")
+        for (icon, label, action) in primary {
+            // Says why: the gate is the kit (only a writable loose editing
+            // kit can change files), not anything about the selected items.
+            if context_menu_primary_button(ui, icon, label, writable, width)
+                .on_disabled_hover_text("Only a writable loose editing kit can change its files")
                 .clicked()
             {
                 result = Some(request(action));
@@ -358,13 +383,13 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
         }
     });
     context_menu_separator(ui);
-    if context_menu_button(ui, "Open Selected Items").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Open, "Open Selected Items").clicked() {
         result = Some(request(BulkAction::Open));
         close_menu(ui);
     }
     let json_count = export_keys(BulkAction::Json, &entries).len();
     if json_count > 0
-        && context_menu_button(ui, "Dump Selection to JSON...")
+        && context_menu_icon_button(ui, ButtonIcon::Json, "Dump Selection to JSON...")
             .on_hover_text(format!("Export {json_count} selected tags"))
             .clicked()
     {
@@ -375,12 +400,14 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     if let Some(action) = folder_extract_menu_from_keys(
         ui,
         &snapshot,
-        "Selected Items".into(),
-        export_keys(BulkAction::Raw, &entries),
-        export_keys(BulkAction::Bitmaps, &entries),
-        export_keys(BulkAction::Sounds, &entries),
-        export_keys(BulkAction::Shaders, &entries),
-        export_keys(BulkAction::Includes, &entries),
+        "Selected Items",
+        ExtractableKeys {
+            container: export_keys(BulkAction::Raw, &entries),
+            bitmap: export_keys(BulkAction::Bitmaps, &entries),
+            sound: export_keys(BulkAction::Sounds, &entries),
+            material_shader: export_keys(BulkAction::Shaders, &entries),
+            hlsl_include: export_keys(BulkAction::Includes, &entries),
+        },
         !browser_loose_source(ui),
         false,
     ) {

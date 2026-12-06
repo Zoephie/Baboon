@@ -24,7 +24,7 @@ pub(crate) enum RenderMethodDialect {
 impl RenderMethodDialect {
     /// The kit's game's, by its rules.
     pub(super) fn of(source: &TagSource) -> Self {
-        super::super::super::load::rules(source.game()).gen3.dialect
+        crate::app::model_preview::load::rules(source.game()).gen3.dialect
     }
 }
 

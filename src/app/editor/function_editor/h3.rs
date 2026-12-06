@@ -1,5 +1,4 @@
 //! Foundation H3+ function controls and binary-backed fields.
-//! It owns function decoding, visualization, and edit construction; applying edits to documents and unrelated shader layout belong elsewhere.
 
 use super::*;
 
@@ -12,18 +11,6 @@ pub(in crate::app) const COMMON_FUNCTION_INPUTS: [&str; 7] = [
     "shield vitality",
     "change color primary",
     "distance to camera",
-];
-
-pub(in crate::app) const OUTPUT_TYPE_OPTIONS: [(i32, &str); 9] = [
-    (0, "value"),
-    (1, "color"),
-    (2, "scale uniform"),
-    (3, "scale x"),
-    (4, "scale y"),
-    (5, "translation x"),
-    (6, "translation y"),
-    (7, "frame index"),
-    (8, "alpha"),
 ];
 
 pub(in crate::app) const COLOR_GRAPH_OPTIONS: [(ColorGraphType, &str); 5] = [
@@ -156,27 +143,13 @@ fn foundation_master_type_combo(
                     .selectable_label(master == current, master_label(master))
                     .clicked()
                     && master != current
-                    && set_master_type_keeping_range(editor, master)
+                    && editor.set_master_type(master).is_ok()
                 {
                     changed = true;
                 }
             }
         });
     changed
-}
-
-/// Retype the function, keeping Range on. The engine drops the range on the
-/// way to Basic, but a ranged constant is valid: two values, with the range
-/// variable picking between them, as shipped particle properties use it.
-fn set_master_type_keeping_range(editor: &mut TagFunctionEditor, master: EngineMasterType) -> bool {
-    let ranged = editor.is_ranged();
-    if editor.set_master_type(master).is_err() {
-        return false;
-    }
-    if ranged && !editor.is_ranged() {
-        let _ = editor.set_ranged(true);
-    }
-    true
 }
 
 /// Which color graph types a field offers. Guerilla restricts them per field:
@@ -335,16 +308,23 @@ pub(in crate::app) fn draw_inline_mapping_function_editor(
     )
 }
 
+/// The function editor's selection and graph view, kept between frames: the
+/// selected graph (of a two-graph function) and point, and the graph's zoom.
+struct GraphSelection<'a> {
+    graph: &'a mut usize,
+    point: &'a mut usize,
+    view: &'a mut FunctionGraphView,
+}
+
 fn draw_function_type_row(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
     color_types: ColorTypeChoices,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-    graph_view: &mut FunctionGraphView,
+    selection: GraphSelection<'_>,
     rail_width: f32,
 ) -> bool {
+    let GraphSelection { graph: selected_graph, point: selected_point, view: graph_view } = selection;
     let mut changed = false;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -410,7 +390,7 @@ fn draw_function_type_row(
                 if has_options {
                     icon_menu_button(ui, ButtonIcon::Other, "Curve options", |ui| {
                         changed |=
-                            draw_curve_panel(ui, editor, editable, selected_graph, selected_point);
+                            draw_curve_panel(ui, editor, editable);
                     });
                 }
             });
@@ -466,9 +446,7 @@ fn draw_function_editor_contents(
         &mut editor,
         editable,
         view.color_types,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         FUNCTION_RAIL_WIDTH,
     );
     if show_wrapper {
@@ -480,17 +458,13 @@ fn draw_function_editor_contents(
             .show(ui, |ui| {
                 ui.columns(2, |columns| {
                     let mut input_height = 0.0;
-                    for slot in 0..2 {
-                        let fill = if slot == 0 {
-                            graph_curve_fill(0)
-                        } else {
-                            graph_curve_fill(1)
-                        };
+                    for (slot, column) in columns.iter_mut().enumerate() {
+                        let fill = graph_curve_fill(slot);
                         let panel = egui::Frame::new()
                             .fill(fill)
                             .corner_radius(4.0)
                             .inner_margin(8.0)
-                            .show(&mut columns[slot], |ui| {
+                            .show(column, |ui| {
                                 // Fill the column even with no name box to widen it.
                                 ui.set_min_width(ui.available_width());
                                 if slot == 1 {
@@ -567,9 +541,10 @@ fn draw_function_editor_contents(
             }
         });
     }
-    ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
     let master = editor.master_type();
     if master == EngineMasterType::Basic {
+        // A constant draws no graph; keep the view as the graph left it.
+        ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
         // A constant's value is its output range (min, and max when ranged).
         // As wide as the rail beside a graph, not the whole editor.
         ui.add_space(8.0);
@@ -594,13 +569,10 @@ fn draw_function_editor_contents(
         ui,
         &mut editor,
         editable,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         color_popup,
-        show_wrapper,
         &mut time,
-        FUNCTION_RAIL_WIDTH,
+        GraphSectionLayout { show_wrapper, rail_width: FUNCTION_RAIL_WIDTH },
     );
     ui.add_space(8.0);
     draw_function_shortcuts(ui, &editor, editable);
@@ -612,21 +584,28 @@ fn draw_function_editor_contents(
     changed
 }
 
+/// How a function's graph section is laid out: whether it sits in the
+/// editor's wrapper (an inline graph, outside one, gets the preview strip
+/// under it), and the width of the rail beside the graph.
+#[derive(Clone, Copy)]
+struct GraphSectionLayout {
+    show_wrapper: bool,
+    rail_width: f32,
+}
+
 /// The graph, its Max/Min (or colour) rail and the selected-point box, with
 /// the preview strip under an inline graph and the shortcut hints below.
-#[allow(clippy::too_many_arguments)]
 fn draw_function_graph_section(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-    graph_view: &mut FunctionGraphView,
+    selection: GraphSelection<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
-    show_wrapper: bool,
     time: &mut Option<(&mut f32, bool)>,
-    rail_width: f32,
+    layout: GraphSectionLayout,
 ) -> bool {
+    let GraphSelection { graph: selected_graph, point: selected_point, view: graph_view } = selection;
+    let GraphSectionLayout { show_wrapper, rail_width } = layout;
     let mut changed = false;
     let master = editor.master_type();
     ui.add_space(4.0);
@@ -933,7 +912,8 @@ fn align_function_rail_row(
     }
 }
 
-/// Returns whether the color graph type changed (Halo 2 functions refuse it).
+/// Returns whether the color graph type changed (it does not when the
+/// function is not editable).
 fn remap_editor_color_count(editor: &mut TagFunctionEditor, target: ColorGraphType) -> bool {
     let old = (0..editor.color_count())
         .filter_map(|index| editor.get_color(index))
@@ -949,6 +929,7 @@ fn remap_editor_color_count(editor: &mut TagFunctionEditor, target: ColorGraphTy
             index as f32 / (count - 1) as f32
         };
         let argb = sample_argb_stops(&old, t);
+        // `index` is below the new type's colour count, so this can't fail.
         let _ = editor.set_color(index, argb);
     }
     true
@@ -1035,24 +1016,6 @@ fn labeled_function_bound(ui: &mut Ui, label: &str, value: &mut f32, editable: b
 
 fn function_bound_stepper(ui: &mut Ui, id: egui::Id, editable: bool) -> f32 {
     crate::app::editor::fields::value_stepper(ui, id, editable, "Increase by 1", "Decrease by 1")
-}
-
-#[cfg(test)]
-fn draw_curve_selection(
-    ui: &mut Ui,
-    editor: &mut TagFunctionEditor,
-    editable: bool,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-) -> bool {
-    draw_curve_selection_with_view(
-        ui,
-        editor,
-        editable,
-        selected_graph,
-        selected_point,
-        FunctionGraphView::default(),
-    )
 }
 
 fn draw_curve_selection_with_view(
@@ -1156,8 +1119,6 @@ fn draw_curve_panel(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
-    _selected_graph: &mut usize,
-    _selected_point: &mut usize,
 ) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
@@ -1231,8 +1192,8 @@ fn draw_function_slot(
             let Some(mut params) = editor.periodic_params(slot) else {
                 return false;
             };
-            ui.label(RichText::new("Exponent").color(text_dark()).strong());
-            let mut slot_changed = periodic_function_combo(ui, slot, &mut params, names, editable);
+            ui.label(RichText::new("Function").color(text_dark()).strong());
+            let mut slot_changed = function_index_combo(ui, ("periodic_function", slot), &mut params.function_index, names, editable);
             ui.columns(2, |columns| {
                 slot_changed |= stacked_function_drag(
                     &mut columns[0],
@@ -1304,26 +1265,28 @@ fn function_bounds_row(ui: &mut Ui, min: &mut f32, max: &mut f32, editable: bool
     changed
 }
 
-fn periodic_function_combo(
+/// A periodic or transition slot's function picker: `salt` is the combo's
+/// id salt with the slot, and `index` the slot's `function_index`.
+fn function_index_combo(
     ui: &mut Ui,
-    slot: usize,
-    params: &mut PeriodicParams,
+    salt: (&str, usize),
+    index: &mut u8,
     names: &[&str],
     editable: bool,
 ) -> bool {
-    let current = params.function_index as usize;
+    let current = *index as usize;
     let label = names.get(current).copied().unwrap_or("unknown");
     let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(("periodic_function", slot))
+    crate::app::ui_kit::ValueComboBox::from_id_salt(salt)
         .selected_text(label)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
-            for (index, label) in names.iter().enumerate() {
+            for (option, label) in names.iter().enumerate() {
                 if ui
-                    .selectable_label_enabled(editable, index == current, *label)
+                    .selectable_label_enabled(editable, option == current, *label)
                     .clicked()
                 {
-                    params.function_index = index as u8;
+                    *index = option as u8;
                     changed = true;
                 }
             }
@@ -1360,8 +1323,8 @@ fn draw_transition_slot(
     let Some(mut params) = editor.transition_params(slot) else {
         return false;
     };
-    ui.label(RichText::new("Exponent").color(text_dark()).strong());
-    let mut slot_changed = transition_function_combo(ui, slot, &mut params, names, editable);
+    ui.label(RichText::new("Function").color(text_dark()).strong());
+    let mut slot_changed = function_index_combo(ui, ("transition_function", slot), &mut params.function_index, names, editable);
     slot_changed |= function_bounds_row(ui, &mut params.amplitude_min, &mut params.amplitude_max, editable);
     if slot_changed && editor.set_transition_params(slot, params).is_ok() {
         changed = true;
@@ -1369,50 +1332,23 @@ fn draw_transition_slot(
     changed
 }
 
-fn transition_function_combo(
-    ui: &mut Ui,
-    slot: usize,
-    params: &mut TransitionParams,
-    names: &[&str],
-    editable: bool,
-) -> bool {
-    let current = params.function_index as usize;
-    let label = names.get(current).copied().unwrap_or("unknown");
-    let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(("transition_function", slot))
-        .selected_text(label)
-        .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            for (index, label) in names.iter().enumerate() {
-                if ui
-                    .selectable_label_enabled(editable, index == current, *label)
-                    .clicked()
-                {
-                    params.function_index = index as u8;
-                    changed = true;
-                }
-            }
-        });
-    changed
-}
-
-/// One of a property's variable dropdowns (Input, Range, Output Modifier and
-/// its input): the option names its tag's definition gives, borrowed for
-/// the frame, and the chosen index.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One of a property's variable fields (Input, Range, Output Modifier and its input): the
+/// option names its tag's definition gives, borrowed for the frame, the stored value, and
+/// the field's write path.
+#[derive(Clone, Debug)]
 pub(in crate::app) struct FunctionVariable<'a> {
     pub(in crate::app) options: Vec<&'a str>,
-    pub(in crate::app) current: i64,
+    /// The stored value, `None` when it names no option.
+    pub(in crate::app) current: Option<i64>,
+    pub(in crate::app) path: String,
 }
 
-impl FunctionVariable<'_> {
-    fn label(&self, index: i64) -> String {
-        let name = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.options.get(index))
-            .map(|name| crate::app::editor::field_display_meta(name).label)
-            .unwrap_or_default();
-        if name.trim().is_empty() { "None".to_owned() } else { name }
+impl<'a> FunctionVariable<'a> {
+    /// The chosen option's name as the editors show it and compare it, borrowed from the
+    /// definition's text, so reading it every frame copies nothing.
+    fn selected_name(&self) -> Option<std::borrow::Cow<'a, str>> {
+        let index = usize::try_from(self.current?).ok()?;
+        Some(blam_tags::option_display_name(self.options.get(index)?))
     }
 }
 
@@ -1420,7 +1356,7 @@ impl FunctionVariable<'_> {
 /// or tracer property's function. The function maps the Input variable; with
 /// Range on, the Range variable picks a point between its two curves (or
 /// values); the Output Modifier then adds or multiplies its own input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(in crate::app) struct FunctionVariables<'a> {
     pub(in crate::app) input: FunctionVariable<'a>,
     pub(in crate::app) range: FunctionVariable<'a>,
@@ -1429,14 +1365,11 @@ pub(in crate::app) struct FunctionVariables<'a> {
 }
 
 impl FunctionVariables<'_> {
-    /// The chosen index of input, range, modifier and modifier input.
-    pub(in crate::app) fn choices(&self) -> [i64; 4] {
-        [self.input.current, self.range.current, self.modifier.current, self.modifier_input.current]
-    }
-
-    /// Whether the Output Modifier is Plus or Times (a blank one is None).
+    /// Whether the Output Modifier is Plus or Times, by option name (a blank one is none).
     pub(in crate::app) fn modifies_output(&self) -> bool {
-        self.modifier.label(self.modifier.current) != "None"
+        self.modifier
+            .selected_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("plus") || name.eq_ignore_ascii_case("times"))
     }
 }
 
@@ -1451,43 +1384,45 @@ pub(in crate::app) const VARIABLE_FUNCTION_WIDTH: f32 = VARIABLE_PANEL_WIDTH * 3
 /// The widest a basic value or swatch grows inside its panel.
 const VARIABLE_VALUE_WIDTH: f32 = 150.0;
 
+/// A variable's dropdown, through the enum rows' own combo. A pick is stored in the
+/// variable at once, so what it mutes follows this frame, and queued as the field's edit.
+/// `muted` says why the variable does nothing right now.
 fn variable_combo(
     ui: &mut Ui,
-    id: &str,
     variable: &mut FunctionVariable<'_>,
-    editable: bool,
     muted: Option<&str>,
-) -> bool {
-    let label = variable.label(variable.current);
+    edit: &mut FieldEditContext<'_>,
+) {
+    // What the closed dropdown reads: the option's label, "None" for a blank one, and
+    // "NONE" for a value that names no option, as an enum row shows it.
+    let name = variable.selected_name();
+    let label: &str = match name.as_deref() {
+        Some(label) if label.trim().is_empty() => "None",
+        Some(label) => label,
+        None => "NONE",
+    };
     let color = if muted.is_some() { subtle_dark() } else { text_dark() };
-    if !editable {
-        foundation_input_cell_colored(ui, &label, ui.available_width(), color, muted);
-        return false;
+    if !edit.editable {
+        foundation_input_cell_colored(ui, label, ui.available_width(), color, muted);
+        return;
     }
-    let text = RichText::new(label).color(color);
-    let mut selected = variable.current;
-    let response = crate::app::ui_kit::ValueComboBox::from_id_salt(("function_variable", id))
-        .selected_text(text)
-        .width(ui.available_width())
-        .truncate()
-        .show_ui(ui, |ui| {
-            for index in 0..variable.options.len() as i64 {
-                let option = &variable.options[index as usize];
-                if crate::app::editor::field_display_meta(option).advanced && index != selected {
-                    continue;
-                }
-                ui.selectable_value(&mut selected, index, variable.label(index));
-            }
-        })
-        .response;
+    let (picked, response) = crate::app::editor::fields::EnumCombo {
+        options: &variable.options,
+        current: variable.current,
+        path: &variable.path,
+        selected_label: label,
+        blank_option: "None",
+        color,
+        width: ui.available_width(),
+    }
+    .show(ui, edit);
     if let Some(why) = muted {
         response.on_hover_text(why);
     }
-    if selected != variable.current {
-        variable.current = selected;
-        return true;
+    if let Some(picked) = picked {
+        variable.current = Some(picked);
+        edit.ops.pending.push(PendingFieldEdit { path: variable.path.clone(), input: picked.to_string() });
     }
-    false
 }
 
 fn variable_panel(
@@ -1588,20 +1523,21 @@ fn set_variable_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) ->
 /// A property's function with the variables that feed it, laid out as one
 /// group: the type row, then Input | Range | Output panels holding the
 /// variables (and a basic function's values), then the graph for any other
-/// type. Returns whether the function and whether the variables changed.
-#[allow(clippy::too_many_arguments)]
+/// type. `view.color_types` is what the property offers: [`ColorTypeChoices::ColorsOnly`]
+/// for a colour property, [`ColorTypeChoices::Locked`] for a scalar one; a basic function
+/// is locked either way. A variable picked is queued as its field's edit; returns whether
+/// the function changed.
 pub(in crate::app) fn draw_variable_function_editor(
     ui: &mut Ui,
     view: &mut FunctionView,
     variables: &mut FunctionVariables<'_>,
-    color_property: bool,
-    editable: bool,
     selected_graph: &mut usize,
     selected_point: &mut usize,
     color_popup: &mut Option<MaterialColorPopup>,
-) -> (bool, bool) {
+    edit: &mut FieldEditContext<'_>,
+) -> bool {
+    let editable = edit.editable;
     let mut changed = false;
-    let mut variables_changed = false;
     let mut editor = TagFunctionEditor::from_function(view.function.clone());
     let graph_view_id = ui.scope_id().with("function_graph_view");
     let mut graph_view = ui
@@ -1609,7 +1545,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         .unwrap_or_default();
     ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
     let basic = editor.master_type() == EngineMasterType::Basic;
-    let color_types = if color_property && !basic && editor.function().as_blob().is_some() {
+    let color_types = if view.color_types == ColorTypeChoices::ColorsOnly && !basic {
         ColorTypeChoices::ColorsOnly
     } else {
         ColorTypeChoices::Locked
@@ -1619,9 +1555,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         &mut editor,
         editable,
         color_types,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         VARIABLE_PANEL_WIDTH,
     );
     let basic = editor.master_type() == EngineMasterType::Basic;
@@ -1635,8 +1569,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         let mut measure = |height: f32| tallest = tallest.max(height);
         measure(variable_panel(ui, 0, min_height, |ui| {
             panel_heading(ui, "Input");
-            variables_changed |=
-                variable_combo(ui, "input", &mut variables.input, editable, None);
+            variable_combo(ui, &mut variables.input, None, edit);
             if basic {
                 changed |= basic_value(ui, &mut editor, editable, false, color_popup);
             }
@@ -1657,28 +1590,20 @@ pub(in crate::app) fn draw_variable_function_editor(
                 ui.label(RichText::new("Range").strong().color(text_dark()));
             });
             let ranged = editor.is_ranged();
-            variables_changed |= variable_combo(
-                ui,
-                "range",
-                &mut variables.range,
-                editable,
-                (!ranged).then_some("Only used with Range on"),
-            );
+            variable_combo(ui, &mut variables.range, (!ranged).then_some("Only used with Range on"), edit);
             if basic && ranged {
                 changed |= basic_value(ui, &mut editor, editable, true, color_popup);
             }
         }));
         measure(variable_panel(ui, 2, min_height, |ui| {
             panel_heading(ui, "Output");
-            variables_changed |=
-                variable_combo(ui, "modifier", &mut variables.modifier, editable, None);
+            variable_combo(ui, &mut variables.modifier, None, edit);
             let modifies = variables.modifies_output();
-            variables_changed |= variable_combo(
+            variable_combo(
                 ui,
-                "modifier_input",
                 &mut variables.modifier_input,
-                editable,
                 (!modifies).then_some("Only used with Plus or Times"),
+                edit,
             );
         }));
     });
@@ -1706,25 +1631,40 @@ pub(in crate::app) fn draw_variable_function_editor(
             ui,
             &mut editor,
             editable,
-            selected_graph,
-            selected_point,
-            &mut graph_view,
+            GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
             color_popup,
-            false,
             &mut None,
-            VARIABLE_PANEL_WIDTH,
+            GraphSectionLayout { show_wrapper: false, rail_width: VARIABLE_PANEL_WIDTH },
         );
     }
     ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
     if changed {
         view.function = editor.into_function();
     }
-    (changed, variables_changed)
+    changed
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use super::super::graph::tests::h2_editor;
+
+    fn draw_curve_selection(
+        ui: &mut Ui,
+        editor: &mut TagFunctionEditor,
+        editable: bool,
+        selected_graph: &mut usize,
+        selected_point: &mut usize,
+    ) -> bool {
+        draw_curve_selection_with_view(
+            ui,
+            editor,
+            editable,
+            selected_graph,
+            selected_point,
+            FunctionGraphView::default(),
+        )
+    }
 
     #[test]
     fn inline_graph_output_bounds_accept_typed_values() {
@@ -1757,15 +1697,15 @@ mod tests {
                 edit.game = Some(game);
                 edit.group_tag = u32::from_be_bytes(group);
                 crate::app::editor::fields::draw_foundation_inline_function_row(
-                    ui, "Default Function".into(), view.borrow().clone(), 0,
+                    ui, "Default Function", false, view.borrow().clone(), 0,
                     path, edit,
                 );
-                for op in edit.h2_shader_param_ops.iter() {
+                for op in edit.ops.h2_shader_param_ops.iter() {
                     if let H2ShaderParamOp::EditFunctionData { data, .. } = op {
                         view.borrow_mut().function = h2_tag_function(data).unwrap();
                     }
                 }
-                for op in edit.pending.iter() {
+                for op in edit.ops.pending.iter() {
                     let bytes = crate::core::document::value::decode_hex(&op.input).unwrap();
                     view.borrow_mut().function = TagFunction::parse(&bytes).unwrap();
                 }
@@ -1837,7 +1777,7 @@ mod tests {
         editor.insert_curve_point(0, 0.5).unwrap();
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             ui.set_width(220.0);
-            draw_curve_panel(ui, &mut editor, true, &mut 0, &mut 0);
+            draw_curve_panel(ui, &mut editor, true);
         });
         let text_pos = |label: &str| {
             output
@@ -1917,24 +1857,24 @@ mod tests {
         );
     }
 
-    fn constant_editor() -> TagFunctionEditor {
+    pub(in crate::app::editor::function_editor) fn constant_editor() -> TagFunctionEditor {
         let mut bytes = vec![0u8; 32];
         bytes[0] = FunctionType::Constant as u8;
         bytes[8..12].copy_from_slice(&1.0f32.to_le_bytes());
         TagFunctionEditor::parse(&bytes).expect("constant function")
     }
 
-    fn variable<'a>(options: &[&'a str], current: i64) -> FunctionVariable<'a> {
-        FunctionVariable { options: options.to_vec(), current }
+    fn variable<'a>(options: &[&'a str], current: i64, path: &str) -> FunctionVariable<'a> {
+        FunctionVariable { options: options.to_vec(), current: Some(current), path: path.to_owned() }
     }
 
     fn particle_variables() -> FunctionVariables<'static> {
         let states = ["particle age", "system age", "particle random"];
         FunctionVariables {
-            input: variable(&states, 0),
-            range: variable(&states, 2),
-            modifier: variable(&[" ", "Plus", "Times"], 0),
-            modifier_input: variable(&states, 1),
+            input: variable(&states, 0, "input variable"),
+            range: variable(&states, 2, "range variable"),
+            modifier: variable(&[" ", "Plus", "Times"], 0, "output modifier"),
+            modifier_input: variable(&states, 1, "output modifier input"),
         }
     }
 
@@ -1945,7 +1885,10 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 1000.0))),
             ..Default::default()
         }, |ui| {
-            draw_variable_function_editor(ui, view, &mut variables, color, true, &mut 0, &mut 0, &mut None);
+            view.color_types = if color { ColorTypeChoices::ColorsOnly } else { ColorTypeChoices::Locked };
+            crate::app::editor::fields::with_test_edit_context(|edit| {
+                draw_variable_function_editor(ui, view, &mut variables, &mut 0, &mut 0, &mut None, edit);
+            });
         });
         frame();
         frame().shapes.iter().filter_map(|shape| match &shape.shape {
@@ -1985,15 +1928,18 @@ mod tests {
         assert!(has("Output") && has("None"), "{texts:?}");
     }
 
+    /// The engine keeps Range on through Basic (blam-tags #21): a ranged constant is two
+    /// values with the range variable picking between them, as shipped particle
+    /// properties use it, and the master type combo now relies on that alone.
     #[test]
     fn switching_to_basic_and_back_keeps_range() {
         let mut editor = constant_editor();
         editor.set_master_type(EngineMasterType::Curve).unwrap();
         editor.set_ranged(true).unwrap();
-        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Basic));
+        editor.set_master_type(EngineMasterType::Basic).unwrap();
         assert_eq!(editor.master_type(), EngineMasterType::Basic);
         assert!(editor.is_ranged());
-        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Curve));
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
         assert!(editor.is_ranged());
         assert_eq!(editor.graph_count(), 2);
     }
@@ -2013,8 +1959,12 @@ mod tests {
     fn modifier_variable_counts_only_for_plus_or_times() {
         let mut variables = particle_variables();
         assert!(!variables.modifies_output());
-        variables.modifier.current = 2;
+        variables.modifier.current = Some(2);
         assert!(variables.modifies_output());
+        variables.modifier.current = Some(1);
+        assert!(variables.modifies_output(), "Plus");
+        variables.modifier.current = None;
+        assert!(!variables.modifies_output(), "a value naming no option");
     }
 
     #[test]
@@ -2232,12 +2182,15 @@ mod tests {
                 && curved.contains("Shift + Drag")
                 && curved.contains("Alt + Drag")
         );
+        // Read-only on a curve, which offers clicks and drags when editable:
+        // a periodic graph hides them whatever `editable` says.
+        let read_only = hints(&editor, false);
+        assert!(read_only.contains("Scroll Wheel"));
+        assert!(!read_only.contains("Click") && !read_only.contains("Drag"), "{read_only}");
         editor.set_master_type(EngineMasterType::Periodic).unwrap();
         let periodic = hints(&editor, true);
         assert!(periodic.contains("Scroll Wheel"));
         assert!(!periodic.contains("Click") && !periodic.contains("Drag"));
-        let read_only = hints(&editor, false);
-        assert!(read_only.contains("Zoom") && !read_only.contains("Drag"));
     }
 
     #[test]
@@ -2345,480 +2298,5 @@ mod tests {
         assert_eq!(sample_argb_stops(&stops, 0.0), stops[0]);
         assert_eq!(sample_argb_stops(&stops, 1.0), stops[1]);
         assert_eq!(sample_argb_stops(&stops, 0.5), 0x4028_4058);
-    }
-
-    #[test]
-    fn new_editor_curve_and_ranged_compacts_roundtrip() {
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        editor.set_ranged(true).unwrap();
-        editor.insert_curve_point(0, 0.5).unwrap();
-        editor
-            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
-            .unwrap();
-
-        let reparsed = TagFunctionEditor::parse(&editor.to_bytes()).unwrap();
-        assert_eq!(reparsed.master_type(), EngineMasterType::Curve);
-        assert_eq!(reparsed.graph_count(), 2);
-        assert_eq!(reparsed.curve_segment_count(0), Some(2));
-        assert_eq!(
-            reparsed.curve_segment_type(0, 0),
-            Some(CurveSegmentType::Spline)
-        );
-    }
-
-    #[test]
-    fn new_editor_periodic_slots_roundtrip_independently() {
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Periodic).unwrap();
-        editor.set_ranged(true).unwrap();
-        let first = PeriodicParams {
-            function_index: 2,
-            frequency: 3.0,
-            phase: 0.25,
-            amplitude_min: -1.0,
-            amplitude_max: 2.0,
-        };
-        let second = PeriodicParams {
-            function_index: 11,
-            frequency: 0.5,
-            phase: 0.75,
-            amplitude_min: 4.0,
-            amplitude_max: 8.0,
-        };
-        editor.set_periodic_params(0, first).unwrap();
-        editor.set_periodic_params(1, second).unwrap();
-
-        let reparsed = TagFunctionEditor::parse(&editor.to_bytes()).unwrap();
-        assert_eq!(reparsed.periodic_params(0), Some(first));
-        assert_eq!(reparsed.periodic_params(1), Some(second));
-    }
-
-    /// One frame of the function editor's graph at the origin.
-    fn graph_frame(
-        ctx: &egui::Context,
-        editor: &mut TagFunctionEditor,
-        selected: &mut (usize, usize),
-        events: Vec<egui::Event>,
-    ) {
-        graph_frame_with_modifiers(ctx, editor, selected, events, egui::Modifiers::NONE);
-    }
-
-    fn graph_frame_with_modifiers(
-        ctx: &egui::Context,
-        editor: &mut TagFunctionEditor,
-        selected: &mut (usize, usize),
-        mut events: Vec<egui::Event>,
-        modifiers: egui::Modifiers,
-    ) {
-        events.insert(0, egui::Event::ModifiersChanged(modifiers));
-        let _ = crate::app::run_ui_test(
-            &ctx,
-            egui::RawInput {
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(800.0, 600.0),
-                )),
-                ..Default::default()
-            },
-            |_| {
-                egui::Area::new(egui::Id::unique("function_graph_test"))
-                    .fixed_pos(egui::Pos2::ZERO)
-                    .show(ctx, |ui| {
-                        draw_foundation_graph(ui, editor, true, &mut selected.0, &mut selected.1);
-                    });
-            },
-        );
-    }
-
-    fn graph_screen((x, y): (f32, f32)) -> egui::Pos2 {
-        let plot = egui::Rect::from_min_size(egui::Pos2::ZERO, FUNCTION_GRAPH_SIZE)
-            .shrink2(FUNCTION_PLOT_INSET);
-        egui::pos2(
-            egui::lerp(plot.left()..=plot.right(), x),
-            egui::lerp(plot.bottom()..=plot.top(), y),
-        )
-    }
-
-    #[test]
-    fn repeated_clicks_cycle_overlapping_points_and_handles_without_retargeting_drags() {
-        for halo2 in [false, true] {
-            for point in [0, 1] {
-                let ctx = egui::Context::default();
-                let mut editor = if halo2 {
-                    let mut editor = TagFunctionEditor::from_function(
-                        h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap(),
-                    );
-                    editor.set_function_type(FunctionType::Spline).unwrap();
-                    editor
-                } else {
-                    let mut editor = constant_editor();
-                    editor.set_master_type(EngineMasterType::Curve).unwrap();
-                    editor
-                        .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
-                        .unwrap();
-                    editor
-                };
-                set_function_ranged(&mut editor, true);
-                if !halo2 {
-                    editor
-                        .set_curve_segment_type(1, 0, CurveSegmentType::Spline)
-                        .unwrap();
-                }
-                let value = if point == 0 {
-                    editor.curve_control_point(0, point).unwrap()
-                } else {
-                    (0.25, 0.5)
-                };
-                for graph in 0..2 {
-                    editor.set_curve_control_point(graph, point, value).unwrap();
-                }
-                let original = editor.to_bytes();
-                let mut selected = (0, point);
-                graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-                graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-                let pos = graph_screen(value);
-                for graph in [1, 0, 1] {
-                    graph_frame(
-                        &ctx,
-                        &mut editor,
-                        &mut selected,
-                        vec![egui::Event::PointerMoved(pos)],
-                    );
-                    for pressed in [true, false] {
-                        graph_frame(
-                            &ctx,
-                            &mut editor,
-                            &mut selected,
-                            vec![egui::Event::PointerButton {
-                                pos,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            }],
-                        );
-                    }
-                    assert_eq!(selected, (graph, point));
-                    assert_eq!(
-                        editor.to_bytes(),
-                        original,
-                        "cycling only changes selection"
-                    );
-                }
-                graph_frame(
-                    &ctx,
-                    &mut editor,
-                    &mut selected,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                );
-                let end = pos + Vec2::new(0.0, if value.1 > 0.5 { 30.0 } else { -30.0 });
-                graph_frame(
-                    &ctx,
-                    &mut editor,
-                    &mut selected,
-                    vec![egui::Event::PointerMoved(end)],
-                );
-                graph_frame(
-                    &ctx,
-                    &mut editor,
-                    &mut selected,
-                    vec![egui::Event::PointerButton {
-                        pos: end,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                );
-                assert_eq!(
-                    selected,
-                    (1, point),
-                    "dragging keeps the selected overlap target"
-                );
-                assert_eq!(editor.curve_control_point(0, point), Some(value));
-                assert_ne!(editor.curve_control_point(1, point), Some(value));
-            }
-        }
-    }
-
-    #[test]
-    fn alt_and_shift_drag_handles_without_adding_or_deleting_points() {
-        let ctx = egui::Context::default();
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        editor
-            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
-            .unwrap();
-        let anchor = insert_function_point(&mut editor, 0, 0.5).unwrap();
-        let mut selected = (0, 0);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        for (modifiers, target, mode) in [
-            (egui::Modifiers::ALT, (0.75, 0.65), CurvePointMode::Corner),
-            (egui::Modifiers::SHIFT, (0.7, 0.6), CurvePointMode::Smooth),
-        ] {
-            let start = graph_screen(editor.curve_control_point(0, anchor + 1).unwrap());
-            let end = graph_screen(target);
-            graph_frame_with_modifiers(
-                &ctx,
-                &mut editor,
-                &mut selected,
-                vec![egui::Event::PointerMoved(start)],
-                modifiers,
-            );
-            graph_frame_with_modifiers(
-                &ctx,
-                &mut editor,
-                &mut selected,
-                vec![egui::Event::PointerButton {
-                    pos: start,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers,
-                }],
-                modifiers,
-            );
-            for _ in 0..2 {
-                graph_frame_with_modifiers(
-                    &ctx,
-                    &mut editor,
-                    &mut selected,
-                    vec![egui::Event::PointerMoved(end)],
-                    modifiers,
-                );
-            }
-            graph_frame_with_modifiers(
-                &ctx,
-                &mut editor,
-                &mut selected,
-                vec![egui::Event::PointerButton {
-                    pos: end,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers,
-                }],
-                modifiers,
-            );
-            assert_eq!(selected, (0, anchor + 1));
-            assert_eq!(editor.curve_segment_count(0), Some(2));
-            assert_eq!(editor.curve_join_mode(0, 1), Some(mode));
-        }
-        let a = editor.curve_control_point(0, anchor - 1).unwrap();
-        let b = editor.curve_control_point(0, anchor + 1).unwrap();
-        assert!((a.0 + b.0 - 1.0).abs() < 0.001 && (a.1 + b.1 - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn adding_and_removing_points_requires_shift_and_alt() {
-        let ctx = egui::Context::default();
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        let mut selected = (0, 0);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        let pos = graph_screen((0.5, 0.5));
-        for modifiers in [
-            egui::Modifiers::NONE,
-            egui::Modifiers::SHIFT,
-            egui::Modifiers::ALT,
-        ] {
-            graph_frame_with_modifiers(
-                &ctx,
-                &mut editor,
-                &mut selected,
-                vec![egui::Event::PointerMoved(pos)],
-                modifiers,
-            );
-            for pressed in [true, false] {
-                graph_frame_with_modifiers(
-                    &ctx,
-                    &mut editor,
-                    &mut selected,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers,
-                    }],
-                    modifiers,
-                );
-            }
-            let expected = if modifiers.shift { 2 } else { 1 };
-            assert_eq!(editor.curve_segment_count(0), Some(expected));
-        }
-    }
-
-    #[test]
-    fn control_drag_snaps_to_grid_intersections() {
-        let ctx = egui::Context::default();
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        editor
-            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
-            .unwrap();
-        let mut selected = (0, 0);
-        let start = graph_screen(editor.curve_control_point(0, 1).unwrap());
-        let end = graph_screen((0.26, 0.44));
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        graph_frame(
-            &ctx,
-            &mut editor,
-            &mut selected,
-            vec![egui::Event::PointerMoved(start)],
-        );
-        graph_frame_with_modifiers(
-            &ctx,
-            &mut editor,
-            &mut selected,
-            vec![egui::Event::PointerButton {
-                pos: start,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::CTRL,
-            }],
-            egui::Modifiers::CTRL,
-        );
-        for _ in 0..2 {
-            graph_frame_with_modifiers(
-                &ctx,
-                &mut editor,
-                &mut selected,
-                vec![egui::Event::PointerMoved(end)],
-                egui::Modifiers::CTRL,
-            );
-        }
-        let value = editor.curve_control_point(0, 1).unwrap();
-        assert!(
-            (value.0 - 0.3).abs() < 0.001 && (value.1 - 0.4).abs() < 0.001,
-            "{value:?}"
-        );
-    }
-
-    /// Press at `from`, move to `to` in steps, release: a user's drag.
-    fn graph_drag(editor: &mut TagFunctionEditor, from: (f32, f32), to: (f32, f32)) -> (usize, usize) {
-        let ctx = egui::Context::default();
-        let mut selected = (0, 0);
-        let (start, end) = (graph_screen(from), graph_screen(to));
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        graph_frame(&ctx, editor, &mut selected, vec![]);
-        graph_frame(
-            &ctx,
-            editor,
-            &mut selected,
-            vec![egui::Event::PointerMoved(start)],
-        );
-        graph_frame(&ctx, editor, &mut selected, vec![button(start, true)]);
-        for step in 1..=10 {
-            let pos = start + (end - start) * (step as f32 / 10.0);
-            graph_frame(
-                &ctx,
-                editor,
-                &mut selected,
-                vec![egui::Event::PointerMoved(pos)],
-            );
-        }
-        graph_frame(&ctx, editor, &mut selected, vec![button(end, false)]);
-        graph_frame(&ctx, editor, &mut selected, vec![]);
-        selected
-    }
-
-    fn h2_editor(kind: FunctionType) -> TagFunctionEditor {
-        TagFunctionEditor::from_function(TagFunction::H2(H2Function::new(kind)))
-    }
-
-    /// The points after one press in the graph's top margin whose pointer
-    /// ends at `to_y` before release.
-    fn press_in_the_top_margin(to_y: f32) -> Vec<(f32, f32)> {
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        let ctx = egui::Context::default();
-        let mut selected = (0, 0);
-        let (start, end) = (egui::pos2(230.0, 0.5), egui::pos2(230.0, to_y));
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![egui::Event::PointerMoved(start)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![button(start, true)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![egui::Event::PointerMoved(end)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![button(end, false)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        let count = editor.curve_control_point_count(0).unwrap();
-        (0..count).filter_map(|point| editor.curve_control_point(0, point)).collect()
-    }
-
-    /// A click that slips a few points off the graph adds its point where a
-    /// steady click does. egui 0.36 starts a drag as soon as the pointer leaves
-    /// the widget, even within click distance, and that drag pulled the new
-    /// point to the top edge.
-    #[test]
-    fn a_click_that_slips_off_the_graph_is_still_a_click() {
-        let steady = press_in_the_top_margin(3.0);
-        let slipped = press_in_the_top_margin(-5.2);
-        assert_eq!(slipped, steady);
-    }
-
-    #[test]
-    fn dragging_an_h2_linear_key_point_holds_it_between_its_neighbours() {
-        let mut editor = h2_editor(FunctionType::LinearKey);
-        let before = editor.curve_control_point(0, 1).unwrap();
-        let selected = graph_drag(&mut editor, before, (0.95, 0.5));
-
-        assert_eq!(
-            selected,
-            (0, 1),
-            "the drag picked the point under the pointer"
-        );
-        let (x, y) = editor.curve_control_point(0, 1).unwrap();
-        assert_eq!(
-            x,
-            editor.curve_control_point(0, 2).unwrap().0,
-            "stopped at the next point"
-        );
-        assert!((y - 0.5).abs() < 0.01, "y follows the pointer ({y})");
-    }
-
-    #[test]
-    fn dragging_an_h2_end_point_moves_it_only_vertically() {
-        let mut editor = h2_editor(FunctionType::Spline);
-        graph_drag(&mut editor, (0.0, 1.0), (0.5, 0.25));
-        let (x, y) = editor.curve_control_point(0, 0).unwrap();
-        assert_eq!(x, 0.0);
-        assert!((y - 0.25).abs() < 0.01, "y follows the pointer ({y})");
-    }
-
-    #[test]
-    fn a_drag_from_empty_space_moves_no_point() {
-        // Before the fix a press away from every point still dragged whatever
-        // point was selected (point 0 here).
-        let mut editor = h2_editor(FunctionType::Spline);
-        let before = editor.to_bytes();
-        graph_drag(&mut editor, (0.5, 0.5), (0.9, 0.1));
-        assert_eq!(editor.to_bytes(), before);
-    }
-
-    #[test]
-    fn clicking_empty_graph_space_adds_no_h2_point() {
-        let mut editor = h2_editor(FunctionType::LinearKey);
-        let before = editor.to_bytes();
-        graph_drag(&mut editor, (0.5, 0.1), (0.5, 0.1));
-        assert_eq!(editor.curve_control_point_count(0), Some(4));
-        assert_eq!(
-            editor.to_bytes(),
-            before,
-            "a click away from every point changes nothing"
-        );
     }
 }

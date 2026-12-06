@@ -24,11 +24,11 @@ pub(in crate::app) struct KitView {
     /// overwritten by the document underneath it.
     pub(in crate::app) edit_buffers: EditDrafts,
     /// Pending expand/collapse-all requests, keyed by tag. Raised from the tag
-    /// tab's menu and consumed by the next draw of that tag's pane.
-    pub(in crate::app) pending_expand: HashMap<String, bool>,
-    /// Tracks panes that need their normal collapse defaults restored after
-    /// Find's visual filter stops applying to them, and caches the filter each
-    /// one last applied.
+    /// tab's menu and consumed by the next draw of the pane that tab shows.
+    pub(in crate::app) pending_expand: HashMap<String, PendingExpand>,
+    /// Tracks, per tag, the panes that need their normal collapse defaults
+    /// restored after Find's visual filter stops applying to them, and caches
+    /// the filter the tag last applied.
     pub(in crate::app) find_filter_applied: HashMap<String, AppliedFindFilter>,
     /// How this kit's browser lists its tags: mode, order and filter, the
     /// docked folder browsers, and the modified, deletable and favourite sets
@@ -155,12 +155,31 @@ impl KitView {
     /// hash map: its order is arbitrary, and the selection used to fall back
     /// to whichever tag came first in it.
     pub(in crate::app) fn tabs_from_tree(&self) -> Vec<String> {
+        self.tab_keys().into_iter().cloned().collect()
+    }
+
+    /// Whether `open_tabs` is what [`Self::tabs_from_tree`] would give, asked
+    /// without copying a key: the sync asks every frame for every kit whose
+    /// tabs are drawn, and copied every open tab's key to find them unchanged.
+    fn tabs_match(&self, open_tabs: &[String]) -> bool {
+        let keys = self.tab_keys();
+        keys.len() == open_tabs.len() && keys.iter().zip(open_tabs).all(|(key, open)| *key == open)
+    }
+
+    /// [`Self::tabs_from_tree`], borrowed from the tree.
+    fn tab_keys(&self) -> Vec<&String> {
         let tiles = &self.tag_tree.tiles;
         let mut keys = Vec::new();
+        // Panes the walk reached, by tile: comparing tag keys, which share
+        // long prefixes, was quadratic in the number of tabs, every frame.
+        let mut reached = HashSet::new();
         let mut stack: Vec<egui_tiles::TileId> = self.tag_tree.root().into_iter().collect();
         while let Some(id) = stack.pop() {
             match tiles.get(id) {
-                Some(egui_tiles::Tile::Pane(key)) => keys.push(key.clone()),
+                Some(egui_tiles::Tile::Pane(key)) => {
+                    reached.insert(id);
+                    keys.push(key);
+                }
                 Some(egui_tiles::Tile::Container(container)) => {
                     stack.extend(container.children_vec().into_iter().rev());
                 }
@@ -169,11 +188,12 @@ impl KitView {
         }
         // A pane the root no longer reaches is still laid out until the tree
         // is simplified; keep it listed rather than dropping its document.
-        for tile in tiles.tiles() {
+        for (id, tile) in tiles.iter() {
             if let egui_tiles::Tile::Pane(key) = tile
-                && !keys.contains(key)
+                && !reached.contains(id)
+                && !keys.contains(&key)
             {
-                keys.push(key.clone());
+                keys.push(key);
             }
         }
         keys
@@ -210,10 +230,11 @@ impl KitView {
 
     /// The current pane once `tile` is no longer in front: whatever is now
     /// shown in the nearest group above it that is on screen.
-    fn pane_covering(&self, tile: egui_tiles::TileId) -> Option<String> {
+    /// `active` is the tree's `active_tiles()`, worked out once by the caller.
+    fn pane_covering(&self, tile: egui_tiles::TileId, active: &[egui_tiles::TileId]) -> Option<String> {
         let mut node = tile;
         while let Some(parent) = self.tag_tree.tiles.parent_of(node) {
-            if self.is_shown(parent) {
+            if active.contains(&parent) {
                 return self.front_of(parent);
             }
             node = parent;
@@ -225,6 +246,12 @@ impl KitView {
     /// on screen.
     fn first_shown_pane(&self) -> Option<String> {
         self.tag_tree.root().and_then(|root| self.front_of(root))
+    }
+
+    /// Whether a tab for `key` is open and on screen: in a split, or the tab
+    /// in front of its group.
+    pub(in crate::app) fn shows_pane(&self, key: &str) -> bool {
+        self.tile_for_key(key).is_some_and(|tile| self.is_shown(tile))
     }
 
     /// Whether a tab for `key` is open, shown or not.
@@ -300,13 +327,23 @@ impl<'a> KitMut<'a> {
         }
     }
 
-    /// Everything [`Self::drop_document`] forgets for one key.
-    fn forget_document(&mut self, key: &str) {
+    /// Everything [`Self::drop_document`] forgets for one key, and what a
+    /// discard of the key's edits forgets: the document, the read in flight,
+    /// the banner about its file and everything drawn from it.
+    pub(in crate::app) fn forget_document(&mut self, key: &str) {
+        // A restored project's undo history, and an Expand/Collapse all,
+        // queued for a tab whose read had not finished: closed first, they
+        // would reach the same tag opened later from disk, whose bytes the
+        // project's history need no longer match.
+        self.kit.restore.pending_history.remove(key);
+        self.kit.restore.pending_history_identity.remove(key);
+        self.view.pending_expand.remove(key);
         self.kit.parsed_tags.remove(key);
         self.kit.loading_tags.remove(key);
         self.kit.disk.forget(key);
         self.view.caches.bitmap_previews.remove(key);
         self.view.caches.model_previews.remove(key);
+        self.view.caches.shader_models.remove(key);
         self.view.find_filter_applied.remove(key);
         self.view.edit_buffers.forget_tag(key);
         self.view.forget_row_heights(key);
@@ -338,8 +375,8 @@ impl<'a> KitMut<'a> {
         }
     }
 
-    /// [`Self::drop_document`] for every document except `keep`.
-    pub(in crate::app) fn drop_documents_except(&mut self, keep: Option<&str>) {
+    /// [`Self::drop_document`] for every document, and every draft.
+    pub(in crate::app) fn drop_all_documents(&mut self) {
         let keys: HashSet<String> = self
             .kit
             .parsed_tags
@@ -349,32 +386,14 @@ impl<'a> KitMut<'a> {
             .chain(self.view.caches.model_previews.keys())
             .chain(self.view.find_filter_applied.keys())
             .chain(self.view.browser.folder_browsers.keys())
-            .filter(|key| Some(key.as_str()) != keep)
-            // What the kept document holds stays with it.
-            .filter(|key| {
-                keep.is_none_or(|keep| {
-                    self.kit.held_documents.get(key.as_str()).is_none_or(|holders| !holders.contains(keep))
-                })
-            })
             .cloned()
             .collect();
         for key in &keys {
             self.drop_document(key);
         }
         // Drafts are keyed "<tag>|<field>", including ones for tags that were
-        // never loaded, so they are trimmed by prefix rather than by key.
-        match keep {
-            None => self.view.edit_buffers.clear(),
-            Some(keep) => {
-                let kept: Vec<String> = std::iter::once(keep.to_owned())
-                    .chain(self.kit.held_documents.keys().cloned())
-                    .map(|key| format!("{key}|"))
-                    .collect();
-                self.view
-                    .edit_buffers
-                    .retain(|draft, _| kept.iter().any(|prefix| draft.starts_with(prefix.as_str())));
-            }
-        }
+        // never loaded, so they all go rather than only those of dropped keys.
+        self.view.edit_buffers.clear();
     }
 
     /// Rewrite every open tag key through `map`, after a move or rename has
@@ -421,9 +440,10 @@ impl<'a> KitMut<'a> {
     /// does. A selection set directly (a rename, a new tag) becomes the
     /// current pane; one cleared directly clears it.
     fn sync_open_tabs_after_close(&mut self, closed_from: Option<egui_tiles::TileId>) -> bool {
-        let open_tabs = self.view.tabs_from_tree();
-        let mut changed = open_tabs != self.kit.open_tabs;
-        self.kit.open_tabs = open_tabs;
+        let mut changed = !self.view.tabs_match(&self.kit.open_tabs);
+        if changed {
+            self.kit.open_tabs = self.view.tabs_from_tree();
+        }
         if self.kit.open_tabs.is_empty() {
             if self.view.navigation_hidden {
                 self.view.navigation_hidden = false;
@@ -444,11 +464,13 @@ impl<'a> KitMut<'a> {
             _ => {}
         }
         if let Some(current) = self.kit.current_pane.as_deref() {
+            // Built once here rather than once per question asked of it.
+            let active = self.view.tag_tree.active_tiles();
             let next = match self.view.tile_for_key(current) {
-                Some(tile) if self.view.is_shown(tile) => Some(current.to_owned()),
-                Some(tile) => self.view.pane_covering(tile),
+                Some(tile) if active.contains(&tile) => Some(current.to_owned()),
+                Some(tile) => self.view.pane_covering(tile, &active),
                 None => match closed_from {
-                    Some(group) if self.view.is_shown(group) => self.view.front_of(group),
+                    Some(group) if active.contains(&group) => self.view.front_of(group),
                     _ => self.view.first_shown_pane(),
                 },
             };
@@ -553,22 +575,12 @@ mod tests {
     fn empty_source() -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: PathBuf::from("/nonexistent-baboon-view-test"),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         }
     }
 
@@ -607,6 +619,30 @@ mod tests {
         assert_eq!(app.views[id].browser.sort, BrowserSort::Type);
     }
 
+    /// Closing the focused kit keeps the browser view it was left in: the
+    /// workspace that replaces it, and the prefs written after, use that view
+    /// rather than the one the app started with.
+    #[test]
+    fn closing_the_focused_kit_keeps_its_browser_view_for_the_next() {
+        let mut app = Baboon::for_test();
+        app.model.prefs.browser_mode = BrowserMode::Groups;
+        app.model.prefs.browser_sort = BrowserSort::Natural;
+        let first = app.model.kits[0].id;
+        app.views[first].browser.mode = BrowserMode::Folders;
+        app.views[first].browser.sort = BrowserSort::Type;
+        app.remove_kit(first);
+        let fresh = app.model.kits[0].id;
+        assert_eq!(app.views[fresh].browser.mode, BrowserMode::Folders);
+        assert_eq!(app.views[fresh].browser.sort, BrowserSort::Type);
+        assert_eq!(app.current_prefs().browser_mode, BrowserMode::Folders);
+        // A kit closed in the background leaves the focused one's choice.
+        let second = app.add_kit();
+        app.views[second].browser.mode = BrowserMode::Groups;
+        app.focus_kit(app.model.kit_index(fresh).unwrap());
+        app.remove_kit(second);
+        assert_eq!(app.model.prefs.browser_mode, BrowserMode::Folders);
+    }
+
     /// Loading a source into a kit starts its view over but keeps how its browser
     /// lists tags, which belongs to the workspace rather than the source.
     #[test]
@@ -615,12 +651,40 @@ mod tests {
         let id = app.model.kits[0].id;
         app.views[id].browser.mode = BrowserMode::Groups;
         app.views[id].browser.filter = "warthog".to_owned();
-        app.views[id].pending_expand.insert("tag".to_owned(), true);
+        app.views[id].pending_expand.insert("tag".to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
         app.install_loaded_source(empty_source());
         assert_in_step(&app);
         assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
         assert!(app.views[id].browser.filter.is_empty());
         assert!(app.views[id].pending_expand.is_empty());
+    }
+
+    /// Closing a tab before its read finished forgets the undo history a
+    /// restored project staged for it, and any queued expand, so the same
+    /// tag opened again later does not pick them up.
+    #[test]
+    fn closing_a_still_loading_tab_forgets_what_was_staged_for_it() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        let (closed, kept) = ("file:/tags/a.weapon", "file:/tags/b.weapon");
+        for key in [closed, kept] {
+            app.model.kits[0]
+                .restore
+                .pending_history
+                .insert(key.to_owned(), crate::app::mods::TagHistory::default());
+            app.model.kits[0]
+                .restore
+                .pending_history_identity
+                .insert(key.to_owned(), key.to_owned());
+            app.views[id].pending_expand.insert(key.to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
+        }
+        app.kit_and_view(0).drop_document(closed);
+        let kit = &app.model.kits[0];
+        assert!(!kit.restore.pending_history.contains_key(closed));
+        assert!(!kit.restore.pending_history_identity.contains_key(closed));
+        assert!(!app.views[id].pending_expand.contains_key(closed));
+        assert!(kit.restore.pending_history.contains_key(kept));
+        assert!(app.views[id].pending_expand.contains_key(kept));
     }
 
     // The selection is what Save, Undo and Ctrl+W act on. It has to stay on a
@@ -633,6 +697,25 @@ mod tests {
     /// The tags on screen, read off the tree the way it draws.
     fn shown(view: &KitView) -> Vec<String> {
         view.tag_tree.root().map(|root| view.shown_panes_under(root)).unwrap_or_default()
+    }
+
+    /// The per-frame sync finds the tabs unchanged without copying them,
+    /// and still takes a new order or a new tab.
+    #[test]
+    fn the_tab_sync_compares_the_tree_with_the_open_tabs_in_place() {
+        let mut kit = Kit::empty(KitId(0), Default::default());
+        let mut view = KitView::for_test(&kit);
+        let mut both = KitMut::new(&mut kit, &mut view);
+        both.open_tag_pane(&tag(0));
+        both.open_tag_pane_beside(&tag(1));
+        assert!(both.view.tabs_match(&both.kit.open_tabs));
+        assert_eq!(both.kit.open_tabs, both.view.tabs_from_tree());
+        assert!(!both.sync_open_tabs(), "nothing changed");
+        assert!(!both.view.tabs_match(&[tag(1), tag(0)]), "the order counts");
+        assert!(!both.view.tabs_match(&[tag(0)]));
+        both.kit.open_tabs.clear();
+        assert!(both.sync_open_tabs());
+        assert_eq!(both.kit.open_tabs, both.view.tabs_from_tree());
     }
 
     #[test]

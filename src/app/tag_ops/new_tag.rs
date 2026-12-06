@@ -2,7 +2,7 @@
 //! in Campaign Evolved, as a new container tag from a shipped template.
 
 use super::*;
-use crate::app::tag_ops::group_report::{group_authorability, shipped_counts_by_group};
+use crate::app::tag_ops::group_report::{group_authorability, shipped_count_of_group};
 use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
@@ -18,9 +18,7 @@ impl Baboon {
         let default_game = self
             .model.source()
             .and_then(|source| source.game)
-            .unwrap_or(GameId::Halo3)
-            .as_str()
-            .to_owned();
+            .unwrap_or(GameId::Halo3);
         let mut dialog = NewTagDialog {
             kit: self.model.active_kit_id(),
             game: default_game,
@@ -49,9 +47,9 @@ impl Baboon {
 
     /// Open the New Tag dialog pre-filled with a container folder (from a
     /// right-clicked folder node), leaving the leaf name for the user to type.
-    pub(in crate::app) fn open_new_tag_dialog_in_folder(&mut self, folder_rel: Option<String>) {
+    pub(in crate::app) fn open_new_tag_dialog_in_folder(&mut self, folder_rel: Option<&str>) {
         let mut dialog = self.new_tag_dialog();
-        dialog.set_folder(folder_rel.as_deref().unwrap_or_default());
+        dialog.set_folder(folder_rel.unwrap_or_default());
         self.dialogs.open(dialog);
     }
 
@@ -77,10 +75,10 @@ impl Baboon {
             dialog.error = Some("The workspace this tag was being created in is closed".to_owned());
             return false;
         }
-        // Campaign Evolved containers have no loose tags folder to write into —
         if self.refuse_read_only_edit(self.model.active) {
             return false;
         }
+        // Campaign Evolved containers have no loose tags folder to write into —
         // create the tag purely in memory and let Save / Export Mod write it.
         if self.model.current_source_is_container() {
             return self.create_new_container_tag(dialog);
@@ -122,11 +120,7 @@ impl Baboon {
         // A Halo CE or Halo 2 kit takes the classic file, with the 64-byte
         // header its tool writes; `TagFile::new` makes the MCC container, which
         // that kit's Guerilla cannot load.
-        let classic = match dialog.game.as_str() {
-            "haloce_mcc" => Some(blam_tags::classic::ClassicEngine::HaloCe),
-            "halo2_mcc" => Some(blam_tags::classic::ClassicEngine::Halo2V4),
-            _ => None,
-        };
+        let classic = dialog.game.classic_engine();
         let created = match classic {
             Some(engine) => {
                 TagFile::new_classic(&group.schema_path, engine).map_err(|e| e.to_string())
@@ -136,7 +130,7 @@ impl Baboon {
         let tag = match created {
             Ok(mut tag) => {
                 if CONVERSION_PROFILES.contains(&dialog.game.as_str())
-                    && let Err(error) = apply_editing_kit_mcc_header(&mut tag, &dialog.game)
+                    && let Err(error) = apply_editing_kit_mcc_header(&mut tag, dialog.game.as_str())
                 {
                     dialog.error = Some(error);
                     return false;
@@ -184,7 +178,7 @@ impl Baboon {
             }
         };
         self.register_created_tag(entry, tag);
-        self.model.status = format!("Created {}", output.display());
+        self.model.info(format!("Created {}", output.display()));
         true
     }
 
@@ -208,8 +202,10 @@ impl Baboon {
         }
         let tag = match TagFile::new(&group.schema_path) {
             Ok(mut tag) => {
-                // `TagFile::new` zeroes the whole file-header generation; the
-                // simulation expects Campaign Evolved's.
+                // `TagFile::new` stamps the generation of the profile its
+                // definitions folder names; stamped again by game here so a
+                // schema read from anywhere still carries Campaign Evolved's,
+                // which the simulation expects.
                 if let Err(error) = apply_editing_kit_mcc_header(&mut tag, GameId::CampaignEvolved.as_str()) {
                     dialog.error = Some(error);
                     return false;
@@ -224,7 +220,7 @@ impl Baboon {
         match self.add_new_container_tag(&rel, group.group_tag, &group.name, &group.extension, tag)
         {
             Ok(()) => {
-                self.model.status = format!("Created {rel}.{} (unsaved)", group.extension);
+                self.model.info(format!("Created {rel}.{} (unsaved)", group.extension));
                 true
             }
             Err(error) => {
@@ -246,33 +242,50 @@ impl Baboon {
         extension: &str,
         tag: TagFile,
     ) -> Result<(), String> {
+        let entry = self.new_container_tag_entry(logical, group_tag, group_name, extension)?;
+        self.register_in_memory_tag(entry, tag);
+        Ok(())
+    }
+
+    /// The entry [`Self::add_new_container_tag`] would register, or why it
+    /// cannot: checked apart from the tag, so a caller can keep the tag when
+    /// the path is refused.
+    pub(in crate::app) fn new_container_tag_entry(
+        &self,
+        logical: &str,
+        group_tag: u32,
+        group_name: &str,
+        extension: &str,
+    ) -> Result<TagEntry, String> {
         if logical.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
+        }
+        // Every folder and the leaf, by the rules Duplicate and New Folder
+        // apply: each becomes a directory node in a pak's index and a path
+        // component on disk during extraction, so `..`, Windows-illegal
+        // characters and reserved names are refused rather than written.
+        for segment in logical.split(tag_path::SEPARATOR) {
+            super::duplicate::validate_leaf_characters(segment, "A folder or tag name", "Enter a tag path")?;
         }
         let template =
             new_container_template_for(self.model.find_container_template(group_tag), group_name)?;
         let package = new_container_package(logical, group_name);
         let key = new_tag_entry_key(&package);
-        if self.model.kits[self.model.active].parsed_tags.contains_key(&key)
-            || self
-                .model.source()
-                .is_some_and(|s| s.entry_for_key(&key).is_some())
-        {
-            return Err(format!("A new tag already exists at {logical}"));
-        }
         let entry = TagEntry {
             key,
             display_path: format!("{logical}.{extension}"),
             group_tag,
-            group_name: Some(group_name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
             location: TagEntryLocation::NewContainer {
                 template,
                 package,
                 group_tag,
             },
         };
-        self.register_in_memory_tag(entry, tag);
-        Ok(())
+        if self.model.campaign_path_taken(self.model.active, &entry, None) {
+            return Err(format!("A tag already exists at {logical}"));
+        }
+        Ok(entry)
     }
 
     /// Save As for a tag the game ships: an unsaved copy at `new_rel`, which the
@@ -296,32 +309,25 @@ impl Baboon {
             return Err("Not a Campaign Evolved container tag".to_owned());
         };
         if new_rel.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
         }
-        let uasset = rel_path
-            .strip_suffix(".ubulk")
-            .map(|stem| format!("{stem}.uasset"))
+        let (wrapper_container, uasset) = self
+            .model
+            .source()
+            .and_then(|source| container_wrapper_path(&source.source, *container, rel_path))
             .ok_or("This tag is not stored as a .ubulk")?;
         let (source, ..) = campaign_entry_project_parts(&entry)
             .ok_or("This tag has no project identity to copy it from")?;
-        let group_name = entry
-            .group_name
-            .clone()
-            .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = entry
-            .display_path
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_else(|| group_name.clone());
+        let (group_name, extension) = group_name_and_extension(&entry);
         let package = new_container_package(new_rel, &group_name);
         let copy_entry = TagEntry {
             key: new_tag_entry_key(&package),
             display_path: format!("{new_rel}.{extension}"),
             group_tag: entry.group_tag,
-            group_name: Some(group_name),
+            group_name: Some(crate::core::source::intern_group_name(&group_name)),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Copy {
-                    container: *container,
+                    container: wrapper_container,
                     rel_path: uasset,
                     source,
                 },
@@ -329,28 +335,18 @@ impl Baboon {
                 group_tag: entry.group_tag,
             },
         };
-        // By identity rather than key: a shipped tag at that path is keyed
-        // differently from a new one, and either would be shadowed by the copy.
         let kit = self.model.active;
-        let taken = self.model.kits[kit].parsed_tags.contains_key(&copy_entry.key)
-            || campaign_entry_project_parts(&copy_entry)
-                .is_some_and(|(identity, ..)| self.model.campaign_entry_for_identity(kit, &identity).is_some());
-        if taken {
+        if self.model.campaign_path_taken(kit, &copy_entry, None) {
             return Err(format!("A tag already exists at {}", copy_entry.display_path));
         }
-        // `TagFile` is not `Clone`; its own bytes are how a document is copied,
-        // and they are exactly what Save would write.
         let document = self.model.kits[kit]
             .parsed_tags
             .get(key)
             .ok_or("Load the tag before saving it as a copy")?;
         let original_clean = !document.dirty.is_set();
-        let bytes = document
-            .tag
-            .write_to_bytes()
-            .map_err(|error| format!("Could not serialize the tag: {error}"))?;
-        let copy = TagFile::read_from_bytes(&bytes)
-            .map_err(|error| format!("Could not re-read the copied tag: {error}"))?;
+        // A clone keeps everything Save would write; it equals the tag's own
+        // bytes read back.
+        let copy = document.tag().clone();
         let copy_key = copy_entry.key.clone();
         let display = copy_entry.display_path.clone();
         self.register_in_memory_tag(copy_entry, copy);
@@ -385,58 +381,36 @@ impl Baboon {
         };
         let (template, group_tag) = (template.clone(), *group_tag);
         if new_rel.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
         }
-        let group_name = entry
-            .group_name
-            .clone()
-            .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = entry
-            .display_path
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_else(|| group_name.clone());
+        let (group_name, extension) = group_name_and_extension(&entry);
 
         if duplicate {
-            // `TagFile` is not `Clone`; a round-trip through its own bytes is
-            // how a document is copied, and it is exactly what Save would have
-            // written anyway.
-            let bytes = self.model.kits[self.model.active]
+            let copy = self.model.kits[self.model.active]
                 .parsed_tags
                 .get(key)
                 .ok_or("Load the tag before copying it")?
-                .tag
-                .write_to_bytes()
-                .map_err(|error| format!("Could not serialize the tag: {error}"))?;
-            let copy = TagFile::read_from_bytes(&bytes)
-                .map_err(|error| format!("Could not re-read the copied tag: {error}"))?;
+                .tag()
+                .clone();
             // A copy of a Save As copy wears the same shipped tag's wrapper; a
             // fresh donor would drop the bindings it was made to keep.
             if let NewContainerTemplate::Copy { .. } = &template {
                 let package = new_container_package(new_rel, &group_name);
-                let copy_key = new_tag_entry_key(&package);
-                if self.model.kits[self.model.active].parsed_tags.contains_key(&copy_key)
-                    || self
-                        .model
-                        .source()
-                        .is_some_and(|source| source.entry_for_key(&copy_key).is_some())
-                {
-                    return Err(format!("A new tag already exists at {new_rel}"));
-                }
-                self.register_in_memory_tag(
-                    TagEntry {
-                        key: copy_key,
-                        display_path: format!("{new_rel}.{extension}"),
+                let copy_entry = TagEntry {
+                    key: new_tag_entry_key(&package),
+                    display_path: format!("{new_rel}.{extension}"),
+                    group_tag,
+                    group_name: Some(crate::core::source::intern_group_name(&group_name)),
+                    location: TagEntryLocation::NewContainer {
+                        template,
+                        package,
                         group_tag,
-                        group_name: Some(group_name),
-                        location: TagEntryLocation::NewContainer {
-                            template,
-                            package,
-                            group_tag,
-                        },
                     },
-                    copy,
-                );
+                };
+                if self.model.campaign_path_taken(self.model.active, &copy_entry, None) {
+                    return Err(format!("A tag already exists at {new_rel}"));
+                }
+                self.register_in_memory_tag(copy_entry, copy);
             } else {
                 self.add_new_container_tag(new_rel, group_tag, &group_name, &extension, copy)?;
             }
@@ -448,37 +422,52 @@ impl Baboon {
         if new_key == key {
             return Ok(format!("{} is already at that path", entry.display_path));
         }
-        if self.model.kits[self.model.active].parsed_tags.contains_key(&new_key)
-            || self
-                .model.source()
-                .is_some_and(|source| source.entry_for_key(&new_key).is_some())
-        {
+        let moved = TagEntry {
+            key: new_key.clone(),
+            display_path: format!("{new_rel}.{extension}"),
+            group_tag: entry.group_tag,
+            group_name: entry.group_name.clone(),
+            location: TagEntryLocation::NewContainer {
+                template,
+                package,
+                group_tag,
+            },
+        };
+        // The tag being moved may itself answer to the new identity (a change
+        // of letter case only), and is not in its own way.
+        if self.model.campaign_path_taken(self.model.active, &moved, Some(key)) {
             return Err(format!("A tag already exists at {new_rel}"));
         }
-        let Some(document) = self.model.kits[self.model.active].parsed_tags.remove(key) else {
+        let kit = self.model.active;
+        if !self.model.kits[kit].parsed_tags.contains_key(key) {
             return Err("Load the tag before renaming it".to_owned());
-        };
+        }
         // The project stashes overlays under the package path, so the old
         // identity has to go — otherwise the checkpoint keeps a copy of the tag
         // at its previous path and restores it as a second tag next session.
-        let kit = self.model.active;
         self.forget_campaign_overlay(kit, key);
-        self.forget_new_container_entry(kit, key);
+        // Re-keyed rather than forgotten and registered afresh: a rename is
+        // not a reason to lose the document's undo journal, its keywords, the
+        // documents held with it, or where its tab sits.
         let old_display = entry.display_path.clone();
-        self.register_in_memory_tag(
-            TagEntry {
-                key: new_key,
-                display_path: format!("{new_rel}.{extension}"),
-                group_tag: entry.group_tag,
-                group_name: Some(group_name),
-                location: TagEntryLocation::NewContainer {
-                    template,
-                    package,
-                    group_tag,
-                },
-            },
-            document.tag,
-        );
+        let folder_seeds = self.model.kits[kit].folder_seeds();
+        if let Some(source) = self.model.kits[kit].source.as_mut() {
+            source.remove_entry(key, &folder_seeds);
+            source.upsert_entry(moved, &folder_seeds);
+        }
+        let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
+            let mut refs = Vec::new();
+            collect_tag_dependency_refs(document.tag().root(), &mut refs);
+            refs
+        });
+        self.model.kits[kit].set_tag_references(key, None);
+        self.model.kits[kit].set_tag_references(&new_key, references);
+        self.model.kits[kit].field_index.invalidate();
+        let KitMut { kit: kit_state, view } = self.kit_and_view(kit);
+        // An unsaved new tag lives in memory and is never read from disk, so
+        // no read can be in flight for it.
+        let _ = super::rename_in_place::rekey_tag_in_kit(kit_state, view, key, &new_key);
+        self.model.kits[kit].selected_key = Some(new_key);
         Ok(format!(
             "Renamed {old_display} → {new_rel}.{extension} (unsaved)"
         ))
@@ -503,7 +492,7 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            source.upsert_entry(entry.clone(), &folder_seeds);
+            source.upsert_entry(entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Index what the new tag points at. Nothing else can: the reverse-
@@ -525,31 +514,76 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            register_created_tag_in_source(source, entry.clone(), &folder_seeds);
+            source.upsert_entry(entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Keyed by entry, so a stale index would answer searches without the
         // tag that was just created.
         self.model.kits[self.model.active].field_index.invalidate();
+        // What the new tag refers to, so it is listed as a referrer of those
+        // tags straight away. A duplicate copies a tag's references, and until
+        // the index was rebuilt Delete on a tag the copy refers to showed no
+        // references, and deleting it left the copy dangling.
+        let dependencies = {
+            let mut refs = Vec::new();
+            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs
+        };
+        self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
         self.model.kits[self.model.active]
             .parsed_tags
             .insert(key.clone(), TagDocument::clean(tag));
         self.kit_and_view(self.model.active).open_tag_pane(&key);
-        self.model.kits[self.model.active].selected_key = Some(key.clone());
+        self.model.kits[self.model.active].selected_key = Some(key);
     }
 
-    pub(in crate::app) fn register_saved_copy_if_in_loaded_folder(
-        &mut self,
-        path: &Path,
-    ) -> Result<Option<TagEntry>, String> {
-        let Some(source) = self.source_mut() else {
+    /// Add a tag file Baboon just wrote at `path` to kit `kit`'s browser,
+    /// if it lies inside the kit's loaded tags folder; `None` when it does
+    /// not.
+    pub(in crate::app) fn register_saved_copy_in_kit(&mut self, kit: usize, path: &Path) -> Result<Option<TagEntry>, String> {
+        let Some(source) = self.model.kits[kit].source.as_mut() else {
             return Ok(None);
         };
         let registered = register_saved_copy_in_loaded_source(source, path)?;
         if registered.is_some() {
-            self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+            self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
         }
         Ok(registered)
+    }
+}
+
+impl Model {
+    /// Whether a new Campaign Evolved tag at `entry`'s path would collide with
+    /// one already in kit `kit`, other than the tag at key `except`.
+    ///
+    /// By key **and** by identity. A new tag is keyed by its package and a
+    /// shipped one by its chunk and payload path, so two tags at the same
+    /// logical path never share a key; only the identity sees that a shipped
+    /// tag is already there, and the new one would shadow it on Save or Export
+    /// Mod.
+    pub(in crate::app) fn campaign_path_taken(
+        &self,
+        kit: usize,
+        entry: &TagEntry,
+        except: Option<&str>,
+    ) -> bool {
+        let Some(state) = self.kits.get(kit) else {
+            return false;
+        };
+        let other = |key: &str| except != Some(key);
+        if other(&entry.key)
+            && (state.parsed_tags.contains_key(&entry.key)
+                || state
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(&entry.key).is_some()))
+        {
+            return true;
+        }
+        campaign_entry_project_parts(entry).is_some_and(|(identity, ..)| {
+            self.campaign_entry_for_identity(kit, &identity)
+                .is_some_and(|found| other(&found.key))
+        })
     }
 }
 
@@ -586,53 +620,44 @@ pub(in crate::app) fn pick_container_template<'a>(
         })
 }
 
-/// Map a container `.ubulk` path to the UE package path the runtime hashes.
-/// `Meteorite/Content/Tags/objects/.../foo-biped.ubulk` → `/Game/Tags/objects/.../foo-biped`.
-/// Normalize a user-entered container tag path: lowercase, `\`→`/`, collapse
-/// repeated slashes, and trim leading/trailing slashes and any tag extension.
-/// Yields the container-relative logical path (e.g. `objects/foo/bar`).
-/// Walk up from a resolved `Paks` directory to the folder a user would have
-/// picked to open it.
-///
-/// Sessions written before the chosen folder was recorded hold the inner path,
-/// and restoring from it remembers *that* as a recent folder -- so "Paks"
-/// reappeared after every restart however often it was removed. Walking up
-/// while the parent still resolves to the same directory undoes that without
-/// assuming a particular layout.
-pub(in crate::app) fn install_root_for_paks(paks_dir: &Path) -> PathBuf {
-    // The two layouts `find_paks_dir` looks for directly, in its own order.
-    // Probing it instead would walk too far: it also *searches* four levels
-    // down, so distant ancestors resolve to this same directory and the walk
-    // would climb out of the install entirely.
-    for suffix in [
-        ["Meteorite", "Content", "Paks"].as_slice(),
-        ["Content", "Paks"].as_slice(),
-    ] {
-        let mut candidate = paks_dir;
-        let matched = suffix.iter().rev().all(|expected| {
-            let hit = candidate
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(expected));
-            if hit && let Some(parent) = candidate.parent() {
-                candidate = parent;
-            }
-            hit
-        });
-        if matched {
-            return candidate.to_path_buf();
-        }
+/// Where the wrapper of the container tag at `container`/`ubulk` is, as the
+/// mount has it: resolved the way Duplicate resolves it, which finds a wrapper
+/// whose folder differs in case from its payload's, or one only a lower layer
+/// carries. The swapped `.ubulk` → `.uasset` path is only the answer when
+/// nothing resolves, as with no containers to ask. `None` for a payload that is
+/// not a `.ubulk`.
+pub(in crate::app) fn container_wrapper_path(
+    source: &TagSource,
+    container: usize,
+    ubulk: &str,
+) -> Option<(usize, String)> {
+    let swapped = ubulk
+        .strip_suffix(".ubulk")
+        .map(|stem| format!("{stem}.uasset"))?;
+    if let TagSource::IoStoreContainerSet {
+        containers,
+        packages,
+        ..
+    } = source
+        && let Ok(resolved) =
+            crate::app::tag_ops::duplicate::resolve_source_uasset(containers, packages, container, ubulk)
+    {
+        return Some((resolved.container, resolved.rel_path));
     }
-    paks_dir.to_path_buf()
+    Some((container, swapped))
 }
 
+/// Normalize a user-entered container tag path into its container-relative
+/// logical tag path: lowercase, either separator taken as `\`, empty
+/// segments dropped (so repeated and leading/trailing separators go), and a
+/// tag extension on the leaf trimmed. `Objects//Foo/bar.biped` is
+/// `objects\foo\bar`.
 pub(in crate::app) fn normalize_container_tag_rel(input: &str) -> String {
     let lowered = tag_path::from_input(input.trim()).to_ascii_lowercase();
     let mut segments: Vec<&str> = tag_path::segments(&lowered).collect();
     // Drop a trailing tag extension on the leaf (`foo.biped` → `foo`).
     if let Some(last) = segments.last_mut()
-        && let Some((stem, _ext)) = last.rsplit_once('.')
-        && !stem.is_empty()
+        && let Some((stem, _ext)) = tag_path::split_extension(last)
     {
         *last = stem;
     }
@@ -658,8 +683,9 @@ pub(in crate::app) fn new_container_template_for(
             rel_path,
         });
     }
-    let usmap = meteorite_usmap()?;
-    if blam_tags::iostore::asset::tag_package::is_bare_group(group_name, &usmap) {
+    let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite_shared()
+        .ok_or_else(|| "Could not load the Unreal mappings".to_owned())?;
+    if blam_tags::iostore::asset::tag_package::is_bare_group(group_name, usmap) {
         return Ok(NewContainerTemplate::Derived {
             group: group_name.to_owned(),
         });
@@ -669,25 +695,6 @@ pub(in crate::app) fn new_container_template_for(
          {group_name} wrapper cannot be derived because the group carries Unreal properties \
          that name other packages"
     ))
-}
-
-/// The embedded Campaign Evolved Unreal mappings, parsed once per process.
-///
-/// It is 2.4 MB, and new_container_template_for parsed it on every call. That
-/// includes the stashed-overlay adoption, which retried every frame for an
-/// overlay it could not place, so one such overlay reparsed it every frame.
-pub(in crate::app) fn meteorite_usmap()
--> Result<std::sync::Arc<blam_tags::iostore::object::usmap::Usmap>, String> {
-    static USMAP: std::sync::OnceLock<
-        Result<std::sync::Arc<blam_tags::iostore::object::usmap::Usmap>, String>,
-    > = std::sync::OnceLock::new();
-    USMAP
-        .get_or_init(|| {
-            blam_tags::iostore::object::usmap::Usmap::meteorite()
-                .map(std::sync::Arc::new)
-                .map_err(|error| format!("Could not load the Unreal mappings: {error}"))
-        })
-        .clone()
 }
 
 /// The `.uasset` bytes to seed a new tag's package with, cloned or derived.
@@ -738,13 +745,14 @@ pub(in crate::app) fn new_container_template_bytes(
                 format!("{source}, the tag this was copied from, is no longer in the mounted paks")
             }),
         NewContainerTemplate::Derived { group } => {
-            let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite()
-                .map_err(|error| format!("Could not load the Unreal mappings: {error}"))?;
+            // The cached parse: this runs on every save of a derived tag.
+            let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite_shared()
+                .ok_or_else(|| "Could not load the Unreal mappings".to_owned())?;
             // A derived wrapper is a valid template of its own group, so it goes
             // through the same writer path a cloned one does: that path rewrites
             // an identity this already has, and finds nothing to strip.
             blam_tags::iostore::asset::tag_package::build_bare_tag_package(
-                group, package, tag_len, &usmap,
+                group, package, tag_len, usmap,
             )
             .map(|(bytes, _store)| bytes)
             .map_err(|error| format!("Could not derive a {group} wrapper: {error}"))
@@ -763,7 +771,9 @@ pub(in crate::app) fn new_container_package(logical: &str, group_name: &str) -> 
     format!("/Game/Tags/{}-{group_name}", tag_path::to_unreal(logical))
 }
 
-/// A container-relative payload path as a `/Game/…` package path.
+/// A container-relative payload path as a `/Game/…` package path, the one the
+/// runtime hashes: `Meteorite/Content/Tags/objects/.../foo-biped.ubulk` is
+/// `/Game/Tags/objects/.../foo-biped`.
 ///
 /// The content root is stripped case-insensitively and the remainder is left
 /// exactly as the container spells it. Matching `Meteorite/Content/` literally
@@ -782,25 +792,25 @@ pub(in crate::app) fn container_rel_to_package_path(rel: &str) -> Option<String>
     Some(format!("/Game/{after}"))
 }
 
+/// `entry`'s group name (its tag in letters when unnamed) and the extension
+/// its display path carries, which falls back to the group name.
+fn group_name_and_extension(entry: &TagEntry) -> (String, String) {
+    let group_name = entry
+        .group_name
+        .as_deref()
+        .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned);
+    let extension = tag_path::split_extension(&entry.display_path)
+        .map_or_else(|| group_name.clone(), |(_, ext)| ext.to_owned());
+    (group_name, extension)
+}
+
 /// Strip a container's content root (`Meteorite/Content/`, or a bare
 /// `Content/`) however it is capitalised, leaving the rest untouched.
 pub(in crate::app) fn strip_content_root(rel: &str) -> &str {
-    for prefix in ["Meteorite/Content/", "Content/"] {
-        if let Some(candidate) = rel.get(..prefix.len())
-            && candidate.eq_ignore_ascii_case(prefix)
-        {
-            return &rel[prefix.len()..];
-        }
-    }
-    rel
-}
-
-pub(in crate::app) fn register_created_tag_in_source(
-    source: &mut LoadedSourceData,
-    entry: TagEntry,
-    pending_folders: &[String],
-) {
-    source.upsert_entry(entry, pending_folders);
+    ["Meteorite/Content/", "Content/"]
+        .into_iter()
+        .find_map(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel, prefix))
+        .unwrap_or(rel)
 }
 
 impl NewTagDialog {
@@ -822,7 +832,7 @@ impl NewTagDialog {
         model
             .kit_index(self.kit)
             .and_then(|index| model.kits[index].source.as_ref())
-            .is_some_and(|source| matches!(source.source, TagSource::IoStoreContainerSet { .. }))
+            .is_some_and(|source| source.source.is_container_set())
     }
 
     /// The loose tags folder of the kit the dialog was opened for.
@@ -840,7 +850,7 @@ impl NewTagDialog {
     /// Load the groups the selected game's schemas define, keeping the
     /// selection in range and clearing what depended on the old list.
     fn load_groups(&mut self) {
-        match load_new_tag_groups(&self.game) {
+        match load_new_tag_groups(self.game) {
             Ok(groups) if groups.is_empty() => {
                 self.groups = groups;
                 self.selected_group = 0;
@@ -876,7 +886,7 @@ impl NewTagDialog {
         self.authorability = None;
         // Only Campaign Evolved has native classes standing behind its groups.
         // Everywhere else a new tag is a file, and there is nothing to refuse.
-        if self.game != GameId::CampaignEvolved.as_str() {
+        if self.game != GameId::CampaignEvolved {
             return;
         }
         let Some(group) = self
@@ -885,17 +895,21 @@ impl NewTagDialog {
         else {
             return;
         };
-        let Ok(usmap) = blam_tags::iostore::object::usmap::Usmap::meteorite() else {
+        // Parsed once per process: this runs on every group change, a mouse
+        // wheel step over the group button included.
+        let Some(usmap) = blam_tags::iostore::object::usmap::Usmap::meteorite_shared() else {
             return;
         };
         let shipped = model
             .kit_index(self.kit)
             .and_then(|index| model.kits[index].source.as_ref())
-            .map(shipped_counts_by_group)
-            .and_then(|counts| counts.get(&group.group_tag).copied())
+            .map(|source| shipped_count_of_group(source, group.group_tag))
             .unwrap_or(0);
-        let verdict = group_authorability(&group.name, shipped, &usmap);
-        self.authorability = Some((verdict.authorable(), verdict.summary()));
+        let verdict = group_authorability(&group.name, shipped, usmap);
+        self.authorability = Some(Authorability {
+            authorable: verdict.authorable(),
+            summary: verdict.summary(),
+        });
     }
 
     /// Ask where to write the new tag, under the loaded tags folder.
@@ -942,7 +956,7 @@ impl NewTagDialog {
         match new_tag_output_path_from_dialog(&root, &picked, &group.extension) {
             Ok((output, rel_path)) => {
                 self.output_path = Some(output);
-                self.rel_path = tag_path::without_extension(&rel_path).to_owned();
+                tag_path::without_extension(&rel_path).clone_into(&mut self.rel_path);
                 self.error = None;
             }
             Err(error) => {
@@ -991,6 +1005,35 @@ impl Model {
         group_tag: u32,
     ) -> Option<(usize, String)> {
         let source = self.kits.get(kit)?.source.as_ref()?;
+        // A donor whose wrapper the mount can actually find, first. The first
+        // tag of a group may be one whose wrapper is not at its payload's
+        // swapped path (a case mismatch, a payload-only mod), and choosing it
+        // made every new tag of that group unsaveable, since re-resolving
+        // picked the same tag again.
+        if let TagSource::IoStoreContainerSet {
+            containers,
+            packages,
+            ..
+        } = &source.source
+            && let Some(resolved) = source
+                .entries
+                .iter()
+                .chain(source.all_entries.iter())
+                .filter(|entry| entry.group_tag == group_tag)
+                .find_map(|entry| match &entry.location {
+                    TagEntryLocation::Container {
+                        container,
+                        rel_path,
+                    } => crate::app::tag_ops::duplicate::resolve_source_uasset(
+                        containers, packages, *container, rel_path,
+                    )
+                    .ok()
+                    .map(|resolved| (resolved.container, resolved.rel_path)),
+                    _ => None,
+                })
+        {
+            return Some(resolved);
+        }
         pick_container_template(
             source.entries.iter().chain(source.all_entries.iter()),
             group_tag,
@@ -999,7 +1042,7 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app) mod tests {
     use super::*;
     use blam_tags::convert::CAMPAIGN_EVOLVED_GENERATION;
 
@@ -1034,7 +1077,7 @@ mod tests {
             key: format!("ublock:pakchunk0:{path}"),
             display_path: format!("{path}.{group}"),
             group_tag,
-            group_name: Some(group.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group)),
             location: TagEntryLocation::Container {
                 container,
                 rel_path: format!("Tags/{path}-{group}.ubulk"),
@@ -1046,29 +1089,7 @@ mod tests {
     /// `open` open as a clean document.
     fn campaign_app(entries: Vec<TagEntry>, open: &TagEntry) -> Baboon {
         let mut app = Baboon::for_test();
-        let tree = crate::core::source::build_tree(&entries);
-        let group_tree = crate::core::source::build_group_tree(&entries);
-        app.install_loaded_source(LoadedSourceData {
-            label: "save as test containers".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/save-as-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries,
-            tree,
-            group_tree,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        });
+        app.install_loaded_source(crate::app::tag_ops::container_test_source("C:/save-as-test/Paks", entries));
         let group = open.group_name.clone().unwrap();
         app.model.kits[0]
             .parsed_tags
@@ -1265,7 +1286,7 @@ mod tests {
     /// and the creation path disagree about what is creatable.
     #[test]
     fn every_offered_campaign_evolved_group_has_a_schema() {
-        let groups = load_new_tag_groups("haloce_evolved").expect("the CE group table loads");
+        let groups = load_new_tag_groups(GameId::CampaignEvolved).expect("the CE group table loads");
         assert!(
             groups.len() > 100,
             "expected the full CE group table, got {}",
@@ -1284,10 +1305,8 @@ mod tests {
     /// closest match and the only donor a binding can be carried through.
     #[test]
     fn a_shipped_group_donates_its_own_wrapper() {
-        let entries = vec![
-            container_entry(0, "objects/vehicles/warthog/warthog", "collision_model"),
-            container_entry(0, "objects/characters/elite/elite", "biped"),
-        ];
+        let entries = [container_entry(0, "objects/vehicles/warthog/warthog", "collision_model"),
+            container_entry(0, "objects/characters/elite/elite", "biped")];
         let (container, rel) = pick_container_template(entries.iter(), group_tag_of("biped"))
             .expect("biped is mounted, so it donates its own");
         assert_eq!(container, 0);
@@ -1303,10 +1322,8 @@ mod tests {
     /// asserted: no donor is found, and the group is still creatable.
     #[test]
     fn a_group_the_game_ships_no_tag_of_is_derived_rather_than_donated() {
-        let entries = vec![
-            container_entry(0, "objects/characters/elite/elite", "biped"),
-            container_entry(1, "objects/vehicles/warthog/warthog", "collision_model"),
-        ];
+        let entries = [container_entry(0, "objects/characters/elite/elite", "biped"),
+            container_entry(1, "objects/vehicles/warthog/warthog", "collision_model")];
         let donor = pick_container_template(entries.iter(), group_tag_of("cinematic_scene"));
         assert!(
             donor.is_none(),
@@ -1346,7 +1363,7 @@ mod tests {
     /// a different property under the destination's.
     #[test]
     fn a_donor_of_another_group_is_never_offered() {
-        let entries = vec![container_entry(
+        let entries = [container_entry(
             0,
             "objects/characters/elite/elite",
             "biped",
@@ -1358,7 +1375,7 @@ mod tests {
         // Nor is a bare one. `collision_model` carries no properties of its own, so
         // `blam-tags` would accept it as a donor — the reason it is refused is the
         // destination, not the donor.
-        let bare = vec![container_entry(
+        let bare = [container_entry(
             0,
             "objects/vehicles/warthog/warthog",
             "collision_model",
@@ -1373,7 +1390,7 @@ mod tests {
     /// the session has no `.uasset` in any pak to read.
     #[test]
     fn an_unsaved_tag_is_not_a_donor() {
-        let entries = vec![TagEntry {
+        let entries = [TagEntry {
             key: "newtag:/Game/Tags/test/probe-collision_model".into(),
             display_path: "test/probe.collision_model".into(),
             group_tag: group_tag_of("collision_model"),
@@ -1391,36 +1408,6 @@ mod tests {
             pick_container_template(entries.iter(), group_tag_of("collision_model")).is_none(),
             "an unsaved tag has no .uasset to donate"
         );
-    }
-
-    /// A mod without `_P` mounts at the same priority as the game's own
-    /// containers and loses, so it builds correctly and does nothing. Renaming
-    /// the default to something meaningful is exactly how it gets dropped --
-    /// which is how one was reported.
-    /// A session written before the chosen folder was recorded holds the
-    /// resolved `Paks` directory. Restoring from it put that directory back
-    /// into the recents list on every launch, which is how "Paks" kept
-    /// reappearing however often it was removed.
-    #[test]
-    fn a_paks_directory_walks_back_up_to_the_opened_folder() {
-        let root = std::env::temp_dir().join(format!("baboon-paks-{}", std::process::id()));
-        let paks = root.join("Meteorite").join("Content").join("Paks");
-        std::fs::create_dir_all(&paks).unwrap();
-        // `find_paks_dir` needs a container present to recognise the folder.
-        std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), []).unwrap();
-
-        assert_eq!(super::install_root_for_paks(&paks), root);
-        // Already the opened folder: nothing to strip.
-        assert_eq!(super::install_root_for_paks(&root), root);
-        // The shorter layout the resolver also accepts.
-        assert_eq!(
-            super::install_root_for_paks(&root.join("Content").join("Paks")),
-            root
-        );
-        // An unfamiliar layout is left exactly as it is rather than guessed at.
-        let odd = root.join("somewhere").join("Paks");
-        assert_eq!(super::install_root_for_paks(&odd), odd);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1450,9 +1437,7 @@ mod tests {
 
     /// A loose `game` editing kit in a fresh temporary folder, holding nothing.
     fn loose_kit(game: GameId) -> (Baboon, PathBuf) {
-        let root = std::env::temp_dir()
-            .join(format!("baboon-new-tag-{}", uuid::Uuid::new_v4()))
-            .join("tags");
+        let root = crate::core::test_kits::unique_temp_path("new-tag").join("tags");
         fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         let source = crate::core::source::load_editing_kit_layout(
@@ -1506,7 +1491,7 @@ mod tests {
     #[test]
     fn a_typed_tag_path_creates_the_selected_group_and_requires_a_name() {
         let (mut app, root) = loose_app();
-        app.open_new_tag_dialog_in_folder(Some("objects/new".to_owned()));
+        app.open_new_tag_dialog_in_folder(Some("objects/new"));
         app.create_new_tag();
         assert_eq!(app.dialogs.get::<NewTagDialog>().unwrap().error.as_deref(),
             Some("Enter a name for the new tag"));
@@ -1525,7 +1510,9 @@ mod tests {
 
     #[test]
     fn typed_tag_paths_cannot_escape_the_tags_folder_or_name_a_folder() {
-        let root = std::env::temp_dir().join("baboon-new-tag-path-test").join("tags");
+        // Nothing is written here, but a path of its own keeps it apart from
+        // a parallel run all the same.
+        let root = crate::core::test_kits::unique_temp_path("new-tag-path").join("tags");
         for path in ["", "objects/", "objects/..", "../outside", "objects/../../outside",
             "C:/outside", "C:\\outside", "C:outside", "z:/outside", "/outside", "\\\\server\\share\\outside"] {
             assert!(new_tag_typed_output_path(&root, path, "scenery").is_err(), "{path}");
@@ -1550,7 +1537,7 @@ mod tests {
             let output = root.join(format!("objects/new/new.{group}"));
             {
                 let dialog = app.dialogs.get_mut::<NewTagDialog>().expect("open");
-                assert_eq!(dialog.game, game.as_str());
+                assert_eq!(dialog.game, game);
                 dialog.selected_group = dialog
                     .groups
                     .iter()
@@ -1567,7 +1554,7 @@ mod tests {
                 &output,
                 Some(game),
                 Some(&crate::core::bundled::locate_definitions_root()),
-                load_new_tag_groups(game.as_str())
+                load_new_tag_groups(game)
                     .unwrap()
                     .iter()
                     .find(|candidate| candidate.name == group)
@@ -1589,7 +1576,7 @@ mod tests {
         // The engine strips explanation fields + cleans field names when building
         // a layout from JSON, so a freshly-created tag's embedded blay matches
         // shipped tags — no `#help`/`:units` text, no explanation bodies.
-        let tag = TagFile::new("definitions/haloreach_mcc/sound_classes.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("haloreach_mcc/sound_classes.json")).unwrap();
         let bytes = tag.write_to_bytes().unwrap();
         let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         assert!(
@@ -1636,7 +1623,7 @@ mod tests {
         }
         assert_eq!(
             crate::app::mods::review::wrapper_origin_for(&copy.location),
-            Some(blam_tags::iostore::writer::WrapperOrigin::Copy),
+            Some(blam_tags::iostore::container::writer::WrapperOrigin::Copy),
             "the copy keeps its bindings"
         );
         assert!(app.model.kits[0].parsed_tags[&selected].dirty.is_set(), "nothing is written yet");
@@ -1677,6 +1664,118 @@ mod tests {
         assert!(tab_open(&app, &original.key));
     }
 
+    /// A tag created from another (a loose duplicate) is a referrer of what it
+    /// refers to as soon as it exists, not once the index is rebuilt.
+    #[test]
+    fn a_created_tag_is_listed_as_a_referrer_straight_away() {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag as group_of, set_reference};
+        let kit = LooseKit::new("created-tag-references", "halo3_mcc");
+        let render_model = group_of("halo3_mcc", "render_model");
+        kit.write_mcc("objects\\props\\crate", "render_model", |_| {});
+        let model = kit.write_mcc("objects\\props\\crate", "model", |tag| {
+            set_reference(tag, "render model", render_model, "objects\\props\\crate")
+        });
+        let mut app = app();
+        kit.install_indexed(&mut app);
+        let copy_path = kit.path("objects\\props\\crate_copy.model");
+        std::fs::copy(&model, &copy_path).unwrap();
+        let entry = crate::core::source::loose_file_entry(&kit.root, &copy_path, &kit.names())
+            .unwrap()
+            .expect("the copy probes as a tag");
+        let tag = TagFile::read(&copy_path).unwrap();
+
+        app.register_created_tag(entry.clone(), tag);
+
+        let index = app.model.kits[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .expect("the kit is indexed");
+        assert!(
+            index
+                .dependents_for(render_model, "objects\\props\\crate")
+                .contains(&entry.key),
+            "the copy is not listed as a referrer"
+        );
+    }
+
+    /// A new container tag's path is refused when any folder or the leaf
+    /// breaks the rules Duplicate and New Folder apply.
+    #[test]
+    fn a_new_container_tag_path_with_a_bad_segment_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let app = campaign_app(vec![original.clone()], &original);
+        let group_tag = original.group_tag;
+        for bad in ["objects\\..\\foo", "objects\\con", "obj:ects\\foo"] {
+            let Err(error) = app.new_container_tag_entry(bad, group_tag, "camera_track", "camera_track") else {
+                panic!("{bad} must be refused");
+            };
+            assert!(!error.is_empty(), "{bad}");
+        }
+        assert!(app
+            .new_container_tag_entry("objects\\props\\barrel", group_tag, "camera_track", "camera_track")
+            .is_ok());
+    }
+
+    /// Renaming a new tag moves its document, keywords and source entry to
+    /// the new key, rather than dropping them and registering a fresh one.
+    #[test]
+    fn renaming_a_new_tag_keeps_its_document_and_keywords() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let mut app = campaign_app(vec![original.clone()], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+        app.model.kits[0].keywords.add(&copy, "tracked");
+
+        app.apply_new_container_rename(&copy, "objects/props/crate_moved", false)
+            .unwrap();
+
+        let moved = app.model.kits[0].selected_key.clone().unwrap();
+        assert_ne!(moved, copy);
+        assert!(app.model.entry_for_key(&copy).is_none(), "the old entry is gone");
+        assert!(app.model.entry_for_key(&moved).is_some());
+        assert!(app.model.kits[0].parsed_tags[&moved].dirty.is_set(), "still unsaved");
+        assert_eq!(app.model.kits[0].keywords.keywords(&moved), ["tracked".to_owned()]);
+        assert!(app.model.kits[0].keywords.keywords(&copy).is_empty());
+    }
+
+    /// Moving a new tag onto a path a shipped tag holds is refused: they are
+    /// keyed differently, and the new one would shadow the shipped one.
+    #[test]
+    fn renaming_a_new_tag_onto_a_shipped_tag_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let other = container_entry(0, "objects/props/barrel", "camera_track");
+        let mut app = campaign_app(vec![original.clone(), other], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+
+        let error = app
+            .apply_new_container_rename(&copy, "objects/props/barrel", false)
+            .unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+        assert!(app.model.entry_for_key(&copy).is_some(), "the new tag stays where it was");
+    }
+
+    /// The same for a copy of a new tag.
+    #[test]
+    fn copying_a_new_tag_onto_a_shipped_tag_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let other = container_entry(0, "objects/props/barrel", "camera_track");
+        let mut app = campaign_app(vec![original.clone(), other], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+
+        let error = app
+            .apply_new_container_rename(&copy, "objects/props/barrel", true)
+            .unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+    }
+
     /// Save As of an unsaved copy keeps wearing the shipped tag's wrapper.
     #[test]
     fn a_copy_of_a_copy_keeps_the_shipped_wrapper() {
@@ -1696,5 +1795,123 @@ mod tests {
             location,
             TagEntryLocation::NewContainer { template: NewContainerTemplate::Copy { .. }, .. }
         ));
+    }
+
+    /// The capability matrix for a brand-new container tag, in one place: what
+    /// it can do, and the two things it deliberately cannot. Every one of these
+    /// gates gets its answer from a `match` on `TagEntryLocation`, and each one
+    /// that forgot the `NewContainer` arm broke the tag in a different way —
+    /// the editability gate made every field and block button inert.
+    #[test]
+    fn a_new_container_tag_has_the_expected_capabilities() {
+        let camera_track = parse_group_tag("trak").unwrap();
+        let entry = new_container_entry("test\\example.camera_track", camera_track, "camera_track");
+
+        assert!(
+            crate::core::document::value::is_editable_tag(&entry),
+            "fields and block controls must be live for a new tag"
+        );
+        assert!(
+            crate::app::browser::supports_rename_menu(&entry),
+            "rename/move is the only way to correct a mistyped new-tag path"
+        );
+        // No `.ubulk` behind it, so there is nothing to pull out.
+        assert!(
+            !crate::app::browser::is_embedded_tag_entry(&entry),
+            "a new tag has no embedded payload to extract"
+        );
+    }
+
+    /// A tag created this session at `display_path` in `group_name`, cloned
+    /// from a donor in container 0, as New Tag lists it.
+    pub(in crate::app) fn new_container_entry(display_path: &str, group_tag: u32, group_name: &str) -> TagEntry {
+        let logical = crate::core::tag_path::without_extension(display_path);
+        let package = new_container_package(logical, group_name);
+        TagEntry {
+            key: new_tag_entry_key(&package),
+            display_path: display_path.to_owned(),
+            group_tag,
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
+            location: TagEntryLocation::NewContainer {
+                template: NewContainerTemplate::Donor {
+                    container: 0,
+                    rel_path: "Tags/other-camera_track.uasset".to_owned(),
+                },
+                package,
+                group_tag,
+            },
+        }
+    }
+
+    /// A group the game ships no tag of is authorable when its wrapper can be
+    /// derived, and refused when it cannot.
+    ///
+    /// Both halves matter. Only checking that `cinematic_scene` is allowed
+    /// would pass just as well if the gate had been deleted outright, and the
+    /// refusal is what keeps a tag from being created that could never be
+    /// saved — the group's Unreal class names other packages, and no import map
+    /// for those can be derived from the group alone.
+    #[test]
+    fn a_group_with_no_shipped_tag_is_authorable_only_when_its_wrapper_derives() {
+        // Nothing to clone: the decision falls to whether the group is bare.
+        let derived = new_container_template_for(None, "cinematic_scene")
+            .expect("cinematic_scene ships no tag but its wrapper derives");
+        assert!(matches!(
+            derived,
+            NewContainerTemplate::Derived { ref group } if group == "cinematic_scene"
+        ));
+        for group in ["scenario_hs_source_file", "flock", "point_physics"] {
+            assert!(
+                matches!(
+                    new_container_template_for(None, group),
+                    Ok(NewContainerTemplate::Derived { .. })
+                ),
+                "{group} is bare and should derive"
+            );
+        }
+
+        // `object` and `unit` carry `AssetReference`, so there is nothing to
+        // derive and nothing to clone.
+        for group in ["object", "unit", "item", "device"] {
+            let error = new_container_template_for(None, group)
+                .err()
+                .unwrap_or_else(|| panic!("{group} must not be authorable without a donor"));
+            assert!(
+                error.contains(group),
+                "the refusal should name the group, got: {error}"
+            );
+        }
+
+        // A donor always wins, bare or not: cloning is the path with the most
+        // mileage on it and is right for every group the game actually ships.
+        let donor =
+            new_container_template_for(Some((3, "Tags/x-biped.uasset".to_owned())), "biped")
+                .expect("a donor is always usable");
+        assert!(matches!(
+            donor,
+            NewContainerTemplate::Donor { container: 3, .. }
+        ));
+    }
+
+    /// Renaming a new tag must land on exactly the key and package that
+    /// creating it at that path would have produced — the save and project-
+    /// overlay paths identify the tag by them, so a second derivation that
+    /// drifted would strand the renamed tag.
+    #[test]
+    fn renaming_a_new_tag_derives_the_same_identity_as_creating_it_there() {
+        let created = new_container_package("objects\\foo\\bar", "camera_track");
+        assert_eq!(created, "/Game/Tags/objects/foo/bar-camera_track");
+        assert_eq!(
+            new_tag_entry_key(&created),
+            "newtag:/Game/Tags/objects/foo/bar-camera_track"
+        );
+
+        // The rename path normalizes its input first — backslashes, case, and
+        // stray separators must not fork the identity.
+        let renamed = new_container_package(
+            &normalize_container_tag_rel("/Objects\\Foo//Bar/"),
+            "camera_track",
+        );
+        assert_eq!(renamed, created);
     }
 }

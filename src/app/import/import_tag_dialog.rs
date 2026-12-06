@@ -13,15 +13,13 @@ impl Dialog for PendingImport {
         let label = cx.model.tag_path_label(&pending.target_key);
         let mut discard = false;
         let mut cancel = false;
-        egui::Window::new("Discard unsaved changes?")
+        WindowHeader::new("Discard unsaved changes?").icon(ButtonIcon::Warning).show(ctx, |window| window
             .id(egui::Id::unique("import_discard_confirm"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false).default_width(window_width(ctx, 420.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header_without_close(ui, "Discard unsaved changes?", ButtonIcon::Warning);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 420.0)),
+            |ui| {
                 ui.label(format!(
                     "{label} has unsaved edits. Replace it with the imported tag?"
                 ));
@@ -46,19 +44,11 @@ impl Dialog for PendingImport {
 impl Dialog for ImportTagDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let ctx = cx.egui;
-        // Snapshot fields for the immutable overwrite lookup before borrowing the
-        // dialog mutably for rendering (the banner lags edits by one frame).
-        let (folder_snapshot, name_snapshot, group_tag) = {
-            let dialog = &*self;
-            (
-                dialog.folder_rel.clone(),
-                dialog.name.clone(),
-                dialog.group_tag,
-            )
-        };
+        // Looked up before the dialog is borrowed mutably for drawing, so the
+        // banner lags an edit by one frame.
         let overwrite_logical =
             cx.model
-                .import_overwrite_target(self.kit, &folder_snapshot, &name_snapshot, group_tag);
+                .import_overwrite_target(self.kit, &self.folder_rel, &self.name, self.group_tag);
 
         let mut open = true;
         let mut do_import = false;
@@ -66,17 +56,14 @@ impl Dialog for ImportTagDialog {
         let mut do_analyze = false;
         // Set to the source profile when the user asks what this conversion
         // will cost; opens the compatibility sheet pre-aimed at the answer.
-        let mut show_compat: Option<String> = None;
-        egui::Window::new("Import Tag")
+        let mut show_compat: Option<GameId> = None;
+        WindowHeader::new("Import Tag").icon(ButtonIcon::Import).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("import_tag_dialog"))
             .collapsible(false)
             .resizable(false)
-            .default_width(window_width(ctx, 560.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Import Tag", ButtonIcon::Import, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 560.0)),
+            |ui| {
                 let dialog = &mut *self;
 
                 ui.horizontal(|ui| {
@@ -124,7 +111,7 @@ impl Dialog for ImportTagDialog {
                         ui.label(
                             RichText::new(format!(
                                 "⟳ Overwrites existing tag  {logical}.{}",
-                                dialog.extension
+                                dialog.group_name
                             ))
                             .color(import_warning_text())
                             .small(),
@@ -139,13 +126,36 @@ impl Dialog for ImportTagDialog {
                     }
                 }
 
-                let group_name = dialog.group_name.clone();
-                let identical_profiles: Vec<String> = dialog
+                // Borrowed, not cloned each frame: the mode below is the only
+                // part of the dialog drawn mutably.
+                let group_name = &dialog.group_name;
+                // Only profiles that convert into Campaign Evolved are worth
+                // offering as the source.
+                let identical_profiles: Vec<GameId> = dialog
                     .profile_verdicts
                     .iter()
-                    .filter(|(_, fit)| fit.is_identical())
-                    .map(|(game, _)| game.clone())
+                    .filter(|(game, fit)| {
+                        fit.is_identical()
+                            && blam_tags::convert::conversion_pair_supported(
+                                game.as_str(),
+                                GameId::CampaignEvolved.as_str(),
+                            )
+                    })
+                    .map(|(game, _)| *game)
                     .collect();
+                // Campaign Evolved's own verdict, which is what the Convert
+                // explanation has to describe.
+                let target_verdict = dialog
+                    .profile_verdicts
+                    .iter()
+                    .find(|(game, _)| *game == GameId::CampaignEvolved)
+                    .map(|(_, fit)| fit);
+                // Where the destination's own layout differs below the root,
+                // if it does: a matching root cannot vouch for the wire layout.
+                let target_divergence = dialog.profile_verdicts.iter().find_map(|(game, fit)| match fit {
+                    ProfileFit::Diverges(at) if *game == GameId::CampaignEvolved => Some(at),
+                    _ => None,
+                });
                 match &mut dialog.mode {
                     ImportMode::Convert { source_game, draft } => {
                         ui.label(
@@ -153,25 +163,20 @@ impl Dialog for ImportTagDialog {
                                 .color(import_warning_text())
                                 .small(),
                         );
-                        ui.label(
-                            RichText::new(
-                                "Its root struct matches Campaign Evolved's, but nested structs \
-                                 do not. Copying the bytes would land a tag the game reads at \
-                                 the wrong offsets, so it is converted instead.",
-                            )
-                            .color(subtle_dark())
-                            .small(),
-                        );
+                        let (explanation, can_convert) = convert_explanation(target_verdict, group_name);
+                        ui.label(RichText::new(explanation).color(subtle_dark()).small());
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Source profile").color(subtle_dark()));
                             crate::app::ui_kit::ValueComboBox::from_id_salt("import_source_profile")
                                 .selected_text(source_game.as_str())
                                 .show_ui(ui, |ui| {
-                                    for game in &identical_profiles {
-                                        if ui.selectable_label(game == source_game, game).clicked()
+                                    for &game in &identical_profiles {
+                                        if ui
+                                            .selectable_label(game == *source_game, game.as_str())
+                                            .clicked()
                                         {
-                                            source_game.clone_from(game);
+                                            *source_game = game;
                                             // The draft belongs to the profile
                                             // it was made from.
                                             *draft = None;
@@ -179,11 +184,14 @@ impl Dialog for ImportTagDialog {
                                     }
                                 });
                             if ui
-                                .button(if draft.is_some() {
-                                    "Re-analyze"
-                                } else {
-                                    "Analyze conversion"
-                                })
+                                .add_enabled(
+                                    can_convert,
+                                    egui::Button::new(if draft.is_some() {
+                                        "Re-analyze"
+                                    } else {
+                                        "Analyze conversion"
+                                    }),
+                                )
                                 .clicked()
                             {
                                 do_analyze = true;
@@ -196,7 +204,7 @@ impl Dialog for ImportTagDialog {
                                 )
                                 .clicked()
                             {
-                                show_compat = Some(source_game.clone());
+                                show_compat = Some(*source_game);
                             }
                         });
                         if let Some(draft) = draft.as_ref() {
@@ -217,15 +225,18 @@ impl Dialog for ImportTagDialog {
                                 );
                             }
                             blam_tags::LayoutSeverity::Drift => {
-                                ui.label(
-                                    RichText::new(
-                                        "⚠ Schema differs in field metadata only (wire layout \
-                                         matches), and no other game claims this tag. Safe to \
-                                         import.",
-                                    )
-                                    .color(import_warning_text())
-                                    .small(),
-                                );
+                                let text = match &target_divergence {
+                                    Some(at) => format!(
+                                        "⚠ The root matches, but the nested layout differs from this \
+                                         game's ({at}), and no other game claims this tag. Its bytes \
+                                         may not read back as they should."
+                                    ),
+                                    None => "⚠ Schema differs in field metadata only (wire layout \
+                                         matches), and no other game claims this tag. Tick \
+                                         \"Import anyway\" to bring it in."
+                                        .to_owned(),
+                                };
+                                ui.label(RichText::new(text).color(import_warning_text()).small());
                                 ui.baboon_checkbox(import_anyway, "Import anyway");
                             }
                             blam_tags::LayoutSeverity::Incompatible => {
@@ -241,11 +252,9 @@ impl Dialog for ImportTagDialog {
                         },
                         None => {
                             ui.label(
-                                RichText::new(
-                                    "No shipped definition for this group — not validated.",
-                                )
-                                .color(subtle_dark())
-                                .small(),
+                                RichText::new(format!("✖ {}", super::single_tag::NO_NATIVE_SCHEMA))
+                                    .color(error_text())
+                                    .small(),
                             );
                         }
                     },
@@ -296,10 +305,9 @@ impl Dialog for ImportTagDialog {
                     let blocked = match &dialog.mode {
                         // Nothing to confirm until a conversion exists.
                         ImportMode::Convert { draft, .. } => draft.is_none(),
-                        ImportMode::Native { comparison, .. } => matches!(
-                            comparison.as_ref().map(|cmp| cmp.severity),
-                            Some(blam_tags::LayoutSeverity::Incompatible)
-                        ),
+                        ImportMode::Native { comparison, import_anyway } => {
+                            native_import_blocked(comparison.as_ref(), *import_anyway)
+                        }
                     } || dialog.name.trim().is_empty();
                     if ui
                         .add_enabled(!blocked, egui::Button::new("Import"))
@@ -317,7 +325,7 @@ impl Dialog for ImportTagDialog {
             let group = self.group_name.clone();
             cx.send(HelpCommand::ShowTagCompat {
                 source_game,
-                target_game: GameId::CampaignEvolved.as_str().to_owned(),
+                target_game: GameId::CampaignEvolved,
                 group,
             });
         }
@@ -330,5 +338,69 @@ impl Dialog for ImportTagDialog {
             cx.send(ImportCommand::ConfirmTag);
         }
         open
+    }
+}
+
+/// What Convert mode says about why the tag is converted, from Campaign
+/// Evolved's own verdict on it, and whether a conversion can be tried at all.
+///
+/// It used to say the root matched whatever the verdict was, and told the
+/// user to analyze a conversion into a group the game does not define.
+fn convert_explanation(target: Option<&ProfileFit>, group: &str) -> (String, bool) {
+    match target {
+        Some(ProfileFit::Diverges(at)) => (
+            format!(
+                "Its layout differs from Campaign Evolved's at {at}. Copying the bytes would \
+                 land a tag the game reads at the wrong offsets, so it is converted instead."
+            ),
+            true,
+        ),
+        Some(ProfileFit::Identical) => (
+            "It already matches Campaign Evolved's layout.".to_owned(),
+            true,
+        ),
+        Some(ProfileFit::WrongGroup) | None => (
+            format!("Campaign Evolved has no {group} definition, so this tag cannot be imported."),
+            false,
+        ),
+    }
+}
+
+/// Whether a Native import cannot be confirmed as it stands: no definition to
+/// check against, an incompatible layout, or a drifted one the user has not
+/// said to bring in anyway. The same answers the confirm step gives, so the
+/// button is never enabled for an import that would only fail.
+fn native_import_blocked(comparison: Option<&blam_tags::LayoutComparison>, import_anyway: bool) -> bool {
+    match comparison.map(|cmp| cmp.severity) {
+        None | Some(blam_tags::LayoutSeverity::Incompatible) => true,
+        Some(blam_tags::LayoutSeverity::Drift) => !import_anyway,
+        Some(blam_tags::LayoutSeverity::Match) => false,
+    }
+}
+
+#[cfg(test)]
+mod native_gate_tests {
+    use super::*;
+
+    #[test]
+    fn the_convert_explanation_follows_campaign_evolveds_verdict() {
+        let (text, can) = convert_explanation(Some(&ProfileFit::Diverges("root/regions".to_owned())), "model");
+        assert!(text.contains("root/regions") && can);
+        let (text, can) = convert_explanation(None, "model");
+        assert!(text.contains("no model definition") && !can);
+    }
+
+    #[test]
+    fn a_native_import_is_blocked_until_it_can_pass_the_confirm() {
+        assert!(native_import_blocked(None, true), "nothing to check against");
+        let tag = blam_tags::TagFile::new(
+            crate::core::bundled::locate_definitions_root().join("haloce_evolved").join("weapon.json"),
+        )
+        .expect("a Campaign Evolved weapon");
+        let mut comparison = blam_tags::compare_root_layout(&tag, &tag);
+        assert!(!native_import_blocked(Some(&comparison), false));
+        comparison.severity = blam_tags::LayoutSeverity::Drift;
+        assert!(native_import_blocked(Some(&comparison), false), "drift needs Import anyway");
+        assert!(!native_import_blocked(Some(&comparison), true));
     }
 }

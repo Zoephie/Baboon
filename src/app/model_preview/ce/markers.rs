@@ -2,9 +2,11 @@
 //! only those of the permutations its regions show, the lowest region, then
 //! permutation, then node first, and its origin when a name finds none.
 
-use super::super::common::marker::MarkerFrame;
-use super::super::frame::marker_active;
-use super::super::{ModelRegionSelection, RenderModelPreviewMarker, RenderModelPreviewRegion};
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::frame::marker_active;
+use crate::app::model_preview::{
+    state::ModelRegionSelection, data::{RenderModelPreviewMarker, RenderModelPreviewRegion},
+};
 use std::collections::HashMap;
 
 /// One marker where it sits in the preview.
@@ -14,6 +16,9 @@ pub(crate) struct CeMarker {
     pub(in crate::app::model_preview) position: [f32; 3],
     /// Forward, left and up.
     pub(in crate::app::model_preview) axes: [[f32; 3]; 3],
+    /// The marker's own scale, which a lens flare set to `scale by marker`
+    /// takes its reflections' radii by.
+    pub(in crate::app::model_preview) scale: f32,
 }
 
 impl CeMarker {
@@ -23,6 +28,7 @@ impl CeMarker {
         node: 0,
         position: [0.0; 3],
         axes: MarkerFrame::ORIGIN.axes,
+        scale: 1.0,
     };
 
     pub(in crate::app::model_preview) fn forward(&self) -> [f32; 3] {
@@ -34,6 +40,7 @@ impl CeMarker {
             node: marker.node_index.max(0) as usize,
             position: marker.position,
             axes: marker.axes,
+            scale: marker.scale,
         }
     }
 }
@@ -50,6 +57,7 @@ impl From<MarkerFrame> for CeMarker {
             node: frame.node.max(0) as usize,
             position: frame.position,
             axes: frame.axes,
+            scale: 1.0,
         }
     }
 }
@@ -184,8 +192,9 @@ impl CeObjectMarkers {
 }
 
 /// Which permutation each region a pick could move a marker in shows, as a
-/// load resolved the object's markers with: those with more than one
-/// permutation, under which any marker sits. `None` for a region not shown.
+/// load resolved the object's markers with: those under which any marker
+/// sits, even with one permutation, as unticking a region hides its markers
+/// too. `None` for a region not shown.
 pub(in crate::app::model_preview) type CeMarkerPicks = Vec<(String, Option<String>)>;
 
 /// The picks `markers` depend on, as `picks` has them.
@@ -196,7 +205,6 @@ pub(in crate::app::model_preview) fn marker_picks(
 ) -> CeMarkerPicks {
     regions
         .iter()
-        .filter(|region| region.permutations.len() > 1)
         .filter(|region| {
             markers.iter().any(|marker| {
                 marker
@@ -307,6 +315,7 @@ mod tests {
             node: 3,
             position: [5.0, 6.0, 7.0],
             axes: MarkerFrame::ORIGIN.axes,
+            scale: 1.0,
         };
         let markers = CeObjectMarkers::none(origin);
         let empty = markers.get("", 8);
@@ -325,5 +334,17 @@ mod tests {
         assert_eq!(loaded, [("body".to_owned(), Some("base".to_owned()))]);
         assert!(picks_match(&loaded, &picks("base")));
         assert!(!picks_match(&loaded, &picks("damaged")));
+    }
+
+    /// Unticking a region of one permutation hides its markers as well, so
+    /// the load records it and the untick no longer matches.
+    #[test]
+    fn unticking_a_one_permutation_region_with_markers_no_longer_matches() {
+        let markers = [marker("light", "arm", "base", 0, 1.0)];
+        let loaded = marker_picks(&markers, &regions(), &picks("base"));
+        assert_eq!(loaded, [("arm".to_owned(), Some("base".to_owned()))]);
+        let mut unticked = picks("base");
+        unticked.get_mut("arm").unwrap().enabled = false;
+        assert!(!picks_match(&loaded, &unticked));
     }
 }

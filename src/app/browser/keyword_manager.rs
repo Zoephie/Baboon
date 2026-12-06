@@ -20,7 +20,17 @@ pub(in crate::app) struct KeywordManager {
     adding: Option<String>,
     /// A field opened this frame takes the focus once.
     focus_field: bool,
+    /// Every keyword's count in the kit, for the keyword store snapshot and
+    /// tags root it was counted from. Asked per row, per frame, each count
+    /// walked the whole sidecar.
+    counts: Option<KitKeywordCounts>,
 }
+
+type KitKeywordCounts = (
+    std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    Option<std::path::PathBuf>,
+    std::sync::Arc<HashMap<String, usize>>,
+);
 
 impl KeywordManager {
     pub(in crate::app) fn new() -> Self {
@@ -40,17 +50,27 @@ impl Dialog for KeywordManager {
         let store = &cx.model.kits[cx.model.active].keywords;
         // Counts are this kit's: what its search finds.
         let root = cx.model.loaded_tags_root_for(cx.model.active);
+        let snapshot = store.snapshot();
+        let counts = match &self.counts {
+            Some((counted, counted_root, counts))
+                if std::sync::Arc::ptr_eq(counted, &snapshot) && *counted_root == root =>
+            {
+                std::sync::Arc::clone(counts)
+            }
+            _ => {
+                let counts = std::sync::Arc::new(store.counts_in_kit(root.as_deref()));
+                self.counts = Some((snapshot, root, std::sync::Arc::clone(&counts)));
+                counts
+            }
+        };
         let window_id = egui::Id::unique("keyword_manager");
         let drag_id = window_id.with("dragging");
-        egui::Window::new("Manage Keywords")
+        WindowHeader::new("Manage Keywords").close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(window_id)
             .collapsible(false)
-            .default_width(window_width(ctx, 600.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_window_header(ui, "Manage Keywords", &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 600.0)),
+            |ui| {
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let dragging = ui.data(|data| data.get_temp::<Dragging>(drag_id));
                 let mut row_rects: Vec<egui::Rect> = Vec::new();
@@ -70,7 +90,7 @@ impl Dialog for KeywordManager {
                         }
                         for (index, entry) in catalog.entries().iter().enumerate() {
                             let key = entry.key();
-                            let count = store.count_in_kit(&key, root.as_deref());
+                            let count = counts.get(&key.trim().to_ascii_lowercase()).copied().unwrap_or(0);
                             let row = keyword_row_frame(ui).show(ui, |ui| {
                                 ui.set_min_height(ROW_HEIGHT - 12.0);
                                 ui.horizontal(|ui| {
@@ -301,8 +321,8 @@ fn colour_swatch(ui: &mut Ui, colour: KeywordColour, picked: bool) -> egui::Resp
     ui.painter().circle(
         circle.center(),
         circle.width() / 2.0,
-        colours.dot.unwrap_or(colours.fill),
-        Stroke::new(1.0, colours.border.unwrap_or(subtle_dark())),
+        colours.dot,
+        Stroke::new(1.0, colours.border),
     );
     if picked || response.hovered() {
         ui.painter().circle_stroke(
@@ -362,16 +382,13 @@ impl Dialog for KeywordChangeConfirm {
         let here = tags_and_folders(self.here);
         let everywhere = tags_and_folders(self.everywhere);
         let elsewhere = self.everywhere > self.here;
-        egui::Window::new(title)
+        WindowHeader::new(title).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("keyword_change_confirm"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 420.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_window_header(ui, title, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(RichText::new(question).color(text_dark()));
                 ui.add_space(6.0);
                 egui::Grid::new("keyword_change_counts")
@@ -457,10 +474,12 @@ impl Baboon {
     /// every game, and in the keyword list. An open kit changes its own
     /// keywords, which it saves with its other edits; a game with no kit
     /// open has its file rewritten now. A game's file that can't be read
-    /// stops the change before anything moves, so no game is left behind.
+    /// stops the change before anything moves. One that can be read but then
+    /// fails to write is named, with every other such file, and the keyword
+    /// list keeps the old keyword, since that game's tags still carry it.
     pub(in crate::app) fn change_keyword_everywhere(&mut self, old: &str, new: Option<&str>) {
         let same_key = new.is_some_and(|new| keyword_key(new) == keyword_key(old));
-        let mut problem = None;
+        let mut problems: Vec<String> = Vec::new();
         if !same_key {
             let sidecars = Self::keyword_sidecars();
             for path in &sidecars {
@@ -469,7 +488,7 @@ impl Baboon {
                     && let Err(error) = crate::core::keywords::check_sidecar(path)
                 {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.model.status = format!("Nothing changed: {file}: {error}");
+                    self.model.error(format!("Nothing changed: {file}: {error}"));
                     return;
                 }
             }
@@ -484,7 +503,8 @@ impl Baboon {
                 if !open
                     && let Err(error) = crate::core::keywords::replace_in_sidecar(&path, old, new)
                 {
-                    problem = Some(error);
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    problems.push(format!("{file}: {error}"));
                 }
             }
             // A kit with no game keeps its keywords in memory only.
@@ -504,7 +524,7 @@ impl Baboon {
             {
                 if let Some(at) = pills.iter().position(|pill| *pill == old_key) {
                     match &new_key {
-                        Some(new_key) if !pills.contains(new_key) => pills[at] = new_key.clone(),
+                        Some(new_key) if !pills.contains(new_key) => pills[at].clone_from(new_key),
                         _ => {
                             pills.remove(at);
                         }
@@ -512,25 +532,37 @@ impl Baboon {
                 }
             }
         }
-        let catalog = &mut self.model.keyword_catalog;
+        // Through the `Arc`, and not `Model::keyword_catalog_mut`: this one holds the
+        // borrow while it also writes `self.model.status`, and a field borrow allows that
+        // where a method borrow of the whole model would not.
+        let catalog = std::sync::Arc::make_mut(&mut self.model.keyword_catalog);
         let old_name = catalog.display(old).to_owned();
+        if !problems.is_empty() {
+            // A game whose file was not rewritten still uses `old`, so the
+            // list keeps it; the games that did change now use `new`.
+            if let Some(new) = new {
+                catalog.ensure(new);
+            }
+            self.model.error(format!(
+                "\u{201c}{old_name}\u{201d} is still in the keyword list: could not change {}",
+                problems.join("; ")
+            ));
+            return;
+        }
         match new {
             Some(new) => {
                 let merged = catalog.rename(old, new);
                 let into = catalog.display(new).to_owned();
-                self.model.status = if merged {
+                self.model.info(if merged {
                     format!("Merged \u{201c}{old_name}\u{201d} into \u{201c}{into}\u{201d}")
                 } else {
                     format!("Renamed \u{201c}{old_name}\u{201d} to \u{201c}{into}\u{201d}")
-                };
+                });
             }
             None => {
                 catalog.remove(old);
-                self.model.status = format!("Deleted keyword \u{201c}{old_name}\u{201d}");
+                self.model.info(format!("Deleted keyword \u{201c}{old_name}\u{201d}"));
             }
-        }
-        if let Some(problem) = problem {
-            self.model.status = problem;
         }
     }
 

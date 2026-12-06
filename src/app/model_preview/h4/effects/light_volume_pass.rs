@@ -4,110 +4,74 @@
 //! `light_volume` pass with `SetMaterialState`'s overall state
 //! (X360 0x82B96320) and a strip of rows in order.
 
-use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{H4EffectCx, material_functions};
+use crate::app::model_preview::h4::materials::H4EffectMaterial;
+use crate::app::model_preview::h4::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
 use super::light_volumes::H4VolumeDraw;
-use crate::core::hlsl::parse::Type;
-use eframe::glow::{self, HasContext};
+use eframe::glow::HasContext;
 
-/// `k_maxRowsPerStrip`.
-const ROWS_PER_STRIP: usize = 8;
-
-/// `vs_lightVolumeStrip.row`: a volume's profiles fill its own rows of the
-/// buffer in order, so row `n` of its strip is buffer row `n`.
-fn strip_rows() -> [f32; ROWS_PER_STRIP] {
-    std::array::from_fn(|row| row as f32)
-}
+/// `vs_lightVolumeOverallState.inputs[n].value`, spelled once rather than
+/// formatted per volume per frame.
+const INPUTS: [&str; 10] = [
+    "vs_lightVolumeOverallState.inputs[0].value",
+    "vs_lightVolumeOverallState.inputs[1].value",
+    "vs_lightVolumeOverallState.inputs[2].value",
+    "vs_lightVolumeOverallState.inputs[3].value",
+    "vs_lightVolumeOverallState.inputs[4].value",
+    "vs_lightVolumeOverallState.inputs[5].value",
+    "vs_lightVolumeOverallState.inputs[6].value",
+    "vs_lightVolumeOverallState.inputs[7].value",
+    "vs_lightVolumeOverallState.inputs[8].value",
+    "vs_lightVolumeOverallState.inputs[9].value",
+];
 
 /// `vs_lightVolumeOverallState`, member by member, in `SetMaterialState`'s
-/// order.
-fn overall_members(draw: &H4VolumeDraw) -> Vec<(String, Vec<f32>)> {
-    let scalar =
-        |name: &str, value: f32| (format!("vs_lightVolumeOverallState.{name}"), vec![value]);
-    let mut members = vec![
-        scalar("appearanceFlags", draw.appearance),
-        scalar("brightnessRatio", draw.brightness_ratio),
-        scalar("offset", draw.offset),
-        scalar("numProfiles", draw.profiles),
-        scalar("profileDistance", draw.distance),
-        scalar("profileLength", draw.side_length),
-        (
-            "vs_lightVolumeOverallState.origin".to_owned(),
-            draw.origin.to_vec(),
-        ),
-        (
-            "vs_lightVolumeOverallState.direction".to_owned(),
-            draw.direction.to_vec(),
-        ),
-    ];
-    members.extend(
-        draw.inputs
-            .iter()
-            .enumerate()
-            .map(|(index, value)| scalar(&format!("inputs[{index}].value"), *value)),
-    );
-    members
+/// order, each handed to `visit` by its full uniform name.
+fn each_overall_member(draw: &H4VolumeDraw, visit: &mut dyn FnMut(&'static str, &[f32])) {
+    visit("vs_lightVolumeOverallState.appearanceFlags", &[draw.appearance]);
+    visit("vs_lightVolumeOverallState.brightnessRatio", &[draw.brightness_ratio]);
+    visit("vs_lightVolumeOverallState.offset", &[draw.offset]);
+    visit("vs_lightVolumeOverallState.numProfiles", &[draw.profiles]);
+    visit("vs_lightVolumeOverallState.profileDistance", &[draw.distance]);
+    visit("vs_lightVolumeOverallState.profileLength", &[draw.side_length]);
+    visit("vs_lightVolumeOverallState.origin", &draw.origin);
+    visit("vs_lightVolumeOverallState.direction", &draw.direction);
+    for (name, value) in INPUTS.iter().zip(&draw.inputs) {
+        visit(name, &[*value]);
+    }
 }
 
 /// Draw one volume, through `material`, into the bound light target.
-/// `depth` is a copy of the scene's depth for the fade.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_h4_light_volume(
     cx: &mut H4EffectCx<'_>,
     material: &H4EffectMaterial,
     draw: &H4VolumeDraw,
 ) {
-    let H4EffectCx {
-        gl,
-        ref mut state,
-        frame,
-        depth,
-        size,
-        placeholder,
-        object,
-    } = *cx;
-    let pass = &*material.pass;
     // `profile_layout` holds a volume to a strip's 128.
     let count = draw.states.len();
     if count == 0 {
         return;
     }
+    let effect = StateEffect {
+        states: EffectStates { buffer: "vs_light_volume_state_buffer", states: &draw.states },
+        overall: "vs_lightVolumeOverallState",
+        each_member: &|visit| each_overall_member(draw, visit),
+        strip: ["vs_lightVolumeStrip", "vs_lightVolumeStrip.row[0]"],
+        vertices: 4,
+        instances: count as i32,
+    };
     unsafe {
-        if state.begin(gl, material).is_none() {
-            return;
-        }
-        let buffer = "vs_light_volume_state_buffer";
-        if state
-            .bind_textures(gl, material, buffer, &draw.states, None, depth, placeholder)
-            .is_none()
-        {
-            return;
-        }
-        let functions = material_functions(frame, material, object);
-        for (name, ty) in &pass.uniforms {
-            match name.as_str() {
-                "vs_lightVolumeOverallState" => {
-                    for (member, value) in overall_members(draw) {
-                        state.set_floats(gl, pass, &member, &value);
-                    }
-                }
-                "vs_lightVolumeStrip" => {
-                    let location = state.location(gl, pass, "vs_lightVolumeStrip.row[0]");
-                    gl.uniform_1_f32_slice(location.as_ref(), &strip_rows());
-                }
-                "light_volume_index_range" => {
-                    let location = state.location(gl, pass, name);
-                    gl.uniform_2_u32(location.as_ref(), 0, count as u32);
-                }
-                _ => {
-                    if state.location(gl, pass, name).is_none() && !matches!(ty, Type::Named(_)) {
-                        continue;
-                    }
-                    state.set_shared_uniform(gl, frame, material, &functions, name, ty, size);
-                }
+        draw_state_effect(cx, material, effect, |gl, state, pass, name| {
+            if name != "light_volume_index_range" {
+                return false;
             }
-        }
-        gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count as i32);
-        state.end(gl);
+            let location = state.location(gl, pass, name);
+            gl.uniform_2_u32(location.as_ref(), 0, count as u32);
+            true
+        });
     }
 }
 
@@ -137,11 +101,12 @@ mod tests {
     /// each input to its own slot.
     #[test]
     fn the_overall_state_goes_member_by_member() {
-        let members = overall_members(&draw());
+        let mut members = Vec::new();
+        each_overall_member(&draw(), &mut |member, value| members.push((member, value.to_vec())));
         let value = |name: &str| {
             members
                 .iter()
-                .find(|(member, _)| member == &format!("vs_lightVolumeOverallState.{name}"))
+                .find(|(member, _)| *member == format!("vs_lightVolumeOverallState.{name}"))
                 .map(|(_, value)| value.clone())
         };
         assert_eq!(value("numProfiles"), Some(vec![3.5]));
@@ -156,7 +121,7 @@ mod tests {
     /// (`ProfileIndexToBufferIndex`).
     #[test]
     fn the_strip_puts_each_profile_at_its_own_state() {
-        let rows = strip_rows();
+        let rows = crate::app::model_preview::h4::effects::gl::strip_rows();
         let buffer_index = |profile: usize| {
             rows[profile / PROFILES_PER_ROW] as usize * PROFILES_PER_ROW
                 + profile % PROFILES_PER_ROW

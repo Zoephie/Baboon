@@ -1,12 +1,12 @@
 //! The kit's shader sources and their includes.
 
-use super::super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::defines::{base_defines, option_defines};
 use super::definition::{Gen3Definition, VERTEX_SKINNED, entry_functions, read_h3_definition};
 use super::dialect::RenderMethodDialect;
 use super::pass::{Gen3Pass, SCREEN_VERTEX, pass_of};
 use super::{Preprocessor, Stage, TagSource, Translated, parse};
-use crate::core::hlsl::emit::{translate, translate_with_integer_inputs};
+use crate::core::hlsl::emit::{TranslateOptions, translate};
 use crate::core::hlsl::parse::Program;
 use crate::core::hlsl::pre::Lines;
 use std::collections::HashMap;
@@ -24,9 +24,7 @@ fn include_tag(dialect: RenderMethodDialect, name: &str) -> String {
         }
         RenderMethodDialect::Reach => {
             let path = name.replace('/', "\\");
-            let stem = path
-                .rsplit_once('.')
-                .map_or(path.as_str(), |(stem, _)| stem);
+            let stem = crate::core::tag_path::without_extension(&path);
             format!("shaders\\{stem}")
         }
     }
@@ -44,6 +42,18 @@ const HEADER_SHIMS: [(RenderMethodDialect, &str, &str); 1] = [(
     "#define k_decorator_alpha_test_threshold 0.5f\n",
 )];
 
+/// What a pass is compiled from: its template, its options in both stages,
+/// its entry point, and whether it takes its own albedo.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PassKey {
+    /// The definition's whole path.
+    template: String,
+    /// The options the vertex stage, then the pixel stage, reads.
+    options: [Vec<Option<usize>>; 2],
+    entry: String,
+    own_albedo: bool,
+}
+
 /// A kit's sources, read once.
 pub(crate) struct Gen3Sources {
     /// Its own reader: the definitions and files below keep what it reads.
@@ -52,7 +62,10 @@ pub(crate) struct Gen3Sources {
     definitions: HashMap<String, Option<Arc<Gen3Definition>>>,
     /// Each `hlsl_include` read, split into lines once for every compile.
     files: HashMap<String, Option<Arc<Lines>>>,
-    passes: HashMap<(String, [Vec<Option<usize>>; 2], String, bool), Arc<Gen3Pass>>,
+    /// Each pass asked for, or why it could not be made: a template that
+    /// fails to preprocess or translate fails the same way for every
+    /// material that asks, so the failure is kept too.
+    passes: HashMap<PassKey, Result<Arc<Gen3Pass>, Arc<str>>>,
 }
 
 impl Gen3Sources {
@@ -92,7 +105,7 @@ impl Gen3Sources {
                     return Some(Arc::new(Lines::of(text)));
                 }
                 let tag = reader
-                    .load(&include_tag(dialect, name), "hlsl_include", b"hlsl")
+                    .load(&include_tag(dialect, name), "hlsl_include", *b"hlsl")
                     .ok()?;
                 let data = tag.root().field("include file")?.as_data()?.to_vec();
                 Some(Arc::new(Lines::of(
@@ -144,11 +157,11 @@ impl Gen3Sources {
         entry: &str,
         stage: Stage,
     ) -> Result<Translated, String> {
-        translate(&self.program(defines, main)?, entry, stage)
+        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions::default())
     }
 
     /// [`Self::compile`], with the vertex inputs `integer_inputs` names fed
-    /// as integers ([`translate_with_integer_inputs`]).
+    /// as integers ([`TranslateOptions::integer_inputs`]).
     fn compile_feeding(
         &mut self,
         defines: &[(String, String)],
@@ -157,7 +170,7 @@ impl Gen3Sources {
         stage: Stage,
         integer_inputs: &[&str],
     ) -> Result<Translated, String> {
-        translate_with_integer_inputs(&self.program(defines, main)?, entry, stage, integer_inputs)
+        translate(&self.program(defines, main)?, entry, stage, &TranslateOptions { integer_inputs, ..TranslateOptions::default() })
     }
 
     /// `main` preprocessed with `defines` and its includes, and parsed.
@@ -209,13 +222,13 @@ impl Gen3Sources {
     ) -> Result<Arc<Gen3Pass>, String> {
         let (vertex, pixel) = self.stages(definition, options, "default", VERTEX_SKINNED, false)?;
         let mut pass = pass_of(vertex, pixel);
-        pass.vertex = SCREEN_VERTEX.to_owned();
+        SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))
     }
 
     /// An entry point's pass, as the draw would link it.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn translate_entry(
         &mut self,
         definition: &Gen3Definition,
@@ -225,6 +238,20 @@ impl Gen3Sources {
     ) -> Result<Gen3Pass, String> {
         let (vertex, pixel) = self.stages(definition, options, entry, vertex_type, false)?;
         Ok(pass_of(vertex, pixel))
+    }
+
+    /// [`Self::translate_entry`]'s two stages as translated, before
+    /// [`pass_of`] patches them: what the patch-anchor sweep reads, which
+    /// runs on macOS only.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn translate_entry_unpatched(
+        &mut self,
+        definition: &Gen3Definition,
+        options: &[usize],
+        entry: &str,
+        vertex_type: usize,
+    ) -> Result<(Translated, Translated), String> {
+        self.stages(definition, options, entry, vertex_type, false)
     }
 
     fn stages(
@@ -268,19 +295,24 @@ impl Gen3Sources {
         // Reach materials that differ only where a shared stage looks away
         // compile the same pass.
         let options_of = |stage| definition.stage_options(options, entry, stage);
-        let key = (
-            definition.name.clone(),
-            [options_of(Stage::Vertex), options_of(Stage::Pixel)],
-            entry.to_owned(),
-            own_albedo,
-        );
+        // By the definition's whole path: two of one file name in different
+        // folders compile different passes.
+        let key = PassKey {
+            template: definition.path.clone(),
+            options: [options_of(Stage::Vertex), options_of(Stage::Pixel)],
+            entry: entry.to_owned(),
+            // Only Halo 3's compile reads it (`stage`), so Reach materials
+            // that differ in it alone share their pass.
+            own_albedo: own_albedo && self.dialect == RenderMethodDialect::Halo3,
+        };
         if let Some(pass) = self.passes.get(&key) {
-            return Ok(Arc::clone(pass));
+            return pass.clone().map_err(|error| error.to_string());
         }
-        let (vertex, pixel) =
-            self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo)?;
-        let pass = Arc::new(pass_of(vertex, pixel));
-        self.passes.insert(key, Arc::clone(&pass));
-        Ok(pass)
+        let pass = self
+            .stages(definition, options, entry, VERTEX_SKINNED, own_albedo)
+            .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
+            .map_err(Arc::<str>::from);
+        self.passes.insert(key, pass.clone());
+        pass.map_err(|error| error.to_string())
     }
 }

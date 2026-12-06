@@ -1,0 +1,888 @@
+//! The kit tools' string editors: a menu of the values a `string_id` field
+//! expects, on a button beside its box, and the shared error style while its value
+//! isn't one of them. Drawn as Foundation's `TagFieldElementWithMenuPanel`
+//! draws them, with buttons beside the box and the type label after them. blam-tags'
+//! `string_editor` builds the menus; this opens the other tags they read
+//! (the globals tag, a referenced object, the scenario a resource tag belongs
+//! to) and caches what it built.
+
+use super::*;
+mod string_references;
+use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation};
+use blam_tags::string_editor::{Context as EditorContext, Menu, StringEditors};
+use std::cell::RefCell;
+use crate::core::game_cache::RevisionCache;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use crate::app::editor::string_picker;
+
+/// The tag a pane draws, as string editors need it.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct EditedTag<'a> {
+    pub(in crate::app) tag: &'a blam_tags::TagFile,
+    pub(in crate::app) entry: &'a TagEntry,
+    /// The document's identity and edit revision: a menu built from the tag's
+    /// own blocks is stale once either moves.
+    pub(in crate::app) stamp: (u64, u64),
+    pub(in crate::app) source: &'a LoadedSourceData,
+}
+
+/// The game's string editors, read once per definitions folder and game.
+/// `None` when the definitions can't be read.
+pub(in crate::app) fn string_editors(definitions_root: Option<&Path>, game: Option<GameId>) -> Option<Arc<StringEditors>> {
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<StringEditors>>> =
+        crate::core::game_cache::DefinitionsCache::new();
+    let game = game?;
+    CACHE.get(definitions_root, game, |root| match StringEditors::load(root.join(game.as_str())) {
+        Ok(editors) => Some(Arc::new(editors)),
+        Err(error) => {
+            eprintln!("string editors for {}: {error}", game.as_str());
+            None
+        }
+    })
+}
+
+pub(in crate::app) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
+    string_references::is_hud_message_list(edit)
+}
+
+/// The string editor of the field at `path`, with the game's editors.
+pub(in crate::app) fn field_string_editor(edit: &FieldEditContext<'_>, path: &str) -> Option<(Arc<StringEditors>, String)> {
+    let root = edit.root?;
+    let editors = edit.string_editors()?;
+    let editor = editors.editor_at(root, path)?.to_owned();
+    Some((editors, editor))
+}
+
+/// The edited tag's path in the kit's tags folder: `\`-separated, no
+/// extension, as tag references write paths.
+fn kit_relative_path(source: &LoadedSourceData, entry: &TagEntry) -> Option<String> {
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source.source else { return None };
+    let TagEntryLocation::LooseFile(path) = &entry.location else { return None };
+    let relative = path.strip_prefix(root).ok()?.with_extension("");
+    Some(tag_path::relative_tag_path(&relative))
+}
+
+/// How many tags the menus keep read. A menu reads whole tags (the globals,
+/// a referenced object, a resource tag's scenario), so they are few and
+/// recently used, not every one the session ever opened.
+const CACHED_TAGS: usize = 16;
+/// How many built menus are kept: one per string-editor field drawn lately.
+const CACHED_MENUS: usize = 512;
+
+/// A tag a menu read: the file's modification time when read, and the tag, if it read.
+type ReadTag = (Option<std::time::SystemTime>, Option<Arc<blam_tags::TagFile>>);
+
+thread_local! {
+    /// Tags a menu read, by file, with the modification time they were read
+    /// at. Reread when the file changes.
+    static TAGS: RefCell<RevisionCache<PathBuf, ReadTag>> =
+        RefCell::new(RevisionCache::new(CACHED_TAGS));
+    /// Built menus, by (tag key, field path), with what they were built
+    /// from.
+    static MENUS: RefCell<RevisionCache<(String, String), MenuEntry>> = RefCell::new(RevisionCache::new(CACHED_MENUS));
+}
+
+struct MenuEntry {
+    editor: String,
+    /// The edited tag's [`EditedTag::stamp`] when the menu was built.
+    stamp: (u64, u64),
+    /// Whether the editor's builder reads the edited tag
+    /// ([`StringEditors::reads_edited_tag`]): only then does an edit to it
+    /// make the menu stale. Other menus follow `reads`.
+    reads_edited: bool,
+    /// Whether the kit's reference index was there: a resource tag's
+    /// scenario is found through it once the index is built.
+    indexed: bool,
+    /// The other tags the menu read, with their modification times then: a
+    /// material added to the globals and saved changes the menu of a tag
+    /// that never changed itself.
+    reads: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// When `reads` were last compared with the files.
+    checked: std::time::Instant,
+    menu: Arc<Menu>,
+}
+
+/// How often a cached menu looks at the files it read: the row is drawn
+/// every frame, and a stat per read tag per frame is wasted work.
+const MENU_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl MenuEntry {
+    /// Whether the menu still holds for the edited tag at `stamp`: the same
+    /// document, and, for a menu built from the tag's own blocks, the same
+    /// revision.
+    fn stamp_current(&self, stamp: (u64, u64)) -> bool {
+        if self.reads_edited { self.stamp == stamp } else { self.stamp.0 == stamp.0 }
+    }
+
+    /// Whether every tag the menu read is still as it was, looking at the
+    /// files no more than once per [`MENU_RECHECK`].
+    fn reads_current(&mut self, now: std::time::Instant) -> bool {
+        if now.duration_since(self.checked) < MENU_RECHECK {
+            return true;
+        }
+        self.checked = now;
+        self.reads.iter().all(|(file, modified)| file_modified(file) == *modified)
+    }
+}
+
+fn file_modified(file: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok()
+}
+
+/// The kit's tags, opened read-only by path for the menus.
+struct KitTags<'a> {
+    source: &'a LoadedSourceData,
+    /// Every file read through this, with its modification time, for the
+    /// menu built from them to recheck.
+    reads: RefCell<Vec<(PathBuf, Option<std::time::SystemTime>)>>,
+}
+
+impl<'a> KitTags<'a> {
+    fn new(source: &'a LoadedSourceData) -> Self {
+        Self { source, reads: RefCell::new(Vec::new()) }
+    }
+}
+
+impl KitTags<'_> {
+    fn file(&self, group: u32, path: &str) -> Option<PathBuf> {
+        let crate::core::source::TagSource::LooseFolder { root, .. } = &self.source.source else { return None };
+        let extension = self.source.names.name_for(group)?;
+        Some(tag_path::resolve_tag_path(root, path.trim_end_matches('\0'), extension))
+    }
+
+    fn read(&self, file: &Path, group: u32) -> Option<Arc<blam_tags::TagFile>> {
+        let crate::core::source::TagSource::LooseFolder { definitions_root, game, .. } = &self.source.source else { return None };
+        let modified = file_modified(file);
+        self.reads.borrow_mut().push((file.to_path_buf(), modified));
+        TAGS.with(|tags| {
+            let mut tags = tags.borrow_mut();
+            let (_, tag) = tags.get_or_build(
+                file,
+                |(when, _)| *when == modified,
+                || {
+                    let tag = modified
+                        .and_then(|_| crate::core::source::read_tag_at_path(file, *game, Some(definitions_root), group).ok())
+                        .map(Arc::new);
+                    (modified, tag)
+                },
+            );
+            tag.clone()
+        })
+    }
+}
+
+impl blam_tags::string_editor::TagSource for KitTags<'_> {
+    /// A loose kit's tag through the file cache above; any other source's
+    /// (a single file, a monolithic cache, Campaign Evolved's containers)
+    /// read from the source itself, so their menus are not empty.
+    fn tag(&self, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
+        if !matches!(self.source.source, crate::core::source::TagSource::LooseFolder { .. }) {
+            let extension = self.source.names.name_for(group)?;
+            return crate::app::export::load_referenced_tag_from_source(
+                &self.source.source,
+                path.trim_end_matches('\0'),
+                extension,
+                group.to_be_bytes(),
+            )
+            .ok()
+            .map(Arc::new);
+        }
+        let file = self.file(group, path)?;
+        self.read(&file, group)
+    }
+
+    /// The scenario that references the tag, from the kit's reference
+    /// index; failing that, the one scenario beside it (or beside its
+    /// `resources` folder), as a level folder lays them out.
+    fn owning_scenario(&self, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
+        let scenario = u32::from_be_bytes(*b"scnr");
+        if let Some(index) = self.source.reverse_dependencies.as_ref() {
+            for key in index.dependents_for(group, path) {
+                let Some(entry) = self.source.entry_for_key(key) else { continue };
+                if let (true, TagEntryLocation::LooseFile(file)) = (entry.group_tag == scenario, &entry.location)
+                    && let Some(tag) = self.read(file, scenario) {
+                        return Some(tag);
+                    }
+            }
+        }
+        let file = self.file(group, path)?;
+        let mut folder = file.parent()?.to_path_buf();
+        if folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("resources")) {
+            folder = folder.parent()?.to_path_buf();
+        }
+        let extension = self.source.names.name_for(scenario)?;
+        let scenarios: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .ok()?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)))
+            .collect();
+        let stem = file.file_stem()?.to_string_lossy().to_ascii_lowercase();
+        let chosen = match scenarios.as_slice() {
+            [only] => only,
+            many => scenario_for_resource(&stem, many)?,
+        };
+        self.read(chosen, scenario)
+    }
+}
+
+/// Of the scenarios in a level folder, the one a resource tag named `stem`
+/// (lowercase) belongs to: the scenario whose name begins it, the longest
+/// when several do, so `test_b_scenery` goes to `test_b`, not `test`. The
+/// folder's listing comes in no particular order, so the answer can't depend
+/// on it.
+fn scenario_for_resource<'a>(stem: &str, scenarios: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    scenarios
+        .iter()
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+            stem.starts_with(&name).then_some((name.len(), path))
+        })
+        .max_by(|(a_len, a), (b_len, b)| a_len.cmp(b_len).then_with(|| b.cmp(a)))
+        .map(|(_, path)| path)
+}
+
+/// The menu of `editor` for the field at `path`, built when the field's
+/// editor, the tag (when the editor reads it) or a tag it read has changed
+/// since, or when `refresh` asks (the button was pressed: Foundation rebuilds
+/// the menu on every click).
+fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, path: &str, refresh: bool) -> Arc<Menu> {
+    let Some(tag) = edit.string_editor_tag else { return Arc::new(Menu::default()) };
+    let key = (edit.tag_key.to_owned(), path.to_owned());
+    let indexed = tag.source.reverse_dependencies.is_some();
+    let now = std::time::Instant::now();
+    MENUS.with(|menus| {
+        let mut menus = menus.borrow_mut();
+        let entry = menus.get_or_build(
+            &key,
+            |entry| !refresh && entry.editor == editor && entry.stamp_current(tag.stamp) && entry.indexed == indexed && entry.reads_current(now),
+            || {
+                let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
+                let ctx = EditorContext { tag: tag.tag, tag_path: &tag_path, field_path: path };
+                let tags = KitTags::new(tag.source);
+                let menu = Arc::new(editors.menu(editor, &ctx, &tags));
+                MenuEntry {
+                    editor: editor.to_owned(),
+                    stamp: tag.stamp,
+                    reads_edited: editors.reads_edited_tag(editor),
+                    indexed,
+                    reads: tags.reads.into_inner(),
+                    checked: std::time::Instant::now(),
+                    menu,
+                }
+            },
+        );
+        entry.menu.clone()
+    })
+}
+
+/// A string editor's row: the value's box (styled as an error while the value isn't one
+/// the menu offers), the units, and the editor's menu button. Picking a
+/// menu entry writes it to the field.
+pub(in crate::app) fn draw_string_editor_row(
+    ui: &mut Ui,
+    row: FieldRow<'_>,
+    value: &str,
+    suffix: &str,
+    edit: &mut FieldEditContext<'_>,
+    editors: &StringEditors,
+    editor: &str,
+) {
+    let FieldRow { meta, depth: _, path } = row;
+    if editors.is_string_reference(editor) {
+        string_references::draw_row(ui, row, value, suffix, edit, editors, editor);
+        return;
+    }
+    let menu = menu_for(edit, editors, editor, path, false);
+    let caption = string_picker::caption(editor, editors.caption(editor));
+    let enabled = edit.can_edit(meta);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
+    let id = edit.widget_id(("text", &buffer_key));
+    let menu_id = edit.widget_id(("string editor", &buffer_key));
+    let draft = edit.buffers.draft_mut(&buffer_key, value);
+    let valid = menu.accepts(&draft.text);
+    let mut picked = None;
+    let mut opened = false;
+    let mut popup_drawn = false;
+    let filter_id = menu_id.with("filter");
+    let was_open_id = menu_id.with("was open");
+    let grouping_id = egui::Id::unique("model variant picker prefix grouping");
+    let can_group = matches!(editor, "default_model_variant" | "child_model_variant" | "object_variant" | "cinematic_object_variant");
+    let mut grouped = can_group && ui.data(|data| data.get_temp::<bool>(grouping_id)).unwrap_or(false);
+    let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
+    let controls_width = foundation_picker_controls_width(ui, &caption, suffix, 0.0);
+    draw_foundation_cell_row_with_min_width(ui, meta, "", controls_width, |ui, available_width| {
+        let width = foundation_picker_value_width(ui, &draft.text, available_width, &caption, suffix, 0.0);
+        let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, !valid);
+        draft.note_response(&response);
+        if enabled && draft.should_commit(ui, &response) {
+            edit.ops.pending.extend(field_edit_ops(path, &draft.text).pending);
+        }
+        draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
+        ui.scope_builder(egui::UiBuilder::new().scope_id(menu_id), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let image = string_picker::image(ui, editor);
+                crate::app::ui_kit::button_icons::text_dropdown_button(ui, &caption, image, |ui| {
+                    popup_drawn = true;
+                    let just_opened = !ui.data(|data| data.get_temp::<bool>(was_open_id)).unwrap_or(false);
+                    if just_opened {
+                        filter.clear();
+                        opened = true;
+                    }
+                    let mut items = if grouped {
+                        std::borrow::Cow::Owned(string_picker::prefix_groups(&menu.items))
+                    } else {
+                        std::borrow::Cow::Borrowed(menu.items.as_slice())
+                    };
+                    let width = string_picker::menu_popup_width(ui, &items, &filter);
+                    // Built only while the popup is open.
+                    let search_hint = match editor {
+                        _ if string_picker::is_object_function_editor(editor) => "Search Functions".to_owned(),
+                        _ if caption == "Select String" => "Search Strings".to_owned(),
+                        _ => format!("Search {caption}"),
+                    };
+                    string_picker::search(ui, &mut filter, filter_id, just_opened, width, &search_hint);
+                    if can_group && ui.baboon_checkbox(&mut grouped, "Group by Prefix").changed() {
+                        items = if grouped {
+                            std::borrow::Cow::Owned(string_picker::prefix_groups(&menu.items))
+                        } else {
+                            std::borrow::Cow::Borrowed(menu.items.as_slice())
+                        };
+                    }
+                    ui.separator();
+                    string_picker::scroll(ui, menu_id.with(("choices", grouped))).show(ui, |ui| {
+                        if menu.items.is_empty() {
+                            ui.add_enabled(false, egui::Label::new(menu.note.as_deref().unwrap_or("No values are available.")));
+                        } else if !string_picker::menu_has_matches(&items, &filter) {
+                            ui.label("No matching strings.");
+                        } else {
+                            string_picker::menu_items(ui, &items, &filter, menu_id.with(grouped), &mut picked);
+                        }
+                    });
+                });
+            });
+        });
+        if !suffix.is_empty() { ui.label(RichText::new(suffix).color(subtle_dark()).small()); }
+    });
+    if let Some(text) = picked {
+        draft.text.clone_from(&text);
+        edit.ops.pending.extend(field_edit_ops(path, &text).pending);
+    }
+    ui.data_mut(|data| {
+        // Kept only while the popup is open: opening clears the filter, and
+        // a closed row's entries would stay in egui's never-evicted temp data.
+        if popup_drawn {
+            data.insert_temp(filter_id, filter);
+            data.insert_temp(was_open_id, true);
+        } else {
+            data.remove::<String>(filter_id);
+            data.remove::<bool>(was_open_id);
+        }
+        if can_group { data.insert_temp(grouping_id, grouped); }
+    });
+    if opened {
+        menu_for(edit, editors, editor, path, true);
+        ui.ctx().request_repaint();
+    }
+    edit.buffers.give_back_row_key(buffer_key);
+}
+
+/// Reuse the string-menu tag cache for HUD usage classification.
+pub(in crate::app) fn hud_reference_tag(source: &LoadedSourceData, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
+    blam_tags::string_editor::TagSource::tag(&KitTags::new(source), group, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{click_events, text_rect};
+    use blam_tags::string_editor::MenuItem;
+    use crate::app::loose_fixture::LooseKit;
+    use blam_tags::{StringIdData, TagFile};
+
+    /// A cached menu is rebuilt once a tag it read changes on disk, though
+    /// the edited tag did not: the globals saved with a new material. The
+    /// files are looked at no more than once a second.
+    #[test]
+    fn a_cached_menu_goes_stale_when_a_tag_it_read_changes() {
+        let file = std::env::temp_dir().join(format!("baboon-menu-read-{}.globals", std::process::id()));
+        std::fs::write(&file, b"one").unwrap();
+        let then = file_modified(&file);
+        let start = std::time::Instant::now();
+        let mut entry = MenuEntry {
+            editor: "material".to_owned(),
+            stamp: (0, 0),
+            reads_edited: false,
+            indexed: false,
+            reads: vec![(file.clone(), then)],
+            checked: start,
+            menu: Arc::new(Menu::default()),
+        };
+        let later = start + MENU_RECHECK;
+        assert!(entry.reads_current(later), "an unchanged file keeps the menu");
+        let earlier = then.map(|time| time - std::time::Duration::from_secs(60));
+        entry.reads = vec![(file.clone(), earlier)];
+        assert!(entry.reads_current(later), "within a second the files are not looked at");
+        assert!(!entry.reads_current(later + MENU_RECHECK), "a changed file makes the menu stale");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A menu whose builder never reads the edited tag (a material list from
+    /// the globals) outlives the tag's edits, and goes stale only when the
+    /// pane shows another document; one built from the tag's own blocks goes
+    /// stale with every edit.
+    #[test]
+    fn only_a_menu_that_reads_the_edited_tag_goes_stale_with_its_edits() {
+        let entry = |reads_edited| MenuEntry {
+            editor: "material".to_owned(),
+            stamp: (7, 3),
+            reads_edited,
+            indexed: false,
+            reads: Vec::new(),
+            checked: std::time::Instant::now(),
+            menu: Arc::new(Menu::default()),
+        };
+        let fixed = entry(false);
+        assert!(fixed.stamp_current((7, 3)));
+        assert!(fixed.stamp_current((7, 4)), "an edit leaves a fixed-source menu alone");
+        assert!(!fixed.stamp_current((8, 3)), "another document rebuilds it");
+        let own = entry(true);
+        assert!(own.stamp_current((7, 3)));
+        assert!(!own.stamp_current((7, 4)), "an edit rebuilds a menu of the tag's own blocks");
+        assert!(!own.stamp_current((8, 3)));
+    }
+
+    /// A resource tag belongs to the scenario with the longest name that
+    /// begins its own, whichever order the folder lists them in.
+    #[test]
+    fn a_resource_tag_goes_to_the_most_specific_scenario_in_any_listing_order() {
+        let short = PathBuf::from("levels/test/test.scenario");
+        let long = PathBuf::from("levels/test/test_b.scenario");
+        let other = PathBuf::from("levels/test/other.scenario");
+        for listing in [[short.clone(), long.clone(), other.clone()], [long.clone(), other, short.clone()]] {
+            assert_eq!(scenario_for_resource("test_b_scenery", &listing), Some(&long));
+            assert_eq!(scenario_for_resource("test_scenery", &listing), Some(&short));
+            assert_eq!(scenario_for_resource("unrelated", &listing), None);
+        }
+    }
+
+    /// Append one element per name to `block`, setting `label` (and
+    /// `parent`, when given) on each.
+    fn add_names(tag: &mut TagFile, block: &str, label: &str, parent: Option<&str>, rows: &[(&str, &str)]) {
+        let mut root = tag.root_mut();
+        let mut field = root.field_path_mut(block).expect("the block");
+        let mut block = field.as_block_mut().expect("a block");
+        for (index, (name, parent_name)) in rows.iter().enumerate() {
+            block.add_element();
+            let mut element = block.element_mut(index).expect("the element");
+            let mut field = element.field_path_mut(label).expect("the label");
+            let id = StringIdData { string: (*name).to_owned() };
+            let value = if field.as_ref().field_type() == blam_tags::TagFieldType::OldStringId {
+                TagFieldData::OldStringId(id)
+            } else { TagFieldData::StringId(id) };
+            field.set(value).unwrap();
+            if let Some(parent) = parent {
+                element.field_path_mut(parent).expect("the parent").set(TagFieldData::StringId(StringIdData { string: (*parent_name).to_owned() })).unwrap();
+            }
+        }
+    }
+
+    /// An H3 kit with a globals tag of two materials, `metal_thin` under
+    /// `metal`, and a model whose material names `value`.
+    fn material_kit(value: &str) -> (LooseKit, std::path::PathBuf) {
+        let kit = LooseKit::new("string_editor_material", "halo3_mcc");
+        kit.write_mcc("globals/globals", "globals", |tag| {
+            add_names(tag, "materials", "name", Some("parent name"), &[("metal", ""), ("metal_thin", "metal")]);
+        });
+        let model = kit.write_mcc("objects/thing/thing", "model", |tag| {
+            add_names(tag, "materials", "global material name", None, &[(value, "")]);
+        });
+        (kit, model)
+    }
+
+    /// What the row for the field at `path` of the tag at `rel` paints (its
+    /// texts, and whether its box is pink), and the menu it built.
+    fn draw_field(kit: &LooseKit, rel: &str, group: &str, path: &str, indexed: bool) -> (Vec<String>, bool, Arc<Menu>) {
+        let game = GameId::from_id(kit.game);
+        let file = kit.root.join(rel);
+        let tag = crate::core::source::read_tag_at_path(&file, game, Some(&locate_definitions_root()), crate::app::loose_fixture::group_tag(kit.game, group)).unwrap();
+        let mut source = kit.source();
+        if indexed {
+            source.reverse_dependencies = Some(std::sync::Arc::new(kit.index()));
+        }
+        let key = kit.key(rel);
+        let entry = source.entry_for_key(&key).expect("the tag's entry").clone();
+        let definitions_root = locate_definitions_root();
+        let mut menu = None;
+        let mut caption = String::new();
+        let output = crate::app::run_ui_test(&egui::Context::default(), egui::RawInput::default(), |ui| {
+            let mut sinks = EditSinks::default();
+            let mut edit = FieldEditContext::read_only(&mut sinks, "test", &key);
+            edit.root = Some(tag.root());
+            edit.game = game;
+            edit.definitions_root = Some(&definitions_root);
+            edit.editable = true;
+            edit.string_editor_tag = Some(EditedTag { tag: &tag, entry: &entry, stamp: (1, 1), source: &source });
+            let (editors, editor) = field_string_editor(&edit, path).expect("the field has an editor");
+            let value = match tag.root().field_path(path).and_then(|field| field.value()) {
+                Some(TagFieldData::StringId(id)) | Some(TagFieldData::OldStringId(id)) => id.string,
+                _ => String::new(),
+            };
+            let meta = field_display_meta(path.rsplit('/').next().unwrap());
+            draw_string_editor_row(ui, FieldRow { meta: &meta, depth: 0, path }, &value, "string id", &mut edit, &editors, &editor);
+            menu = Some(menu_for(&edit, &editors, &editor, path, false));
+            caption = string_picker::caption(&editor, editors.caption(&editor)).into_owned();
+        });
+        // Type labels follow picker controls, like tag-reference rows.
+        let rendered: Vec<_> = output.shapes.iter().filter_map(|clipped| {
+            if let egui::Shape::Text(text) = &clipped.shape { Some((text.galley.text(), text.pos.x, text.galley.size().x)) } else { None }
+        }).collect();
+        let type_x = rendered.iter().find(|(text, _, _)| *text == "string id").unwrap().1;
+        // Every field's picker, by the caption its row gives it: checked only
+        // for "Materials", the variant and location fields went unchecked.
+        let (_, x, width) = rendered
+            .iter()
+            .find(|(text, _, _)| *text == caption)
+            .unwrap_or_else(|| panic!("no {caption:?} picker in {rendered:?}"));
+        assert!(*x + *width <= type_x, "picker must precede type label");
+        let mut texts = Vec::new();
+        let mut pink = false;
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Rect(rect) if rect.fill == invalid_value_fill() => pink = true,
+                _ => {}
+            }
+        }
+        (texts, pink, menu.unwrap())
+    }
+
+    fn draw(kit: &LooseKit, _model: &std::path::Path) -> (Vec<String>, bool, Option<Arc<Menu>>) {
+        let (texts, pink, menu) = draw_field(kit, "objects/thing/thing.model", "model", "materials[0]/global material name", false);
+        (texts, pink, Some(menu))
+    }
+
+    fn set_text(tag: &mut TagFile, path: &str, text: &str) {
+        tag.root_mut().field_path_mut(path).unwrap_or_else(|| panic!("no {path}")).set(TagFieldData::StringId(StringIdData { string: text.to_owned() })).unwrap();
+    }
+
+    fn set_ref(tag: &mut TagFile, path: &str, group: u32, target: &str) {
+        tag.root_mut()
+            .field_path_mut(path)
+            .unwrap_or_else(|| panic!("no {path}"))
+            .set(TagFieldData::TagReference(blam_tags::TagReferenceData { group_tag_and_name: Some((group, target.to_owned())) }))
+            .unwrap();
+    }
+
+    fn add(tag: &mut TagFile, block: &str) {
+        tag.root_mut().field_path_mut(block).unwrap_or_else(|| panic!("no {block}")).as_block_mut().expect("a block").add_element();
+    }
+
+    /// A Reach kit with a location names tag (`area_a`, `area_b`), a
+    /// scenario at `scenario` naming it, and a scenery resource in
+    /// `levels\test\resources` whose multiplayer object's location is
+    /// `value`. With `linked`, the scenario references the resource.
+    fn location_kit(scenario: &str, value: &str, linked: bool) -> LooseKit {
+        let kit = LooseKit::new("string_editor_locations", "haloreach_mcc");
+        let locs = crate::app::loose_fixture::group_tag("haloreach_mcc", "location_name_globals_definition");
+        let scenery = crate::app::loose_fixture::group_tag("haloreach_mcc", "scenario_scenery_resource");
+        kit.write_mcc("levels/test/test_locations", "location_name_globals_definition", |tag| {
+            add_names(tag, "location names", "name", None, &[("area_a", ""), ("area_b", "")]);
+        });
+        kit.write_mcc(scenario, "scenario", |tag| {
+            set_ref(tag, "location name globals", locs, "levels\\test\\test_locations");
+            if linked {
+                add(tag, "scenario resources");
+                add(tag, "scenario resources[0]/new split resources");
+                set_ref(tag, "scenario resources[0]/new split resources[0]/scenery resource", scenery, "levels\\test\\resources\\test");
+            }
+        });
+        kit.write_mcc("levels/test/resources/test", "scenario_scenery_resource", |tag| {
+            add(tag, "scenerys");
+            set_text(tag, "scenerys[0]/multiplayer data/location name", value);
+        });
+        kit
+    }
+
+    const RESOURCE_FIELD: &str = "scenerys[0]/multiplayer data/location name";
+
+    /// A resource tag's location names are its scenario's: here the one in
+    /// the level folder above `resources`, found with no reference index.
+    #[test]
+    fn a_resource_tag_lists_its_level_folders_scenarios_locations() {
+        let kit = location_kit("levels/test/test", "area_b", false);
+        let (_, pink, menu) = draw_field(&kit, "levels/test/resources/test.scenario_scenery_resource", "scenario_scenery_resource", RESOURCE_FIELD, false);
+        assert_eq!(menu.picks(), vec!["area_a", "area_b"]);
+        assert!(!pink, "area_b is a location");
+        let kit = location_kit("levels/test/test", "nowhere", false);
+        assert!(draw_field(&kit, "levels/test/resources/test.scenario_scenery_resource", "scenario_scenery_resource", RESOURCE_FIELD, false).1, "nowhere isn't one");
+    }
+
+    /// Through the reference index, the scenario that references the
+    /// resource is found wherever it is; without the index, a scenario
+    /// outside the level folder is not, and the menu is empty.
+    #[test]
+    fn a_resource_tag_finds_its_scenario_through_the_reference_index() {
+        let kit = location_kit("levels/elsewhere/main", "area_a", true);
+        let rel = "levels/test/resources/test.scenario_scenery_resource";
+        let (_, _, menu) = draw_field(&kit, rel, "scenario_scenery_resource", RESOURCE_FIELD, true);
+        assert_eq!(menu.picks(), vec!["area_a", "area_b"]);
+        let (_, _, menu) = draw_field(&kit, rel, "scenario_scenery_resource", RESOURCE_FIELD, false);
+        assert!(menu.picks().is_empty(), "no index and no scenario in the level folder: {:?}", menu.picks());
+    }
+
+    /// The material editor lists globals' materials as a tree, with a parent
+    /// first in its own submenu, and its button uses the shared descriptive caption.
+    #[test]
+    fn material_menu_comes_from_globals() {
+        let (kit, model) = material_kit("metal_thin");
+        let (texts, pink, menu) = draw(&kit, &model);
+        assert!(texts.iter().any(|text| text == "Materials"), "{texts:?}");
+        assert!(!pink, "metal_thin is a material");
+        let menu = menu.unwrap();
+        assert_eq!(menu.items, vec![MenuItem::submenu("metal", vec![MenuItem::item("metal"), MenuItem::item("metal_thin")])]);
+    }
+
+    /// A string-editor picker row drawn alone, frame by frame: what the
+    /// shared-picker tests click through. `frame` returns what was painted and
+    /// the edits the frame queued; `filter_id` is the picker's search box once a
+    /// frame has drawn the row.
+    struct PickerHarness<'a> {
+        ctx: egui::Context,
+        sinks: EditSinks,
+        time: f64,
+        filter_id: Option<egui::Id>,
+        /// The view scope, the tag's key, the field's path, and its label.
+        row: (&'static str, &'a str, &'static str, &'static str),
+        tag: EditedTag<'a>,
+        definitions: &'a std::path::Path,
+    }
+
+    impl<'a> PickerHarness<'a> {
+        fn new(
+            row: (&'static str, &'a str, &'static str, &'static str),
+            tag: EditedTag<'a>,
+            definitions: &'a std::path::Path,
+        ) -> Self {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            Self { ctx, sinks: EditSinks::default(), time: 0.0, filter_id: None, row, tag, definitions }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Vec<PendingFieldEdit>) {
+            self.time += 0.2;
+            let (scope, key, path, label) = self.row;
+            let EditedTag { tag, source, .. } = self.tag;
+            let (sinks, definitions, edited) = (&mut self.sinks, self.definitions, self.tag);
+            let mut filter_id = None;
+            let mut pending = Vec::new();
+            let output = crate::app::run_ui_test(&self.ctx, crate::app::loose_fixture::screen(events, self.time), |ui| {
+                let mut edit = FieldEditContext::read_only(sinks, scope, key);
+                edit.root = Some(tag.root());
+                edit.game = Some(GameId::Halo3);
+                edit.definitions_root = Some(definitions);
+                edit.editable = true;
+                edit.string_editor_tag = Some(edited);
+                filter_id = Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter"));
+                let field = tag.root().field_path(path).unwrap();
+                draw_foundation_value_row(
+                    ui,
+                    FieldValue { field, type_name: "string id", value: &field.value().unwrap() },
+                    FieldRow { meta: &field_display_meta(label), depth: 0, path },
+                    &source.names,
+                    &mut edit,
+                    None,
+                    300.0,
+                );
+                pending = std::mem::take(&mut edit.ops.pending);
+            });
+            self.filter_id = filter_id;
+            (output, pending)
+        }
+    }
+
+    #[test]
+    fn string_picker_material_search_expands_hierarchy_and_selects_parent_values() {
+        let long_name = "metal_thin_reinforced";
+        let (kit, model) = material_kit(long_name);
+        kit.write_mcc("globals/globals", "globals", |tag| {
+            add_names(tag, "materials", "name", Some("parent name"), &[("metal", ""), (long_name, "metal")]);
+        });
+        let defs = locate_definitions_root();
+        let tag = crate::core::source::read_tag_at_path(
+            &model, Some(GameId::Halo3), Some(&defs), u32::from_be_bytes(*b"hlmt"),
+        ).unwrap();
+        let source = kit.source();
+        let key = kit.key("objects/thing/thing.model");
+        let entry = source.entry_for_key(&key).unwrap();
+        let path = "materials[0]/global material name";
+        let mut harness = PickerHarness::new(
+            ("material-search", &key, path, "global material name"),
+            EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source },
+            &defs,
+        );
+        let ctx = harness.ctx.clone();
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Materials").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "Search Materials").is_some());
+        assert!(text_rect(&output, "Search String IDs or Text").is_none());
+        assert!(text_rect(&output, "metal (2)").is_some());
+        assert!(text_rect(&output, "metal").is_none(), "browse leaves stay inside their submenu");
+        let id = harness.filter_id.unwrap();
+        let search = ctx.read_response(id).unwrap().rect;
+        assert!((search.height() - BUTTON_HEIGHT).abs() < 1.0);
+        assert!((search.width() - string_picker::POPUP_MIN_WIDTH).abs() < 1.0);
+        let popup_size = || ctx.memory(|memory| memory.areas().visible_layer_ids().into_iter()
+            .filter(|layer| layer.order == egui::Order::Foreground)
+            .find_map(|layer| memory.area_rect(layer.id).map(|rect| rect.size())).unwrap());
+        let original_size = popup_size();
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        harness.frame(vec![egui::Event::Text("METAL_THIN".into())]);
+        let (output, _) = harness.frame(vec![]);
+        let narrow_size = popup_size();
+        assert!((narrow_size.x - original_size.x).abs() < 2.0);
+        assert!(narrow_size.y > original_size.y,
+            "searching exposes the matching group and its entry inline");
+        assert!(text_rect(&output, "metal (1)").is_some());
+        assert!(text_rect(&output, long_name).is_some());
+        assert!(text_rect(&output, "metal").is_none());
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0), egui::text::CCursor::new(10),
+        )));
+        state.store(&ctx, id);
+        harness.frame(vec![egui::Event::Text("metal".into())]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(popup_size().y > narrow_size.y,
+            "broadening a search grows to fit the additional matching entry");
+        assert!(text_rect(&output, "metal (2)").is_some());
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0), egui::text::CCursor::new(5),
+        )));
+        state.store(&ctx, id);
+        harness.frame(vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None,
+            pressed: true, repeat: false, modifiers: Default::default() }]);
+        let (output, _) = harness.frame(vec![]);
+        assert!((popup_size() - original_size).length() < 2.0,
+            "clearing search restores the original browsing size");
+        harness.frame(click_events(text_rect(&output, "metal (2)").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        let widths = ctx.memory(|memory| memory.areas().visible_layer_ids().into_iter()
+            .filter(|layer| layer.order == egui::Order::Foreground)
+            .filter_map(|layer| memory.area_rect(layer.id).map(|rect| rect.width())).collect::<Vec<_>>());
+        assert!(widths.len() >= 2 && widths.iter().any(|width| *width < 180.0),
+            "short material names should produce a compact submenu: {widths:?}");
+        for label in ["metal", long_name] {
+            let painted = output.shapes.iter().rev().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some((text, shape.clip_rect)),
+                _ => None,
+            }).unwrap();
+            let text_rect = egui::Rect::from_min_size(painted.0.pos, painted.0.galley.size());
+            assert!(!painted.0.galley.elided && painted.1.contains_rect(text_rect),
+                "submenu must fit {label}: elided={}, text={text_rect:?}, clip={:?}, widths={widths:?}",
+                painted.0.galley.elided, painted.1);
+        }
+        let parent_rect = text_rect(&output, "metal").unwrap();
+        let (_, pending) = harness.frame(click_events(parent_rect.center()));
+        assert!(pending.iter().any(|edit| edit.path == path && edit.input == "metal"),
+            "a hierarchical parent remains selectable as its own leaf");
+    }
+
+    fn variant_kit(value: &str) -> LooseKit {
+        let kit = LooseKit::new("default_model_variant", "halo3_mcc");
+        kit.write_mcc("objects/test/model", "model", |tag| {
+            add_names(tag, "variants", "name", None, &[("default", ""), ("armored", "")]);
+        });
+        kit.write_mcc("objects/test/unit", "biped", |tag| {
+            set_ref(tag, "unit/object/model", u32::from_be_bytes(*b"hlmt"), "objects\\test\\model");
+            set_text(tag, "unit/object/default model variant", value);
+        });
+        kit
+    }
+
+    #[test]
+    fn default_model_variant_uses_shared_validation_style() {
+        for (value, invalid) in [("ARMORED", false), ("", false), ("missing_variant", true)] {
+            let kit = variant_kit(value);
+            let (texts, pink, menu) = draw_field(&kit, "objects/test/unit.biped", "biped",
+                "unit/object/default model variant", false);
+            assert!(texts.iter().any(|text| text == "Model Variants"));
+            assert_eq!(menu.picks(), ["default", "armored"]);
+            assert_eq!(pink, invalid, "{value}");
+        }
+    }
+
+    #[test]
+    fn default_model_variant_shared_picker_searches_and_commits_selection() {
+        let kit = variant_kit("");
+        kit.write_mcc("objects/test/model", "model", |tag| {
+            add_names(tag, "variants", "name", None, &[("default", ""), ("armored", ""),
+                ("minor_scl", ""), ("minor_dog", ""), ("major_scl", ""), ("major_dog", "")]);
+        });
+        let definitions = locate_definitions_root();
+        let tag = crate::core::source::read_tag_at_path(&kit.path("objects/test/unit.biped"),
+            Some(GameId::Halo3), Some(&definitions), u32::from_be_bytes(*b"bipd")).unwrap();
+        let source = kit.source();
+        let key = kit.key("objects/test/unit.biped");
+        let entry = source.entry_for_key(&key).unwrap();
+        let path = "unit/object/default model variant";
+        let mut harness = PickerHarness::new(
+            ("variant-search", &key, path, "default model variant"),
+            EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source },
+            &definitions,
+        );
+        let ctx = harness.ctx.clone();
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Model Variants").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "Search Model Variants").is_some());
+        assert!(text_rect(&output, "default").is_some());
+        assert!(text_rect(&output, "armored").is_some());
+        assert!(text_rect(&output, "minor_scl").is_some(), "grouping starts off");
+        assert!(text_rect(&output, "minor (2)").is_none());
+        let (_, pending) = harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
+        assert!(pending.is_empty(), "grouping must not edit the tag");
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor (2)").is_some());
+        assert!(text_rect(&output, "major (2)").is_some());
+        assert!(text_rect(&output, "minor_scl").is_none(), "browse children stay in their submenu");
+        assert!(text_rect(&output, "armored").is_some(), "singletons remain selectable");
+        harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor_scl").is_some(), "grouping can be disabled again");
+        assert!(text_rect(&output, "minor (2)").is_none());
+        harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
+        harness.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None,
+            pressed: true, repeat: false, modifiers: Default::default() }]);
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Model Variants").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor (2)").is_some(), "grouping survives closing and reopening");
+        ctx.memory_mut(|memory| memory.request_focus(harness.filter_id.unwrap()));
+        harness.frame(vec![egui::Event::Text("DOG".into())]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "default").is_none());
+        assert!(text_rect(&output, "minor_scl").is_none());
+        assert!(text_rect(&output, "minor (1)").is_some(), "search retains matching group headings");
+        assert!(text_rect(&output, "major (1)").is_some());
+        let (_, pending) = harness.frame(click_events(text_rect(&output, "minor_dog").unwrap().center()));
+        assert!(pending.iter().any(|edit| edit.path == path && edit.input == "minor_dog"),
+            "grouped selection writes the complete variant ID");
+    }
+
+    /// A name globals doesn't have turns the box pink; case doesn't count.
+    #[test]
+    fn a_name_the_menu_lacks_is_pink() {
+        let (kit, model) = material_kit("stone");
+        assert!(draw(&kit, &model).1, "stone isn't a material");
+        let (kit, model) = material_kit("METAL");
+        assert!(!draw(&kit, &model).1, "case is ignored");
+    }
+}

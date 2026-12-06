@@ -7,6 +7,7 @@
 
 use super::*;
 use super::port_window::PortFrom;
+use crate::core::tag_key::path_within;
 use blam_tags::classic::{ClassicEngine, ClassicHeader};
 
 /// What a source path turned out to be, measured on a worker.
@@ -24,7 +25,15 @@ pub(in crate::app) struct ImportSourceFacts {
     pub(in crate::app) skipped_files: usize,
     /// The profile this reads as, and the sentence explaining how that was
     /// decided. `None` when nothing identified it and the user has to say.
-    pub(in crate::app) detected_game: Option<(String, String)>,
+    pub(in crate::app) detected_game: Option<(GameId, String)>,
+    /// Whether `detected_game` is a fact (the kit the path is in, a classic
+    /// header, a layout only one profile fits) rather than a guess among
+    /// several. Only a fact locks the Source game box; a guess asks the user
+    /// to confirm it, so the box stays theirs to change.
+    pub(in crate::app) game_is_settled: bool,
+    /// Whether `detected_game` came from the configured kit the path is in,
+    /// rather than from the tags themselves.
+    pub(in crate::app) game_from_kit: bool,
     /// What the source's tag paths are relative to, for a same-game copy.
     pub(in crate::app) layout: crate::core::kit_import::SourceLayout,
     /// Its files' names, sizes and times when resolved (`source_stamp`): a
@@ -50,25 +59,30 @@ pub(in crate::app) fn source_stamp(path: &Path) -> u64 {
 /// which are spread about the source's kit rather than in one folder.
 /// Added up, so the order they come in doesn't matter.
 pub(in crate::app) fn files_stamp<P: AsRef<Path>>(files: impl IntoIterator<Item = P>) -> u64 {
-    use std::hash::{Hash, Hasher};
-    files.into_iter().fold(0u64, |stamp, file| {
-        let file = file.as_ref();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        file.hash(&mut hasher);
-        if let Ok(metadata) = fs::metadata(file) {
-            metadata.len().hash(&mut hasher);
-            metadata.modified().ok().hash(&mut hasher);
-        }
-        stamp.wrapping_add(hasher.finish())
-    })
+    files
+        .into_iter()
+        .fold(0u64, |stamp, file| stamp.wrapping_add(one_file_stamp(file.as_ref())))
 }
 
-/// Built [`NativeTemplateIndex`]es, one per game, kept between imports.
+/// One file's part of [`files_stamp`]: its name, size and modified time.
+fn one_file_stamp(file: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut hasher);
+    if let Ok(metadata) = fs::metadata(file) {
+        metadata.len().hash(&mut hasher);
+        metadata.modified().ok().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Built [`NativeTemplateIndex`]es, one per game, for the length of one
+/// conversion run.
 ///
-/// Held on `Baboon` rather than in the dialog because it outlives any one
-/// import. Keyed by game *and* the tags root each was built from, because a user
-/// can point two workspaces at two installs of the same game — and because a
-/// reconfigured kit must rebuild rather than silently reuse the old tree.
+/// Each run builds its own (`run_folder_conversion_job` starts from an empty
+/// one), so every staging walks the destination kit again. One entry per game,
+/// remembering the tags root it was built from: asked for the same game with
+/// another root, the entry is rebuilt rather than reused for the wrong tree.
 ///
 /// More than one entry because a routed conversion converts into each engine it
 /// passes through, and each of those hops wants its own kit's templates.
@@ -89,8 +103,15 @@ impl NativeTemplateCache {
         {
             return;
         }
-        let Ok(groups) = GameTagIndex::load(definitions_root, game) else {
-            return;
+        // Without the group table there is nothing to index by, and the run
+        // goes on with generated layouts only; said, so a run that started no
+        // tag from a kit template is not a mystery.
+        let groups = match GameTagIndex::load(definitions_root, game) {
+            Ok(groups) => groups,
+            Err(error) => {
+                eprintln!("No kit templates for {game}: its group table did not load: {error}");
+                return;
+            }
         };
         self.built.insert(
             game.to_owned(),
@@ -112,26 +133,15 @@ impl TemplateSource for NativeTemplateCache {
 /// has to decide what to do about it.
 pub(in crate::app) enum ConversionOutcome {
     /// Converted with nothing the audit objects to. Write it.
-    Clean(TagConversionDraft),
+    Clean(Box<TagConversionDraft>),
     /// Refused by default because it loses audited data, and this is the tag
     /// that accepting the loss produces. Nothing is written until somebody says
-    /// so; `refusal` is the sentence explaining what the default objected to.
+    /// so; the draft's report says what the default objected to.
     Lossy {
         draft: Box<TagConversionDraft>,
     },
     /// Could not be converted at all, at any loss.
     Failed(String),
-}
-
-impl ConversionOutcome {
-    #[cfg(test)]
-    /// The audited fields this conversion gives up, empty unless it is lossy.
-    pub(in crate::app) fn losses(&self) -> &[String] {
-        match self {
-            ConversionOutcome::Lossy { draft, .. } => &draft.report.fail_closed_losses,
-            _ => &[],
-        }
-    }
 }
 
 /// Convert a tag and say which of the three things happened.
@@ -149,8 +159,8 @@ impl ConversionOutcome {
 /// opportunities, to a minimum.
 pub(in crate::app) fn convert_tag_outcome(
     source: &TagFile,
-    source_game: &str,
-    target_game: &str,
+    source_game: GameId,
+    target_game: GameId,
     definitions_root: &Path,
     kit_roots: &HashMap<String, PathBuf>,
     cache: &mut NativeTemplateCache,
@@ -164,7 +174,7 @@ pub(in crate::app) fn convert_tag_outcome(
         cache,
         LossPolicy::FailClosed,
     ) {
-        Ok(draft) => return ConversionOutcome::Clean(draft),
+        Ok(draft) => return ConversionOutcome::Clean(Box::new(draft)),
         Err(refusal) => refusal,
     };
     match convert_tag_routed(
@@ -208,23 +218,26 @@ pub(in crate::app) fn convert_tag_outcome(
 /// finds no templates at all.
 pub(in crate::app) fn convert_tag_routed(
     source: &TagFile,
-    source_game: &str,
-    target_game: &str,
+    source_game: GameId,
+    target_game: GameId,
     definitions_root: &Path,
     kit_roots: &HashMap<String, PathBuf>,
     cache: &mut NativeTemplateCache,
     policy: LossPolicy,
 ) -> Result<TagConversionDraft, String> {
+    // The engine reads games, and names a route's waypoints, by id.
+    let (source_game, target_game) = (source_game.as_str(), target_game.as_str());
     if let Some(root) = kit_roots.get(target_game) {
         cache.ensure(target_game, root, definitions_root);
     }
-    let direct = analyze_conversion_with_policy(
+    let options = blam_tags::convert::ConversionOptions { loss: policy, ..Default::default() };
+    let direct = blam_tags::convert::analyze(
         source,
         source_game,
         target_game,
         definitions_root,
         cache.templates_for(target_game),
-        policy,
+        &options,
     );
     let Err(direct_error) = direct else {
         return direct;
@@ -245,14 +258,31 @@ pub(in crate::app) fn convert_tag_routed(
             cache.ensure(game, root, definitions_root);
         }
     }
-    analyze_conversion_routed_with_policy(
+    blam_tags::convert::analyze_routed(
         source,
         source_game,
         target_game,
         definitions_root,
         cache,
-        policy,
+        &options,
     )
+}
+
+/// Where the Port window's source game came from, which the short note beside
+/// its game box says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum SourceGameOrigin {
+    /// Nothing yet: no source, or it was cleared.
+    #[default]
+    Unknown,
+    /// The kit the tags are in, were picked in, or were copied from.
+    Kit,
+    /// The tags themselves: a classic header or their layout.
+    Tags,
+    /// Nothing could tell, so the destination's game was taken.
+    Assumed,
+    /// The user picked it in the box.
+    ByHand,
 }
 
 pub(in crate::app) struct TagImportDialog {
@@ -260,7 +290,7 @@ pub(in crate::app) struct TagImportDialog {
     /// opened it, so the user can focus another game in between; resolving this
     /// first is what keeps the write on the kit the import was started from.
     pub(in crate::app) kit: KitId,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) target_game: GameId,
     pub(in crate::app) target_tags_root: PathBuf,
     /// What the user typed or picked. A path, not a mode — whether it names a
     /// file or a directory is what decides between one tag and a recursive run,
@@ -272,8 +302,14 @@ pub(in crate::app) struct TagImportDialog {
     pub(in crate::app) resolved_input: String,
     pub(in crate::app) resolving: bool,
     pub(in crate::app) facts: Option<ImportSourceFacts>,
-    pub(in crate::app) source_game: String,
+    pub(in crate::app) source_game: GameId,
     pub(in crate::app) source_game_note: String,
+    /// Where `source_game` came from: what the short note beside the game box
+    /// says, without reading `source_game_note`'s prose.
+    pub(in crate::app) source_game_origin: SourceGameOrigin,
+    /// The user picked `source_game` in the box. Checking the same path again
+    /// keeps that choice unless the tags then say for certain what they are.
+    pub(in crate::app) source_game_by_hand: bool,
     /// Destination, relative to the target kit's tags root. For a single tag
     /// this includes the leaf name and excludes the extension, which belongs to
     /// the *target* group and so is not known until the conversion is analyzed.
@@ -311,7 +347,9 @@ impl TagImportDialog {
         self.facts.is_some() && self.resolved_input == normalize_import_input(&self.source_input)
     }
 
-    /// Drop everything derived from the source, leaving the path and destination.
+    /// Clear the error left by the last analysis of the source. The facts,
+    /// the check and the staged conversion are each dropped by their own
+    /// handlers, which know whether the source they describe has changed.
     fn invalidate_analysis(&mut self) {
         self.error = None;
     }
@@ -381,7 +419,8 @@ pub(in crate::app) fn plan_folder_import(
     let source_folder = normalize_conversion_path(source_folder);
     let output_root = normalize_conversion_path(&tags_root.join(tag_path::to_relative(&relative)));
     // Either way round is the same accident: a run that reads what it is writing.
-    if output_root.starts_with(&source_folder) || source_folder.starts_with(&output_root) {
+    // In any letter case, since Windows treats `Objects` and `objects` as one.
+    if path_within(&output_root, &source_folder) || path_within(&source_folder, &output_root) {
         return Err("The destination must not overlap the folder being imported".to_owned());
     }
     // The source folder's own parent becomes the worker's root, so the relative
@@ -413,12 +452,16 @@ pub(in crate::app) fn plan_folder_import(
 }
 
 /// The profiles that can be imported *from*, given where the tags are going.
-pub(in crate::app) fn import_sources_for(target_game: &str) -> Vec<&'static str> {
-    CONVERSION_PROFILES
-        .iter()
-        .copied()
-        .filter(|source| conversion_pair_supported(source, target_game))
+pub(in crate::app) fn import_sources_for(target_game: GameId) -> Vec<GameId> {
+    conversion_profiles()
+        .filter(|source| conversion_pair_supported(source.as_str(), target_game.as_str()))
         .collect()
+}
+
+/// The engine's conversion profiles, in its order: every game a tag can be
+/// converted from or to.
+pub(in crate::app) fn conversion_profiles() -> impl Iterator<Item = GameId> {
+    CONVERSION_PROFILES.iter().filter_map(|profile| GameId::from_id(profile))
 }
 
 impl Baboon {
@@ -433,7 +476,7 @@ impl Baboon {
         match self.model.kit_index(kit) {
             Some(index) => self.refuse_read_only_edit(index),
             None => {
-                self.model.status = "The kit this import was going into has closed".to_owned();
+                self.model.warning("The kit this import was going into has closed");
                 true
             }
         }
@@ -448,15 +491,15 @@ impl Baboon {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
-        let Some(target_game) = self.model.source().and_then(|source| source.game).map(|game| game.as_str().to_owned()) else {
-            self.model.status = format!("{title} needs a loaded editing kit with a detected game");
+        let Some(target_game) = self.model.source().and_then(|source| source.game) else {
+            self.model.warning(format!("{title} needs a loaded editing kit with a detected game"));
             return;
         };
         let Some(target_tags_root) = self.model.loaded_tags_root() else {
-            self.model.status = format!("{title} needs a loaded tags folder");
+            self.model.warning(format!("{title} needs a loaded tags folder"));
             return;
         };
-        let source_game = target_game.clone();
+        let source_game = target_game;
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
@@ -471,6 +514,8 @@ impl Baboon {
             facts: None,
             source_game,
             source_game_note: String::new(),
+            source_game_origin: SourceGameOrigin::Unknown,
+            source_game_by_hand: false,
             destination_rel: base.clone(),
             destination_base: base,
             destination_touched: false,
@@ -494,7 +539,7 @@ impl Baboon {
         let Some(picked) = picker.pick_file() else {
             return;
         };
-        self.set_import_source(picked, ctx);
+        self.set_import_source(&picked, ctx);
     }
 
     pub(in crate::app) fn choose_import_source_folder(&mut self, ctx: &egui::Context) {
@@ -506,19 +551,26 @@ impl Baboon {
         let Some(picked) = picker.pick_folder() else {
             return;
         };
-        self.set_import_source(picked, ctx);
+        self.set_import_source(&picked, ctx);
     }
 
     /// Where a picker should open.
     ///
     /// Whatever is already in the box wins, then the kit for the profile the
     /// dialog is currently set to import from. Only then anything else — and
-    /// that last case is sorted, because `editing_kit_paths` is a `HashMap` and
+    /// that last case is sorted, because the configured kits come from a map and
     /// a picker that opens somewhere different each time is worse than one that
     /// opens somewhere merely unhelpful.
     fn import_picker_directory(&self) -> Option<PathBuf> {
         let dialog = self.dialogs.get::<TagImportDialog>()?;
         let current = normalize_import_input(&dialog.source_input);
+        // In Editing Kit mode with nothing picked yet, the kit is the start.
+        if current.is_empty()
+            && dialog.port_from.is_kit()
+            && let Some(kit) = dialog.source_kit.as_ref().filter(|kit| kit.is_dir())
+        {
+            return Some(kit.clone());
+        }
         if !current.is_empty() {
             let path = PathBuf::from(&current);
             let start = if path.is_dir() {
@@ -530,28 +582,23 @@ impl Baboon {
                 return Some(start);
             }
         }
-        if let Some(root) = self
-            .model.prefs
-            .editing_kit_paths
-            .get(&dialog.source_game)
-            .map(|root| import_tags_root(root))
+        let configured = crate::app::kits::configured_kit_roots(&self.model.prefs);
+        if let Some(root) = configured
+            .iter()
+            .find(|(game, _)| *game == dialog.source_game)
+            .map(|(_, root)| import_tags_root(root))
             .filter(|root| root.is_dir())
         {
             return Some(root);
         }
-        let mut others = self
-            .model.prefs
-            .editing_kit_paths
-            .iter()
-            .filter(|(game, _)| *game != &dialog.target_game)
-            .map(|(game, root)| (game.clone(), import_tags_root(root)))
-            .filter(|(_, root)| root.is_dir())
-            .collect::<Vec<_>>();
-        others.sort();
-        others.into_iter().next().map(|(_, root)| root)
+        configured
+            .into_iter()
+            .filter(|(game, _)| *game != dialog.target_game)
+            .map(|(_, root)| import_tags_root(&root))
+            .find(|root| root.is_dir())
     }
 
-    pub(in crate::app) fn set_import_source(&mut self, path: PathBuf, ctx: &egui::Context) {
+    pub(in crate::app) fn set_import_source(&mut self, path: &Path, ctx: &egui::Context) {
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.source_input = path.display().to_string();
             dialog.facts = None;
@@ -581,20 +628,16 @@ impl Baboon {
             }
             return;
         }
-        let kit_roots = self
-            .model.prefs
-            .editing_kit_paths
-            .iter()
-            .map(|(game, root)| (game.clone(), root.clone()))
-            .collect::<Vec<_>>();
+        let kit_roots = detection_kit_roots(&self.model);
         let tags_roots = known_tags_roots(&self.model);
-        let definitions_root = locate_definitions_root();
-        // The window's own kit, which needn't be the one focused.
-        let names = self
+        // The game the tags are going into: when a tag fits several profiles
+        // equally and one of them is this, its bytes are already the right
+        // shape.
+        let target_game = self
             .model
-            .names_of(dialog.kit)
-            .cloned()
-            .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
+            .kit_index(dialog.kit)
+            .and_then(|index| self.model.kits[index].source.as_ref())
+            .and_then(|source| source.game);
         // What Include These converted for this window, to see whether any
         // of it has been saved since.
         let included = dialog
@@ -614,7 +657,7 @@ impl Baboon {
             &self.tx,
             ctx,
             move || WorkerMessage::ImportSourceResolved {
-                result: resolve_import_source_job(&input, &kit_roots, &tags_roots, &names).map(
+                result: resolve_import_source_job(&input, &kit_roots, &tags_roots, target_game).map(
                     |mut facts| {
                         facts.included_stamp = included.as_deref().map(files_stamp);
                         facts
@@ -633,20 +676,29 @@ impl Baboon {
         &mut self,
         input: String,
         result: Result<ImportSourceFacts, String>,
-    ) -> bool {
+        ctx: &egui::Context,
+    ) {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
+            return;
         };
         dialog.resolving = false;
         // The user may have kept typing while the walk ran. Landing stale facts
-        // on a path they have since changed is worse than showing none.
+        // on a path they have since changed is worse than showing none. A check
+        // asked for meanwhile was refused while this one ran, so the path now
+        // in the box is checked here instead of waiting for the user to ask
+        // again.
         if normalize_import_input(&dialog.source_input) != input {
-            return true;
+            self.resolve_import_source(ctx);
+            return;
         }
+        let same_input = dialog.resolved_input == input;
         dialog.resolved_input = input;
         dialog.invalidate_analysis();
         match result {
             Ok(facts) => {
+                // The same path checked again (focus left the box) keeps a game
+                // the user picked by hand, unless the tags now settle it.
+                let keep_hand_choice = same_input && dialog.source_game_by_hand && !facts.game_is_settled;
                 let copied_from = dialog
                     .copied_from
                     .as_ref()
@@ -655,19 +707,30 @@ impl Baboon {
                 if let Some(note) = copied_from {
                     // Its game was set from the kit it came from.
                     dialog.source_game_note = note;
+                    dialog.source_game_origin = SourceGameOrigin::Kit;
                 } else if dialog.port_from.is_kit() && dialog.source_kit.is_some() {
                     // Picked in a kit: the tags are that kit's game, which
                     // the Source pane set.
+                } else if keep_hand_choice {
+                    // Left as the user chose it.
                 } else if let Some((game, note)) = facts.detected_game.clone() {
                     // Another game's tags are converted as they're ported.
                     dialog.source_game = game;
                     dialog.source_game_note = note;
+                    dialog.source_game_origin = if facts.game_from_kit {
+                        SourceGameOrigin::Kit
+                    } else {
+                        SourceGameOrigin::Tags
+                    };
+                    dialog.source_game_by_hand = false;
                 } else {
-                    dialog.source_game = dialog.target_game.clone();
+                    dialog.source_game = dialog.target_game;
                     dialog.source_game_note = format!(
                         "Couldn't tell which game these are from, so they're taken as {}",
                         dialog.target_game
                     );
+                    dialog.source_game_origin = SourceGameOrigin::Assumed;
+                    dialog.source_game_by_hand = false;
                 }
                 // Land the source under the folder this was raised on, keeping
                 // its own name, or at the path it has in its own kit: the
@@ -697,7 +760,6 @@ impl Baboon {
                 dialog.error = Some(error);
             }
         }
-        true
     }
 
     /// Run the import.
@@ -719,25 +781,50 @@ impl Baboon {
     pub(in crate::app) fn handle_folder_conversion_progress(
         &mut self,
         progress: FolderConversionProgress,
-    ) -> bool {
-        self.model.status = format!("Converting tags: {}", progress.phase);
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+    ) {
+        // The Port Tags window draws this progress itself. The status bar is
+        // shared by every workspace and nothing clears it when the run ends,
+        // so writing the phase there would outlive the run and overwrite what
+        // the user's own actions said.
+        // Only a run the window still holds: one it let go of may already
+        // have queued a message before it saw its cancel flag.
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>()
+            && [&dialog.copy.stage_stop, &dialog.copy.include_stop]
+                .into_iter()
+                .flatten()
+                .any(|stop| stop.guards(progress.run))
+        {
             dialog.progress = Some(progress);
         }
-        false
     }
 
-    /// Bring the imported tags into the browser.
-    ///
-    /// Returns to the kit the import was started from first: the tags landed in
-    /// that kit's tree, and refreshing whichever workspace happens to be focused
-    /// would rescan the wrong one and leave the right one stale.
+    /// Show what a finished port or undo wrote in `kit`'s browser. The
+    /// refresh runs on that kit, wherever the user is working now, rather
+    /// than moving them to it; and one that cannot start yet (a scan or
+    /// refresh is running) waits for it to end instead of being dropped,
+    /// which left the new tags out of the browser until some later refresh.
     pub(in crate::app) fn refresh_after_import(&mut self, kit: KitId, ctx: &egui::Context) {
-        if !self.focus_navigation_kit(kit) {
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        let target = &mut self.model.kits[index];
+        if !target
+            .source
+            .as_ref()
+            .is_some_and(|source| source.source.is_loose_folder())
+        {
             return;
         }
-        if self.model.can_import_tags() && !self.model.kits[self.model.active].scanning_entries {
-            self.refresh_tag_browser(ctx.clone());
+        // Relist the folders too, as a refresh the user asks for does: a port
+        // can make folders the tag index alone would not show.
+        target.index_jobs.refresh_browser = true;
+        let busy = target.scanning_entries
+            || target.index_jobs.refreshing
+            || self.tag_ops.folder_refactor.is_some();
+        if busy {
+            self.refresh_entry_index_soon(index, ctx);
+        } else {
+            self.begin_refresh_entry_index_in(index, ctx);
         }
     }
 }
@@ -758,19 +845,21 @@ pub(in crate::app) fn import_tags_root(path: &Path) -> PathBuf {
 /// Measure what a source path holds, and work out which game it came from.
 fn resolve_import_source_job(
     input: &str,
-    kit_roots: &[(String, PathBuf)],
+    kit_roots: &[(GameId, PathBuf)],
     tags_roots: &[PathBuf],
-    names: &TagNameIndex,
+    target_game: Option<GameId>,
 ) -> Result<ImportSourceFacts, String> {
     let path = PathBuf::from(input);
     let layout = crate::core::kit_import::source_layout(&path, tags_roots);
     let metadata = fs::metadata(&path)
         .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
 
+    // Only whether each file is a tag is wanted here, so its header is
+    // probed and no entry built: building one listed every folder on the
+    // file's path to spell it as on disk, for every file of a whole kit.
     if metadata.is_file() {
-        let parent = path.parent().unwrap_or(Path::new(""));
         // Checked for a tag signature; what group it is doesn't matter here.
-        loose_file_entry(parent, &path, names)
+        crate::core::source::probe_tag_group(&path)
             .map_err(|error| format!("Could not identify {}: {error}", path.display()))?
             .ok_or_else(|| {
                 format!(
@@ -778,7 +867,8 @@ fn resolve_import_source_job(
                     path.display()
                 )
             })?;
-        let detected = detect_import_game(&path, kit_roots, Some(&path));
+        let detected = detect_import_game(&path, kit_roots, Some(&path), target_game);
+        let game_from_kit = kit_game(&path, kit_roots).is_some();
         return Ok(ImportSourceFacts {
             stamp: source_stamp(&path),
             included_stamp: None,
@@ -786,7 +876,9 @@ fn resolve_import_source_job(
             is_folder: false,
             tag_files: 1,
             skipped_files: 0,
-            detected_game: detected,
+            game_is_settled: detected.as_ref().is_some_and(|(_, _, settled)| *settled),
+            game_from_kit,
+            detected_game: detected.map(|(game, note, _)| (game, note)),
             layout,
         });
     }
@@ -797,13 +889,17 @@ fn resolve_import_source_job(
 
     let mut tag_files = 0usize;
     let mut skipped_files = 0usize;
-    let mut sample = None;
+    let mut samples = Vec::new();
+    // The stamp is folded in on this one walk: a second walk for
+    // `source_stamp` was another full pass over a kit of 97,000 files.
+    let mut stamp = 0u64;
     for file in blam_tags::convert::walk_files(&path) {
-        match loose_file_entry(&path, &file, names) {
+        stamp = stamp.wrapping_add(one_file_stamp(&file));
+        match crate::core::source::probe_tag_group(&file) {
             Ok(Some(_)) => {
                 tag_files += 1;
-                if sample.is_none() {
-                    sample = Some(file);
+                if samples.len() < FOLDER_DETECTION_SAMPLES {
+                    samples.push(file);
                 }
             }
             // An unreadable file counts as skipped rather than failing the whole
@@ -812,17 +908,90 @@ fn resolve_import_source_job(
             Ok(None) | Err(_) => skipped_files += 1,
         }
     }
-    let detected = detect_import_game(&path, kit_roots, sample.as_deref());
+    let detected = detect_folder_game(&path, kit_roots, &samples, target_game);
+    let game_from_kit = kit_game(&path, kit_roots).is_some();
     Ok(ImportSourceFacts {
-        stamp: source_stamp(&path),
+        stamp,
         included_stamp: None,
         path,
         is_folder: true,
         tag_files,
         skipped_files,
-        detected_game: detected,
+        game_is_settled: detected.as_ref().is_some_and(|(_, _, settled)| *settled),
+        game_from_kit,
+        detected_game: detected.map(|(game, note, _)| (game, note)),
         layout,
     })
+}
+
+/// Every kit root a source path can sit inside, with its game: the same kits
+/// the window's kit lists offer. The configured roots alone keep one kit per
+/// game, so a tag picked from an open kit or a second profile of the same game
+/// fell through to guessing from its content. The deepest match wins in
+/// [`detect_import_game`], so listing a game twice is harmless.
+pub(in crate::app) fn detection_kit_roots(model: &Model) -> Vec<(GameId, PathBuf)> {
+    let mut roots = crate::app::kits::configured_kit_roots(&model.prefs);
+    roots.extend(
+        model
+            .prefs
+            .custom_editing_kit_profiles
+            .iter()
+            .map(|profile| (profile.game, profile.root.clone())),
+    );
+    roots.extend(model.kits.iter().filter_map(|kit| {
+        let source = &kit.source.as_ref()?.source;
+        Some((source.game()?, source.loose_root()?.to_path_buf()))
+    }));
+    roots
+}
+
+/// How many of a folder's tags its game is guessed from, at most.
+const FOLDER_DETECTION_SAMPLES: usize = 8;
+
+/// [`detect_import_game`] for a folder, from up to
+/// [`FOLDER_DETECTION_SAMPLES`] of its tags. The first tag alone may be of a
+/// group several profiles share, which announced the whole folder as the
+/// first of them even when a later tag fits exactly one; so the first sample
+/// that settles the game wins, and the first answer stands only when none do.
+fn detect_folder_game(
+    path: &Path,
+    kit_roots: &[(GameId, PathBuf)],
+    samples: &[PathBuf],
+    target_game: Option<GameId>,
+) -> Option<(GameId, String, bool)> {
+    if samples.is_empty() {
+        return detect_import_game(path, kit_roots, None, target_game);
+    }
+    let mut first = None;
+    for sample in samples {
+        let detected = detect_import_game(path, kit_roots, Some(sample), target_game);
+        if detected.as_ref().is_some_and(|(_, _, settled)| *settled) {
+            return detected;
+        }
+        if first.is_none() {
+            first = detected;
+        }
+    }
+    first
+}
+
+/// The game of the innermost configured kit `path` is inside, when that game
+/// is a conversion profile: the first and surest rule of
+/// [`detect_import_game`].
+fn kit_game(path: &Path, kit_roots: &[(GameId, PathBuf)]) -> Option<GameId> {
+    let normalized = normalize_conversion_path(path);
+    let mut best: Option<(usize, GameId)> = None;
+    for (game, root) in kit_roots {
+        let root = normalize_conversion_path(root);
+        if path_within(&normalized, &root) {
+            let depth = root.components().count();
+            if best.is_none_or(|(seen, _)| depth > seen) {
+                best = Some((depth, *game));
+            }
+        }
+    }
+    best.map(|(_, game)| game)
+        .filter(|game| CONVERSION_PROFILES.contains(&game.as_str()))
 }
 
 /// Decide which game a source was authored for, preferring the answer that
@@ -834,27 +1003,16 @@ fn resolve_import_source_job(
 /// with several. Content is the fallback for a tag sitting outside any kit.
 fn detect_import_game(
     path: &Path,
-    kit_roots: &[(String, PathBuf)],
+    kit_roots: &[(GameId, PathBuf)],
     sample: Option<&Path>,
-) -> Option<(String, String)> {
-    let normalized = normalize_conversion_path(path);
-    let mut best: Option<(usize, &str)> = None;
-    for (game, root) in kit_roots {
-        let root = normalize_conversion_path(root);
-        if normalized.starts_with(&root) {
-            let depth = root.components().count();
-            if best.is_none_or(|(seen, _)| depth > seen) {
-                best = Some((depth, game.as_str()));
-            }
-        }
-    }
-    if let Some((_, game)) = best {
-        if CONVERSION_PROFILES.contains(&game) {
-            return Some((
-                game.to_owned(),
-                format!("Inside the configured {game} editing kit"),
-            ));
-        }
+    target_game: Option<GameId>,
+) -> Option<(GameId, String, bool)> {
+    if let Some(game) = kit_game(path, kit_roots) {
+        return Some((
+            game,
+            format!("Inside the configured {game} editing kit"),
+            true,
+        ));
     }
 
     let sample = sample?;
@@ -866,38 +1024,58 @@ fn detect_import_game(
     if let Some((_, engine)) = ClassicHeader::parse(&bytes) {
         let game = match engine {
             ClassicEngine::HaloCe => GameId::HaloCe,
-            _ => GameId::Halo2,
-        }
-        .as_str();
+            ClassicEngine::Halo2V1
+            | ClassicEngine::Halo2V2
+            | ClassicEngine::Halo2V3
+            | ClassicEngine::Halo2V4 => GameId::Halo2,
+        };
         return Some((
-            game.to_owned(),
+            game,
             format!("The tag's classic header says {engine:?}"),
+            true,
         ));
     }
 
     let imported = TagFile::read_from_bytes(&bytes).ok()?;
     let group_tag = imported.header.group_tag;
-    let matches = CONVERSION_PROFILES
-        .iter()
+    let matches = conversion_profiles()
         .filter(|profile| {
-            crate::app::import::single_tag::profile_fit(profile, group_tag, &imported)
+            crate::app::import::single_tag::profile_fit(*profile, group_tag, &imported)
                 .is_some_and(|fit| fit.is_identical())
         })
-        .copied()
         .collect::<Vec<_>>();
+    let listed = |several: &[GameId]| several.iter().map(|game| game.as_str()).collect::<Vec<_>>().join(", ");
     match matches.as_slice() {
         [] => None,
         [only] => Some((
-            (*only).to_owned(),
+            *only,
             format!("Its layout matches {only} and no other profile"),
+            true,
         )),
+        // The destination fitting settles it, as it does for a single tag:
+        // the bytes are already the shape it reads, and taking the first
+        // profile in table order converted a Reach tag through Halo 3 instead
+        // of copying it.
+        several if target_game.is_some_and(|target| several.contains(&target)) => {
+            let target = target_game.unwrap_or(several[0]);
+            Some((
+                target,
+                format!(
+                    "Its layout fits {} ({}), including {target}, where it is going",
+                    several.len(),
+                    listed(several)
+                ),
+                true,
+            ))
+        }
         several => Some((
-            several[0].to_owned(),
+            several[0],
             format!(
                 "Its layout fits {} equally well ({}) — confirm which one it is",
                 several.len(),
-                several.join(", ")
+                listed(several)
             ),
+            false,
         )),
     }
 }
@@ -911,7 +1089,7 @@ impl Model {
             return false;
         }
         self.source().is_some_and(|source| {
-            matches!(source.source, TagSource::LooseFolder { .. }) && source.game.is_some()
+            source.source.is_loose_folder() && source.game.is_some()
         })
     }
 }
@@ -921,31 +1099,71 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    /// A folder's stamp, taken on the walk that counts its tags, is the one
+    /// `source_stamp` gives, so a staged conversion still matches it.
+    #[test]
+    fn a_folders_resolved_stamp_matches_its_source_stamp() {
+        let kit = crate::app::loose_fixture::LooseKit::new("resolve-stamp", "halo3_mcc");
+        let first = kit.write_mcc(r"objects\a", "bitmap", |_| {});
+        kit.write_mcc(r"objects\nested\b", "bitmap", |_| {});
+        let folder = first.parent().unwrap().to_path_buf();
+        std::fs::write(folder.join("notes.txt"), b"not a tag").unwrap();
+        let facts = resolve_import_source_job(&folder.display().to_string(), &[], &[], None)
+            .expect("resolve the folder");
+        assert_eq!(facts.tag_files, 2);
+        assert_eq!(facts.skipped_files, 1);
+        assert_eq!(facts.stamp, source_stamp(&folder));
+    }
+
+    /// A port that finishes into a kit the user has moved away from
+    /// refreshes that kit where it is, without taking them back to it; and
+    /// one that finishes during a scan waits for the scan rather than being
+    /// dropped.
+    #[test]
+    fn a_finished_port_refreshes_its_kit_without_moving_focus() {
+        let kit = crate::app::loose_fixture::LooseKit::new("refresh-after-port", "halo3_mcc");
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        let ported = app.model.kits[0].id;
+        let other = app.add_kit();
+        let ctx = egui::Context::default();
+
+        app.refresh_after_import(ported, &ctx);
+        assert_eq!(app.model.active_kit_id(), other, "focus stayed where the user is");
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(jobs.refreshing, "the ported kit's refresh started");
+        assert!(jobs.refresh_browser);
+
+        app.model.kits[0].index_jobs.refreshing = false;
+        app.model.kits[0].index_jobs.refresh_browser = false;
+        app.model.kits[0].scanning_entries = true;
+        app.refresh_after_import(ported, &ctx);
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(!jobs.refreshing, "nothing starts during a scan");
+        assert!(jobs.refresh_again, "the refresh waits for the scan");
+        assert!(jobs.refresh_browser);
+        assert_eq!(app.model.active_kit_id(), other);
+    }
+
     /// A kit closed while Import Tags was open on it is not written into:
     /// the window still names its tags folder, but nothing owns that folder
     /// in Baboon any more.
     #[test]
     fn an_import_into_a_closed_kit_is_refused() {
         let mut app = Baboon::for_test();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         app.install_loaded_source(LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("/nonexistent-baboon-import/tags"),
-                game,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
             game,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("/nonexistent-baboon-import/tags"),
+                    game,
+                    definitions_root: PathBuf::new(),
+                },
+                Vec::new(),
+            )
         });
         app.open_port_tags_dialog(None);
         assert!(app.dialogs.get::<TagImportDialog>().is_some(), "{}", app.model.status);
@@ -967,10 +1185,7 @@ mod tests {
     // Every number here is measured on this machine's installed kits, so it is a
     // profile rather than an assertion.
 
-    fn kit(name: &str) -> Option<PathBuf> {
-        let path = PathBuf::from("D:/SteamLibrary/steamapps/common")
-            .join(name)
-            .join("tags");
+    fn kit(path: PathBuf) -> Option<PathBuf> {
         path.is_dir().then_some(path)
     }
 
@@ -990,8 +1205,10 @@ mod tests {
     #[test]
     #[ignore = "diagnostic; needs H3EK and HREK"]
     fn report_where_a_single_bitmap_conversion_spends_its_time() {
-        let (Some(source_tags), Some(target_tags)) = (kit("H3EK"), kit("HREK")) else {
-            eprintln!("skipping: needs H3EK and HREK under D:/SteamLibrary");
+        let (Some(source_tags), Some(target_tags)) =
+            (kit(crate::core::test_kits::h3ek_tags()), kit(crate::core::test_kits::hrek_tags()))
+        else {
+            eprintln!("skipping: set BLAM_TEST_H3EK and BLAM_TEST_HREK to the kits' tags folders");
             return;
         };
         let definitions = locate_definitions_root();
@@ -1038,12 +1255,13 @@ mod tests {
 
         // With templates: this is what the dialog does today.
         let clock = Instant::now();
-        let with = blam_tags::convert::analyze_conversion_with_templates(
+        let with = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             Some(&templates),
+            &blam_tags::convert::ConversionOptions::default(),
         );
         let with_ms = clock.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
@@ -1065,12 +1283,13 @@ mod tests {
         // Second call on the same index: the byte cache should make it ~free, which
         // tells us whether the cost is finding the template or converting the tag.
         let clock = Instant::now();
-        let _ = blam_tags::convert::analyze_conversion_with_templates(
+        let _ = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             Some(&templates),
+            &blam_tags::convert::ConversionOptions::default(),
         );
         eprintln!(
             "analyze again (template cached): {:>8.0} ms",
@@ -1079,12 +1298,13 @@ mod tests {
 
         // Without templates: isolates the conversion itself from template hunting.
         let clock = Instant::now();
-        let _ = blam_tags::convert::analyze_conversion_with_templates(
+        let _ = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             None,
+            &blam_tags::convert::ConversionOptions::default(),
         );
         eprintln!(
             "analyze WITHOUT templates:       {:>8.0} ms",
@@ -1102,8 +1322,8 @@ mod tests {
     #[test]
     #[ignore = "diagnostic; needs HREK"]
     fn report_how_deep_the_template_hunt_has_to_dig() {
-        let Some(target_tags) = kit("HREK") else {
-            eprintln!("skipping: needs HREK");
+        let Some(target_tags) = kit(crate::core::test_kits::hrek_tags()) else {
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         };
         let all = blam_tags::convert::walk_files(&target_tags);
@@ -1159,8 +1379,8 @@ mod tests {
     #[test]
     #[ignore = "diagnostic; needs HREK"]
     fn report_whether_smallest_first_finds_a_template_sooner() {
-        let Some(target_tags) = kit("HREK") else {
-            eprintln!("skipping: needs HREK");
+        let Some(target_tags) = kit(crate::core::test_kits::hrek_tags()) else {
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         };
         let all = blam_tags::convert::walk_files(&target_tags);
@@ -1227,19 +1447,19 @@ mod tests {
     /// with Reach, in both directions.
     #[test]
     fn import_sources_are_the_profiles_that_convert_into_this_kit() {
-        let into_reach = import_sources_for("haloreach_mcc");
-        assert!(into_reach.contains(&"halo3_mcc"));
-        assert!(into_reach.contains(&GameId::CampaignEvolved.as_str()));
-        assert!(!into_reach.contains(&"haloreach_mcc"));
+        let into_reach = import_sources_for(GameId::HaloReach);
+        assert!(into_reach.contains(&GameId::Halo3));
+        assert!(into_reach.contains(&GameId::CampaignEvolved));
+        assert!(!into_reach.contains(&GameId::HaloReach));
 
-        let into_evolved = import_sources_for(GameId::CampaignEvolved.as_str());
-        assert_eq!(into_evolved, vec![CAMPAIGN_EVOLVED_PARENT]);
+        let into_evolved = import_sources_for(GameId::CampaignEvolved);
+        assert_eq!(into_evolved.iter().map(|game| game.as_str()).collect::<Vec<_>>(), vec![CAMPAIGN_EVOLVED_PARENT]);
 
-        let into_halo3 = import_sources_for("halo3_mcc");
-        assert!(into_halo3.contains(&"haloce_mcc"));
-        assert!(into_halo3.contains(&"halo2_mcc"));
+        let into_halo3 = import_sources_for(GameId::Halo3);
+        assert!(into_halo3.contains(&GameId::HaloCe));
+        assert!(into_halo3.contains(&GameId::Halo2));
         assert!(
-            !into_halo3.contains(&GameId::CampaignEvolved.as_str()),
+            !into_halo3.contains(&GameId::CampaignEvolved),
             "Campaign Evolved converts only with Reach"
         );
     }
@@ -1252,28 +1472,140 @@ mod tests {
     #[test]
     fn a_path_inside_a_configured_kit_names_its_game() {
         let roots = vec![
-            ("halo3_mcc".to_owned(), PathBuf::from("D:/Steam/H3EK")),
+            (GameId::Halo3, PathBuf::from("D:/Steam/H3EK")),
             (
-                "haloreach_mcc".to_owned(),
+                GameId::HaloReach,
                 PathBuf::from("D:/Steam/H3EK/nested/HREK"),
             ),
         ];
-        let (game, why) = detect_import_game(
+        let (game, why, settled) = detect_import_game(
             Path::new("D:/Steam/H3EK/tags/objects/foo.weapon"),
             &roots,
             None,
+            None,
         )
         .expect("a path inside a kit is identifiable");
-        assert_eq!(game, "halo3_mcc");
+        assert_eq!(game, GameId::Halo3);
         assert!(why.contains("halo3_mcc"), "{why}");
+        assert!(settled, "the kit a path is in is a fact, not a guess");
 
-        let (nested, _) = detect_import_game(
+        let (nested, _, _) = detect_import_game(
             Path::new("D:/Steam/H3EK/nested/HREK/tags/objects/foo.weapon"),
             &roots,
             None,
+            None,
         )
         .expect("the deeper kit wins");
-        assert_eq!(nested, "haloreach_mcc");
+        assert_eq!(nested, GameId::HaloReach);
+    }
+
+    /// A game picked by hand is kept when the same path is checked again (as
+    /// leaving the path box does) and the tags still do not settle it.
+    #[test]
+    fn a_game_chosen_by_hand_survives_checking_the_same_path_again() {
+        let kit = crate::app::loose_fixture::LooseKit::new("port-hand-choice", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        app.open_port_tags_dialog(None);
+        let source = PathBuf::from("/port-hand-choice/download");
+        let input = source.display().to_string();
+        let facts = |settled: bool| ImportSourceFacts {
+            path: source.clone(),
+            is_folder: true,
+            tag_files: 1,
+            skipped_files: 0,
+            detected_game: None,
+            game_is_settled: settled,
+            game_from_kit: false,
+            stamp: 0,
+            included_stamp: None,
+            layout: crate::core::kit_import::SourceLayout {
+                tags_root: source.clone(),
+                picked: source.clone(),
+                data: None,
+            },
+        };
+        let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_input = input.clone();
+        app.handle_import_source_resolved(input.clone(), Ok(facts(false)), &egui::Context::default());
+        let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_game = GameId::Halo2;
+        dialog.source_game_by_hand = true;
+        app.handle_import_source_resolved(input, Ok(facts(false)), &egui::Context::default());
+        assert_eq!(app.dialogs.get::<TagImportDialog>().unwrap().source_game, GameId::Halo2);
+    }
+
+    /// A tag inside an open kit that is not the configured one for its game
+    /// is still known by where it sits, not guessed from its content.
+    #[test]
+    fn a_path_inside_an_open_kit_names_its_game() {
+        let kit = crate::app::loose_fixture::LooseKit::new("port-open-kit-detect", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        app.model.prefs.custom_editing_kit_profiles.clear();
+        let roots = detection_kit_roots(&app.model);
+        let detected = detect_import_game(&kit.path("objects\\props"), &roots, None, None);
+        assert_eq!(detected.map(|(game, _, settled)| (game, settled)), Some((GameId::Halo3, true)));
+    }
+
+    /// Conversion progress belongs to the Port Tags window. Writing it to the
+    /// shared status bar left "Converting tags: ..." there after the run.
+    #[test]
+    fn conversion_progress_reaches_the_window_and_leaves_the_status_bar_alone() {
+        let kit = crate::app::loose_fixture::LooseKit::new("port-progress-status", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        app.open_port_tags_dialog(None);
+        app.model.info("Saved");
+        let run = Arc::new(AtomicBool::new(false));
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.stage_stop =
+            Some(crate::app::import::port_convert::StopOnDrop::new(run.clone()));
+        app.handle_folder_conversion_progress(crate::app::shell::FolderConversionProgress {
+            run: crate::app::import::conversion::run_id(&run),
+            phase: "Converting tags".to_owned(),
+            current: "objects\\a".to_owned(),
+            processed: 1,
+            total: 2,
+            converted: 1,
+            failed: 0,
+        });
+        assert_eq!(app.model.status, "Saved");
+        let dialog = app.dialogs.get::<TagImportDialog>().unwrap();
+        assert_eq!(dialog.progress.as_ref().map(|progress| progress.processed), Some(1));
+
+        // A message from a run the window has let go of is not drawn.
+        let superseded = Arc::new(AtomicBool::new(true));
+        app.handle_folder_conversion_progress(crate::app::shell::FolderConversionProgress {
+            run: crate::app::import::conversion::run_id(&superseded),
+            phase: "Converting tags".to_owned(),
+            current: "objects\\old".to_owned(),
+            processed: 9,
+            total: 9,
+            converted: 9,
+            failed: 0,
+        });
+        let dialog = app.dialogs.get::<TagImportDialog>().unwrap();
+        assert_eq!(dialog.progress.as_ref().map(|progress| progress.processed), Some(1));
+    }
+
+    #[test]
+    fn a_path_typed_while_a_check_ran_is_checked_when_the_old_answer_lands() {
+        let kit = crate::app::loose_fixture::LooseKit::new("port-stale-resolve", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        app.open_port_tags_dialog(None);
+        let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_input = "/port-stale-resolve/newer".to_owned();
+        dialog.resolving = true;
+        app.handle_import_source_resolved(
+            "/port-stale-resolve/older".to_owned(),
+            Err("gone".to_owned()),
+            &egui::Context::default(),
+        );
+        assert!(
+            app.dialogs.get::<TagImportDialog>().unwrap().resolving,
+            "the newer path is being checked"
+        );
     }
 
     /// A path outside every kit, with nothing to sample, is honestly unknown
@@ -1283,7 +1615,8 @@ mod tests {
         assert!(
             detect_import_game(
                 Path::new("C:/somewhere/else/foo.weapon"),
-                &[("halo3_mcc".to_owned(), PathBuf::from("D:/Steam/H3EK"))],
+                &[(GameId::Halo3, PathBuf::from("D:/Steam/H3EK"))],
+                None,
                 None,
             )
             .is_none()
@@ -1320,6 +1653,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_tag_that_fits_its_destination_among_several_is_taken_as_the_destinations() {
+        let definitions = locate_definitions_root();
+        let path = crate::core::test_kits::unique_temp_path("import_target").with_extension("weapon");
+        let mut tag = TagFile::new(definitions.join("halo3_mcc/weapon.json")).unwrap();
+        apply_editing_kit_mcc_header(&mut tag, "halo3_mcc").unwrap();
+        tag.write_atomic(&path).unwrap();
+        let read = TagFile::read_from_bytes(&fs::read(&path).unwrap()).unwrap();
+        let fitting: Vec<GameId> = conversion_profiles()
+            .filter(|profile| {
+                crate::app::import::single_tag::profile_fit(*profile, read.header.group_tag, &read)
+                    .is_some_and(|fit| fit.is_identical())
+            })
+            .collect();
+        for &target in &fitting {
+            let (game, why, settled) =
+                detect_import_game(&path, &[], Some(&path), Some(target)).expect("the tag fits");
+            assert_eq!(game, target, "{why}");
+            assert!(settled, "{why}");
+        }
+        let _ = fs::remove_file(&path);
+    }
+
     /// Resolving a folder counts what is actually in it, and says so honestly
     /// when it cannot tell which game the tags are from.
     ///
@@ -1329,14 +1685,7 @@ mod tests {
     #[test]
     fn resolving_a_folder_counts_tags_and_skips_everything_else() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_import_resolve_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("import_resolve");
         let nested = root.join("weapons/nested");
         fs::create_dir_all(&nested).unwrap();
         let mut tag = TagFile::new(definitions.join("halo3_mcc/weapon.json")).unwrap();
@@ -1345,8 +1694,7 @@ mod tests {
         tag.write_atomic(nested.join("pistol.weapon")).unwrap();
         fs::write(root.join("readme.txt"), b"not a tag").unwrap();
 
-        let names = TagNameIndex::load_from_definitions(&definitions);
-        let facts = resolve_import_source_job(&root.display().to_string(), &[], &[], &names).unwrap();
+        let facts = resolve_import_source_job(&root.display().to_string(), &[], &[], None).unwrap();
         assert!(facts.is_folder);
         assert_eq!(facts.tag_files, 2, "recurses into subfolders");
         assert_eq!(facts.skipped_files, 1, "the text file is not a tag");
@@ -1357,18 +1705,23 @@ mod tests {
             &root.join("weapons/rifle.weapon").display().to_string(),
             &[],
             &[],
-            &names,
+            None,
         )
         .unwrap();
         assert!(!one.is_folder);
         assert_eq!(one.tag_files, 1);
+        // A guess among several profiles does not lock the Source game box.
+        if one.detected_game.as_ref().is_some_and(|(_, why)| why.contains("equally well")) {
+            assert!(!one.game_is_settled);
+        }
 
         // Nothing points at a kit, so the profile is a question, not an answer.
         // The tag's layout is genuinely ambiguous across MCC profiles, which is
         // exactly why the dialog keeps the combo box.
-        if let Some((_, why)) = one.detected_game {
-            assert!(why.contains("layout"), "{why}");
-        }
+        let (_, why) = one
+            .detected_game
+            .expect("a Halo 3 weapon's layout fits at least its own profile");
+        assert!(why.contains("layout"), "{why}");
 
         // A path that names nothing is an error rather than an empty folder.
         assert!(
@@ -1376,14 +1729,14 @@ mod tests {
                 &root.join("no/such/place").display().to_string(),
                 &[],
                 &[],
-                &names
+                None,
             )
             .is_err()
         );
         // A file that is not a tag is refused outright, rather than counted as
         // a zero-tag import that would silently write nothing.
         assert!(
-            resolve_import_source_job(&root.join("readme.txt").display().to_string(), &[], &[], &names)
+            resolve_import_source_job(&root.join("readme.txt").display().to_string(), &[], &[], None)
                 .is_err()
         );
 
@@ -1399,14 +1752,7 @@ mod tests {
     #[test]
     fn a_folder_import_recreates_the_source_shape_under_the_destination() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_folder_import_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("folder_import");
         // A Halo 3 kit laid out the way a real one is, and a Reach kit to import
         // into.
         let source_folder = root.join("H3EK/tags/objects/characters/jackal");
@@ -1422,7 +1768,7 @@ mod tests {
             .expect("a plain destination inside the kit");
         let (tx, _rx) = mpsc::channel();
         let report = run_folder_conversion_job(
-            FolderConversionJob {
+            &FolderConversionJob {
                 source: TagSource::LooseFolder {
                     root: plan.source_root,
                     game: Some(GameId::Halo3),
@@ -1434,8 +1780,8 @@ mod tests {
                     destination_label: plan.destination_label,
                     destination_parent: plan.destination_parent,
                 },
-                source_game: "halo3_mcc".to_owned(),
-                target_game: "haloreach_mcc".to_owned(),
+                source_game: GameId::Halo3,
+                target_game: GameId::HaloReach,
                 target_tags_root: target_tags.clone(),
                 templates_root: None,
                 kit_roots: HashMap::new(),
@@ -1471,6 +1817,13 @@ mod tests {
     /// Both directions matter and neither is exotic: importing a kit's own
     /// `tags` folder into that same kit is the obvious mistake, and it would
     /// otherwise be a run that reads what it is writing.
+    #[test]
+    fn an_overlap_spelled_in_another_letter_case_is_still_refused() {
+        let source = Path::new("d:/h3ek/tags/objects");
+        assert!(plan_folder_import(source, Path::new("D:/H3EK/Tags"), "objects/imported").is_err());
+        assert!(plan_folder_import(source, Path::new("D:/H3EK/Tags"), "Objects").is_err());
+    }
+
     #[test]
     fn an_overlapping_import_is_refused_in_both_directions() {
         let source = Path::new("D:/H3EK/tags/objects");
@@ -1508,14 +1861,7 @@ mod tests {
     #[test]
     fn a_kit_root_is_taken_as_given_and_its_template_is_found() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_routed_roots_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("routed_roots");
         // Deliberately *not* named `tags`, which is what made the double resolve
         // visible; a folder called `tags` would have hidden it.
         let target_root = root.join("reach_content");
@@ -1534,8 +1880,8 @@ mod tests {
         let mut cache = NativeTemplateCache::default();
         let draft = convert_tag_routed(
             &source,
-            "halo3_mcc",
-            "haloreach_mcc",
+            GameId::Halo3,
+            GameId::HaloReach,
             &definitions,
             &kit_roots,
             &mut cache,
@@ -1557,23 +1903,24 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// A pair the converter refuses is routed through the engines between them.
+    /// A pair the converter refuses is routed through the engines between them,
+    /// and a pair it accepts goes direct.
     ///
-    /// Baboon's own half of the fallback, not the engine's: the early return for
-    /// pairs with nothing in between is what would silently turn routing back
-    /// off, and it returns the direct refusal, which looks exactly like routing
-    /// having been tried and failed.
+    /// Baboon's own half of the fallback, not the engine's. Not pinned here: the
+    /// early return for a refused pair with nothing between its profiles, which
+    /// gives back the direct refusal. Reaching it needs a tag the direct
+    /// converter refuses between adjacent profiles, and none is known.
     #[test]
     fn a_refused_pair_falls_back_to_a_route() {
         let definitions = locate_definitions_root();
-        // Reach has no `pixels offset` field, so a Halo 2 bitmap's pixels have
-        // nothing indexing them there and the catalog refuses the pair by name.
+        // A Halo 2 bitmap carried straight to Reach crashed the Reach mod tools,
+        // so the catalog refuses the pair by name.
         let bitmap = TagFile::new(definitions.join("halo2_mcc/bitmap.json")).unwrap();
         let mut cache = NativeTemplateCache::default();
         let draft = convert_tag_routed(
             &bitmap,
-            "halo2_mcc",
-            "haloreach_mcc",
+            GameId::Halo2,
+            GameId::HaloReach,
             &definitions,
             &HashMap::new(),
             &mut cache,
@@ -1582,13 +1929,14 @@ mod tests {
         .expect("the refusal should be routed around, not surfaced");
         assert_eq!(draft.route, vec!["halo2_mcc", "halo3_mcc", "haloreach_mcc"]);
 
-        // Adjacent profiles have nothing between them, so a refusal there is
-        // final and must come back as itself rather than as a routing report.
+        // A pair the direct converter accepts goes direct, with no route. (The
+        // early return for a refused pair with nothing between its profiles is
+        // not exercised here: that needs a tag the direct converter refuses.)
         let weapon = TagFile::new(definitions.join("halo3_mcc/weapon.json")).unwrap();
         let direct = convert_tag_routed(
             &weapon,
-            "halo3_mcc",
-            "halo3odst_mcc",
+            GameId::Halo3,
+            GameId::Halo3Odst,
             &definitions,
             &HashMap::new(),
             &mut cache,
@@ -1610,10 +1958,10 @@ mod tests {
     /// to lose, so only a real one reaches this path.
     #[test]
     fn a_lossy_tag_is_held_back_with_its_losses_rather_than_failed() {
-        let h3 = PathBuf::from("D:/SteamLibrary/steamapps/common/H3EK/tags");
-        let reach = PathBuf::from("D:/SteamLibrary/steamapps/common/HREK/tags");
+        let h3 = crate::core::test_kits::h3ek_tags();
+        let reach = crate::core::test_kits::hrek_tags();
         if !h3.is_dir() || !reach.is_dir() {
-            eprintln!("skipping: needs H3EK and HREK");
+            eprintln!("skipping: set BLAM_TEST_H3EK and BLAM_TEST_HREK to the kits' tags folders");
             return;
         }
         let definitions = locate_definitions_root();
@@ -1648,8 +1996,8 @@ mod tests {
             };
             match convert_tag_outcome(
                 &tag,
-                "halo3_mcc",
-                "haloreach_mcc",
+                GameId::Halo3,
+                GameId::HaloReach,
                 &definitions,
                 &kit_roots,
                 &mut cache,
@@ -1694,24 +2042,25 @@ mod tests {
         let mut cache = NativeTemplateCache::default();
         let outcome = convert_tag_outcome(
             &source,
-            "halo3_mcc",
-            "haloreach_mcc",
+            GameId::Halo3,
+            GameId::HaloReach,
             &definitions,
             &HashMap::new(),
             &mut cache,
         );
         assert!(matches!(outcome, ConversionOutcome::Clean(_)));
-        assert!(outcome.losses().is_empty());
     }
 
-    /// A configured kit whose game is not a conversion profile (Campaign Evolved
-    /// is configured as a containers folder, not a loose kit) must not be
+    /// A configured kit whose game is not a conversion profile must not be
     /// reported as the source of a loose tag that merely lives beneath it.
+    /// (Campaign Evolved is a conversion profile, so a loose tag under a
+    /// configured Campaign Evolved folder is reported as Campaign Evolved's;
+    /// this uses a game id no profile has.)
     #[test]
     fn a_kit_root_that_is_not_a_conversion_profile_is_ignored() {
-        let roots = vec![("some_unshipped_game".to_owned(), PathBuf::from("D:/Kits/X"))];
+        let roots = vec![(GameId::Halo5, PathBuf::from("D:/Kits/X"))];
         assert!(
-            detect_import_game(Path::new("D:/Kits/X/tags/foo.weapon"), &roots, None,).is_none()
+            detect_import_game(Path::new("D:/Kits/X/tags/foo.weapon"), &roots, None, None).is_none()
         );
     }
 }

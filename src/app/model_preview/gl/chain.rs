@@ -3,14 +3,17 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::pass_state::PassState;
+use super::pass_state::{PassState, TextureUnit};
+use super::program::Linked;
 use super::scope::PostScope;
-use super::target::ColorTarget;
+use super::screen::screen_program;
+use super::target::{ColorTarget, FailedAt, Made, Sampling, Texels};
 
-/// The program a chain draws every pass with, and what a pass that adds
-/// nothing leaves bound (the program samples `added` regardless).
+/// The program a chain draws every pass with, its uniforms looked up once,
+/// and what a pass that adds nothing leaves bound (the program samples
+/// `added` regardless).
 pub(in crate::app::model_preview) struct ScreenChain {
-    pub(in crate::app::model_preview) program: glow::NativeProgram,
+    pub(in crate::app::model_preview) program: Linked,
     pub(in crate::app::model_preview) nothing: Option<glow::NativeTexture>,
 }
 
@@ -20,7 +23,109 @@ pub(in crate::app::model_preview) struct ChainRun {
     input: glow::NativeTexture,
 }
 
+/// A bloom's surfaces, every one RGBA16F and filtered at its edge-clamped
+/// texels, made in the order of `sizes` and deleted in that order, and the
+/// frame they were sized for.
+pub(in crate::app::model_preview) struct SurfaceSet<const N: usize> {
+    pub(in crate::app::model_preview) targets: [ColorTarget; N],
+    pub(in crate::app::model_preview) frame: [i32; 2],
+}
+
+impl<const N: usize> SurfaceSet<N> {
+    /// The surfaces for `frame`, of `sizes`, or none (and nothing left made)
+    /// when one cannot be made.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn new(
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: [[i32; 2]; N],
+    ) -> Option<Self> {
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { super::current::CurrentGl::assume_current(gl) });
+        let mut targets = Vec::with_capacity(N);
+        for size in sizes {
+            targets.push(made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)?);
+        }
+        let targets = targets.try_into().ok()?;
+        made.keep();
+        Some(Self { targets, frame })
+    }
+
+    /// Keeps surfaces for `frame` in `slot`: those held when they are that
+    /// size, otherwise the held ones deleted and new ones made of
+    /// `sizes(frame)` (none when they fail; a size that fails is asked for
+    /// again next time).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure(
+        slot: &mut Option<Self>,
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: impl FnOnce([i32; 2]) -> [[i32; 2]; N],
+    ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe { Self::ensure_once(slot, &mut FailedAt::default(), gl, frame, sizes) };
+    }
+
+    /// [`Self::ensure`], but a frame size whose surfaces failed is not asked
+    /// for again until the frame changes size (`failed` remembers it).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure_once(
+        slot: &mut Option<Self>,
+        failed: &mut FailedAt<[i32; 2]>,
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: impl FnOnce([i32; 2]) -> [[i32; 2]; N],
+    ) {
+        if slot.as_ref().is_none_or(|held| held.frame != frame) {
+            if let Some(old) = slot.take() {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+                unsafe { old.delete(gl) };
+            }
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            *slot = failed.make(frame, || unsafe { Self::new(gl, frame, sizes(frame)) });
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        for target in self.targets {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { target.delete(gl) };
+        }
+    }
+}
+
 impl ScreenChain {
+    /// A chain drawing every pass through the full-screen program of
+    /// `fragment`, `nothing` bound where a pass adds nothing; none when the
+    /// program does not build.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn with_fragment(
+        gl: &glow::Context,
+        fragment: &str,
+        nothing: Option<glow::NativeTexture>,
+    ) -> Option<Self> {
+        Some(Self {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            program: Linked::new(unsafe { screen_program(gl, fragment) }?),
+            nothing,
+        })
+    }
+
     /// Begin a run reading `input`: the state found is kept, then no
     /// scissor, depth test or blend, every channel written, the program and
     /// `vertex_array` bound, `source` on unit 0 and `added` on unit 1, and
@@ -36,9 +141,10 @@ impl ScreenChain {
         vertex_array: glow::NativeVertexArray,
         input: glow::NativeTexture,
     ) -> ChainRun {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let scope = PostScope::capture(gl);
-            chain_state(self.program, vertex_array).apply(gl);
+            let scope = PostScope::capture(super::current::CurrentGl::assume_current(gl));
+            chain_state(self.program.program, vertex_array).apply(gl);
             gl.uniform_1_i32(self.uniform(gl, "source").as_ref(), 0);
             gl.uniform_1_i32(self.uniform(gl, "added").as_ref(), 1);
             gl.bind_texture(glow::TEXTURE_2D, Some(input));
@@ -49,7 +155,7 @@ impl ScreenChain {
         }
     }
 
-    /// The program's uniform `name`.
+    /// The program's uniform `name`, asked of GL the first time only.
     ///
     /// # Safety
     ///
@@ -59,7 +165,8 @@ impl ScreenChain {
         gl: &glow::Context,
         name: &str,
     ) -> Option<glow::NativeUniformLocation> {
-        unsafe { gl.get_uniform_location(self.program, name) }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe { self.program.location(gl, name) }
     }
 
     /// One pass into `target`, at its size: `source` on unit 0, `added` (or
@@ -76,11 +183,12 @@ impl ScreenChain {
         added: Option<glow::NativeTexture>,
         uniforms: impl FnOnce(&dyn Fn(&str) -> Option<glow::NativeUniformLocation>),
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(0, 0, target.size[0], target.size[1]);
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, added.or(self.nothing))
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, added.or(self.nothing))
                 .bind_texture(glow::TEXTURE_2D, Some(source))
                 .apply(gl);
             uniforms(&|name| self.uniform(gl, name));
@@ -100,11 +208,13 @@ impl ScreenChain {
         &self,
         gl: &glow::Context,
         target: &ColorTarget,
-        pass: i32,
+        pass: impl Into<i32>,
         source: (glow::NativeTexture, [i32; 2]),
         added: Option<glow::NativeTexture>,
         scale: [f32; 4],
     ) {
+        let pass = pass.into();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.pass(gl, target, source.0, added, |uniform| {
                 gl.uniform_1_i32(uniform("pass").as_ref(), pass);
@@ -131,9 +241,10 @@ impl ScreenChain {
         gl: &glow::Context,
         surface: &ColorTarget,
         scratch: &ColorTarget,
-        [horizontal, kernel]: [i32; 2],
+        [horizontal, kernel]: [impl Into<i32>; 2],
         scale: [f32; 4],
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.indexed_pass(
                 gl,
@@ -164,19 +275,20 @@ impl ScreenChain {
     pub(in crate::app::model_preview) unsafe fn end(
         &self,
         gl: &glow::Context,
-        run: ChainRun,
+        run: &ChainRun,
         scene: glow::NativeFramebuffer,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, None)
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, None)
                 .bind_texture(glow::TEXTURE_2D, Some(run.input))
                 .apply(gl);
             for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::NEAREST as i32);
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
-            run.scope.restore(gl);
+            run.scope.restore(super::current::CurrentGl::assume_current(gl));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene));
         }
     }
@@ -207,9 +319,19 @@ mod gl_tests {
         use crate::app::model_preview::gl::chain::ScreenChain;
         use crate::app::model_preview::gl::link::link;
         use crate::app::model_preview::gl::target::{ColorTarget, Sampling, Texels};
-        const VERTEX: &str = "#version 410\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n";
-        const FRAGMENT: &str = "#version 410\nuniform sampler2D source;\nuniform sampler2D added;\nout vec4 colour;\nvoid main() { colour = texelFetch(source, ivec2(0), 0) + texelFetch(added, ivec2(0), 0); }\n";
+        const VERTEX: &str = concat!(
+            "#version 410\n",
+            "void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n",
+        );
+        const FRAGMENT: &str = concat!(
+            "#version 410\n",
+            "uniform sampler2D source;\n",
+            "uniform sampler2D added;\n",
+            "out vec4 colour;\n",
+            "void main() { colour = texelFetch(source, ivec2(0), 0) + texelFetch(added, ivec2(0), 0); }\n",
+        );
         let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let program = link(
                 &gl,
@@ -221,19 +343,19 @@ mod gl_tests {
             )
             .unwrap();
             let chain = ScreenChain {
-                program,
+                program: crate::app::model_preview::gl::program::Linked::new(program),
                 nothing: None,
             };
             let vertex_array = gl.create_vertex_array().unwrap();
             let [scene, input, target] = [(); 3]
-                .map(|_| ColorTarget::new(&gl, [4, 4], Texels::RGBA8, Sampling::NEAREST).unwrap());
+                .map(|_| ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST).unwrap());
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(1, 1, 2, 2);
             gl.enable(glow::SCISSOR_TEST);
             let run = chain.begin(&gl, vertex_array, input.texture);
             assert!(!gl.is_enabled(glow::SCISSOR_TEST));
             chain.pass(&gl, &target, input.texture, Some(scene.texture), |_| {});
-            chain.end(&gl, run, scene.framebuffer);
+            chain.end(&gl, &run, scene.framebuffer);
             let mut viewport = [0; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
             assert_eq!(viewport, [1, 1, 2, 2]);

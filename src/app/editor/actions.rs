@@ -1,8 +1,8 @@
 //! What the tag editor asks of the app between frames: Campaign Evolved sound
-//! bindings, model textures, TSV paste, field docs, and confirming destructive
-//! block edits.
+//! bindings, TSV paste, field docs, and confirming destructive block edits.
 
 use super::*;
+use std::fmt::Write as _;
 
 impl Baboon {
     /// Resolve (and cache) the Wwise media a Campaign Evolved `sound` tag binds
@@ -17,20 +17,56 @@ impl Baboon {
         tag_key: &str,
         entry: &TagEntry,
     ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
+        match self.ce_sound_package(kit_index, tag_key, entry) {
+            std::ops::ControlFlow::Break(answer) => answer,
+            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
+        }
+    }
+
+    /// [`Self::ce_sound_binding`] for the kit's own entry with `tag_key`,
+    /// borrowed rather than copied out of the kit first (a tag pane asks every
+    /// frame). `None` when the kit has no such entry.
+    pub(in crate::app) fn ce_sound_binding_for_key(
+        &mut self,
+        kit_index: usize,
+        tag_key: &str,
+    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
+        let flow = {
+            let entry = self.model.kits[kit_index].entry_for_key(tag_key)?;
+            self.ce_sound_package(kit_index, tag_key, entry)
+        };
+        match flow {
+            std::ops::ControlFlow::Break(answer) => answer,
+            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
+        }
+    }
+
+    /// What [`Self::ce_sound_binding`] can answer without walking anything:
+    /// `Break` with the answer (not a sound, a cached binding, not in a
+    /// container), or `Continue` with the cooked package to walk.
+    fn ce_sound_package(
+        &self,
+        kit_index: usize,
+        tag_key: &str,
+        entry: &TagEntry,
+    ) -> std::ops::ControlFlow<Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>>, String> {
         use crate::core::source::ce_audio;
+        use std::ops::ControlFlow;
 
         if !crate::app::editor::is_sound_group(entry.group_tag) {
-            return None;
+            return ControlFlow::Break(None);
         }
         if let Some(hit) = self.views[self.model.kits[kit_index].id].caches.ce_sound_bindings.get(tag_key) {
-            return Some(hit.clone());
+            return ControlFlow::Break(Some(hit.clone()));
         }
 
         let TagEntryLocation::Container { rel_path, .. } = &entry.location else {
-            return None;
+            return ControlFlow::Break(None);
         };
-        let package = ce_audio::tag_package_for_rel_path(rel_path)?;
-        self.ce_binding_for_package(kit_index, tag_key, &package)
+        match ce_audio::tag_package_for_rel_path(rel_path) {
+            Some(package) => ControlFlow::Continue(package),
+            None => ControlFlow::Break(None),
+        }
     }
 
     /// The Wwise binding of a `sound` tag reached by *reference* rather than by
@@ -81,7 +117,7 @@ impl Baboon {
             return None;
         }
         if self.ce_usmap.is_none() {
-            match blam_tags::iostore::usmap::Usmap::meteorite() {
+            match blam_tags::iostore::object::usmap::Usmap::meteorite() {
                 Ok(u) => self.ce_usmap = Some(std::sync::Arc::new(u)),
                 Err(err) => {
                     eprintln!("campaign evolved: could not parse bundled usmap: {err}");
@@ -102,18 +138,15 @@ impl Baboon {
         };
 
         // The pak set is needed for events whose media is cooked inside a
-        // SoundBank. A decode worker holds the lock only while it reads a
-        // file's bytes.
+        // SoundBank. The resolve locks the shared store only for each bank
+        // it reads, so a decode worker is not held up by the package walk.
         let store = self.audio.ce_media.clone();
-        let mut store = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let binding = std::sync::Arc::new(ce_audio::resolve_sound_binding(
             containers,
             packages,
             &usmap,
             package,
-            Some((root.as_path(), &mut store)),
+            Some((root.as_path(), &*store)),
         ));
         self.views[self.model.kits[kit_index].id]
             .caches.ce_sound_bindings
@@ -135,14 +168,28 @@ impl Baboon {
             Some(TagSource::IoStoreContainerSet { root, .. }) => root.clone(),
             _ => return,
         };
+        // A preview that cannot resolve is recorded as failed for its clip,
+        // and leaves the status line alone: an idle player asks for its
+        // preview by itself, and would otherwise ask (and overwrite the
+        // status) every frame for as long as the tab is open.
+        let fail = |app: &mut Self, tab_key: String, reason: String| {
+            match (request.preview, request.clip.clone()) {
+                (true, Some(clip)) => app.audio.fail_preview(
+                    crate::app::audio::SoundOwner { kit: kit_id, key: tab_key },
+                    clip,
+                    reason,
+                ),
+                _ => app.model.warning(reason),
+            }
+        };
         let Some(binding) =
             self.ce_sound_binding_for_ref(kit_index, request.group_tag, &request.reference)
         else {
-            self.model.status = format!("{} not found in mounted containers", request.label);
+            fail(self, tab_key, format!("{} not found in mounted containers", request.label));
             return;
         };
         if binding.is_empty() {
-            self.model.status = format!("{} has no audio bound", request.label);
+            fail(self, tab_key, format!("{} has no audio bound", request.label));
             return;
         }
 
@@ -155,12 +202,13 @@ impl Baboon {
         if !request.extract {
             // Play the first permutation, matching the loose-folder player.
             let Some(first) = media.into_iter().next() else {
+                fail(self, tab_key, format!("{} has no audio for {language}", request.label));
                 return;
             };
             self.audio.pending.push_back(crate::app::audio::SoundRequest {
                 owner: Some(crate::app::audio::SoundOwner {
                     kit: kit_id,
-                    key: tab_key,
+                    key: tab_key.clone(),
                 }),
                 clip: request.clip.clone(),
                 preview: request.preview,
@@ -170,6 +218,15 @@ impl Baboon {
                     media: Box::new(first),
                 },
             });
+            // After the play, so it seeks the voice the play starts.
+            if let Some(seconds) = request.start.filter(|_| !request.preview) {
+                self.audio.pending.push_back(crate::app::audio::SoundRequest {
+                    owner: Some(crate::app::audio::SoundOwner { kit: kit_id, key: tab_key }),
+                    clip: None,
+                    preview: false,
+                    action: crate::app::audio::SoundAction::Seek(seconds),
+                });
+            }
             return;
         }
         let Some(base) = rfd::FileDialog::new()
@@ -178,128 +235,13 @@ impl Baboon {
         else {
             return;
         };
-        let items = media
-            .into_iter()
-            .map(|m| crate::app::export::sound_extract::ExtractItem {
-                out_path: base.join(format!(
-                    "{}.wav",
-                    crate::app::export::sound_extract::sanitize_component(&m.display_name())
-                )),
-                source: crate::app::export::sound_extract::ExtractSource::CeMedia {
-                    paks_root: paks_root.clone(),
-                    media: Box::new(m),
-                },
-            })
-            .collect();
+        let items = crate::app::export::sound_extract::ce_media_extract_items(&base, &paks_root, media);
         self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
+            skipped: 0,
             items,
             tags_root: None,
             label: request.label,
         });
-    }
-
-    /// Start resolving a loaded model's materials to textures, if it needs it.
-    ///
-    /// Idempotent and cheap to call every frame: it only spawns when a model is
-    /// loaded, a textured mode is on, it has no textures resolved for Game
-    /// Shaders as they are (`ModelPreviewData::textures_for`), and no job for
-    /// it is already running.
-    pub(in crate::app) fn maybe_request_model_textures(
-        &mut self,
-        kit_index: usize,
-        key: &str,
-        ctx: &egui::Context,
-    ) -> bool {
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get(key) else {
-            return false;
-        };
-        if !state.render_mode.uses_textures() || state.textures_pending {
-            return false;
-        }
-        let Some(Ok(data)) = state.data.as_ref() else {
-            return false;
-        };
-        let game_shaders = state.game_shaders;
-        if data.textures_for(game_shaders).is_some() || data.preview.materials.is_empty() {
-            return false;
-        }
-        let Some(source) = self.model.kits[kit_index]
-            .source
-            .as_ref()
-            .map(|source| source.source.clone())
-        else {
-            return false;
-        };
-        let materials = data.preview.materials.clone();
-        let kit_root = self.model.kits[kit_index].source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
-        let textures_id = data.textures_id;
-        let stamp = KitStamp {
-            kit: self.model.kits[kit_index].id,
-            generation: self.model.kits[kit_index].generation,
-        };
-        if let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) {
-            state.textures_pending = true;
-        }
-
-        let reads = self.model_preview_reads(kit_index, key);
-        let (key, panic_key) = (key.to_owned(), key.to_owned());
-        spawn_worker(
-            &self.tx,
-            ctx,
-            move || {
-                let _recording = crate::core::source::reads::record_reads(&reads);
-                WorkerMessage::ModelTexturesResolved {
-                    stamp,
-                    key,
-                    textures_id,
-                    game_shaders,
-                    textures: resolve_model_textures(&source, kit_root, &materials, game_shaders),
-                }
-            },
-            // No textures: the preview draws untextured, and stops waiting.
-            move |_| WorkerMessage::ModelTexturesResolved {
-                stamp,
-                key: panic_key,
-                textures_id,
-                game_shaders,
-                textures: Vec::new(),
-            },
-        );
-        true
-    }
-
-    pub(in crate::app) fn handle_model_textures_resolved(
-        &mut self,
-        stamp: KitStamp,
-        key: String,
-        textures_id: u64,
-        game_shaders: bool,
-        textures: Vec<MaterialTextures>,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(&key) else {
-            return true;
-        };
-        // The in-flight marker is cleared before the staleness check: a result
-        // dropped for a generation bump used to leave it set, and the preview
-        // then waited for it for good ("Loading shaders…", repainting every
-        // frame).
-        state.textures_pending = false;
-        if stale {
-            return true;
-        }
-        let Some(Ok(data)) = state.data.as_mut() else {
-            return true;
-        };
-        // The model was reloaded while this ran, and these textures are
-        // indexed against the materials of the old one.
-        if data.textures_id != textures_id {
-            return true;
-        }
-        !data.set_textures(textures, game_shaders)
     }
 
     /// Apply pasted TSV (header row = field names, one data row per element) to
@@ -326,6 +268,7 @@ impl Baboon {
         let tag_key = paste.tag_key.clone();
         let block_path = paste.block_path.clone();
         let text = paste.text.clone();
+        let opened_at = paste.opened_at;
 
         // Pasted references are written `path.extension`, and which group an
         // extension names depends on the game, so each is spelled out with
@@ -338,8 +281,12 @@ impl Baboon {
             self.set_tsv_paste_status("Tag is no longer open.");
             return;
         };
+        if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
+            self.set_tsv_paste_status("The tag changed shape since this was opened. Close it and choose Update Entries from TSV again.");
+            return;
+        }
         let Some(block) = doc
-            .tag
+            .tag()
             .root()
             .field_path(&block_path)
             .and_then(|field| field.as_block())
@@ -365,10 +312,7 @@ impl Baboon {
         let mut edits = Vec::new();
         let mut data_rows = 0usize;
         let mut skipped_rows = 0usize;
-        for (row_index, line) in lines.enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
+        for (row_index, line) in tsv_data_rows(lines) {
             data_rows += 1;
             if row_index >= element_count {
                 skipped_rows += 1;
@@ -411,7 +355,7 @@ impl Baboon {
 
         let summary =
             tsv_paste_summary(&applied.outcomes, applied_rows, skipped_rows, element_count);
-        self.model.status = summary.clone();
+        self.model.info(summary.clone());
         self.set_tsv_paste_status(&summary);
     }
 
@@ -421,17 +365,26 @@ impl Baboon {
         }
     }
 
-    /// The documentation overlay (help/units + explanations) for a group,
-    /// parsed once from its definition JSON and cached. `None` when the
-    /// definitions can't be located (e.g. non-loose sources).
-    /// Documentation overlay for `entry`'s group, resolved against `kit_index`
-    /// rather than the active kit — in a split the two panes can be different
-    /// games, whose definitions and group naming differ.
+    /// The documentation overlay (help/units + explanations) for `entry`'s
+    /// group, parsed once from its definition JSON and cached. `None` when
+    /// the definitions can't be located (e.g. non-loose sources). Resolved
+    /// against `kit_index` rather than the active kit — in a split the two
+    /// panes can be different games, whose definitions and group naming differ.
     pub(in crate::app) fn def_docs_for_entry(
         &mut self,
         kit_index: usize,
         entry: &TagEntry,
-    ) -> Option<Rc<DefDocs>> {
+    ) -> Option<std::sync::Arc<DefDocs>> {
+        self.def_docs_for_group(kit_index, entry.group_tag)
+    }
+
+    /// [`Self::def_docs_for_entry`] by the entry's group alone, for a caller
+    /// that holds the entry by borrow from the kit.
+    pub(in crate::app) fn def_docs_for_group(
+        &mut self,
+        kit_index: usize,
+        group_tag: u32,
+    ) -> Option<std::sync::Arc<DefDocs>> {
         let source = self.model.kits[kit_index].source.as_ref()?;
         let root = match &source.source {
             TagSource::LooseFolder {
@@ -439,11 +392,11 @@ impl Baboon {
             } => definitions_root.clone(),
             _ => return None,
         };
-        let game = source.game.clone()?;
+        let game = source.game?;
         let group = self.model.kits[kit_index]
             .names
-            .name_for(entry.group_tag)
-            .or_else(|| group_tag_to_extension(entry.group_tag))?
+            .name_for(group_tag)
+            .or_else(|| group_tag_to_extension(group_tag))?
             .to_owned();
         // Cache key is the group's own JSON path; the docs themselves merge the
         // whole `parent_tag` inheritance chain (object-family fields live in
@@ -452,7 +405,7 @@ impl Baboon {
         if let Some(docs) = self.help.def_docs_cache.get(&path) {
             return Some(docs.clone());
         }
-        let docs = Rc::new(build_def_docs(&root, game, &group));
+        let docs = std::sync::Arc::new(build_def_docs(&root, game, &group));
         self.help.def_docs_cache.insert(path, docs.clone());
         Some(docs)
     }
@@ -484,9 +437,12 @@ impl Baboon {
         });
         if routed && moved {
             self.dialogs.close::<BlockConfirm>();
-            self.model.status =
-                "The block changed after the delete was asked for, so nothing was deleted. Ask again."
-                    .to_owned();
+            self.model.warning("The block changed after the delete was asked for, so nothing was deleted. Ask again.");
+            return;
+        }
+        if !routed && self.dialogs.close::<BlockConfirm>().is_some() {
+            // Its workspace has closed: the tag it would delete from is gone.
+            self.model.warning(super::block_table_window::WORKSPACE_CLOSED);
             return;
         }
         if let Some(confirm) = self.dialogs.close::<BlockConfirm>()
@@ -497,7 +453,7 @@ impl Baboon {
                 && self.model.kits[self.model.active]
                     .parsed_tags
                     .get(&confirm.tag_key)
-                    .is_some_and(|doc| doc.tag.header.group_tag.to_be_bytes() == *b"hlmt");
+                    .is_some_and(|doc| doc.tag().header.group_tag.to_be_bytes() == *b"hlmt");
             let ops = DeferredOps {
                 block_ops: vec![BlockOp {
                     path: confirm.path,
@@ -531,14 +487,13 @@ impl Dialog for BlockConfirm {
         let confirm_label = confirm.confirm_label.clone();
         let mut do_apply = false;
         let mut do_cancel = false;
-        egui::Window::new("Confirm")
+        WindowHeader::new("Confirm").show(ctx, |window| window
+            .id(egui::Id::unique("editor_confirm_window"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .title_bar(false).default_width(window_width(ctx, 420.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_window_header_without_close(ui, "Confirm");
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 420.0)),
+            |ui| {
                 ui.label(RichText::new(message).color(text_dark()));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -594,24 +549,80 @@ pub(in crate::app) fn tsv_paste_summary(
             .err()
             .map(String::as_str)
             .unwrap_or("");
-        summary.push_str(&format!(
-            " — {} failed; first: {} = \"{}\": {error}",
+        let _ = write!(summary, " — {} failed; first: {} = \"{}\": {error}",
             failed.len(),
             first.path,
-            first.input
-        ));
+            first.input);
     }
     if skipped_rows > 0 {
-        summary.push_str(&format!(
-            " — {skipped_rows} extra row(s) ignored (block has {element_count} elements; add more first)"
-        ));
+        let _ = write!(summary, " — {skipped_rows} extra row(s) ignored (block has {element_count} elements; add more first)");
     }
     summary
+}
+
+/// The data rows of a TSV paste (the lines after its header) with the
+/// element each one writes. A blank line writes nothing but still takes its
+/// element's place: Copy Block as TSV writes an element whose only cell is
+/// empty as a blank line, and the rows after it must land where they came
+/// from. So a blank line in a paste leaves its element as it is.
+fn tsv_data_rows<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = (usize, &'a str)> {
+    lines.enumerate().filter(|(_, line)| !line.trim().is_empty())
+}
+
+/// Map a pasted TSV header to field paths: `columns` pairs each field's
+/// clean name with its full path, and a header no field matches maps to `None`.
+///
+/// Each field takes one column. Two fields of one name export two identical
+/// headers, so the nth such header maps to the nth such field; matching each
+/// to the first wrote the second column over the first field and never wrote
+/// the second.
+pub(in crate::app) fn map_tsv_header_to_fields(
+    header_line: &str,
+    columns: &[(String, String)],
+) -> Vec<Option<String>> {
+    let mut taken = vec![false; columns.len()];
+    header_line
+        .split('\t')
+        .map(|raw| {
+            let clean = raw.trim();
+            let index = columns
+                .iter()
+                .enumerate()
+                .position(|(index, (col_clean, _))| !taken[index] && col_clean.eq_ignore_ascii_case(clean))?;
+            taken[index] = true;
+            Some(columns[index].1.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A delete confirmed after its workspace closed deletes nothing and
+    /// says why, rather than closing without a word.
+    #[test]
+    fn a_block_confirm_from_a_closed_workspace_says_so() {
+        let mut app = crate::app::loose_fixture::app();
+        app.dialogs.open(BlockConfirm {
+            kit: Some(crate::app::kits::kit::KitId(u64::MAX)),
+            opened_at: None,
+            tag_key: "gone".to_owned(),
+            path: "regions".to_owned(),
+            kind: BlockOpKind::Delete(0),
+            message: String::new(),
+            confirm_label: "Delete".to_owned(),
+        });
+        app.apply_block_confirm();
+        assert!(app.dialogs.get::<BlockConfirm>().is_none());
+        assert_eq!(app.model.status, super::super::block_table_window::WORKSPACE_CLOSED);
+    }
+
+    #[test]
+    fn a_blank_tsv_line_leaves_its_element_and_keeps_later_rows_in_place() {
+        let rows: Vec<_> = tsv_data_rows("a\n\nc\n".lines()).collect();
+        assert_eq!(rows, vec![(0, "a"), (2, "c")]);
+    }
 
     #[test]
     fn header_maps_case_insensitively_reordered_and_ignores_unknown() {
@@ -629,6 +640,18 @@ mod tests {
                 Some("material name^".to_owned()),
             ]
         );
+    }
+
+    /// Two fields of one name export two identical headers: each maps to its
+    /// own field, in order, rather than both to the first.
+    #[test]
+    fn repeated_headers_map_to_repeated_fields_in_order() {
+        let columns = vec![
+            ("scale".to_owned(), "scale#2".to_owned()),
+            ("scale".to_owned(), "scale#5".to_owned()),
+        ];
+        let mapped = map_tsv_header_to_fields("scale\tscale\tscale", &columns);
+        assert_eq!(mapped, vec![Some("scale#2".to_owned()), Some("scale#5".to_owned()), None]);
     }
 
     fn outcome(path: &str, input: &str, result: Result<(), String>) -> FieldEditOutcome {

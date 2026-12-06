@@ -8,7 +8,7 @@ use blam_tags::TagFile;
 use blam_tags::animation::AnimationGroup;
 use blam_tags::math::{Matrix4, RealPoint3d};
 
-use crate::app::model_preview::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 use crate::app::model_preview::common::math::{axis_of, matrix_of, place_of, rigid_inverse};
 use crate::app::model_preview::common::math::{
     cross, dot, minus, plus, scaled, unit_by_reciprocal,
@@ -66,7 +66,7 @@ pub(crate) struct IkMarker {
 /// takes the first, moved by `place` into the unit's bind space onto `node`
 /// (none: the marker's own node).
 pub(crate) fn ik_markers(
-    model: &super::super::super::RenderModelPreview,
+    model: &crate::app::model_preview::data::RenderModelPreview,
     holder: IkHolder,
     place: impl Fn(&crate::app::model_preview::common::marker::MarkerFrame) -> ([[f32; 3]; 3], [f32; 3]),
     node: Option<usize>,
@@ -158,22 +158,51 @@ fn ik_alignment(matrix: &Matrix4, bone: [f32; 3]) -> Matrix4 {
     rigid_inverse(&turn_of(matrix)) * aligned
 }
 
-/// Every node below `node`, by the preview's own hierarchy.
-fn below(nodes: &[RenderModelPreviewNode], node: usize) -> Vec<usize> {
+/// Each node's children, by the preview's own hierarchy: found once per
+/// solve, so walking a subtree costs its size rather than a scan of every
+/// node per step. A parent out of range, or a node naming itself, has none.
+fn children_of(nodes: &[RenderModelPreviewNode]) -> Vec<Vec<usize>> {
+    let mut children = vec![Vec::new(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        if let Ok(parent) = usize::try_from(node.parent)
+            && parent != index
+            && let Some(list) = children.get_mut(parent)
+        {
+            list.push(index);
+        }
+    }
+    children
+}
+
+/// Every node below `node`, each once, by `children` ([`children_of`]): a
+/// parent chain that loops back on itself ends rather than repeating.
+fn below(children: &[Vec<usize>], node: usize) -> Vec<usize> {
+    let mut seen = vec![false; children.len()];
+    if let Some(start) = seen.get_mut(node) {
+        *start = true;
+    }
     let mut out = Vec::new();
-    let mut queue = vec![node];
-    while let Some(at) = queue.pop() {
-        for (index, child) in nodes.iter().enumerate() {
-            if usize::try_from(child.parent).ok() == Some(at)
-                && !out.contains(&index)
-                && index != node
-            {
-                out.push(index);
-                queue.push(index);
+    let mut stack = vec![node];
+    while let Some(at) = stack.pop() {
+        for &child in children.get(at).map_or(&[][..], Vec::as_slice) {
+            if !std::mem::replace(&mut seen[child], true) {
+                out.push(child);
+                stack.push(child);
             }
         }
     }
     out
+}
+
+/// Every node below `node` in `nodes`' hierarchy, each once and never
+/// `node` itself, however the parents loop or point past the end: what a
+/// turn of `node` carries along, here and for a held weapon's hand
+/// (`render_model_adjust_hand`).
+pub(in crate::app::model_preview) fn descendants(
+    nodes: &[RenderModelPreviewNode],
+    node: usize,
+) -> Vec<usize> {
+    below(&children_of(nodes), node)
 }
 
 /// `render_model_apply_two_bone_ik` with `g_enable_new_ik_method`: the
@@ -240,7 +269,10 @@ pub(crate) fn two_bone_ik(
             reach
         };
         let longest = 0.98 * (upper + lower);
-        let shortest = longest.min(1.02 * (upper - lower).abs());
+        // Bones of one length fold flat, so a target on the base joint would
+        // ask for no distance at all and the law of cosines below would
+        // divide by zero. Keep the hand a hair off the base instead.
+        let shortest = longest.min(1.02 * (upper - lower).abs()).max(1e-4);
         let distance = length.clamp(shortest, longest);
         let hand_at = plus(a_at, scaled(toward, distance));
         let bend_up = up_of_forward_left(reach, toward_pole);
@@ -281,15 +313,16 @@ pub(crate) fn two_bone_ik(
     worlds[joint] = j;
     worlds[effector] = e;
     // `model_adjust_node_matrices_children_recursive`, then the child fixup.
-    for node in below(nodes, effector) {
+    let children = children_of(nodes);
+    for node in below(&children, effector) {
         worlds[node] = d_e * worlds[node];
     }
     let others = |of: usize, skip: usize| -> Vec<usize> {
         let mut out = Vec::new();
-        for (index, child) in nodes.iter().enumerate() {
-            if usize::try_from(child.parent).ok() == Some(of) && index != skip {
+        for &index in children.get(of).map_or(&[][..], Vec::as_slice) {
+            if index != skip {
                 out.push(index);
-                out.extend(below(nodes, index));
+                out.extend(below(&children, index));
             }
         }
         out
@@ -306,6 +339,23 @@ pub(crate) fn two_bone_ik(
 mod tests {
     use super::*;
     use blam_tags::math::RealQuaternion;
+
+    /// The nodes below one are its whole subtree, each once and never itself,
+    /// and a parent chain that loops ends rather than repeating.
+    #[test]
+    fn the_nodes_below_one_are_its_subtree_each_once() {
+        let nodes = [node("root", -1), node("spine", 0), node("arm", 1), node("hand", 2), node("leg", 0)];
+        let children = children_of(&nodes);
+        let mut found = below(&children, 1);
+        found.sort_unstable();
+        assert_eq!(found, [2, 3]);
+        let mut all = below(&children, 0);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4]);
+        // `a` and `b` each name the other as parent.
+        let looped = [node("a", 1), node("b", 0)];
+        assert_eq!(below(&children_of(&looped), 0), [1]);
+    }
 
     fn node(name: &str, parent: i16) -> RenderModelPreviewNode {
         RenderModelPreviewNode {
@@ -383,7 +433,61 @@ mod tests {
             (distance(place_of(&worlds[4]), place_of(&worlds[3])) - 0.5).abs() < 1e-4,
             "the finger goes with the hand"
         );
-        assert_eq!(place_of(&worlds[0]), [0.0; 3], "the root stays");
+    }
+
+    #[test]
+    fn a_target_on_the_shoulder_of_an_even_arm_gives_finite_matrices() {
+        let (nodes, mut worlds) = arm();
+        two_bone_ik(&nodes, &mut worlds, 3, at([0.0; 3]), 1.0, None);
+        for (index, world) in worlds.iter().enumerate() {
+            let values = [
+                place_of(world),
+                axis_of(world, 0),
+                axis_of(world, 1),
+                axis_of(world, 2),
+            ];
+            assert!(
+                values.iter().flatten().all(|value| value.is_finite()),
+                "node {index}: {values:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_that_is_the_root_keeps_its_matrix_and_its_other_children() {
+        let nodes = vec![
+            node("upper", -1),
+            node("fore", 0),
+            node("hand", 1),
+            node("side", 0),
+        ];
+        let mut worlds = vec![
+            at([0.0; 3]),
+            at([1.0, 0.0, 0.0]),
+            at([2.0, 0.0, 0.0]),
+            at([0.0, 0.0, 1.0]),
+        ];
+        two_bone_ik(&nodes, &mut worlds, 2, at([1.2, 0.8, 0.3]), 1.0, None);
+        assert!(
+            distance(place_of(&worlds[2]), [1.2, 0.8, 0.3]) < 1e-4,
+            "the hand still reaches: {:?}",
+            place_of(&worlds[2])
+        );
+        assert_eq!(place_of(&worlds[0]), [0.0; 3], "the root stays put");
+        for axis in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            assert!(
+                distance(axis_of(&worlds[0], axis), unit) < 1e-5,
+                "the root keeps its turn on axis {axis}: {:?}",
+                axis_of(&worlds[0], axis)
+            );
+        }
+        assert!(
+            distance(place_of(&worlds[3]), [0.0, 0.0, 1.0]) < 1e-5,
+            "the root's other child is left alone: {:?}",
+            place_of(&worlds[3])
+        );
     }
 
     #[test]

@@ -3,17 +3,24 @@
 //! tag is [`TagOpsCommand::CreateNewTag`].
 
 use super::*;
-use crate::app::editor::{
-    COMBO_POPUP_MAX_HEIGHT, TagPathCompletion, add_completing, dropdown_wheel_delta, picker_popup_width,
-    picker_results, picker_search_field,
-};
+use crate::app::editor::{PickerSearch, TagPathCompletion, add_completing, picker_popup};
+use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT, combo_box_with_wheel_step, dropdown_wheel_step};
 use crate::core::tag_path_completion::Wanted;
 
+/// Whether the group search `query` keeps `group`: its name, extension or
+/// four-CC, without case. Compared in place, since the picker asks for every
+/// group (about 140) on every frame it is open.
 fn group_matches(group: &NewTagGroup, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty() || group.name.to_lowercase().contains(&query)
-        || group.extension.to_lowercase().contains(&query)
-        || format_group_tag(group.group_tag).to_lowercase().contains(&query)
+    use crate::app::browser::contains_ignore_ascii_case;
+    let query = query.trim();
+    query.is_empty()
+        || contains_ignore_ascii_case(&group.name, query)
+        || contains_ignore_ascii_case(&group.extension, query)
+        || group
+            .group_tag
+            .to_be_bytes()
+            .windows(query.len())
+            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
 }
 
 /// The path box, with the kit's folders listed under it as a path is typed.
@@ -63,7 +70,7 @@ fn path_name_field(
 fn group_picker(ui: &mut Ui, dialog: &mut NewTagDialog, width: f32) {
     let popup_id = ui.make_persistent_id("new_tag_group");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let game = GameId::from_id(&dialog.game);
+    let game = Some(dialog.game);
     let button = if let Some(group) = dialog.groups.get(dialog.selected_group) {
         egui::Button::image_and_text(
             tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
@@ -83,48 +90,42 @@ fn group_picker(ui: &mut Ui, dialog: &mut NewTagDialog, width: f32) {
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("group_search");
-            let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
-            let changed = picker_search_field(ui, &mut filter, "Search tag groups…", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            picker_results(ui, COMBO_POPUP_MAX_HEIGHT, changed, |ui| {
-                let mut shown = 0;
-                for (index, group) in dialog.groups.iter().enumerate() {
-                    if !group_matches(group, &filter) { continue; }
-                    shown += 1;
-                    let label = format!("{} ({})", group.name, format_group_tag(group.group_tag));
-                    let row = ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT), egui::Button::image_and_text(
-                        tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
-                            .fit_to_exact_size(Vec2::splat(16.0)),
-                        label.clone(),
-                    ).selected(index == dialog.selected_group)
-                        .right_text("")
-                        .frame_when_inactive(index == dialog.selected_group)
-                        .frame(true)
-                        .truncate()).on_hover_text(label);
-                    if just_opened && filter.trim().is_empty() && index == dialog.selected_group {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        dialog.selected_group = index;
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                }
-                if shown == 0 {
-                    ui.label(RichText::new("No tag groups match.").color(subtle_dark()));
-                }
-            });
-        });
-    if let Some(delta) = dropdown_wheel_delta(ui, &response, popup_open)
-        && let Some(next) = combo_scroll_next_index(dialog.selected_group, dialog.groups.len(), delta)
-    {
+    let search = PickerSearch {
+        salt: "group_search",
+        hint: "Search tag groups…",
+        max_height: COMBO_POPUP_MAX_HEIGHT,
+        empty: "No tag groups match.",
+        clear_on_open: false,
+    };
+    let picked = picker_popup(&response, popup_id, just_opened, search, |ui, rows| {
+        let mut picked = None;
+        let mut shown = 0;
+        for (index, group) in dialog.groups.iter().enumerate() {
+            if !group_matches(group, &rows.filter) { continue; }
+            shown += 1;
+            let label = format!("{} ({})", group.name, format_group_tag(group.group_tag));
+            let row = ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT), egui::Button::image_and_text(
+                tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
+                    .fit_to_exact_size(Vec2::splat(16.0)),
+                label.clone(),
+            ).selected(index == dialog.selected_group)
+                .right_text("")
+                .frame_when_inactive(index == dialog.selected_group)
+                .frame(true)
+                .truncate()).on_hover_text(label);
+            if rows.pick(ui, &row, index == dialog.selected_group) {
+                picked = Some(index);
+            }
+        }
+        (picked, shown)
+    });
+    if let Some(index) = picked {
+        dialog.selected_group = index;
+    }
+    let (current, len) = (dialog.selected_group, dialog.groups.len());
+    if let Some(next) = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+        combo_scroll_next_index(current, len, delta)
+    }) {
         dialog.selected_group = next;
     }
 }
@@ -145,23 +146,16 @@ impl Dialog for NewTagDialog {
         // whichever game has focus while the window is up.
         let is_container = self.kit_is_container(cx.model);
         let tags_root = self.tags_root(cx.model);
-        egui::Window::new("New Tag")
+        WindowHeader::new("New Tag").icon(ButtonIcon::NewTag).close(&mut open)
+            .margin(WINDOW_SIDE_MARGIN).gap(10.0).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("new_tag_dialog"))
             .collapsible(false)
             .resizable([true, false])
             .min_width(window_width(ctx, 460.0))
-            .title_bar(false)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin {
-                left: 20, right: 20, top: 0, bottom: 0,
-            }))
-            .default_width(window_width(ctx, 620.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().window_margin = egui::Margin {
-                    left: 20, right: 20, top: 0, bottom: 0,
-                };
-                crate::app::search::draw_icon_window_header(ui, "New Tag", ButtonIcon::NewTag, &mut open);
-                ui.add_space(10.0);
+            .frame(side_margin_window_frame(ctx))
+            .default_width(window_width(ctx, 620.0)),
+            |ui| {
                 if !is_container && tags_root.is_none() {
                     ui.label(
                         RichText::new(
@@ -180,28 +174,26 @@ impl Dialog for NewTagDialog {
                         ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT),
                             egui::Label::new("Halo: Campaign Evolved"));
                     } else {
-                        let before = self.game.clone();
+                        let before = self.game;
                         let games = crate::app::documents::saving::available_definition_games();
-                        let (_, wheel_delta) = combo_box_with_scroll(
+                        let current = games
+                            .iter()
+                            .position(|game| game == &self.game)
+                            .unwrap_or(0);
+                        let (_, wheeled) = combo_box_with_wheel_step(
                             ui,
                             crate::app::ui_kit::ValueComboBox::from_id_salt("new_tag_game")
-                                .selected_text(&self.game)
+                                .selected_text(self.game.as_str())
                                 .width(ui.available_width()),
                             |ui| {
-                                for game in &games {
-                                    ui.selectable_value(&mut self.game, game.clone(), game);
+                                for &game in games {
+                                    ui.selectable_value(&mut self.game, game, game.as_str());
                                 }
                             },
+                            |delta| combo_scroll_next_index(current, games.len(), delta),
                         );
-                        if let Some(delta) = wheel_delta {
-                            let current = games
-                                .iter()
-                                .position(|game| game == &self.game)
-                                .unwrap_or(0);
-                            if let Some(next) = combo_scroll_next_index(current, games.len(), delta)
-                            {
-                                self.game = games[next].clone();
-                            }
+                        if let Some(next) = wheeled {
+                            self.game = games[next];
                         }
                         if self.game != before {
                             refresh_groups = true;
@@ -211,9 +203,9 @@ impl Dialog for NewTagDialog {
                     ui.label(RichText::new("Tag Group").strong());
                     group_picker(ui, self, ui.available_width());
                 });
-                if let Some((authorable, note)) = self.authorability.clone() {
+                if let Some(Authorability { authorable, summary }) = self.authorability.clone() {
                     ui.label(
-                        RichText::new(note)
+                        RichText::new(summary)
                             .color(if authorable {
                                 subtle_dark()
                             } else {
@@ -263,15 +255,7 @@ impl Dialog for NewTagDialog {
                 }
 
                 ui.add_space(10.0);
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
-                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                    let mut painter = ui.painter().clone();
-                    painter.set_clip_rect(background.intersect(ctx.content_rect()));
-                    let mut rounding = ui.visuals().window_corner_radius;
-                    rounding.nw = 0;
-                    rounding.ne = 0;
-                    painter.rect_filled(background, rounding, foundation_block_bar());
+                window_footer_band(ui, 40.0, |ui| {
                     if ui.button("Cancel").clicked() {
                         close_requested = true;
                     }
@@ -344,10 +328,12 @@ mod tests {
             extension: "biped_tag".to_owned(),
             schema_path: PathBuf::new(),
         };
-        for query in ["", " BIPED ", "BIPD", "_tag"] {
+        for query in ["", " BIPED ", "BIPD", "_tag", "ip"] {
             assert!(group_matches(&group, query), "{query}");
         }
         assert!(!group_matches(&group, "scenery"));
+        // Longer than a four-CC, matching none of the three.
+        assert!(!group_matches(&group, "bipdx"));
     }
 
     #[test]

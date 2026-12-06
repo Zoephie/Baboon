@@ -3,9 +3,7 @@
 
 use super::*;
 use super::recents::RecentAction;
-use crate::app::shell::frame::editing_kit_title_text;
-use crate::app::shell::frame::EditingKitMenuEntry;
-use crate::app::shell::frame::visible_editing_kit_menu_entries;
+use crate::app::shell::frame::kit_banner::editing_kit_title_text;
 
 /// Paint the left pane to the taller column's bottom, not just its own content.
 fn draw_welcome_columns(ui: &mut Ui, contents: impl FnOnce(&mut [Ui])) {
@@ -36,8 +34,7 @@ enum WelcomeAction {
     LoadRecent(std::path::PathBuf),
     ForgetRecent(std::path::PathBuf),
     ForgetAllRecents,
-    LoadKit(EditingKitShortcut),
-    LoadCustomKit(CustomEditingKitProfile),
+    LoadCustomKit(Box<CustomEditingKitProfile>),
     OpenAbout,
     OpenSettings,
     OpenUrl(&'static str),
@@ -81,11 +78,7 @@ pub(in crate::app) fn draw_welcome_screen(
     }
 
     let mut action = None;
-    let recents = cx.model.prefs.recent_folders.clone();
-    let editing_kits = visible_editing_kit_menu_entries(
-        &cx.model.prefs.custom_editing_kit_profiles,
-        validation,
-    );
+    let editing_kits = &cx.model.prefs.custom_editing_kit_profiles;
 
     crate::app::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -127,200 +120,18 @@ pub(in crate::app) fn draw_welcome_screen(
                             Color32::from_rgb(255, 190, 151),
                         );
 
-                        Frame::NONE
-                            .inner_margin(egui::Margin {
-                                left: 0,
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                            })
-                            .show(ui, |ui| {
+                        // A scope of its own, so the spacing put back here
+                        // stays with the columns.
+                        ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing.y = content_item_spacing_y;
                                 draw_welcome_columns(ui, |columns| {
                                     Frame::NONE.inner_margin(egui::Margin::same(if card_width < 680.0 { 16 } else { 28 })).show(
                                         &mut columns[0],
                                         |ui| {
-                                            section_heading(ui, "Start", text_dark());
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::FolderOpen,
-                                                "Open a tags folder…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
+                                            if let Some(clicked) =
+                                                draw_start_column(ui, cx, &shell.artwork, validation, editing_kits)
                                             {
-                                                action = Some(WelcomeAction::LoadFolder);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Tag,
-                                                "Open a single tag…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadTag);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Cache,
-                                                "Open a monolithic cache…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadMonolithic);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Container,
-                                                "Open a Campaign Evolved container…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::LoadContainer);
-                                            }
-
-                                            if !editing_kits.is_empty() {
-                                                ui.add_space(24.0);
-                                                section_heading(
-                                                    ui,
-                                                    "Editing Kits",
-                                                    text_dark(),
-                                                );
-                                                for entry in &editing_kits {
-                                                    match entry {
-                                                        EditingKitMenuEntry::Custom(
-                                                            profile,
-                                                        ) => {
-                                                            let validation = validation.custom(&profile.id);
-                                                            let enabled = validation.is_ok();
-                                                            let tooltip = validation
-                                                        .as_ref()
-                                                        .map(|layout| {
-                                                            profile_location(
-                                                                profile,
-                                                                Some(layout),
-                                                            )
-                                                            .display()
-                                                            .to_string()
-                                                        })
-                                                        .unwrap_or_else(|error| {
-                                                            format!(
-                                                                "{} is unavailable: {error}",
-                                                                profile.name
-                                                            )
-                                                        });
-                                                            let texture = shell
-                                                                .artwork
-                                                                .workspace_banner(
-                                                                ctx,
-                                                                &cx.model
-                                                                    .prefs
-                                                                    .custom_editing_kit_profiles,
-                                                                profile.game_id(),
-                                                                Some(&profile.id),
-                                                            );
-                                                            let image = match texture {
-                                                        Some(texture) => egui::Image::new(
-                                                            egui::load::SizedTexture::new(
-                                                                texture.id(),
-                                                                Vec2::splat(16.0),
-                                                            ),
-                                                        ),
-                                                        None => button_icon_image(
-                                                            ui,
-                                                            ButtonIcon::FolderOpen,
-                                                            text_dark(),
-                                                            16.0,
-                                                        ),
-                                                    };
-                                                            let title = editing_kit_title_text(
-                                                                ui,
-                                                                &profile.name,
-                                                                profile.read_only
-                                                                    && !profile.is_campaign_evolved(),
-                                                                TextStyle::Button
-                                                                    .resolve(ui.style())
-                                                                    .size,
-                                                                false,
-                                                            );
-                                                            let response = welcome_image_button(
-                                                                ui,
-                                                                image,
-                                                                title,
-                                                                text_dark(),
-                                                                enabled,
-                                                            );
-                                                            let clicked = if enabled {
-                                                                response.on_hover_text(tooltip)
-                                                            } else {
-                                                                response.on_disabled_hover_text(
-                                                                    tooltip,
-                                                                )
-                                                            }
-                                                            .clicked();
-                                                            if clicked {
-                                                                action =
-                                                            Some(WelcomeAction::LoadCustomKit(
-                                                                profile.clone(),
-                                                            ));
-                                                            }
-                                                        }
-                                                        EditingKitMenuEntry::BuiltIn(shortcut) => {
-                                                            let texture = shell
-                                                                .artwork
-                                                                .game_emblem(ctx, shortcut.game);
-                                                            let path = cx
-                                                                .model.prefs
-                                                                .editing_kit_paths
-                                                                .get(shortcut.game.as_str())
-                                                                .cloned();
-                                                            let image = texture.map_or_else(
-                                                                || {
-                                                                    button_icon_image(
-                                                                        ui,
-                                                                        ButtonIcon::FolderOpen,
-                                                                        text_dark(),
-                                                                        16.0,
-                                                                    )
-                                                                },
-                                                                |texture| {
-                                                                    egui::Image::new(
-                                                                egui::load::SizedTexture::new(
-                                                                    texture.id(),
-                                                                    Vec2::splat(16.0),
-                                                                ),
-                                                            )
-                                                                },
-                                                            );
-                                                            let label = welcome_image_button(
-                                                                ui,
-                                                                image,
-                                                                shortcut.game.display_name(),
-                                                                text_dark(),
-                                                                true,
-                                                            );
-                                                            let clicked = match &path {
-                                                                Some(path) => label
-                                                                    .on_hover_text(
-                                                                        path.display()
-                                                                            .to_string(),
-                                                                    ),
-                                                                None => label,
-                                                            }
-                                                            .clicked();
-                                                            if clicked {
-                                                                action = Some(
-                                                                    WelcomeAction::LoadKit(
-                                                                        *shortcut,
-                                                                    ),
-                                                                );
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                action = Some(clicked);
                                             }
                                         },
                                     );
@@ -328,163 +139,12 @@ pub(in crate::app) fn draw_welcome_screen(
                                     Frame::NONE.inner_margin(egui::Margin::same(if card_width < 680.0 { 16 } else { 28 })).show(
                                         &mut columns[1],
                                         |ui| {
-                                            section_heading(ui, "Recent", text_dark());
-                                            if recents.is_empty() {
-                                                ui.label(
-                                                    RichText::new(
-                                                        "Folders you open will appear here.",
-                                                    )
-                                                    .color(subtle_dark()),
-                                                );
-                                            }
-                                            for path in &recents {
-                                                let name = path
-                                                    .file_name()
-                                                    .map(|name| {
-                                                        name.to_string_lossy().into_owned()
-                                                    })
-                                                    .unwrap_or_else(|| {
-                                                        path.display().to_string()
-                                                    });
-                                                let full_path = path.display().to_string();
-                                                let text_width =
-                                                    (ui.available_width() - 28.0).max(80.0);
-                                                let display_name =
-                                                    truncate_for_cell(&name, text_width);
-                                                let row_rect = egui::Rect::from_min_size(
-                                                    ui.cursor().min,
-                                                    Vec2::new(
-                                                        ui.available_width(),
-                                                        BUTTON_HEIGHT,
-                                                    ),
-                                                );
-                                                let row_hovered = ui.input(|input| {
-                                                    input.pointer.hover_pos().is_some_and(
-                                                        |pos| row_rect.contains(pos),
-                                                    )
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    let remove_width = BUTTON_HEIGHT;
-                                                    let button_width = (ui.available_width()
-                                                        - remove_width
-                                                        - ui.spacing().item_spacing.x)
-                                                        .max(0.0);
-                                                    let image = welcome_recent_icon(
-                                                        ui,
-                                                        path,
-                                                        &cx.model.prefs.custom_editing_kit_profiles,
-                                                    );
-                                                    let open_clicked = ui
-                                                        .allocate_ui(
-                                                            Vec2::new(
-                                                                button_width,
-                                                                BUTTON_HEIGHT,
-                                                            ),
-                                                            |ui| {
-                                                                ui.set_width(button_width);
-                                                                welcome_image_button(
-                                                                    ui,
-                                                                    image,
-                                                                    &display_name,
-                                                                    text_dark(),
-                                                                    true,
-                                                                )
-                                                            },
-                                                        )
-                                                        .inner
-                                                        .on_hover_text(&full_path)
-                                                        .clicked();
-                                                    if open_clicked {
-                                                        action =
-                                                            Some(WelcomeAction::LoadRecent(
-                                                                path.clone(),
-                                                            ));
-                                                    }
-                                                    if row_hovered {
-                                                        if ui
-                                                            .add_sized(
-                                                                Vec2::splat(remove_width),
-                                                                egui::Button::new("×")
-                                                                    .frame(false),
-                                                            )
-                                                            .on_hover_text(
-                                                                "Remove from recent folders",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            action = Some(
-                                                                WelcomeAction::ForgetRecent(
-                                                                    path.clone(),
-                                                                ),
-                                                            );
-                                                        }
-                                                    } else {
-                                                        ui.allocate_space(Vec2::splat(
-                                                            remove_width,
-                                                        ));
-                                                    }
-                                                });
-                                                ui.add_space(3.0);
-                                            }
-                                            if !recents.is_empty() {
-                                                ui.add_space(8.0);
-                                                if welcome_icon_button(
-                                                    ui,
-                                                    ButtonIcon::Clear,
-                                                    "Clear Recent Folders",
-                                                    text_dark(),
-                                                )
-                                                .clicked()
-                                                {
-                                                    action =
-                                                        Some(WelcomeAction::ForgetAllRecents);
-                                                }
+                                            if let Some(clicked) = draw_recent_column(ui, cx, validation) {
+                                                action = Some(clicked);
                                             }
                                             ui.add_space(24.0);
-                                            section_heading(ui, "Misc.", text_dark());
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::About,
-                                                "About…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenAbout);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Settings,
-                                                "Settings…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenSettings);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::GitHub,
-                                                "Baboon GitHub",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenUrl(
-                                                    BABOON_GITHUB_URL,
-                                                ));
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::HaloMods,
-                                                "Halo Mods Discord",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenUrl(
-                                                    "https://discord.com/invite/4pKEpNW",
-                                                ));
+                                            if let Some(clicked) = draw_misc_links(ui) {
+                                                action = Some(clicked);
                                             }
                                         },
                                     );
@@ -502,7 +162,7 @@ pub(in crate::app) fn draw_welcome_screen(
     // game active it would add a third kit and leave this pane empty. So
     // this pane's kit is made active first.
     if matches!(&action, WelcomeAction::LoadFolder | WelcomeAction::LoadTag | WelcomeAction::LoadMonolithic
-        | WelcomeAction::LoadContainer | WelcomeAction::LoadRecent(_) | WelcomeAction::LoadKit(_) | WelcomeAction::LoadCustomKit(_)) {
+        | WelcomeAction::LoadContainer | WelcomeAction::LoadRecent(_) | WelcomeAction::LoadCustomKit(_)) {
         cx.send(AppAction::FocusKit(cx.model.kits[kit_index].id));
     }
     match action {
@@ -513,12 +173,266 @@ pub(in crate::app) fn draw_welcome_screen(
         WelcomeAction::LoadRecent(path) => cx.send(AppAction::Recent(RecentAction::Open(path))),
         WelcomeAction::ForgetRecent(path) => cx.send(AppAction::Recent(RecentAction::Forget(path))),
         WelcomeAction::ForgetAllRecents => cx.send(AppAction::Recent(RecentAction::ForgetAll)),
-        WelcomeAction::LoadKit(shortcut) => cx.send(AppAction::LoadBuiltInEditingKit(shortcut)),
-        WelcomeAction::LoadCustomKit(profile) => cx.send(AppAction::LoadEditingKit(profile)),
+        WelcomeAction::LoadCustomKit(profile) => cx.send(AppAction::LoadEditingKit(*profile)),
         WelcomeAction::OpenAbout => cx.send(HelpCommand::Open(HelpPanelTab::About)),
         WelcomeAction::OpenSettings => cx.send(AppAction::OpenSettings(Some(SettingsTab::EditingKits))),
         WelcomeAction::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
     }
+}
+
+/// The Start column: the four ways to open a source, then each editing kit
+/// profile.
+fn draw_start_column(
+    ui: &mut Ui,
+    cx: &Ctx,
+    artwork: &ArtworkCache,
+    validation: &EditingKitValidationCache,
+    editing_kits: &[CustomEditingKitProfile],
+) -> Option<WelcomeAction> {
+    let mut action = None;
+    section_heading(ui, "Start", text_dark());
+    for (icon, label, clicked) in [
+        (ButtonIcon::FolderOpen, "Open a tags folder…", WelcomeAction::LoadFolder),
+        (ButtonIcon::Tag, "Open a single tag…", WelcomeAction::LoadTag),
+        (ButtonIcon::Cache, "Open a monolithic cache…", WelcomeAction::LoadMonolithic),
+        (ButtonIcon::Container, "Open a Campaign Evolved container…", WelcomeAction::LoadContainer),
+    ] {
+        if welcome_icon_button(ui, icon, label, text_dark()).clicked() {
+            action = Some(clicked);
+        }
+    }
+    if !editing_kits.is_empty() {
+        ui.add_space(24.0);
+        section_heading(ui, "Editing Kits", text_dark());
+        for profile in editing_kits {
+            if let Some(clicked) = draw_kit_entry(ui, cx, artwork, validation, profile) {
+                action = Some(clicked);
+            }
+        }
+    }
+    action
+}
+
+/// One editing kit's row in the Start column: its artwork and name, with
+/// its location on hover. A kit whose layout fails validation is greyed,
+/// saying why.
+fn draw_kit_entry(
+    ui: &mut Ui,
+    cx: &Ctx,
+    artwork: &ArtworkCache,
+    validation: &EditingKitValidationCache,
+    profile: &CustomEditingKitProfile,
+) -> Option<WelcomeAction> {
+    let sized = |texture: egui::TextureHandle| {
+        egui::Image::new(egui::load::SizedTexture::new(texture.id(), Vec2::splat(16.0)))
+    };
+    let (layout, error) = validation.custom_status(&profile.id);
+    let enabled = layout.is_some();
+    let tooltip = layout.map_or_else(
+        || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
+        |layout| profile_location(profile, Some(layout)).display().to_string(),
+    );
+    let texture = artwork.workspace_banner(
+        cx.egui,
+        &cx.model.prefs.custom_editing_kit_profiles,
+        Some(profile.game),
+        Some(&profile.id),
+    );
+    let image = match texture {
+        Some(texture) => sized(texture),
+        None => button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), 16.0),
+    };
+    let title = editing_kit_title_text(
+        ui,
+        &profile.name,
+        profile.read_only && !profile.is_campaign_evolved(),
+        TextStyle::Button.resolve(ui.style()).size,
+        false,
+    );
+    let response = welcome_image_button(ui, image, title, text_dark(), enabled);
+    let clicked = if enabled {
+        response.on_hover_text(tooltip)
+    } else {
+        response.on_disabled_hover_text(tooltip)
+    }
+    .clicked();
+    clicked.then(|| WelcomeAction::LoadCustomKit(Box::new(profile.clone())))
+}
+
+/// The Recent column: each recent folder with its kit's icon, opened by a
+/// click and forgotten by its × on hover, and Clear Recent Folders.
+fn draw_recent_column(
+    ui: &mut Ui,
+    cx: &Ctx,
+    validation: &EditingKitValidationCache,
+) -> Option<WelcomeAction> {
+    let mut action = None;
+    let recents = &cx.model.prefs.recent_folders;
+    section_heading(ui, "Recent", text_dark());
+    if recents.is_empty() {
+        ui.label(
+            RichText::new(
+                "Folders you open will appear here.",
+            )
+            .color(subtle_dark()),
+        );
+    }
+    for path in recents {
+        let name = path
+            .file_name()
+            .map(|name| {
+                name.to_string_lossy().into_owned()
+            })
+            .unwrap_or_else(|| {
+                path.display().to_string()
+            });
+        let full_path = path.display().to_string();
+        let text_width =
+            (ui.available_width() - 28.0).max(80.0);
+        let display_name =
+            truncate_for_cell(&name, text_width);
+        let row_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            Vec2::new(
+                ui.available_width(),
+                BUTTON_HEIGHT,
+            ),
+        );
+        let row_hovered = ui.input(|input| {
+            input.pointer.hover_pos().is_some_and(
+                |pos| row_rect.contains(pos),
+            )
+        });
+        ui.horizontal(|ui| {
+            let remove_width = BUTTON_HEIGHT;
+            let button_width = (ui.available_width()
+                - remove_width
+                - ui.spacing().item_spacing.x)
+                .max(0.0);
+            let image = welcome_recent_icon(
+                ui,
+                path,
+                &cx.model.prefs.custom_editing_kit_profiles,
+                validation,
+            );
+            let open_clicked = ui
+                .allocate_ui(
+                    Vec2::new(
+                        button_width,
+                        BUTTON_HEIGHT,
+                    ),
+                    |ui| {
+                        ui.set_width(button_width);
+                        welcome_image_button(
+                            ui,
+                            image,
+                            &display_name,
+                            text_dark(),
+                            true,
+                        )
+                    },
+                )
+                .inner
+                .on_hover_text(&full_path)
+                .clicked();
+            if open_clicked {
+                action =
+                    Some(WelcomeAction::LoadRecent(
+                        path.clone(),
+                    ));
+            }
+            if row_hovered {
+                if ui
+                    .add_sized(
+                        Vec2::splat(remove_width),
+                        egui::Button::new("×")
+                            .frame(false),
+                    )
+                    .on_hover_text(
+                        "Remove from recent folders",
+                    )
+                    .clicked()
+                {
+                    action = Some(
+                        WelcomeAction::ForgetRecent(
+                            path.clone(),
+                        ),
+                    );
+                }
+            } else {
+                ui.allocate_space(Vec2::splat(
+                    remove_width,
+                ));
+            }
+        });
+        ui.add_space(3.0);
+    }
+    if !recents.is_empty() {
+        ui.add_space(8.0);
+        if welcome_icon_button(
+            ui,
+            ButtonIcon::Clear,
+            "Clear Recent Folders",
+            text_dark(),
+        )
+        .clicked()
+        {
+            action =
+                Some(WelcomeAction::ForgetAllRecents);
+        }
+    }
+    action
+}
+
+/// The Misc. links: About, Settings, and the project's GitHub and Discord.
+fn draw_misc_links(ui: &mut Ui) -> Option<WelcomeAction> {
+    let mut action = None;
+    section_heading(ui, "Misc.", text_dark());
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::About,
+        "About…",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenAbout);
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::Settings,
+        "Settings…",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenSettings);
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::GitHub,
+        "Baboon GitHub",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenUrl(
+            BABOON_GITHUB_URL,
+        ));
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::HaloMods,
+        "Halo Mods Discord",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenUrl(
+            "https://discord.com/invite/4pKEpNW",
+        ));
+    }
+    action
 }
 
 fn section_heading(ui: &mut Ui, text: &str, color: Color32) {
@@ -579,33 +493,60 @@ fn welcome_recent_icon(
     ui: &Ui,
     path: &std::path::Path,
     profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
 ) -> egui::Image<'static> {
-    let Some(extension) = recent_tag_extension(path) else {
+    let Some(icon) = recent_tag_icon(path, profiles, validation) else {
         return button_icon_image(ui, ButtonIcon::FolderClosed, text_dark(), 16.0);
     };
+    tag_icon_image(ui.ctx(), icon, 16.0).fit_to_exact_size(Vec2::splat(16.0))
+}
+
+/// The icon a recent path shows when it is a tag: its group's, in the game
+/// of the kit it lies in. `None` for a path that is not a tag.
+fn recent_tag_icon(
+    path: &std::path::Path,
+    profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
+) -> Option<TagIcon> {
+    let extension = recent_tag_extension(path)?;
     // An extension is a group's name, and which group that is depends on
     // the game, so a recent tag is read as the game of the kit it lies in.
-    let game = recent_tag_game(path, profiles);
+    let game = recent_tag_game(path, profiles, validation);
     let group = game.and_then(|game| {
         crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)
     });
-    tag_icon_image(ui.ctx(), tag_icon(group, game), 16.0).fit_to_exact_size(Vec2::splat(16.0))
+    Some(tag_icon(group, game))
 }
 
 /// The game of the kit whose tags folder holds `path`, the innermost when
 /// kits nest; `None` for a tag outside every kit.
-fn recent_tag_game(path: &std::path::Path, profiles: &[CustomEditingKitProfile]) -> Option<GameId> {
+///
+/// A validated kit's tags folder is canonical (symlinks, junctions and
+/// mapped drives resolved), while recent paths are kept as they were opened,
+/// so a path is tried against both that and the folder the profile names.
+/// Neither touches the disk: this runs every frame.
+fn recent_tag_game(
+    path: &std::path::Path,
+    profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
+) -> Option<GameId> {
+    use crate::app::kits::editing_kits::{profile_tags_folder_cached, profile_tags_folder_unchecked};
+    let path = crate::app::prefs::clean_recent_path(path);
     profiles
         .iter()
-        .map(|profile| {
-            (
-                profile,
-                crate::app::kits::editing_kits::profile_tags_folder(profile),
-            )
+        .filter_map(|profile| {
+            let depth = [
+                profile_tags_folder_cached(profile, validation),
+                crate::app::prefs::clean_recent_path(&profile_tags_folder_unchecked(profile)),
+            ]
+            .into_iter()
+            .filter(|tags| path.starts_with(tags))
+            .map(|tags| tags.components().count())
+            .max()?;
+            Some((profile, depth))
         })
-        .filter(|(_, tags)| path.starts_with(tags))
-        .max_by_key(|(_, tags)| tags.components().count())
-        .and_then(|(profile, _)| profile.game_id())
+        .max_by_key(|(_, depth)| *depth)
+        .map(|(profile, _)| profile.game)
 }
 
 /// Classify a recent path without touching the filesystem. Welcome rendering
@@ -756,7 +697,7 @@ mod tests {
             git_tracked: false,
             id: root.to_owned(),
             name: game.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: PathBuf::from(root),
             icon: None,
             tags_folder: None,
@@ -768,14 +709,14 @@ mod tests {
             profile("halo3_mcc", "/kits/h3"),
             profile("haloreach_mcc", "/kits/h3/nested_reach"),
         ];
+        // Nothing has refreshed the validation cache in a unit test, so the cached
+        // lookup answers from what the profiles say -- which is where these fixtures
+        // are, since none of these roots exists.
+        let validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
         let icon_for = |path: &str| {
-            let path = std::path::Path::new(path);
-            let game = recent_tag_game(path, &profiles);
-            let extension = recent_tag_extension(path).unwrap();
-            let group = game.and_then(|game| {
-                crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)
-            });
-            tag_icon(group, game).name
+            recent_tag_icon(std::path::Path::new(path), &profiles, &validation)
+                .expect("a tag path")
+                .name
         };
         assert_eq!(
             icon_for("/kits/h2/tags/a.chocolate_mountain"),
@@ -793,5 +734,74 @@ mod tests {
         );
         assert_eq!(icon_for("/kits/h3/tags/a.biped"), "biped");
         assert_eq!(icon_for("/elsewhere/a.biped"), "default_tag");
+    }
+
+    /// When one kit lies inside another's tags folder, a tag in the inner kit
+    /// is read as the inner kit's game: `.shader_screen` is a Reach group and
+    /// not a Halo 3 one, so the outer kit's game would give it no icon.
+    #[test]
+    fn a_tag_in_a_kit_nested_in_another_kits_tags_is_read_as_the_inner_kits() {
+        let profile = |game: &str, root: &str| CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: root.to_owned(),
+            name: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
+            root: PathBuf::from(root),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        let validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
+        let path = std::path::Path::new("/kits/h3/tags/sub/tags/a.shader_screen");
+        // Either order: the innermost kit wins, not the first or the last.
+        for profiles in [
+            [profile("halo3_mcc", "/kits/h3"), profile("haloreach_mcc", "/kits/h3/tags/sub")],
+            [profile("haloreach_mcc", "/kits/h3/tags/sub"), profile("halo3_mcc", "/kits/h3")],
+        ] {
+            assert_eq!(recent_tag_game(path, &profiles, &validation), Some(GameId::HaloReach));
+        }
+    }
+
+    /// A kit reached through a symlink validates to its canonical tags
+    /// folder, while a recent tag keeps the path it was opened by; it still
+    /// finds its kit, by either spelling.
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_tag_in_a_symlinked_kit_still_finds_its_kit() {
+        let Some(game) = GameId::ALL
+            .into_iter()
+            .find(|game| crate::app::prefs::kit_folders_are_choosable(*game))
+        else {
+            eprintln!("no game takes a chosen tags folder; skipping");
+            return;
+        };
+        let dir = crate::core::test_kits::unique_temp_dir("welcome-symlinked-kit");
+        let real = dir.join("real");
+        std::fs::create_dir_all(real.join("tags")).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let profile = CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "symlinked".to_owned(),
+            name: "Symlinked".to_owned(),
+            game,
+            root: link.clone(),
+            icon: None,
+            tags_folder: Some(PathBuf::from("tags")),
+            data_folder: None,
+        };
+        let mut validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
+        let layout = validation.refresh_custom(&profile).expect("the kit validates");
+        assert_ne!(layout.tags, link.join("tags"), "the validated folder is canonical");
+        let profiles = std::slice::from_ref(&profile);
+        let through_link = link.join("tags").join("a.biped");
+        assert_eq!(recent_tag_game(&through_link, profiles, &validation), Some(game));
+        let canonical = layout.tags.join("a.biped");
+        assert_eq!(recent_tag_game(&canonical, profiles, &validation), Some(game));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

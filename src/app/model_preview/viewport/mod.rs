@@ -2,12 +2,10 @@
 //! overlays drawn on top (error reports, markers, the armature, the
 //! bounding sphere).
 
-use super::super::ui_kit::style::foundation_input_edge;
-use super::{
-    MAX_PREVIEW_SCALE, ModelPreviewData, ModelPreviewState, PreviewCamera, armature_node_matrices,
-    armature_node_positions, pose_beneath,
-    build_frame, min_preview_scale, model_gl_failure, paint_model_gl, preview_background,
-    preview_center_radius, preview_clock, unrotate_view_vector, viewport_wheel_zoom,
+use crate::app::ui_kit::style::foundation_input_edge;
+use crate::app::{
+    model_preview::{common::camera::{MAX_PREVIEW_SCALE, PreviewCamera, min_preview_scale, preview_center_radius, unrotate_view_vector}, data::ModelPreviewData, state::ModelPreviewState, animation::{armature_node_matrices, armature_node_positions, pose_beneath}, frame::{build_frame, preview_clock}, renderer::{model_gl_failure, paint_model_gl, preview_background}},
+    ui_kit::wheel::viewport_wheel_zoom,
 };
 use eframe::egui;
 use eframe::egui::{Align2, Color32, FontId, Sense, Stroke, Ui, Vec2};
@@ -24,6 +22,8 @@ mod pose_gizmo;
 pub(in crate::app::model_preview) use markers::*;
 mod screen;
 pub(in crate::app::model_preview) use screen::*;
+#[cfg(test)]
+mod tests;
 
 pub(in crate::app::model_preview) fn draw_model_viewport(
     ui: &mut Ui,
@@ -35,75 +35,23 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     crate::app::ui_kit::autoscroll::reserve_middle_drag(ui, &response);
     let painter = ui.painter_at(rect);
 
-    // Pixels → world units at the current zoom, for the pan and zoom-to-cursor
-    // math below. Uses the same bounds-derived fit as `PreviewCamera`.
-    let (_, radius) = preview_center_radius(&data.preview);
-    let fit = rect.width().min(rect.height()) / (radius * 2.2).max(0.001);
-    let world_per_pixel = 1.0 / (fit * state.scale).max(0.0001);
-
-    // Panning moves the world-space orbit point, not a screen offset: the
-    // camera then orbits and zooms around whatever the user framed, which is
-    // what makes a corner of a BSP inspectable. Screen-space panning kept the
-    // orbit pivot at the model's center, so orbiting a panned view swung the
-    // framed geometry away.
-    let pan_world = |state: &mut ModelPreviewState, delta: Vec2| {
-        let moved = unrotate_view_vector(
-            state.yaw,
-            state.pitch,
-            [-delta.x * world_per_pixel, 0.0, delta.y * world_per_pixel],
-        );
-        state.focus[0] += moved[0];
-        state.focus[1] += moved[1];
-        state.focus[2] += moved[2];
-    };
-    state.pose.follow(data.geometry_id);
-    let wheel = viewport_wheel_zoom(ui, &response);
-    let posing = state.pose.on && pose_drag(ui, &response, data, state, rect, wheel);
-    if response.dragged_by(egui::PointerButton::Middle) {
-        pan_world(state, response.drag_delta());
-    } else if response.dragged_by(egui::PointerButton::Primary) && !posing {
-        let delta = response.drag_delta();
-        if ui.input(|i| i.modifiers.shift) {
-            pan_world(state, delta);
-        } else {
-            state.yaw += delta.x * 0.01;
-            state.pitch = (state.pitch + delta.y * 0.01).clamp(-1.45, 1.45);
-        }
-    }
-    let camera_moving = !posing && (response.dragged() || wheel.is_some());
-    let camera_settling = camera_settling(ui, response.id, camera_moving);
-    if let Some(scroll) = wheel.filter(|_| !posing) {
-        let least = min_preview_scale(&data.preview);
-        let old_scale = state.scale.clamp(least, MAX_PREVIEW_SCALE);
-        let new_scale = (old_scale * (scroll / 450.0).exp()).clamp(least, MAX_PREVIEW_SCALE);
-        // Zoom toward the cursor: shift the orbit point so the geometry
-        // under the pointer stays put. Without this, zooming into a BSP
-        // always dives at its center and the doorway drifts offscreen.
-        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-            let towards = pointer - rect.center();
-            let factor = 1.0 / (fit * old_scale) - 1.0 / (fit * new_scale);
-            let moved = unrotate_view_vector(
-                state.yaw,
-                state.pitch,
-                [towards.x * factor, 0.0, -towards.y * factor],
-            );
-            state.focus[0] += moved[0];
-            state.focus[1] += moved[1];
-            state.focus[2] += moved[2];
-        }
-        state.scale = new_scale;
-    }
+    let camera_settling = handle_camera_input(ui, &response, data, state, rect);
 
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
-    let frame = build_frame(
-        data,
-        state,
-        rect,
-        time,
-        state.background.color(preview_background(ui.visuals())),
-        &[],
-    );
+    // Shared by this pass's paint and the snapshot source it leaves.
+    let frame = Arc::new(crate::app::model_preview::frame::ModelGpuFrame {
+        // Which models are on screen, so none loses its GPU slot.
+        ui_frame: ui.ctx().cumulative_frame_nr(),
+        ..build_frame(
+            data,
+            state,
+            rect,
+            time,
+            state.background.color(preview_background(ui.visuals())),
+            &[],
+        )
+    });
     // The overlays below draw over the same view and pose.
     let camera = PreviewCamera::new(data, state, rect);
     let bones = frame.bones.clone();
@@ -118,38 +66,26 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     }
     // A snapshot asked for: the frame on screen, which the last pass drew,
     // drawn before this pass's frame so nothing has moved on.
-    let snapshot = ask_snapshot(ui.ctx(), state);
-    let shown = frame.clone();
+    let snapshot = ask_snapshot(ui.ctx(), state, frame.geometry_id, frame.textures_id);
+    let shown = Arc::clone(&frame);
     // Inspect mode: the face under the pointer, while nothing is held.
-    let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
-        && response.hovered()
-        && !camera_settling
-        && !ui.input(|i| i.pointer.any_down());
-    let inspected = inspecting
-        .then(|| ui.input(|i| i.pointer.hover_pos()))
-        .flatten()
-        .and_then(|pointer| {
-            // Whatever is shown, render, collision or physics: the nearest.
-            let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
-            inspect::face_under_cached(
-                ui,
-                response.id.with("inspect"),
-                data.mesh_id,
-                &frame.preview,
-                &batches,
-                &camera,
-                skinning_rows,
-                pointer,
-                !frame.show_backfaces,
-            )
-        });
+    let posing = state.pose.on && !data.preview.nodes.is_empty();
+    let inspected =
+        inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
+    let repaint = ui.ctx().clone();
     painter.add(egui::PaintCallback {
         rect,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
             if let Some(request) = &snapshot {
                 super::renderer::paint_snapshot(painter, request);
             }
-            paint_model_gl(info, painter, &frame);
+            paint_model_gl(&info, painter, &frame);
+            // A flare's occlusion comes back a frame late, as the games read
+            // it: the pane paints on demand, so it asks for the frame that
+            // brings the result in, until the result settles.
+            if super::gl::occlusion::take_owed() {
+                repaint.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         })),
     });
     painter.rect_stroke(
@@ -191,47 +127,88 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         draw_bounding_sphere(&painter, &camera, sphere.about_root(root.as_ref()));
     }
 
+    let view = OverlayView { painter: &painter, response: &response, camera: &camera, rows: skinning_rows };
     if state.show_armature || state.pose.on {
-        let positions = armature_node_positions(data, state);
-        let projected = positions
-            .iter()
-            .map(|&position| {
-                let projected = camera.project(position);
-                projected.in_front.then_some(projected.pos)
-            })
-            .collect::<Vec<_>>();
-        let hover_pos = response
-            .hovered()
-            .then(|| ui.input(|i| i.pointer.hover_pos()))
-            .flatten();
-        let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
-        // Posing with the Armature toggle off, the joints are hidden but the
-        // selected joint's gizmo stays, and a press can still take a joint.
-        let joints_shown = state.show_armature;
-        for (index, node) in data.preview.nodes.iter().enumerate().filter(|_| joints_shown) {
+        draw_armature_and_gizmo(ui, &view, data, state, camera_settling);
+    }
+    if state.show_markers {
+        draw_markers(ui, &view, data, state);
+    }
+    // A frame whose drawing crashed is not kept, so the camera stays off: a
+    // snapshot would only run the crashing paint again, three times over.
+    if model_gl_failure(data.geometry_id).is_none() {
+        keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
+    } else {
+        state.snapshot_source = None;
+    }
+    // After the helpers kept for a snapshot: a snapshot leaves it out.
+    if let Some(face) = &inspected {
+        inspect::draw_inspected(ui, &painter, data, face, rect);
+    }
+}
+
+/// What the viewport's overlays draw over and read the pointer from: its
+/// painter and response, and the frame's camera and skinning rows.
+struct OverlayView<'a> {
+    painter: &'a egui::Painter,
+    response: &'a egui::Response,
+    camera: &'a PreviewCamera,
+    rows: Option<&'a [[f32; 4]]>,
+}
+
+/// The armature (while shown) and, posing, the selected joint's gizmo, and
+/// the name of the joint under the pointer.
+fn draw_armature_and_gizmo(
+    ui: &Ui,
+    view: &OverlayView<'_>,
+    data: &ModelPreviewData,
+    state: &ModelPreviewState,
+    camera_settling: bool,
+) {
+    let positions = armature_node_positions(data, state);
+    let projected = positions
+        .iter()
+        .map(|&position| {
+            let projected = view.camera.project(position);
+            projected.in_front.then_some(projected.pos)
+        })
+        .collect::<Vec<_>>();
+    let hover_pos = view
+        .response
+        .hovered()
+        .then(|| ui.input(|i| i.pointer.hover_pos()))
+        .flatten();
+    let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
+    // Posing with the Armature toggle off, the joints are hidden but the
+    // selected joint's gizmo stays, and a press can still take a joint.
+    let joints_shown = state.show_armature;
+    if joints_shown {
+        for (index, node) in data.preview.nodes.iter().enumerate() {
             let Some(&Some(joint)) = projected.get(index) else {
                 continue;
             };
-            if node.parent >= 0 {
-                let Some(&Some(parent)) = projected.get(node.parent as usize) else {
-                    continue;
-                };
-                painter.line_segment(
+            // The bone only where its parent projects; the joint is drawn
+            // and hovered whatever its parent, as a press can still take it.
+            if let Some(&Some(parent)) = usize::try_from(node.parent)
+                .ok()
+                .and_then(|parent| projected.get(parent))
+            {
+                view.painter.line_segment(
                     [parent, joint],
                     Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
                 );
-                painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
+                view.painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
             }
             // Posing, joints are bigger targets, the ones selected marked,
             // the active one, which carries the gizmo, larger.
             let picked = state.pose.on && state.pose.is_selected(index);
             let active = state.pose.on && state.pose.selected == Some(index);
             if state.pose.on && state.pose.pins.contains_key(&index) {
-                painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
+                view.painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
             }
             let radius = if active { 5.5 } else if state.pose.on { 4.0 } else { 2.5 };
-            painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
-            painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
+            view.painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
+            view.painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
             if let Some(distance) = hover_pos.map(|pos| screen_edge_length(pos, joint))
                 && distance <= 6.0
                 && hovered.is_none_or(|(_, _, closest)| distance < closest)
@@ -239,110 +216,177 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
                 hovered = Some((index, joint, distance));
             }
         }
-        // The selected joint's move gizmo, but while it twists.
-        let twisting = state.pose.dragging.is_some_and(|drag| drag.twist);
-        // A move under way keeps to the axes it began with; otherwise the
-        // gizmo runs along the active joint's axes as they now are.
-        let drawn_axes = match state.pose.dragging {
-            Some(drag) if drag.lock.is_some() => drag.axes,
-            _ => state.pose.selected.map_or(super::pose::GLOBAL_AXES, |joint| gizmo_axes(data, state, joint)),
-        };
-        if state.pose.on
-            && !twisting
-            && let Some(gizmo) = state
-                .pose
-                .selected
-                .and_then(|joint| positions.get(joint))
-                .and_then(|&joint| pose_gizmo::PoseGizmo::at(&camera, joint, &drawn_axes))
-        {
-            match state.pose.gizmo {
-                super::pose::GizmoMode::Move => {
+    }
+    // The selected joint's move gizmo, but while it twists.
+    let twisting = state.pose.dragging.is_some_and(|drag| drag.twist);
+    // A move under way keeps to the axes it began with; otherwise the
+    // gizmo runs along the active joint's axes as they now are.
+    let drawn_axes = match state.pose.dragging {
+        Some(drag) if drag.lock.is_some() => drag.axes,
+        _ => state.pose.selected.map_or(super::pose::GLOBAL_AXES, |joint| gizmo_axes(data, state, joint)),
+    };
+    if state.pose.on
+        && !twisting
+        && let Some(gizmo) = state
+            .pose
+            .selected
+            .and_then(|joint| positions.get(joint))
+            .and_then(|&joint| pose_gizmo::PoseGizmo::at(view.camera, joint, &drawn_axes))
+    {
+        match state.pose.gizmo {
+            super::pose::GizmoMode::Move => {
+                let lit = match state.pose.dragging {
+                    Some(drag) => drag.lock,
+                    None => hover_pos.and_then(|pos| gizmo.hit(pos)),
+                };
+                gizmo.draw(view.painter, lit);
+            }
+            super::pose::GizmoMode::Rotate => {
+                if let Some(rings) = state
+                    .pose
+                    .selected
+                    .and_then(|joint| positions.get(joint))
+                    .and_then(|&joint| pose_gizmo::PoseRings::at(view.camera, joint, &drawn_axes))
+                {
                     let lit = match state.pose.dragging {
-                        Some(drag) => drag.lock,
-                        None => hover_pos.and_then(|pos| gizmo.hit(pos)),
+                        Some(drag) => drag.ring.map(|ring| ring.axis),
+                        None => hover_pos.and_then(|pos| rings.hit(pos)).map(|hit| hit.axis),
                     };
-                    gizmo.draw(&painter, lit);
+                    rings.draw(view.painter, lit);
                 }
-                super::pose::GizmoMode::Rotate => {
-                    if let Some(rings) = state
-                        .pose
-                        .selected
-                        .and_then(|joint| positions.get(joint))
-                        .and_then(|&joint| pose_gizmo::PoseRings::at(&camera, joint, &drawn_axes))
-                    {
-                        let lit = match state.pose.dragging {
-                            Some(drag) => drag.ring.map(|ring| ring.axis),
-                            None => hover_pos.and_then(|pos| rings.hit(pos)).map(|hit| hit.axis),
-                        };
-                        rings.draw(&painter, lit);
-                    }
-                }
-                super::pose::GizmoMode::Scale => {
-                    if let Some(joint) = state.pose.selected
-                        && let Some(circle) = positions.get(joint).and_then(|&at| pose_gizmo::PoseScale::at(&camera, at))
-                    {
-                        let lit = match state.pose.dragging {
-                            Some(drag) => drag.scale.is_some(),
-                            None => hover_pos.is_some_and(|pos| circle.hit(pos)),
-                        };
-                        circle.draw(&painter, lit, state.pose.scale_of(joint));
-                    }
+            }
+            super::pose::GizmoMode::Scale => {
+                if let Some(joint) = state.pose.selected
+                    && let Some(circle) = positions.get(joint).and_then(|&at| pose_gizmo::PoseScale::at(view.camera, at))
+                {
+                    let lit = match state.pose.dragging {
+                        Some(drag) => drag.scale.is_some(),
+                        None => hover_pos.is_some_and(|pos| circle.hit(pos)),
+                    };
+                    circle.draw(view.painter, lit, state.pose.scale_of(joint));
                 }
             }
         }
-        // The joint under the pointer names itself, but while a joint is
-        // posed or the camera moves.
-        if let Some((index, position, _)) = hovered
-            && state.pose.dragging.is_none()
-            && !camera_settling
-            && let Some(node) = data.preview.nodes.get(index)
-        {
+    }
+    // The joint under the pointer names itself, but while a joint is
+    // posed or the camera moves.
+    if let Some((index, position, _)) = hovered
+        && state.pose.dragging.is_none()
+        && !camera_settling
+        && let Some(node) = data.preview.nodes.get(index)
+    {
+        draw_preview_hover_label(
+            view.painter,
+            position + Vec2::new(7.0, -7.0),
+            &node.name,
+            ARMATURE_COLOR,
+        );
+    }
+}
+
+/// The markers the name filter keeps, where the pose puts them, dimmed when
+/// the selection doesn't show them, the one under the pointer named.
+fn draw_markers(ui: &Ui, view: &OverlayView<'_>, data: &ModelPreviewData, state: &ModelPreviewState) {
+    let hover_pos = if view.response.hovered() {
+        ui.input(|i| i.pointer.hover_pos())
+    } else {
+        None
+    };
+    let marker_filter = state.marker_filter.trim();
+    for marker in &data.preview.markers {
+        // Name filter (case-insensitive substring; empty = show all),
+        // without lowercasing every name every frame.
+        if !crate::app::browser::contains_ignore_ascii_case(&marker.name, marker_filter) {
+            continue;
+        }
+        let (position, axes) = animated_marker_transform(marker, view.rows);
+        let projected = view.camera.project(position);
+        if !projected.in_front {
+            continue;
+        }
+        let axis_deltas = marker_axis_screen_deltas(view.camera, axes);
+        let dimmed = !marker_shown(marker, &state.region_selections);
+        draw_marker_axes(view.painter, projected.pos, axis_deltas, dimmed);
+        if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
             draw_preview_hover_label(
-                &painter,
-                position + Vec2::new(7.0, -7.0),
-                &node.name,
-                ARMATURE_COLOR,
+                view.painter,
+                projected.pos + Vec2::new(7.0, -7.0),
+                &marker.name,
+                MARKER_TOOLTIP_COLOR,
             );
         }
     }
+}
 
-    if state.show_markers {
-        let hover_pos = if response.hovered() {
-            ui.input(|i| i.pointer.hover_pos())
+/// The viewport's camera input this pass: orbit, pan (the middle button, or
+/// Shift with the primary) and zoom toward the pointer, unless a pose drag
+/// takes the pointer first. Whether the camera is still settling.
+fn handle_camera_input(
+    ui: &mut Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+) -> bool {
+    // Pixels → world units at the current zoom, for the pan and zoom-to-cursor
+    // math below. Uses the same bounds-derived fit as `PreviewCamera`.
+    let (_, radius) = preview_center_radius(&data.preview);
+    let fit = rect.width().min(rect.height()) / (radius * 2.2).max(0.001);
+    let world_per_pixel = 1.0 / (fit * state.scale).max(0.0001);
+
+    // Panning moves the world-space orbit point, not a screen offset: the
+    // camera then orbits and zooms around whatever the user framed, which is
+    // what makes a corner of a BSP inspectable. Screen-space panning kept the
+    // orbit pivot at the model's center, so orbiting a panned view swung the
+    // framed geometry away.
+    let pan_world = |state: &mut ModelPreviewState, delta: Vec2| {
+        let moved = unrotate_view_vector(
+            state.yaw,
+            state.pitch,
+            [-delta.x * world_per_pixel, 0.0, delta.y * world_per_pixel],
+        );
+        state.focus[0] += moved[0];
+        state.focus[1] += moved[1];
+        state.focus[2] += moved[2];
+    };
+    state.pose.follow(&data.preview.nodes);
+    let wheel = viewport_wheel_zoom(ui, response);
+    let posing = state.pose.on && pose_drag(ui, response, data, state, rect, wheel);
+    if response.dragged_by(egui::PointerButton::Middle) {
+        pan_world(state, response.drag_delta());
+    } else if response.dragged_by(egui::PointerButton::Primary) && !posing {
+        let delta = response.drag_delta();
+        if ui.input(|i| i.modifiers.shift) {
+            pan_world(state, delta);
         } else {
-            None
-        };
-        let marker_filter = state.marker_filter.trim().to_ascii_lowercase();
-        for marker in &data.preview.markers {
-            // Name filter (case-insensitive substring; empty = show all).
-            if !marker_filter.is_empty()
-                && !marker.name.to_ascii_lowercase().contains(&marker_filter)
-            {
-                continue;
-            }
-            let (position, axes) = animated_marker_transform(marker, skinning_rows);
-            let projected = camera.project(position);
-            if !projected.in_front {
-                continue;
-            }
-            let axis_deltas = marker_axis_screen_deltas(&camera, axes);
-            draw_marker_axes(&painter, projected.pos, axis_deltas);
-            if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
-                draw_preview_hover_label(
-                    &painter,
-                    projected.pos + Vec2::new(7.0, -7.0),
-                    &marker.name,
-                    MARKER_TOOLTIP_COLOR,
-                );
-            }
+            state.yaw += delta.x * 0.01;
+            state.pitch = (state.pitch + delta.y * 0.01).clamp(-1.45, 1.45);
         }
     }
-    keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
-    // After the helpers kept for a snapshot: a snapshot leaves it out.
-    if let Some(face) = &inspected {
-        inspect::draw_face_outline(&painter, &data.preview, face);
-        inspect::draw_face_details(ui, data, face, rect);
+    let camera_moving = !posing && (response.dragged() || wheel.is_some());
+    let camera_settling = camera_settling(ui, response.id, camera_moving);
+    if let Some(scroll) = wheel.filter(|_| !posing) {
+        let least = min_preview_scale(&data.preview);
+        let old_scale = state.scale.clamp(least, MAX_PREVIEW_SCALE);
+        let new_scale = (old_scale * (scroll / 450.0).exp()).clamp(least, MAX_PREVIEW_SCALE);
+        // Zoom toward the cursor: shift the orbit point so the geometry
+        // under the pointer stays put. Without this, zooming into a BSP
+        // always dives at its center and the doorway drifts offscreen.
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+            let towards = pointer - rect.center();
+            let factor = 1.0 / (fit * old_scale) - 1.0 / (fit * new_scale);
+            let moved = unrotate_view_vector(
+                state.yaw,
+                state.pitch,
+                [towards.x * factor, 0.0, -towards.y * factor],
+            );
+            state.focus[0] += moved[0];
+            state.focus[1] += moved[1];
+            state.focus[2] += moved[2];
+        }
+        state.scale = new_scale;
     }
+    camera_settling
 }
 
 /// A gizmo handle a press takes.
@@ -415,7 +459,7 @@ fn camera_settling(ui: &Ui, viewport: egui::Id, moving: bool) -> bool {
 
 /// The most nodes any joint has above it: the longest chain a drag can
 /// turn.
-pub(super) fn deepest_chain(nodes: &[super::RenderModelPreviewNode]) -> usize {
+pub(super) fn deepest_chain(nodes: &[crate::app::model_preview::data::RenderModelPreviewNode]) -> usize {
     (0..nodes.len())
         .map(|joint| super::pose::chain_above(nodes, joint, nodes.len()).len())
         .max()
@@ -444,7 +488,21 @@ fn pose_drag(
     rect: egui::Rect,
     wheel: Option<f32>,
 ) -> bool {
-    use super::pose::{PoseDrag, RingGrab, ScaleGrab, chain_above, moved_with, hold_pins, reach, reach_held, resolve_limits, rotate, twist};
+    begin_pose_drag(ui, response, data, state, rect);
+    apply_pose_drag(ui, response, data, state, rect, wheel)
+}
+
+/// A pose drag's presses: a click selects (with Shift, adds or takes out),
+/// a double-click pins or selects below, and a drag's start takes the
+/// gizmo's handle under it, or the joint.
+fn begin_pose_drag(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+) {
+    use super::pose::{PoseDrag, RingGrab, ScaleGrab};
     let joint_at = |state: &ModelPreviewState, pointer: egui::Pos2| {
         let camera = PreviewCamera::new(data, state, rect);
         armature_node_positions(data, state)
@@ -485,7 +543,7 @@ fn pose_drag(
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         && let Some(joint) = joint_at(state, pointer)
     {
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         if shift {
             state.pose.select_below(&data.preview.nodes, joint);
         } else {
@@ -514,8 +572,7 @@ fn pose_drag(
                 // Where on the line or plane the press took the handle.
                 grabbed: pointer
                     .and_then(|pointer| {
-                        let (origin, direction) = camera.ray(pointer);
-                        lock.target(positions[joint], origin, direction, &axes)
+                        pose_gizmo::locked_target(&camera, lock, positions[joint], pointer, &axes)
                     })
                     .map_or([0.0; 3], |at| std::array::from_fn(|axis| at[axis] - positions[joint][axis])),
                 joint,
@@ -544,20 +601,23 @@ fn pose_drag(
                 axes,
                 grabbed: [0.0; 3],
             }),
-            Some((joint, Handle::Scale(centre))) => Some(PoseDrag {
-                joint,
-                twist: false,
-                lock: None,
-                anchor: positions[joint],
-                held: positions[joint],
-                ring: None,
-                scale: pointer.map(|pointer| ScaleGrab {
-                    centre: [centre.x, centre.y],
-                    press: (pointer - centre).length(),
-                    from: state.pose.scale_of(joint),
-                }),
-                axes,
-                grabbed: [0.0; 3],
+            Some((joint, Handle::Scale(centre))) => Some({
+                // Every selected joint scales from where it stood at the press.
+                state.pose.press_scales(&state.pose.joints());
+                PoseDrag {
+                    joint,
+                    twist: false,
+                    lock: None,
+                    anchor: positions[joint],
+                    held: positions[joint],
+                    ring: None,
+                    scale: pointer.map(|pointer| ScaleGrab {
+                        centre: [centre.x, centre.y],
+                        press: (pointer - centre).length(),
+                    }),
+                    axes,
+                    grabbed: [0.0; 3],
+                }
             }),
             None => pointer.and_then(|pointer| joint_at(state, pointer)).map(|joint| {
                 // A drag on a selected joint takes the selection with it.
@@ -570,8 +630,23 @@ fn pose_drag(
             }),
         };
     }
+}
+
+/// A pose drag under way, this pass: the held joint (and the selection with
+/// it) scaled, turned, twisted or moved, the pins held after. Whether one is
+/// under way.
+fn apply_pose_drag(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+    wheel: Option<f32>,
+) -> bool {
+    use super::pose::{chain_above, hold_pins, moved_with, reach, reach_held, resolve_limits, rotate, twist};
     if !response.dragged_by(egui::PointerButton::Primary) {
         state.pose.dragging = None;
+        state.pose.scales_at_press.clear();
         return false;
     }
     let Some(drag) = state.pose.dragging else {
@@ -593,10 +668,7 @@ fn pose_drag(
     let joints = state.pose.joints();
     if let Some(grab) = drag.scale {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-            let ratio = grab.scale([pointer.x, pointer.y]) / state.pose.scale_of(drag.joint);
-            for &joint in &joints {
-                state.pose.set_scale(joint, state.pose.scale_of(joint) * ratio);
-            }
+            state.pose.scale_from_press(&joints, grab.factor([pointer.x, pointer.y]));
         }
     } else if let Some(ring) = drag.ring {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
@@ -642,9 +714,11 @@ fn pose_drag(
         };
         let target = match drag.lock {
             Some(lock) => {
-                let (origin, direction) = camera.ray(pointer);
-                // Edge on, the line or plane picks nothing: the joint waits.
-                let Some(target) = lock.target(drag.anchor, origin, direction, &drag.axes) else {
+                // Edge on, or past the horizon, the line or plane picks
+                // nothing: the joint waits.
+                let Some(target) =
+                    pose_gizmo::locked_target(&camera, lock, drag.anchor, pointer, &drag.axes)
+                else {
                     return true;
                 };
                 std::array::from_fn(|axis| target[axis] - drag.grabbed[axis])
@@ -706,7 +780,7 @@ fn pose_drag(
 fn keep_snapshot_source(
     ui: &Ui,
     state: &mut ModelPreviewState,
-    frame: super::frame::ModelGpuFrame,
+    frame: Arc<super::frame::ModelGpuFrame>,
     rect: egui::Rect,
     layer: egui::LayerId,
     helpers_from: usize,
@@ -735,16 +809,34 @@ fn keep_snapshot_source(
 
 /// A snapshot asked for this pass, made into its request from the frame the
 /// last pass drew, at the snapshot's scale.
-fn ask_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) -> Option<Arc<super::snapshot::SnapshotRequest>> {
+///
+/// A source drawn from other geometry or textures than this pass's frame (a
+/// reload landed since) is the previous model's: the request waits a pass for
+/// this frame to become the source rather than copy what no longer shows.
+fn ask_snapshot(
+    ctx: &egui::Context,
+    state: &mut ModelPreviewState,
+    geometry_id: u64,
+    textures_id: u64,
+) -> Option<Arc<super::snapshot::SnapshotRequest>> {
     use super::snapshot::SnapshotPhase;
+    // Asked for in a pass egui discarded: its callback never ran, so it goes
+    // with this pass's too, or the phase would wait on it forever.
+    if let SnapshotPhase::Drawing(request) = &state.snapshot {
+        return (!request.painted()).then(|| Arc::clone(request));
+    }
     if !matches!(state.snapshot, SnapshotPhase::Asked) {
         return None;
     }
     let Some(source) = &state.snapshot_source else {
         state.snapshot = SnapshotPhase::Idle;
-        state.snapshot_message = Some("The preview has drawn nothing to copy yet".to_owned());
+        state.snapshot_message = Some(crate::app::status::Status::warning("The preview has drawn nothing to copy yet"));
         return None;
     };
+    if !source.shows(geometry_id, textures_id) {
+        ctx.request_repaint();
+        return None;
+    }
     let request = source.request(ctx, state.snapshot_scale);
     state.snapshot = SnapshotPhase::Drawing(Arc::clone(&request));
     ctx.request_repaint();
@@ -757,9 +849,12 @@ fn follow_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) {
     use super::snapshot::SnapshotPhase;
     match &state.snapshot {
         SnapshotPhase::Drawing(request) => match request.take_result() {
-            Some(Ok(image)) => state.snapshot = SnapshotPhase::Copying(super::snapshot::copy_to_clipboard(image, ctx)),
+            Some(Ok(image)) => {
+                let notes = request.take_notes();
+                state.snapshot = SnapshotPhase::Copying(super::snapshot::copy_to_clipboard(image, notes, ctx));
+            }
             Some(Err(error)) => {
-                state.snapshot_message = Some(format!("Could not snapshot the preview: {error}"));
+                state.snapshot_message = Some(crate::app::status::Status::error(format!("Could not snapshot the preview: {error}")));
                 state.snapshot = SnapshotPhase::Idle;
             }
             None => ctx.request_repaint(),

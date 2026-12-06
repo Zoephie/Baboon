@@ -1,9 +1,13 @@
 //! Applying a batch of edits to a document: field values, block structure
 //! (with block-index references remapped), function bytes, shader and Halo 2
-//! shader parameters, and model variants. Each batch is one undo step, and a
-//! batch that fails partway leaves the tag as it was.
+//! shader parameters, and model variants. Each batch is one undo step.
+//!
+//! An op that fails before touching the tag leaves it as it was. One that fails
+//! after it has started changing it -- a block op whose reference remap fails
+//! after the insert, a function byte block cleared and then refused, a model
+//! variant's regions cleared and not rebuilt -- still marks the tag dirty, so the
+//! partial change can be seen, saved or undone rather than hidden.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::index_targets::IndexTargets;
@@ -13,13 +17,13 @@ use blam_tags::string_list::StringListEdit;
 use blam_tags::{H2Function, TagFieldData, TagFieldType, TagFile};
 
 use crate::core::document::ops::{
-    BlockOp, BlockOpKind, FunctionDataOp, H2ShaderParamOp, ModelVariantOp,
+    BlockOp, BlockOpKind, FunctionDataOp, FunctionOutput, H2ShaderParamOp, ModelVariantOp,
     ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamInitialField, ShaderParamOp,
-    StringListOp,
+    ShaderParameterKind, StringListOp,
 };
-use crate::core::document::value::{
-    append_field_path_for, escape_field_path_segment, parse_gui_field_value,
-};
+use blam_tags::render_method::{Halo2ShaderAnimationType, Halo2ShaderParameterType};
+use blam_tags::typed_enums::SchemaEnum;
+use crate::core::document::value::{escape_field_path_segment, parse_gui_field_value_in_game};
 use crate::core::document::{Dirty, TagDocument};
 
 pub(crate) struct FieldEditOutcome {
@@ -54,25 +58,49 @@ pub(crate) struct DeferredOps {
 }
 
 impl DeferredOps {
+    // Both destructure without `..`, so a new kind of op fails to compile
+    // until each says whether it counts.
     pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-            && self.block_ops.is_empty()
-            && self.shader_ops.is_empty()
-            && self.shader_param_ops.is_empty()
-            && self.h2_shader_param_ops.is_empty()
-            && self.model_variant_ops.is_empty()
-            && self.function_data_ops.is_empty()
-            && self.string_list_ops.is_empty()
+        let Self {
+            pending,
+            block_ops,
+            index_targets: _,
+            shader_ops,
+            shader_param_ops,
+            h2_shader_param_ops,
+            model_variant_ops,
+            function_data_ops,
+            string_list_ops,
+        } = self;
+        pending.is_empty()
+            && block_ops.is_empty()
+            && shader_ops.is_empty()
+            && shader_param_ops.is_empty()
+            && h2_shader_param_ops.is_empty()
+            && model_variant_ops.is_empty()
+            && function_data_ops.is_empty()
+            && string_list_ops.is_empty()
     }
 
     /// Whether these ops can move fields, not just change their values.
     fn change_layout(&self) -> bool {
-        !(self.block_ops.is_empty()
-            && self.shader_ops.is_empty()
-            && self.shader_param_ops.is_empty()
-            && self.h2_shader_param_ops.is_empty()
-            && self.model_variant_ops.is_empty()
-            && self.string_list_ops.is_empty())
+        let Self {
+            pending: _,
+            block_ops,
+            index_targets: _,
+            shader_ops,
+            shader_param_ops,
+            h2_shader_param_ops,
+            model_variant_ops,
+            function_data_ops: _,
+            string_list_ops,
+        } = self;
+        !(block_ops.is_empty()
+            && shader_ops.is_empty()
+            && shader_param_ops.is_empty()
+            && h2_shader_param_ops.is_empty()
+            && model_variant_ops.is_empty()
+            && string_list_ops.is_empty())
     }
 }
 
@@ -95,31 +123,71 @@ pub(crate) struct AppliedDeferredOps {
     pub(crate) model_variants_changed: bool,
 }
 
-/// Apply one frame's deferred edits to `doc`. Any edit at all opens (or
-/// extends) an undo window first; a frame with none closes it.
+/// Apply one frame's deferred edits to `doc`. Any edit at all takes (or
+/// extends) an undo step first; a frame with none closes the window.
 ///
 /// The undo decision used to list the op kinds by hand, and missed the H2
 /// shader-parameter and function-data ops: the H2 shader grid's main edits
 /// changed the tag with no snapshot to undo to.
+///
+/// The step is held aside while the batch runs and kept only if the batch
+/// marked the tag dirty: a batch whose every op failed before touching the
+/// tag used to push a step that undid nothing and clear the redo history.
+/// That leans on every op path touching `dirty` whenever it changed the tag,
+/// including a failure part-way and a caught panic; each op loop below says
+/// how it does.
+///
+/// Apply one frame's edits to `doc`, resolving typed tag references against `game`.
+///
+/// The game has to come from the caller because a `TagDocument` does not carry one:
+/// the same bytes can be open in a Campaign Evolved kit and a Halo 3 kit through a
+/// reimport, and more usefully, an extension is spelled the same in two games and
+/// means different groups — `shader` is CE's `shdr`, Halo 2's `shad` and Halo 3's
+/// `rmsh`. `None` is allowed and answers from the curated fallback table, which is
+/// right for most of the corpus and wrong in exactly the cases above, so a caller
+/// that knows the game should say so.
 pub(crate) fn apply_deferred_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
     label: &str,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let mut ops = ops;
     // An edit that sets a field to the value it already holds changes
     // nothing: taken as an edit, it marked the tag modified, took an undo step
     // and cleared the redo history. It still reports as applied, so the box
-    // it came from settles.
-    let unchanged: Vec<FieldEditOutcome> = ops
-        .pending
-        .extract_if(.., |edit| edit_changes_nothing(&doc.tag, edit))
-        .map(|edit| FieldEditOutcome {
-            path: edit.path,
-            input: edit.input,
-            result: Ok(()),
-        })
-        .collect();
+    // it came from settles. Judged against the tag before the batch, so only
+    // for a path no other edit in the batch names: in `[P = 5, P = 3]` with P
+    // at 3, the second edit undoes the first.
+    let mut edits_per_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for edit in &ops.pending {
+        *edits_per_path.entry(edit.path.clone()).or_default() += 1;
+    }
+    // The value each edit left in `ops.pending` was parsed to here, if it
+    // was, so applying it does not parse it again.
+    let mut parsed = Vec::with_capacity(ops.pending.len());
+    let mut unchanged = Vec::new();
+    for edit in std::mem::take(&mut ops.pending) {
+        let current_and_parsed = (edits_per_path.get(&edit.path) == Some(&1))
+            .then(|| parse_against_current(doc.tag(), &edit, game))
+            .flatten();
+        let value = match current_and_parsed {
+            Some((current, value)) => {
+                if same_stored_value(current, &value) {
+                    unchanged.push(FieldEditOutcome {
+                        path: edit.path,
+                        input: edit.input,
+                        result: Ok(()),
+                    });
+                    continue;
+                }
+                Some(value)
+            }
+            None => None,
+        };
+        ops.pending.push(edit);
+        parsed.push(value);
+    }
     if ops.is_empty() && !unchanged.is_empty() {
         return AppliedDeferredOps {
             status: None,
@@ -138,42 +206,43 @@ pub(crate) fn apply_deferred_ops(
     if let Err(error) = block_edit_targets(&ops) {
         return refused_batch(ops, unchanged, &error);
     }
-    if doc.tag.is_halo5() {
-        return apply_halo5_ops(doc, ops, label, unchanged);
+    if doc.tag().is_halo5() {
+        return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
-    doc.journal.begin_edit(&doc.tag, label);
+    let revision = doc.dirty.revision();
+    doc.journal.begin_pending_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
-    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops);
+    let (tag, dirty) = doc.edit_parts();
+    let mut applied = apply_ops_to(tag, dirty, ops, parsed, game);
+    if doc.dirty.revision() == revision {
+        doc.journal.discard_pending_edit();
+    } else {
+        doc.journal.commit_pending_edit();
+    }
     applied.outcomes.extend(unchanged);
     applied
 }
 
 /// Halo 5 tags are patched into their original bytes, so a string_id, reference
-/// or block count that moves leaves the whole tag unwritable, with no snapshot
-/// left for undo. The batch runs on a copy and lands only if that copy can
-/// still be written, leaving a refused batch no trace in the tag or its history.
+/// or block count that moves leaves the whole tag unwritable. The batch runs on
+/// a copy and lands only if that copy can still be written (asked with
+/// `check_writable`, without encoding it), leaving a refused batch no trace in
+/// the tag or its history.
 fn apply_halo5_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
     label: &str,
     unchanged: Vec<FieldEditOutcome>,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let change_layout = ops.change_layout();
-    let group_tag = doc.tag.group().tag;
-    let copy = doc
-        .tag
-        .write_to_bytes()
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::core::source::read_tag_from_bytes(&bytes, None, None, group_tag));
-    let mut trial = match copy {
-        Ok(trial) => trial,
-        Err(error) => return refused_batch(ops, unchanged, &error.to_string()),
-    };
+    let mut trial = doc.tag().clone();
     let mut trial_dirty = Dirty::default();
-    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops);
-    if let Err(error) = trial.write_to_bytes() {
+    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
+    if let Err(error) = trial.check_writable() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
             outcome.result = Err(reason.clone());
@@ -181,11 +250,11 @@ fn apply_halo5_ops(
         applied.status = Some(format!("Edit refused: {reason}"));
         applied.model_variants_changed = false;
     } else if trial_dirty.is_set() {
-        doc.journal.begin_edit(&doc.tag, label);
+        doc.journal_begin_edit(label);
         if change_layout {
             doc.note_layout_change();
         }
-        doc.tag = trial;
+        doc.replace(trial);
         doc.dirty.touch();
     }
     applied.outcomes.extend(unchanged);
@@ -227,7 +296,15 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
     }
 }
 
-fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> AppliedDeferredOps {
+/// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: the value each
+/// field edit was already parsed to, if it was.
+fn apply_ops_to(
+    tag: &mut TagFile,
+    dirty: &mut Dirty,
+    ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
+    game: Option<crate::core::game::GameId>,
+) -> AppliedDeferredOps {
     let targets = match block_edit_targets(&ops) {
         Ok(targets) => targets,
         Err(error) => return refused_batch(ops, Vec::new(), &error),
@@ -243,26 +320,31 @@ fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> Appli
         function_data_ops,
         string_list_ops,
     } = ops;
-    let applied = apply_pending_edits(tag, pending, dirty);
+    let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
     let mut status = applied.status;
     let mut keep = |next: Option<String>| {
         if next.is_some() {
             status = next;
         }
     };
-    // String cell commits address the rows drawn this frame, before a drag
+    // Every op kind below carries element indices taken from the layout the
+    // pane drew this frame (string cells, `parameters[N]/animated parameters`,
+    // a variant index, a function's block path), so all of them apply before
+    // the block ops: a Delete, Insert, Reorder or Paste in the same batch
+    // would otherwise shift element N first and the op would land on another
+    // element, or fail to resolve. String cells also go before a drag
     // reorders the complete entries (including all language offsets).
     keep(apply_string_list_ops(tag, &string_list_ops, dirty));
-    if let Some(targets) = targets {
-        keep(apply_block_ops_with_targets(tag, block_ops, dirty, &targets));
-    }
     keep(apply_shader_ops(tag, shader_ops, dirty));
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
-    keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty));
+    keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
     let variant_status = apply_model_variant_ops(tag, model_variant_ops, dirty);
     let model_variants_changed = variant_status.is_some();
     keep(variant_status);
     keep(apply_function_data_ops(tag, function_data_ops, dirty));
+    if let Some(targets) = targets {
+        keep(apply_block_ops_with_targets(tag, block_ops, dirty, &targets));
+    }
     AppliedDeferredOps {
         status,
         outcomes: applied.outcomes,
@@ -270,42 +352,138 @@ fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> Appli
     }
 }
 
-/// Whether `edit` would set its field to the value the field already holds.
-/// Compared through the values' `Debug` forms, which are exact: `TagFieldData`
-/// has no equality of its own.
-fn edit_changes_nothing(tag: &TagFile, edit: &PendingFieldEdit) -> bool {
+/// The value `edit`'s field holds and the value the edit parses to, for
+/// telling whether it changes anything ([`same_stored_value`]). `None` when
+/// the path does not resolve, the field holds no value, or the input does not
+/// parse; the edit then applies (and fails) as usual.
+fn parse_against_current(
+    tag: &TagFile,
+    edit: &PendingFieldEdit,
+    game: Option<crate::core::game::GameId>,
+) -> Option<(TagFieldData, TagFieldData)> {
     let root = tag.root();
-    let Some(field) = root.field_path(&edit.path) else {
-        return false;
+    let field = root.field_path(&edit.path)?;
+    let current = field.value()?;
+    let parsed = parse_gui_field_value_in_game(&field, &edit.input, game).ok()?;
+    Some((current, parsed))
+}
+
+/// Whether two values of a field store the same thing. The option names an
+/// enum or flags value read from the tag carries are left out of `current`;
+/// a parsed value has none. `==` settles every unequal pair, but it takes
+/// `0.0` and `-0.0` as equal, and an edit that only flips a zero's sign still
+/// changes the tag, so the floats an equal pair holds are compared by their
+/// bits as well.
+fn same_stored_value(current: TagFieldData, parsed: &TagFieldData) -> bool {
+    let current = without_option_names(current);
+    current == *parsed && float_bits(&current) == float_bits(parsed)
+}
+
+/// The bits of every float `value` holds, in order, zero-padded; all zeros
+/// for a value with none. Only for telling apart values `==` calls equal,
+/// which differ at most in a zero's sign.
+fn float_bits(value: &TagFieldData) -> [u32; 4] {
+    use blam_tags::TagFieldData as D;
+    let floats = match value {
+        D::Angle(v) | D::Real(v) | D::RealSlider(v) | D::RealFraction(v) => [*v, 0.0, 0.0, 0.0],
+        D::RealPoint2d(p) => [p.x, p.y, 0.0, 0.0],
+        D::RealPoint3d(p) => [p.x, p.y, p.z, 0.0],
+        D::RealVector2d(v) => [v.i, v.j, 0.0, 0.0],
+        D::RealVector3d(v) => [v.i, v.j, v.k, 0.0],
+        D::RealQuaternion(q) => [q.i, q.j, q.k, q.w],
+        D::RealEulerAngles2d(e) => [e.yaw, e.pitch, 0.0, 0.0],
+        D::RealEulerAngles3d(e) => [e.yaw, e.pitch, e.roll, 0.0],
+        D::RealPlane2d(p) => [p.i, p.j, p.d, 0.0],
+        D::RealPlane3d(p) => [p.i, p.j, p.k, p.d],
+        D::RealRgbColor(c) => [c.red, c.green, c.blue, 0.0],
+        D::RealArgbColor(c) => [c.alpha, c.red, c.green, c.blue],
+        D::RealHsvColor(c) => [c.hue, c.saturation, c.value, 0.0],
+        D::RealAhsvColor(c) => [c.alpha, c.hue, c.saturation, c.value],
+        D::AngleBounds(b) | D::RealBounds(b) | D::FractionBounds(b) => [b.lower, b.upper, 0.0, 0.0],
+        _ => [0.0; 4],
     };
-    let (Some(current), Ok(parsed)) = (field.value(), parse_gui_field_value(&field, &edit.input)) else {
-        return false;
-    };
-    format!("{current:?}") == format!("{parsed:?}")
+    floats.map(f32::to_bits)
+}
+
+/// `value` with the option names an enum or flags value resolves to dropped,
+/// leaving only what is stored.
+fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldData {
+    use blam_tags::TagFieldData as D;
+    match value {
+        D::CharEnum { value, .. } => D::CharEnum { value, name: None },
+        D::ShortEnum { value, .. } => D::ShortEnum { value, name: None },
+        D::LongEnum { value, .. } => D::LongEnum { value, name: None },
+        D::ByteFlags { value, .. } => D::ByteFlags { value, names: Vec::new() },
+        D::WordFlags { value, .. } => D::WordFlags { value, names: Vec::new() },
+        D::LongFlags { value, .. } => D::LongFlags { value, names: Vec::new() },
+        other => other,
+    }
 }
 
 /// Apply a frame's string list edits as one rebuild of the tag's strings.
+///
+/// The rebuild can fail after it has started writing (a reference that will
+/// not take its value, the substitution pairs after the strings), so a
+/// failure marks the tag dirty when the strings no longer read back as they
+/// did.
 fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> Option<String> {
     let game = ops.first()?.game;
     let edits: Vec<_> = ops.iter().map(|op| op.edit.clone()).collect();
+    let before = blam_tags::string_list::try_read_string_list(tag);
     match catch_edit_unwind(|| apply_string_list_edits(tag, game, &edits)) {
         Ok(summary) => {
             dirty.touch();
             Some(summary)
         }
-        Err(error) => Some(format!("String list edit failed: {error}")),
+        Err(error) => {
+            if blam_tags::string_list::try_read_string_list(tag) != before {
+                dirty.touch();
+            }
+            Some(format!("String list edit failed: {error}"))
+        }
     }
 }
 
+/// Apply `edits` in order, parsing each. Production goes through
+/// [`apply_deferred_ops`]; this is the field-edit path on its own, for tests.
+#[cfg(test)]
 pub(crate) fn apply_pending_edits(
     tag: &mut TagFile,
     edits: Vec<PendingFieldEdit>,
     dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
+) -> AppliedFieldEdits {
+    let parsed = std::iter::repeat_with(|| None).take(edits.len()).collect();
+    apply_parsed_pending_edits(tag, edits, parsed, dirty, game)
+}
+
+/// [`apply_pending_edits`], where `parsed[i]`, when set, is the value
+/// `edits[i]` was already parsed to against this tag, set without parsing
+/// the input again. The values come from the tag as it stood before the
+/// batch, for paths no other edit in it names, so the edits before can only
+/// have changed other fields' values.
+fn apply_parsed_pending_edits(
+    tag: &mut TagFile,
+    edits: Vec<PendingFieldEdit>,
+    parsed: Vec<Option<TagFieldData>>,
+    dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
     let mut status = None;
     let mut outcomes = Vec::with_capacity(edits.len());
+    let mut parsed = parsed.into_iter();
     for edit in edits {
-        let result = catch_edit_unwind(|| apply_field_edit(tag, &edit.path, &edit.input));
+        let value = parsed.next().flatten();
+        // A setter refuses before it writes; a panic part-way may have
+        // changed the tag, so it counts as a change.
+        let result = caught_edit_panic(|| match value {
+            Some(value) => set_field_value(tag, &edit.path, value),
+            None => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+        })
+        .unwrap_or_else(|panic| {
+            dirty.touch();
+            Err(panic)
+        });
         match &result {
             Ok(()) => {
                 dirty.touch();
@@ -332,14 +510,18 @@ pub(crate) fn apply_block_ops_with_targets(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = apply_one_block_op_with_targets(tag, &op, targets);
+        // A panic part-way may have changed the tag, so it counts as started.
+        let (result, started) = caught_edit_panic(|| apply_block_op_reporting(tag, &op, targets))
+            .unwrap_or_else(|panic| (Err(panic), true));
         match result {
             Ok(msg) => {
                 dirty.touch();
-
                 status = Some(msg);
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!("Block edit failed for {}: {error}", op.path));
             }
         }
@@ -354,6 +536,8 @@ pub(crate) fn apply_function_data_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
+        // Past this check the replacement starts writing elements.
+        let started = H2Function::parse(&op.data).is_ok();
         let result =
             catch_edit_unwind(|| replace_halo2_function_byte_block(tag, &op.block_path, &op.data));
         match result {
@@ -362,6 +546,9 @@ pub(crate) fn apply_function_data_ops(
                 status = Some(format!("Edited {}", op.block_path));
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!(
                     "Function edit failed for {}: {error}",
                     op.block_path
@@ -372,12 +559,21 @@ pub(crate) fn apply_function_data_ops(
     status
 }
 
+/// Run one edit, turning an engine panic into an error. Engine setters have
+/// panicked on real tags before, and without this one would take down the UI
+/// thread rather than fail the edit.
 fn catch_edit_unwind<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .map_err(|panic| panic_message(panic))?
+    caught_edit_panic(f)?
 }
 
-fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+/// Run `f`, returning its value, or the panic's message as an error. For a
+/// caller that must tell a panic (which may have left the tag half-changed)
+/// from an ordinary failure.
+fn caught_edit_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|panic| panic_message(&*panic))
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = panic.downcast_ref::<String>() {
         format!("internal edit panic: {message}")
     } else if let Some(message) = panic.downcast_ref::<&'static str>() {
@@ -473,20 +669,23 @@ pub(crate) fn apply_h2_shader_param_ops(
     tag: &mut TagFile,
     ops: Vec<H2ShaderParamOp>,
     dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            apply_one_h2_shader_param_op(tag, &op)
-        }))
-        .map_err(panic_message)
-        .and_then(|result| result);
+        let started = h2_shader_param_op_failure_may_change(tag, &op);
+        // A panic part-way may have changed the tag, so it counts as started.
+        let (result, started) = caught_edit_panic(|| apply_one_h2_shader_param_op(tag, &op, game))
+            .map_or_else(|panic| (Err(panic), true), |result| (result, started));
         match result {
             Ok(msg) => {
                 dirty.touch();
                 status = Some(msg);
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!("H2 shader edit failed: {error}"));
             }
         }
@@ -494,16 +693,55 @@ pub(crate) fn apply_h2_shader_param_ops(
     status
 }
 
+/// Whether `op` failing could leave `tag` changed. An element the op creates
+/// is deleted again when it fails, taking whatever was written into it; what
+/// it writes into elements that were already there stays. That is a function
+/// byte block replaced in place, which starts writing once the bytes parse
+/// (as [`apply_function_data_ops`] judges it).
+fn h2_shader_param_op_failure_may_change(tag: &TagFile, op: &H2ShaderParamOp) -> bool {
+    match op {
+        H2ShaderParamOp::EditFunctionData { data, .. } => H2Function::parse(data).is_ok(),
+        H2ShaderParamOp::EnsureAnimationProperty {
+            parameters_block_path,
+            parameter_name,
+            animation_type,
+            initial_function_data,
+            ..
+        } => {
+            H2Function::parse(initial_function_data).is_ok()
+                && h2_shader_parameter_index(tag, parameters_block_path, parameter_name).is_some_and(
+                    |parameter| {
+                        h2_animation_property_index(
+                            tag,
+                            &format!("{parameters_block_path}[{parameter}]/animation properties"),
+                            *animation_type,
+                        )
+                        .is_some()
+                    },
+                )
+        }
+        H2ShaderParamOp::EditTemplateBackedValue { .. } => false,
+    }
+}
+
+/// Apply one Halo 2 shader-parameter op, resolving a typed tag reference against
+/// `game`.
+///
+/// The game is not decoration here: a Halo 2 parameter whose template type is a
+/// shader holds a tag reference, and `shader` is Halo 2's `shad`. The no-game path
+/// answers from the curated table, whose entry is the majority one — `rmsh`, Halo 3
+/// and later — which in an H2 tag is a group the game has never heard of.
 pub(crate) fn apply_one_h2_shader_param_op(
     tag: &mut TagFile,
     op: &H2ShaderParamOp,
+    game: Option<crate::core::game::GameId>,
 ) -> Result<String, String> {
     match op {
         H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
-            animation_type_index,
+            parameter_type,
+            animation_type,
             initial_function_data,
             wrapper_fields,
         } => {
@@ -511,7 +749,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                 tag,
                 parameters_block_path,
                 parameter_name,
-                *parameter_type_index,
+                *parameter_type,
             )?;
             let mut animation = None;
             let result = (|| {
@@ -519,7 +757,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                     tag,
                     parameters_block_path,
                     parameter.index,
-                    *animation_type_index,
+                    *animation_type,
                 )?;
                 animation = Some(property);
                 let data_path = format!(
@@ -555,7 +793,8 @@ pub(crate) fn apply_one_h2_shader_param_op(
             result?;
             Ok(format!(
                 "Created H2 function row '{}' type {}",
-                parameter_name, animation_type_index
+                parameter_name,
+                animation_type.schema_name()
             ))
         }
         H2ShaderParamOp::EditFunctionData { block_path, data } => {
@@ -565,7 +804,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
         H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
             input,
         } => {
@@ -573,7 +812,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                 tag,
                 parameters_block_path,
                 parameter_name,
-                *parameter_type_index,
+                *parameter_type,
             )?;
             let path = format!(
                 "{}[{}]/{}",
@@ -583,7 +822,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
             );
             // A value that does not parse must not leave behind the empty
             // parameter created to hold it.
-            if let Err(error) = apply_field_edit(tag, &path, input) {
+            if let Err(error) = apply_field_edit_in_game(tag, &path, input, game) {
                 if parameter.created {
                     delete_block_element(tag, parameters_block_path, parameter.index);
                 }
@@ -602,7 +841,7 @@ fn ensure_h2_shader_parameter(
     tag: &mut TagFile,
     parameters_block_path: &str,
     parameter_name: &str,
-    parameter_type_index: i32,
+    parameter_type: Halo2ShaderParameterType,
 ) -> Result<Ensured, String> {
     if let Some(index) = h2_shader_parameter_index(tag, parameters_block_path, parameter_name) {
         return Ok(Ensured {
@@ -616,10 +855,10 @@ fn ensure_h2_shader_parameter(
             &format!("{parameters_block_path}[{index}]/name"),
             parameter_name,
         )?;
-        apply_field_edit(
+        apply_enum_field_edit(
             tag,
             &format!("{parameters_block_path}[{index}]/type"),
-            &parameter_type_index.to_string(),
+            parameter_type,
         )?;
         Ok(index)
     })?;
@@ -647,12 +886,12 @@ fn ensure_h2_animation_property(
     tag: &mut TagFile,
     parameters_block_path: &str,
     parameter_index: usize,
-    animation_type_index: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Result<Ensured, String> {
     let animation_block_path =
         format!("{parameters_block_path}[{parameter_index}]/animation properties");
     if let Some(index) =
-        h2_animation_property_index(tag, &animation_block_path, animation_type_index)
+        h2_animation_property_index(tag, &animation_block_path, animation_type)
     {
         return Ok(Ensured {
             index,
@@ -660,10 +899,10 @@ fn ensure_h2_animation_property(
         });
     }
     let index = with_new_element(tag, &animation_block_path, |tag, index| {
-        apply_field_edit(
+        apply_enum_field_edit(
             tag,
             &format!("{animation_block_path}[{index}]/type"),
-            &animation_type_index.to_string(),
+            animation_type,
         )?;
         Ok(index)
     })?;
@@ -673,11 +912,12 @@ fn ensure_h2_animation_property(
     })
 }
 
+/// The animation property of `animation_type`, found by the name its `type`
+/// stores, as the grid finds it (`h2_find_animation_by_type`).
 fn h2_animation_property_index(
     tag: &TagFile,
-
     animation_block_path: &str,
-    animation_type_index: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<usize> {
     let block = tag
         .root()
@@ -685,9 +925,9 @@ fn h2_animation_property_index(
         .and_then(|field| field.as_block())?;
     block.iter().enumerate().find_map(|(index, element)| {
         (element
-            .read_int_any("type")
-            .and_then(|value| i32::try_from(value).ok())
-            == Some(animation_type_index))
+            .read_enum_name("type")
+            .and_then(|name| Halo2ShaderAnimationType::from_schema_name(&name))
+            == Some(animation_type))
         .then_some(index)
     })
 }
@@ -697,17 +937,98 @@ pub(crate) fn apply_one_block_op_with_targets(
     op: &BlockOp,
     targets: &IndexTargets,
 ) -> Result<String, String> {
-    let remap = block_element_remap(tag, op)?;
-    let message = apply_one_block_structure_op(tag, op)?;
+    apply_block_op_reporting(tag, op, targets).0
+}
+
+/// A run of `Delete` ops on the block at `path`, applied as one change: the
+/// elements go and every index into the block is remapped in one walk of the
+/// tag, where deleting them one at a time walked it once per element, which
+/// made a 500-row delete in a 1,000-entry scenario block take over a minute.
+///
+/// `deletes` are the ops' indices in order, each into the block as the ones
+/// before it left it, exactly as the separate ops take them. The tag ends as
+/// those ops would leave it. A run naming an index out of range is refused
+/// with nothing changed, so a caller can replay it op by op for that op's own
+/// error.
+pub(crate) fn apply_block_deletes_with_targets(
+    tag: &mut TagFile,
+    path: &str,
+    deletes: &[usize],
+    targets: &IndexTargets,
+) -> Result<(), String> {
+    let len = tag
+        .root()
+        .field_path(path)
+        .ok_or_else(|| "block path no longer resolves".to_owned())?
+        .as_block()
+        .ok_or_else(|| "field is not a block".to_owned())?
+        .len();
+    let removed = original_positions_of_deletes(len, deletes)
+        .ok_or_else(|| format!("a delete in {path} is out of range"))?;
+    {
+        let mut root = tag.root_mut();
+        let mut field = root
+            .field_path_mut(path)
+            .ok_or_else(|| "block path no longer resolves".to_owned())?;
+        let mut block = field.as_block_mut().ok_or_else(|| "field is not a block".to_owned())?;
+        let mut descending = removed.clone();
+        descending.sort_unstable_by(|a, b| b.cmp(a));
+        for index in descending {
+            block.delete_element(index).map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    remap_block_index_references(tag, path, &BlockElementRemap::deleted_many(len, &removed), targets)?;
+    Ok(())
+}
+
+/// The original positions, in a block of `len`, of the elements a run of
+/// one-at-a-time deletes at `deletes` removes; `None` when one is out of
+/// range for the block as the deletes before it left it.
+pub(crate) fn original_positions_of_deletes(len: usize, deletes: &[usize]) -> Option<Vec<usize>> {
+    // Deleting from the bottom up, as a selection is deleted, leaves every
+    // earlier position where it was.
+    if deletes.windows(2).all(|pair| pair[0] > pair[1]) {
+        return deletes.iter().all(|&at| at < len).then(|| deletes.to_vec());
+    }
+    let mut remaining: Vec<usize> = (0..len).collect();
+    deletes
+        .iter()
+        .map(|&at| (at < remaining.len()).then(|| remaining.remove(at)))
+        .collect()
+}
+
+/// [`apply_one_block_op_with_targets`], and whether it got past validation --
+/// after which a failure may have changed the tag (a structure op of several
+/// steps, or a reference remap after the structure landed).
+fn apply_block_op_reporting(
+    tag: &mut TagFile,
+    op: &BlockOp,
+    targets: &IndexTargets,
+) -> (Result<String, String>, bool) {
+    let remap = match block_element_remap(tag, op) {
+        Ok(remap) => remap,
+        Err(error) => return (Err(error), false),
+    };
+    let message = match apply_one_block_structure_op(tag, op) {
+        Ok(message) => message,
+        Err(error) => return (Err(error), true),
+    };
+    if let BlockOpKind::GrowAndSet { index, field, input, .. } = &op.kind
+        && let Err(error) = apply_field_edit(tag, &format!("{}[{index}]/{field}", op.path), input)
+    {
+        return (Err(error), true);
+    }
 
     // Repair index-based links only after the structural operation succeeds.
     // The walker sees references inside moved, duplicated, or pasted elements
     // at their new paths and adjusts those along with every outside reference.
-    if let Some(remap) = remap {
-        remap_block_index_references(tag, &op.path, &remap, targets)?;
+    if let Some(remap) = remap
+        && let Err(error) = remap_block_index_references(tag, &op.path, &remap, targets)
+    {
+        return (Err(error), true);
     }
 
-    Ok(message)
+    (Ok(message), true)
 }
 
 fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<String, String> {
@@ -759,6 +1080,14 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
                     op.path
                 ))
             }
+            BlockOpKind::Duplicates { at, elements } => {
+                paste_elements(&mut block, *at, elements)?;
+                Ok(format!(
+                    "Duplicated {} element(s) into {}",
+                    elements.len(),
+                    op.path
+                ))
+            }
             BlockOpKind::ReplaceElement { at, elements } => {
                 block.delete_element(*at).map_err(|e| format!("{e:?}"))?;
                 paste_elements(&mut block, *at, elements)?;
@@ -776,6 +1105,15 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
                     op.path,
                     elements.len()
                 ))
+            }
+            BlockOpKind::GrowAndSet { len, index, .. } => {
+                if index >= len {
+                    return Err(format!("index {index} is past the grown length {len}"));
+                }
+                while block.len() < *len {
+                    block.add_element();
+                }
+                Ok(format!("Set {}[{index}]", op.path))
             }
         };
     }
@@ -801,75 +1139,7 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
     Err("field is not a block or array".to_owned())
 }
 
-/// An old block index to its new position. `None` means that the old element no
-/// longer exists. The same mapping repairs references after insertions,
-/// deletions, and block-table reordering.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BlockElementRemap {
-    old_to_new: Vec<Option<usize>>,
-    /// Fresh clipboard/default elements were not part of the old ordering, so
-    /// their authored index values must not be interpreted through old_to_new.
-    excluded_new_elements: Option<std::ops::Range<usize>>,
-}
-
-impl BlockElementRemap {
-    fn inserted(old_len: usize, at: usize, count: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| Some(if old >= at { old + count } else { old }))
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn deleted(old_len: usize, at: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| match old.cmp(&at) {
-                    std::cmp::Ordering::Less => Some(old),
-                    std::cmp::Ordering::Equal => None,
-                    std::cmp::Ordering::Greater => Some(old - 1),
-                })
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn replaced(old_len: usize, at: usize, replacement_count: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| {
-                    if old < at {
-                        Some(old)
-                    } else if old == at {
-                        (replacement_count > 0).then_some(at)
-                    } else {
-                        Some(old + replacement_count - 1)
-                    }
-                })
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn removed_all(old_len: usize) -> Self {
-        Self {
-            old_to_new: vec![None; old_len],
-            excluded_new_elements: None,
-        }
-    }
-
-    fn excluding_new_elements(mut self, range: std::ops::Range<usize>) -> Self {
-        self.excluded_new_elements = Some(range);
-        self
-    }
-
-    fn map(&self, old: i64) -> Option<Option<usize>> {
-        usize::try_from(old)
-            .ok()
-            .and_then(|old| self.old_to_new.get(old).copied())
-    }
-}
+use blam_tags::block_remap::{BlockElementRemap, remap_block_index_references};
 
 /// Validate a structural operation and describe how it moves the old entries.
 /// Appending does not move any old index, so it needs no remap.
@@ -884,13 +1154,21 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         return Ok(None);
     };
     let len = block.len();
-    // Validate clipboard commands before deleting/replacing anything. Preserve
-    // the ability to repair existing over-limit blocks without growing them.
+    // Validate every op that grows the block before deleting/replacing
+    // anything, so the limit holds here and not only where a caller gated
+    // it. Preserve the ability to repair existing over-limit blocks without
+    // growing them.
     let next_len = match &op.kind {
-        BlockOpKind::Paste { elements, .. } => Some(len.saturating_add(elements.len())),
+        BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => {
+            Some(len.saturating_add(1))
+        }
+        BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
+            Some(len.saturating_add(elements.len()))
+        }
         BlockOpKind::ReplaceElement { elements, .. } =>
             Some(len.saturating_sub(1).saturating_add(elements.len())),
         BlockOpKind::ReplaceBlock { elements } => Some(elements.len()),
+        BlockOpKind::GrowAndSet { len: grown, .. } => Some(len.max(*grown)),
         _ => None,
     };
     let max_count = block.definition().max_count();
@@ -904,16 +1182,9 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
             if order.len() != len {
                 return Err("Reorder must include every block entry exactly once".to_owned());
             }
-            let mut old_to_new = vec![None; len];
-            for (new, &old) in order.iter().enumerate() {
-                if old >= len || old_to_new[old].replace(new).is_some() {
-                    return Err("Reorder contains a duplicate or invalid entry index".to_owned());
-                }
-            }
-            Some(BlockElementRemap {
-                old_to_new,
-                excluded_new_elements: None,
-            })
+            Some(BlockElementRemap::reordered(order).ok_or_else(|| {
+                "Reorder contains a duplicate or invalid entry index".to_owned()
+            })?)
         }
         BlockOpKind::Insert(at) => {
             if *at > len {
@@ -947,6 +1218,17 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
                     .excluding_new_elements(*at..*at + elements.len())
             })
         }
+        // Copies of this block's own entries: their indices mean what the
+        // originals' do, so they go through the same map as every other
+        // reference -- no exclusion, as a single `Duplicate` has none.
+        BlockOpKind::Duplicates { at, elements } => {
+            if *at > len {
+                return Err(format!(
+                    "index {at} is out of range for block of length {len}"
+                ));
+            }
+            (!elements.is_empty()).then(|| BlockElementRemap::inserted(len, *at, elements.len()))
+        }
         BlockOpKind::ReplaceElement { at, elements } => {
             if *at >= len {
                 return Err(format!(
@@ -964,195 +1246,16 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         BlockOpKind::ReplaceBlock { elements } => {
             Some(BlockElementRemap::removed_all(len).excluding_new_elements(0..elements.len()))
         }
+        BlockOpKind::GrowAndSet { .. } => None,
     };
     Ok(remap)
-}
-
-#[derive(Debug)]
-struct BlockIndexEdit {
-    path: String,
-    value: i64,
-}
-
-fn remap_block_index_references(
-    tag: &mut TagFile,
-    target_path: &str,
-    remap: &BlockElementRemap,
-    targets: &IndexTargets,
-) -> Result<usize, String> {
-    let root = tag.root();
-    let target_path = path_without_field_ordinals(target_path);
-    let mut edits = Vec::new();
-    collect_block_index_edits(&root, "", root, &target_path, remap, &mut edits, targets);
-
-    for edit in &edits {
-        apply_field_edit(tag, &edit.path, &edit.value.to_string())?;
-    }
-    Ok(edits.len())
-}
-
-fn collect_block_index_edits(
-    tag_struct: &blam_tags::TagStruct<'_>,
-    struct_path: &str,
-    root: blam_tags::TagStruct<'_>,
-    target_path: &str,
-    remap: &BlockElementRemap,
-    edits: &mut Vec<BlockIndexEdit>,
-    targets: &IndexTargets,
-) {
-    // New entries keep schema defaults; existing references are resolved
-    // against the same catalog used by the picker.
-    let is_new_element = remap
-        .excluded_new_elements
-        .as_ref()
-        .is_some_and(|range| path_is_within_target_element(struct_path, target_path, range));
-    // Unannotated fields sharing a declared target resolve alike, so that is
-    // worked out once per struct: resolution descends from the root once per
-    // ancestor, and this runs for the whole tag on every structural block edit.
-    let mut declared: HashMap<String, Option<bool>> = HashMap::new();
-    for field in tag_struct.fields_all() {
-        let definition = field.definition();
-        let declared_target = definition
-            .block_index_target()
-            .or_else(|| definition.block_flags_target());
-        let is_index = declared_target.is_some()
-            || matches!(field.field_type(), TagFieldType::CustomCharBlockIndex
-                | TagFieldType::CustomShortBlockIndex | TagFieldType::CustomLongBlockIndex);
-        let is_target = || {
-            targets
-                .resolve_field(root, *tag_struct, struct_path, field)
-                .map(|target| path_without_field_ordinals(&target.path) == target_path)
-        };
-        let declared_state = if is_new_element || !is_index {
-            None
-        } else {
-            match declared_target {
-                Some(target) if !targets.is_annotated(*tag_struct, field) => {
-                    *declared.entry(target.name().to_owned()).or_insert_with(is_target)
-                }
-                _ => is_target(),
-            }
-        };
-        if declared_state == Some(true) {
-            let field_path = append_field_path_for(struct_path, &field);
-            let value = field.value();
-            if let Some(old) = value.as_ref().and_then(block_index_value)
-                && let Some(mapped) = remap.map(old)
-            {
-                let new = mapped.map(|index| index as i64).unwrap_or(-1);
-                if new != old {
-                    edits.push(BlockIndexEdit {
-                        path: field_path,
-                        value: new,
-                    });
-                }
-            } else if let Some((old, bits)) = value.as_ref().and_then(block_flags_value) {
-                let new = remap_block_flags(old, bits, remap);
-                if new != old {
-                    edits.push(BlockIndexEdit {
-                        path: field_path,
-                        value: new as i64,
-                    });
-                }
-            }
-        }
-
-        if let Some(block) = field.as_block() {
-            let field_path = append_field_path_for(struct_path, &field);
-            for (index, element) in block.iter().enumerate() {
-                collect_block_index_edits(
-                    &element,
-                    &format!("{field_path}[{index}]"),
-                    root,
-                    target_path,
-                    remap,
-                    edits,
-                    targets,
-                );
-            }
-        } else if let Some(array) = field.as_array() {
-            let field_path = append_field_path_for(struct_path, &field);
-            for (index, element) in array.iter().enumerate() {
-                collect_block_index_edits(
-                    &element,
-                    &format!("{field_path}[{index}]"),
-                    root,
-                    target_path,
-                    remap,
-                    edits,
-                    targets,
-                );
-            }
-        } else if let Some(nested) = field.as_struct() {
-            let field_path = append_field_path_for(struct_path, &field);
-            collect_block_index_edits(&nested, &field_path, root, target_path, remap, edits, targets);
-        }
-    }
-}
-
-/// A block-flags value's mask and bit width.
-fn block_flags_value(value: &TagFieldData) -> Option<(u32, u32)> {
-    match value {
-        TagFieldData::ByteBlockFlags(v) => Some((*v as u32, 8)),
-        TagFieldData::WordBlockFlags(v) => Some((*v as u32, 16)),
-        TagFieldData::LongBlockFlags(v) => Some((*v as u32, 32)),
-        _ => None,
-    }
-}
-
-/// Bit `n` of a block-flags field stands for element `n`, so each set bit
-/// follows its element: it moves where the element moves and is cleared when
-/// the element is removed. A bit past the old block's end stands for no
-/// element and stays where it is; one carried past the field's width is lost,
-/// as there is no bit left to hold it.
-fn remap_block_flags(mask: u32, bits: u32, remap: &BlockElementRemap) -> u32 {
-    (0..bits)
-        .filter(|bit| mask & (1 << bit) != 0)
-        .filter_map(|bit| match remap.map(bit as i64) {
-            Some(Some(new)) => u32::try_from(new).ok().filter(|new| *new < bits),
-            Some(None) => None,
-            None => Some(bit),
-        })
-        .fold(0, |mask, bit| mask | (1 << bit))
-}
-
-fn path_is_within_target_element(
-    struct_path: &str,
-    target_path: &str,
-    range: &std::ops::Range<usize>,
-) -> bool {
-    let normalized = path_without_field_ordinals(struct_path);
-    let Some(suffix) = normalized.strip_prefix(target_path) else {
-        return false;
-    };
-    let Some(index) = suffix
-        .strip_prefix('[')
-        .and_then(|suffix| suffix.split_once(']'))
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    range.contains(&index)
 }
 
 /// Normalize exact field paths for comparison while retaining concrete block
 /// element subscripts. Rendered paths carry `#ordinal`; hand-authored block ops
 /// often do not, but both resolve to the same field.
-fn path_without_field_ordinals(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut ordinal = false;
-    for ch in path.chars() {
-        match ch {
-            '#' => ordinal = true,
-            '/' | '[' if ordinal => {
-                ordinal = false;
-                out.push(ch);
-            }
-            _ if ordinal => {}
-            _ => out.push(ch),
-        }
-    }
-    out
+pub(crate) fn path_without_field_ordinals(path: &str) -> String {
+    blam_tags::block_remap::path_without_field_ordinals(path)
 }
 
 /// Insert `elements` consecutively starting at `at`, preserving their order.
@@ -1174,6 +1277,20 @@ pub(crate) fn apply_field_edit(
     path: &str,
     input: &str,
 ) -> Result<(), String> {
+    apply_field_edit_in_game(tag, path, input, None)
+}
+
+/// [`apply_field_edit`] with the game the tag belongs to.
+///
+/// Only one thing about a field edit needs the game: resolving the extension of a
+/// typed tag reference. Passing `None` is safe but coarser — the curated fallback
+/// table answers for the majority of games rather than for this one.
+pub(crate) fn apply_field_edit_in_game(
+    tag: &mut TagFile,
+    path: &str,
+    input: &str,
+    game: Option<crate::core::game::GameId>,
+) -> Result<(), String> {
     let mut root = tag.root_mut();
     let mut field = root
         .field_path_mut(path)
@@ -1182,7 +1299,83 @@ pub(crate) fn apply_field_edit(
     if is_subchunk_backed_field(field_ref.field_type()) && field_ref.value().is_none() {
         return Err("field data is absent in this tag version".to_owned());
     }
-    let value = parse_gui_field_value(&field_ref, input)?;
+    let value = parse_gui_field_value_in_game(&field_ref, input, game)?;
+    field.set(value).map_err(|error| format!("{error:?}"))
+}
+
+/// Set the enum field at `path` to `variant`: the option of the tag's own
+/// list whose name is `variant`'s, matched as [`SchemaEnum::from_schema_name`]
+/// matches (markup and the enum's aliases, such as a render method's
+/// `value` for `real`). Never by index: the same option sits at different
+/// indices in different enums and schema revisions. An option the list
+/// lacks is an error.
+fn apply_enum_field_edit<T: SchemaEnum + PartialEq>(
+    tag: &mut TagFile,
+    path: &str,
+    variant: T,
+) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
+    let field_ref = field.as_ref();
+    let Some(blam_tags::TagOptions::Enum { names, .. }) = field_ref.options() else {
+        return Err(format!("{path} is not an enum"));
+    };
+    let index = names
+        .iter()
+        .position(|name| T::from_schema_name(name) == Some(variant))
+        .ok_or_else(|| format!("{path} has no option {:?}", variant.schema_name()))?;
+    let value = parse_gui_field_value_in_game(&field_ref, &index.to_string(), None)?;
+    field.set(value).map_err(|error| format!("{error:?}"))
+}
+
+/// Write a parameter's `parameter type` by name ([`apply_enum_field_edit`]).
+fn write_parameter_kind(tag: &mut TagFile, path: &str, kind: ShaderParameterKind) -> Result<(), String> {
+    match kind {
+        ShaderParameterKind::RenderMethod(kind) => apply_enum_field_edit(tag, path, kind),
+        ShaderParameterKind::Material(kind) => apply_enum_field_edit(tag, path, kind),
+    }
+}
+
+/// Write a function's `type` by name ([`apply_enum_field_edit`]). A render
+/// method's output in a material's block (or the other way round) finds no
+/// option of its name past `value` and `color`, which mean the same in both,
+/// and fails rather than landing on whatever shares its index.
+fn write_function_output(tag: &mut TagFile, path: &str, output: FunctionOutput) -> Result<(), String> {
+    match output {
+        FunctionOutput::RenderMethod(kind) => apply_enum_field_edit(tag, path, kind),
+        FunctionOutput::Material(kind) => apply_enum_field_edit(tag, path, kind),
+        FunctionOutput::Halo2(kind) => apply_enum_field_edit(tag, path, kind),
+    }
+}
+
+/// Set the `data` field at `path` to `bytes`: the edit typing their hex
+/// would make, without the hex. A blob the tag version has no data for is
+/// refused, as [`apply_field_edit_in_game`] refuses it.
+fn apply_data_field_edit(tag: &mut TagFile, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
+    let field_ref = field.as_ref();
+    if field_ref.field_type() != TagFieldType::Data {
+        return Err(format!("{path} is a {} field, not data", field_ref.type_name()));
+    }
+    if field_ref.value().is_none() {
+        return Err("field data is absent in this tag version".to_owned());
+    }
+    field
+        .set(TagFieldData::Data(bytes.to_vec()))
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// Set the field at `path` to `value`, already parsed for it.
+fn set_field_value(tag: &mut TagFile, path: &str, value: TagFieldData) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
     field.set(value).map_err(|error| format!("{error:?}"))
 }
 
@@ -1204,13 +1397,18 @@ pub(crate) fn apply_shader_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        match apply_one_shader_op(tag, &op) {
-            Ok(msg) => {
+        match caught_edit_panic(|| apply_one_shader_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 status = Some(format!("Shader op failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Shader op failed: {panic}"));
             }
         }
     }
@@ -1224,13 +1422,18 @@ pub(crate) fn apply_shader_param_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        match apply_one_shader_param_op(tag, &op) {
-            Ok(msg) => {
+        match caught_edit_panic(|| apply_one_shader_param_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 status = Some(format!("Shader param op failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Shader param op failed: {panic}"));
             }
         }
     }
@@ -1244,13 +1447,25 @@ pub(crate) fn apply_model_variant_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        match apply_one_model_variant_op(tag, &op) {
-            Ok(msg) => {
+        // An update clears the variant's regions before rebuilding them; a
+        // create removes its new element on failure (`with_new_element`).
+        let rebuilds = matches!(op, ModelVariantOp::Update { variant_index, .. }
+            if tag.root().field_path(&format!("variants[{variant_index}]")).is_some());
+        match caught_edit_panic(|| apply_one_model_variant_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
+                if rebuilds {
+                    dirty.touch();
+                }
                 status = Some(format!("Model variant edit failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Model variant edit failed: {panic}"));
             }
         }
     }
@@ -1382,6 +1597,9 @@ pub(crate) fn apply_one_shader_param_op(
     with_new_element(tag, block_path, |tag, new_idx| {
         let name_path = format!("{block_path}[{new_idx}]/parameter name");
         apply_field_edit(tag, &name_path, &op.parameter_name)?;
+        if let Some(kind) = op.parameter_type {
+            write_parameter_kind(tag, &format!("{block_path}[{new_idx}]/parameter type"), kind)?;
+        }
         for initial in &op.initial_fields {
             let field = escape_field_path_segment(&initial.field);
             apply_field_edit(
@@ -1395,8 +1613,8 @@ pub(crate) fn apply_one_shader_param_op(
                 tag,
                 &ShaderOp {
                     animated_block_path: format!("{block_path}[{new_idx}]/animated parameters"),
-                    output_type_index: animated.output_type_index,
-                    initial_function_hex: animated.initial_function_hex.clone(),
+                    output: animated.output,
+                    initial_function: animated.initial_function.clone(),
                     wrapper_fields: animated.wrapper_fields.clone(),
                 },
             )?;
@@ -1440,14 +1658,14 @@ pub(crate) fn apply_one_shader_op(
     let block_path = &parameter_function_block(tag, &op.animated_block_path);
     with_new_element(tag, block_path, |tag, new_idx| {
         let type_path = format!("{block_path}[{new_idx}]/type");
-        apply_field_edit(tag, &type_path, &op.output_type_index.to_string())?;
+        write_function_output(tag, &type_path, op.output)?;
         // The initial `mapping_function` blob goes into `function/data`.
         let data_path = format!("{block_path}[{new_idx}]/function/data");
-        apply_field_edit(tag, &data_path, &op.initial_function_hex)?;
+        apply_data_field_edit(tag, &data_path, &op.initial_function)?;
         write_function_wrapper_fields(tag, &format!("{block_path}[{new_idx}]"), &op.wrapper_fields)?;
         Ok(format!(
             "Added animated parameter (type {}) at {block_path}[{new_idx}]",
-            op.output_type_index
+            op.output.name()
         ))
     })
 }
@@ -1522,6 +1740,97 @@ mod tests {
     use crate::core::game::GameId;
     use crate::core::test_kits::test_definition_path;
 
+    // Halo 2's function byte blocks, written by `replace_halo2_function_byte_block`.
+
+    use crate::core::document::h2_test_support::{
+        assert_h2_write_atomic_verifies, h2_shader_with_animation, halo2_function_bytes,
+        seed_halo2_function_byte_block, seed_halo2_raw_function_byte_block,
+    };
+
+    fn h2_constant(value: f32) -> Vec<u8> {
+        blam_tags::H2Function::new_constant(value).to_bytes()
+    }
+
+    #[test]
+    fn halo2_function_byte_block_rejects_invalid_mapping_function_before_clear() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let original = h2_constant(0.25);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &original);
+
+        assert!(replace_halo2_function_byte_block(&mut tag, &block_path, &[1, 2, 3]).is_err());
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), original);
+    }
+
+    #[test]
+    fn halo2_function_byte_block_same_length_edit_writes_in_place() {
+        let (mut tag, block_path) = h2_shader_with_animation(6);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &h2_constant(0.25));
+        let edited = h2_constant(0.75);
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &edited).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), edited);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_same_len");
+    }
+
+    #[test]
+    fn damage_effect_vibration_byte_block_same_length_edit_preserves_36_bytes() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let mut original = vec![0; 36];
+        original[0] = 2;
+        original[1] = 0;
+        original[2] = 1;
+        original[20..24].copy_from_slice(&0.8f32.to_le_bytes());
+        original[24..28].copy_from_slice(&0.4f32.to_le_bytes());
+        original[32..36].copy_from_slice(&1.0f32.to_le_bytes());
+        seed_halo2_raw_function_byte_block(&mut tag, &block_path, &original);
+        let mut edited = original.clone();
+        edited[2] = 2;
+        edited[20..24].copy_from_slice(&1.0f32.to_le_bytes());
+        edited[24..28].copy_from_slice(&0.7f32.to_le_bytes());
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &edited).unwrap();
+
+        let written = halo2_function_bytes(&tag, &block_path).unwrap();
+        assert_eq!(written.len(), 36);
+        assert_eq!(written, edited);
+        assert_eq!(&written[32..36], &original[32..36]);
+    }
+
+    #[test]
+    fn halo2_function_byte_block_existing_length_change_rebuilds_block() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &h2_constant(0.25));
+        let mut linear_key = vec![0u8; 32];
+        linear_key[0] = 5;
+        linear_key[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        linear_key[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        for &(x, y) in &[(0.0_f32, 0.0_f32), (0.25, 1.0), (0.75, 1.0), (1.0, 0.0)] {
+            linear_key.extend_from_slice(&x.to_le_bytes());
+            linear_key.extend_from_slice(&y.to_le_bytes());
+        }
+        for _ in 0..12 {
+            linear_key.extend_from_slice(&0.0_f32.to_le_bytes());
+        }
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &linear_key).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), linear_key);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_resize");
+    }
+
+    #[test]
+    fn halo2_function_byte_block_empty_creation_rebuilds_block() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let bytes = h2_constant(0.25);
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &bytes).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), bytes);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_empty_create");
+    }
+
     fn test_tag() -> TagFile {
         TagFile::new(crate::core::test_kits::definitions().join(
             "haloreach_mcc/test_tag.json",
@@ -1557,6 +1866,20 @@ mod tests {
         ]
     }
 
+    /// A panic inside an edit becomes an error naming it, distinct from the
+    /// edit's own result, so the op loops can fail the edit instead of the UI
+    /// thread.
+    #[test]
+    fn a_panicking_edit_is_caught_as_an_internal_edit_panic() {
+        let caught = caught_edit_panic(|| -> Result<(), String> { panic!("engine setter broke") });
+        assert_eq!(caught, Err("internal edit panic: engine setter broke".to_owned()));
+        assert_eq!(caught_edit_panic(|| Err::<(), _>("refused".to_owned())), Ok(Err("refused".to_owned())));
+        assert_eq!(
+            catch_edit_unwind(|| -> Result<(), String> { panic!("again") }),
+            Err("internal edit panic: again".to_owned())
+        );
+    }
+
     #[test]
     fn halo2_hud_effect_paste_cannot_exceed_single_entry_limit() {
         let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo2_mcc/new_hud_definition.json")).unwrap();
@@ -1569,9 +1892,9 @@ mod tests {
         assert_eq!(block.definition().max_count(), 1);
         let copied = block.element_snapshot(0).unwrap();
         for kind in [
-            BlockOpKind::Paste { at: 1, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone(), copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()] },
+            BlockOpKind::Paste { at: 1, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone(), copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()].into() },
         ] {
             let result = apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind });
             assert!(result.is_err(), "An oversized HUD effect paste must be refused: {result:?}");
@@ -1579,16 +1902,35 @@ mod tests {
                 "Refused replacements must leave the original block intact");
         }
         for kind in [
-            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone()] },
+            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone()].into() },
         ] {
             apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind }).unwrap();
             assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
         }
         apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind: BlockOpKind::DeleteAll }).unwrap();
         apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(),
-            kind: BlockOpKind::Paste { at: 0, elements: vec![copied] } }).unwrap();
+            kind: BlockOpKind::Paste { at: 0, elements: vec![copied].into() } }).unwrap();
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
+    }
+
+    /// The shared entry point holds a block's limit for the ops that grow it
+    /// by one as well as for clipboard ops: a full block refuses Add, Insert
+    /// and Duplicate and is left as it was, whatever its caller gated.
+    #[test]
+    fn a_full_block_refuses_add_insert_and_duplicate() {
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo2_mcc/new_hud_definition.json")).unwrap();
+        let add = |tag: &mut TagFile, path: &str| apply_one_block_op(tag,
+            &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add });
+        add(&mut tag, "bitmap widgets").unwrap();
+        let path = "bitmap widgets[0]/effect";
+        add(&mut tag, path).unwrap();
+        assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().definition().max_count(), 1);
+        for kind in [BlockOpKind::Add, BlockOpKind::Insert(0), BlockOpKind::Duplicate(0)] {
+            let result = apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind });
+            assert!(result.as_ref().is_err_and(|error| error.contains("maximum of 1")), "{result:?}");
+            assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
+        }
     }
 
     #[test]
@@ -1600,9 +1942,9 @@ mod tests {
             let copied = tag.root().field_path("basic block").unwrap().as_block().unwrap()
                 .element_snapshot(0).unwrap();
             let kind = if whole_block {
-                BlockOpKind::ReplaceBlock { elements: vec![copied] }
+                BlockOpKind::ReplaceBlock { elements: vec![copied].into() }
             } else {
-                BlockOpKind::ReplaceElement { at: 1, elements: vec![copied] }
+                BlockOpKind::ReplaceElement { at: 1, elements: vec![copied].into() }
             };
             apply_one_block_op(&mut tag, &BlockOp { path: "basic block".to_owned(), kind }).unwrap();
             assert_eq!(test_indices(&tag), if whole_block { [-1, -1, -1] } else { [0, 1, 2] });
@@ -1618,14 +1960,14 @@ mod tests {
         for _ in 0..3 { add_block_element(&mut tag, path).unwrap(); }
         let copied = tag.root().field_path(path).unwrap().as_block().unwrap().element_snapshot(0).unwrap();
         for kind in [
-            BlockOpKind::ReplaceElement { at: 1, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()] },
+            BlockOpKind::ReplaceElement { at: 1, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()].into() },
         ] {
             apply_one_block_op(&mut tag, &BlockOp { path: path.into(), kind }).unwrap();
         }
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 2);
         assert!(apply_one_block_op(&mut tag, &BlockOp { path: path.into(),
-            kind: BlockOpKind::Paste { at: 0, elements: vec![copied] } }).is_err());
+            kind: BlockOpKind::Paste { at: 0, elements: vec![copied].into() } }).is_err());
     }
 
     #[test]
@@ -1685,7 +2027,8 @@ mod tests {
     #[test]
     fn block_flags_follow_their_elements() {
         let mut tag = test_tag();
-        add_basic_elements(&mut tag, 4);
+        // Three, so the insert stays within the block's limit of 4.
+        add_basic_elements(&mut tag, 3);
         let op = |tag: &mut TagFile, kind| {
             apply_one_block_op(tag, &BlockOp { path: "basic block".to_owned(), kind }).unwrap();
         };
@@ -1700,7 +2043,7 @@ mod tests {
         assert_eq!(test_flags(&tag), [0b0010; 3], "a deleted element's bit is cleared, later bits shift down");
         op(&mut tag, BlockOpKind::Duplicate(0));
         assert_eq!(test_flags(&tag), [0b0100; 3], "a duplicate is not flagged, later bits shift up");
-        op(&mut tag, BlockOpKind::Reorder { order: vec![2, 0, 1, 3] });
+        op(&mut tag, BlockOpKind::Reorder { order: vec![2, 0, 1] });
         assert_eq!(test_flags(&tag), [0b0001; 3], "a reorder carries each bit with its element");
         op(&mut tag, BlockOpKind::DeleteAll);
         assert_eq!(test_flags(&tag), [0; 3], "deleting every element clears every bit");
@@ -1708,19 +2051,37 @@ mod tests {
 
     /// Bits past the block's end stand for no element: they stay put, and a
     /// bit pushed past the field's width is dropped rather than wrapped.
+    ///
+    /// `basic block` holds at most 4, and an op refuses to grow it past
+    /// that, so the oversized block is built and the insert made through the
+    /// engine, then remapped as an Insert op remaps.
     #[test]
     fn block_flags_past_the_block_or_the_width() {
         let mut tag = test_tag();
-        add_basic_elements(&mut tag, 8);
+        let grow = |tag: &mut TagFile, insert_at: Option<usize>| {
+            let mut root = tag.root_mut();
+            let mut field = root.field_path_mut("basic block").unwrap();
+            let mut block = field.as_block_mut().unwrap();
+            match insert_at {
+                Some(at) => block.insert_element(at).unwrap(),
+                None => _ = block.add_element(),
+            }
+        };
+        for _ in 0..8 {
+            grow(&mut tag, None);
+        }
         // Element 7 set, plus (where the field is wide enough) bit 9, which no
         // element has.
         apply_field_edit(&mut tag, "byte block flags", &(1 << 7).to_string()).unwrap();
         for name in ["word block flags", "dword block flags"] {
             apply_field_edit(&mut tag, name, &((1 << 7) | (1 << 9)).to_string()).unwrap();
         }
-        apply_one_block_op(
+        grow(&mut tag, Some(0));
+        remap_block_index_references(
             &mut tag,
-            &BlockOp { path: "basic block".to_owned(), kind: BlockOpKind::Insert(0) },
+            "basic block",
+            &BlockElementRemap::inserted(8, 0, 1).excluding_new_elements(0..1),
+            &Default::default(),
         )
         .unwrap();
         let [byte, word, dword] = test_flags(&tag);
@@ -1846,6 +2207,7 @@ mod tests {
             &ShaderParamOp {
                 parameters_block_path: PARAMETERS.to_owned(),
                 parameter_name: "specular_coefficient".to_owned(),
+                parameter_type: None,
                 initial_fields: vec![ShaderParamInitialField {
                     field: "real".to_owned(),
                     input: "not a number".to_owned(),
@@ -1863,6 +2225,7 @@ mod tests {
             &ShaderParamOp {
                 parameters_block_path: PARAMETERS.to_owned(),
                 parameter_name: "specular_coefficient".to_owned(),
+                parameter_type: None,
                 initial_fields: vec![ShaderParamInitialField {
                     field: "real".to_owned(),
                     input: "0.5".to_owned(),
@@ -1872,6 +2235,110 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parameter_count(&tag), before + 1);
+    }
+
+    /// A new parameter's `parameter type` and its function's `type` are
+    /// written by option name, and the function's bytes as they are: the tag
+    /// reads back the options named, not whatever an index meant.
+    #[test]
+    fn a_shader_parameter_op_writes_its_kinds_by_name_and_its_function_bytes_as_given() {
+        use blam_tags::render_method::{RenderMethodAnimatedParameterType, RenderMethodParameterType};
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        let bytes = blam_tags::tag_function::BlobFunction::new_constant(0.25).to_bytes();
+        apply_one_shader_param_op(
+            &mut tag,
+            &ShaderParamOp {
+                parameters_block_path: PARAMETERS.to_owned(),
+                parameter_name: "tint".to_owned(),
+                parameter_type: Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::ArgbColor)),
+                initial_fields: Vec::new(),
+                animated_parameters: vec![crate::core::document::ops::ShaderParamInitialAnimated {
+                    output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Alpha),
+                    initial_function: bytes.clone(),
+                    wrapper_fields: Vec::new(),
+                }],
+            },
+        )
+        .unwrap();
+        let root = tag.root();
+        let parameter = root
+            .descend(&format!("{PARAMETERS}[0]"))
+            .unwrap();
+        assert_eq!(parameter.read_enum_option("parameter type").as_deref(), Some("argb color"));
+        let function = root
+            .descend(&format!("{PARAMETERS}[0]/animated parameters[0]"))
+            .unwrap();
+        assert_eq!(function.read_enum_option("type").as_deref(), Some("alpha"));
+        let data = root
+            .field_path(&format!("{PARAMETERS}[0]/animated parameters[0]/function/data"))
+            .and_then(|field| field.value());
+        assert_eq!(data, Some(TagFieldData::Data(bytes)));
+    }
+
+    /// The disagreeing case: a material's output has no option of its name in
+    /// a render method's `animated parameter type` (`scale u` is a render
+    /// method's `scale x` by index), so the op fails, and takes the parameter
+    /// it made with it, rather than writing the index.
+    #[test]
+    fn a_material_output_in_a_render_method_block_is_refused_not_written_by_index() {
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        let before = parameter_count(&tag);
+        let result = apply_one_shader_param_op(
+            &mut tag,
+            &ShaderParamOp {
+                parameters_block_path: PARAMETERS.to_owned(),
+                parameter_name: "base_map".to_owned(),
+                parameter_type: None,
+                initial_fields: Vec::new(),
+                animated_parameters: vec![crate::core::document::ops::ShaderParamInitialAnimated {
+                    output: FunctionOutput::Material(blam_tags::material::MaterialFunctionType::ScaleU),
+                    initial_function: blam_tags::tag_function::BlobFunction::new_constant(1.0).to_bytes(),
+                    wrapper_fields: Vec::new(),
+                }],
+            },
+        );
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(parameter_count(&tag), before);
+    }
+
+    /// A shader op addresses the parameter the pane drew. A Delete of an
+    /// earlier parameter in the same batch must not shift it out from under
+    /// the op first.
+    #[test]
+    fn a_shader_op_lands_on_the_parameter_it_named_when_the_batch_also_deletes_one() {
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        add_elements_at(&mut tag, PARAMETERS, 2);
+        apply_field_edit(&mut tag, &format!("{PARAMETERS}[0]/parameter name"), "first").unwrap();
+        apply_field_edit(&mut tag, &format!("{PARAMETERS}[1]/parameter name"), "second").unwrap();
+        let ops = DeferredOps {
+            index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
+            block_ops: vec![BlockOp { path: PARAMETERS.to_owned(), kind: BlockOpKind::Delete(0) }],
+            shader_ops: vec![ShaderOp {
+                animated_block_path: format!("{PARAMETERS}[1]/animated parameters"),
+                output: FunctionOutput::RenderMethod(
+                    blam_tags::render_method::RenderMethodAnimatedParameterType::Value,
+                ),
+                initial_function: [vec![1], vec![0; 31]].concat(),
+                wrapper_fields: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut dirty = Dirty::default();
+        apply_ops_to(&mut tag, &mut dirty, ops, Vec::new(), Some(GameId::Halo3));
+
+        assert_eq!(parameter_count(&tag), 1, "the delete still applied");
+        let root = tag.root();
+        let survivor = format!("{PARAMETERS}[0]");
+        let name = format!("{:?}", root.field_path(&format!("{survivor}/parameter name")).unwrap().value().unwrap());
+        assert!(name.contains("second"), "the surviving parameter is the one the op named: {name}");
+        let functions = root
+            .field_path(&format!("{survivor}/animated parameters"))
+            .and_then(|field| field.as_block())
+            .map(|block| block.len());
+        assert_eq!(functions, Some(1), "the function was added to the parameter the pane drew");
     }
 
     /// An empty Halo 5 tag, built as the engine's own tests build one. The
@@ -1902,7 +2369,7 @@ mod tests {
     }
 
     fn halo5_scalar_path(doc: &TagDocument) -> String {
-        let root = doc.tag.root();
+        let root = doc.tag().root();
         let array = root.fields().find(|f| f.as_array().is_some()).unwrap();
         let element = array.as_array().unwrap().iter().nth(1).unwrap();
         let scalar = element.fields().find(|f| f.type_name() == "short integer").unwrap();
@@ -1914,7 +2381,7 @@ mod tests {
     }
 
     fn halo5_block_path(doc: &TagDocument) -> String {
-        let root = doc.tag.root();
+        let root = doc.tag().root();
         let block = root.fields().find(|f| f.as_block().is_some()).unwrap();
         blam_tags::TagFieldPath::default().with_field(&block).to_string()
     }
@@ -1935,7 +2402,7 @@ mod tests {
     }
 
     fn halo5_scalar(doc: &TagDocument, path: &str) -> String {
-        format!("{:?}", doc.tag.root().field_path(path).unwrap().value().unwrap())
+        format!("{:?}", doc.tag().root().field_path(path).unwrap().value().unwrap())
     }
 
     #[test]
@@ -1943,13 +2410,13 @@ mod tests {
         let mut doc = halo5_document();
         let scalar = halo5_scalar_path(&doc);
 
-        let applied = apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "edit");
+        let applied = apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "edit", None);
 
         assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()));
-        assert!(doc.tag.is_halo5());
+        assert!(doc.tag().is_halo5());
         assert!(doc.dirty.is_set());
         assert!(halo5_scalar(&doc, &scalar).contains('7'));
-        assert!(doc.tag.write_to_bytes().is_ok());
+        assert!(doc.tag().write_to_bytes().is_ok());
         assert!(doc.journal.can_undo());
     }
 
@@ -1960,20 +2427,20 @@ mod tests {
         let mut doc = halo5_document();
         let scalar = halo5_scalar_path(&doc);
         let block = halo5_block_path(&doc);
-        apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "first");
+        apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "first", None);
         doc.journal.end_edit_window();
-        let before = doc.tag.write_to_bytes().unwrap();
+        let before = doc.tag().write_to_bytes().unwrap();
         let revision = doc.dirty.revision();
         let undo_steps = doc.journal.top_id();
 
-        let applied = apply_deferred_ops(&mut doc, block_add(&block), "add");
+        let applied = apply_deferred_ops(&mut doc, block_add(&block), "add", None);
 
         assert!(applied.status.unwrap().starts_with("Edit refused"));
-        assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
         assert_eq!(doc.dirty.revision(), revision);
         assert_eq!(doc.journal.top_id(), undo_steps);
 
-        apply_deferred_ops(&mut doc, field_edit(&scalar, "9"), "second");
+        apply_deferred_ops(&mut doc, field_edit(&scalar, "9"), "second", None);
         assert_ne!(doc.journal.top_id(), undo_steps);
         assert!(halo5_scalar(&doc, &scalar).contains('9'));
     }
@@ -1986,7 +2453,7 @@ mod tests {
         let mut ops = field_edit(&scalar, "7");
         ops.block_ops = block_add(&block).block_ops;
 
-        let applied = apply_deferred_ops(&mut doc, ops, "both");
+        let applied = apply_deferred_ops(&mut doc, ops, "both", None);
 
         assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_err()));
         assert!(!halo5_scalar(&doc, &scalar).contains('7'));
@@ -1997,14 +2464,14 @@ mod tests {
     fn unavailable_index_metadata_refuses_fields_and_structure_before_mutation() {
         for metadata in [None, Some(Err("invalid index_target in custom definitions".to_owned()))] {
             let mut doc = document();
-            let before = doc.tag.write_to_bytes().unwrap();
+            let before = doc.tag().write_to_bytes().unwrap();
             let mut ops = field_edit("node list checksum", "42");
             ops.block_ops.push(BlockOp { path: "nodes".into(), kind: BlockOpKind::Add });
             ops.index_targets = metadata;
-            let applied = apply_deferred_ops(&mut doc, ops, "refused structural edit");
+            let applied = apply_deferred_ops(&mut doc, ops, "refused structural edit", None);
             assert!(applied.status.is_some());
             assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_err()));
-            assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
+            assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
             assert!(!doc.dirty.is_set());
             assert!(!doc.journal.can_undo());
         }
@@ -2015,65 +2482,154 @@ mod tests {
         TagDocument::clean(TagFile::new(schema).unwrap())
     }
 
-    /// Every kind of deferred op must open an undo window, not just the ones
-    /// someone remembered to list. The H2 shader grid's value edits and the
-    /// function editor's byte-block writes go through the two kinds the old
-    /// hand-written condition left out, so they changed the tag with nothing
-    /// to undo to. Whether the op then applies is beside the point here: the
-    /// snapshot is taken before it runs.
+    /// A tag that cannot be serialized (here big-endian MCC, as an Xbox 360
+    /// tag reads) still gets an undo step for each edit, held in memory:
+    /// the edit says nothing about undo, and Undo puts the version from
+    /// before it back. Only saving stays refused.
     #[test]
-    fn every_deferred_op_kind_opens_an_undo_window() {
-        let mut h2_param = document();
-        apply_deferred_ops(
-            &mut h2_param,
-            DeferredOps {
+    fn an_edit_of_a_tag_that_cannot_be_serialized_can_still_be_undone() {
+        let mut tag = TagFile::new(locate_definitions_root().join("halo3_mcc/render_model.json")).unwrap();
+        tag.endian = blam_tags::Endian::Be;
+        assert!(tag.check_writable().is_err(), "the tag cannot be serialized");
+        let mut doc = TagDocument::clean(tag);
+        let mut ops = DeferredOps {
+            index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
+            ..DeferredOps::default()
+        };
+        ops.block_ops.push(BlockOp { path: "nodes".into(), kind: BlockOpKind::Add });
+        let applied = apply_deferred_ops(&mut doc, ops, "Add node", None);
+        assert!(applied.status.as_deref().is_none_or(|status| !status.contains("undo")), "{:?}", applied.status);
+        assert!(doc.dirty.is_set());
+        assert!(doc.journal.can_undo(), "the edit has an undo step");
+        doc.journal.end_edit_window();
+        let (state, label) = doc.journal_undo().expect("one undo step");
+        assert_eq!(label, "Add node");
+        let crate::core::document::journal::StepState::Tag(before) = state else { panic!("held as a tag") };
+        assert_eq!(before.root().field("nodes").and_then(|field| field.as_block()).map(|block| block.len()), Some(0));
+        assert!(!doc.journal.last_step_lost_its_opposite(), "the redo step is there too");
+        assert!(doc.journal.can_redo());
+    }
+
+    #[test]
+    fn an_enum_or_flags_value_named_as_it_stands_changes_nothing() {
+        use blam_tags::TagFieldData as D;
+        let named = D::ShortEnum { value: 2, name: Some("two".to_owned()) };
+        let parsed = D::ShortEnum { value: 2, name: None };
+        assert!(same_stored_value(named, &parsed));
+        let named = D::WordFlags { value: 5, names: vec![(0, "a".to_owned()), (2, "c".to_owned())] };
+        let parsed = D::WordFlags { value: 5, names: Vec::new() };
+        assert!(same_stored_value(named, &parsed));
+        let other = D::WordFlags { value: 4, names: Vec::new() };
+        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, &other));
+    }
+
+    #[test]
+    fn a_zero_whose_sign_flips_is_a_change() {
+        use blam_tags::TagFieldData as D;
+        assert!(same_stored_value(D::Real(0.0), &D::Real(0.0)));
+        assert!(!same_stored_value(D::Real(0.0), &D::Real(-0.0)));
+        assert!(!same_stored_value(D::Real(1.0), &D::Real(2.0)));
+        let point = |z: f32| D::RealPoint3d(blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z });
+        assert!(same_stored_value(point(0.0), &point(0.0)));
+        assert!(!same_stored_value(point(0.0), &point(-0.0)), "a composite's zero counts too");
+        let bounds = |lower: f32| D::RealBounds(blam_tags::math::Bounds { lower, upper: 1.0 });
+        assert!(!same_stored_value(bounds(-0.0), &bounds(0.0)));
+    }
+
+    #[test]
+    fn a_later_edit_to_the_same_path_in_a_batch_still_applies() {
+        let mut doc = document();
+        let path = {
+            let root = doc.tag().root();
+            let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
+            blam_tags::TagFieldPath::default().with_field(&field).to_string()
+        };
+        let before = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
+        let ops = DeferredOps {
+            pending: vec![
+                PendingFieldEdit { path: path.clone(), input: "5".to_owned() },
+                PendingFieldEdit { path: path.clone(), input: "0".to_owned() },
+            ],
+            ..Default::default()
+        };
+        apply_deferred_ops(&mut doc, ops, "Edit", None);
+        let after = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
+        assert_eq!(after, before, "the second edit puts the value back");
+    }
+
+    /// A batch takes an undo step when it changes the tag, whatever kinds of
+    /// op it holds: the step is kept because the batch marked the tag dirty,
+    /// not because someone listed the op's kind (the H2 shader grid's and the
+    /// function editor's kinds were once left off such a list). A batch whose
+    /// every op fails before touching the tag takes none and leaves the redo
+    /// history alone; it used to push a step that undid nothing.
+    #[test]
+    fn a_batch_takes_an_undo_step_only_when_it_changes_the_tag() {
+        // A document with a redo step to lose.
+        let with_redo = || {
+            let mut doc = document();
+            doc.journal_begin_edit("earlier");
+            doc.journal.end_edit_window();
+            let (state, _) = doc.journal_undo().unwrap();
+            doc.replace(state.test_tag());
+            assert!(doc.journal.can_redo());
+            doc
+        };
+        let failing = [
+            ("H2 shader parameter op", DeferredOps {
                 h2_shader_param_ops: vec![H2ShaderParamOp::EditFunctionData {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit",
-        );
-        assert!(h2_param.journal.can_undo(), "H2 shader parameter op");
-
-        let mut function_data = document();
-        let applied = apply_deferred_ops(
-            &mut function_data,
-            DeferredOps {
+            }),
+            ("function data op", DeferredOps {
                 function_data_ops: vec![FunctionDataOp {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit",
-        );
-        assert!(function_data.journal.can_undo(), "function data op");
-        assert!(
-            applied
-                .status
-                .is_some_and(|status| status.starts_with("Function edit failed for missing")),
-            "the function data op never ran"
-        );
-
-        let mut string_list = document();
-        let applied = apply_deferred_ops(
-            &mut string_list,
-            DeferredOps {
+            }),
+            ("string list edit", DeferredOps {
                 string_list_ops: vec![StringListOp { game: None, edit: StringListEdit::Remove { indices: vec![0] } }],
                 ..DeferredOps::default()
+            }),
+            ("field edit", DeferredOps {
+                pending: vec![PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() }],
+                ..DeferredOps::default()
+            }),
+        ];
+        for (kind, ops) in failing {
+            let mut doc = with_redo();
+            let applied = apply_deferred_ops(&mut doc, ops, "Edit", None);
+            assert!(applied.status.is_some(), "{kind}: the op ran and failed");
+            assert!(!doc.journal.can_undo(), "{kind}: no step for a batch that changed nothing");
+            assert!(doc.journal.can_redo(), "{kind}: the redo history survives");
+            assert!(!doc.journal.is_coalescing(), "{kind}: the next edit starts a step of its own");
+            assert!(!doc.dirty.is_set(), "{kind}");
+        }
+
+        let mut changed = with_redo();
+        let path = {
+            let root = changed.tag.root();
+            let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
+            blam_tags::TagFieldPath::default().with_field(&field).to_string()
+        };
+        apply_deferred_ops(
+            &mut changed,
+            DeferredOps {
+                pending: vec![
+                    PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() },
+                    PendingFieldEdit { path, input: "7".to_owned() },
+                ],
+                ..DeferredOps::default()
             },
-            "Edit",
-        );
-        assert!(string_list.journal.can_undo(), "string list edit");
-        assert!(
-            applied.status.is_some_and(|status| status.starts_with("String list edit failed")),
-            "a render model is no string list"
-        );
+            "Edit", None);
+        assert!(changed.journal.can_undo(), "a batch with one landed edit takes its step");
+        assert!(!changed.journal.can_redo(), "and drops the redo branch");
 
         let mut untouched = document();
-        apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit");
+        apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit", None);
         assert!(!untouched.journal.can_undo(), "a frame with no ops");
     }
 
@@ -2095,14 +2651,14 @@ mod tests {
             }).collect();
             apply_string_list_edits(&mut tag, Some(game), &[StringListEdit::Insert { at: 0, entries: entries.clone() }]).unwrap();
             let mut doc = TagDocument::clean(tag);
-            let before = doc.tag.write_to_bytes().unwrap();
+            let before = doc.tag().write_to_bytes().unwrap();
             apply_deferred_ops(&mut doc, DeferredOps {
                 string_list_ops: vec![StringListOp { game: Some(game), edit: StringListEdit::SetText { index: 2, language: 0, text: "Edited before dropping".to_owned() } }],
                 index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
                 block_ops: vec![BlockOp { path: "string references".to_owned(), kind: BlockOpKind::Reorder { order: vec![2, 0, 1] } }],
                 ..DeferredOps::default()
-            }, "Reorder strings");
-            let bytes = doc.tag.write_to_bytes().unwrap();
+            }, "Reorder strings", None);
+            let bytes = doc.tag().write_to_bytes().unwrap();
             let reopened = TagFile::read_from_bytes(&bytes).unwrap();
             let list = read_string_list(&reopened).unwrap();
             let mut expected = vec![entries[2].clone(), entries[0].clone(), entries[1].clone()];
@@ -2110,8 +2666,8 @@ mod tests {
             assert_eq!(list.entries, expected, "{game:?}");
             assert_eq!(list.damaged_offsets, 0, "{game:?}");
             doc.journal.end_edit_window();
-            let (snapshot, _) = doc.journal.undo(&doc.tag).unwrap();
-            assert_eq!(*snapshot, before, "{game:?}");
+            let (snapshot, _) = doc.journal_undo().unwrap();
+            assert_eq!(snapshot.test_bytes(), before, "{game:?}");
         }
     }
 
@@ -2121,21 +2677,21 @@ mod tests {
         let mut tag=TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::classic::ClassicEngine::HaloCe).unwrap();
         let entries=vec![StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]},StringEntry {id:Some("exit".into()),texts:vec![Some("%{13}".into())]}];
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[StringListEdit::Insert {at:0,entries:entries.clone()}]).unwrap();
-        let mut doc=TagDocument::clean(tag); let before=doc.tag.write_to_bytes().unwrap();
-        apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockOpKind::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages");
-        assert_eq!(strings::read_string_list(&doc.tag).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
-        strings::apply_string_list_edits(&mut doc.tag,Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
-        let bytes=doc.tag.write_to_bytes().unwrap();
+        let mut doc=TagDocument::clean(tag); let before=doc.tag().write_to_bytes().unwrap();
+        apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockOpKind::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages", None);
+        assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
+        strings::apply_string_list_edits(doc.tag_mut(),Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
+        let bytes=doc.tag().write_to_bytes().unwrap();
         let reopened=blam_tags::classic::read_classic_tag_file(&bytes,blam_tags::layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
         assert_eq!(strings::read_string_list(&reopened).unwrap().entries[1],entries[0]);
-        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal.undo(&doc.tag).unwrap(); assert_eq!(*snapshot,before);
+        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(snapshot.test_bytes(), before);
     }
 
     #[test]
     fn string_list_ops_apply_and_undo() {
         let schema = locate_definitions_root().join("halo3_mcc/multilingual_unicode_string_list.json");
         let mut doc = TagDocument::clean(TagFile::new(schema).unwrap());
-        let before = doc.tag.write_to_bytes().unwrap();
+        let before = doc.tag().write_to_bytes().unwrap();
         let mut texts = vec![None; 12];
         texts[0] = Some("Press \u{E100}".to_owned());
         let entry = blam_tags::string_list::StringEntry { id: Some("press".to_owned()), texts };
@@ -2151,19 +2707,18 @@ mod tests {
                 .collect(),
                 ..DeferredOps::default()
             },
-            "Edit",
-        );
-        assert_eq!(applied.status.as_deref(), Some("Edited string 0"));
+            "Edit", None);
+        // A batch reports how many edits it made, not just its last one.
+        assert_eq!(applied.status.as_deref(), Some("2 edits"));
         assert!(doc.dirty.revision() > 0, "marked modified");
-        let list = blam_tags::string_list::read_string_list(&doc.tag).unwrap();
+        let list = blam_tags::string_list::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("押す"));
         doc.journal.end_edit_window();
-        let (snapshot, _) = doc.journal.undo(&doc.tag).expect("one undo step");
-        assert_eq!(*snapshot, before);
+        let (snapshot, _) = doc.journal_undo().expect("one undo step");
+        assert_eq!(snapshot.test_bytes(), before);
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn block_index_value_reads_all_variants() {
@@ -2177,7 +2732,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Regression (skip-if-absent): clearing a classic Halo CE tag_reference to
     /// NONE — or saving a freshly-created reference — must reset the inline
@@ -2190,7 +2744,7 @@ mod tests {
     /// Baboon load→edit→save path (read_tag_at_path → apply_field_edit →
     /// write_atomic) that the field reported.
     #[test]
-    #[ignore]
+    #[ignore = "reads a real Halo CE kit tag (characters\\crewman\\shaders\\crewman_body.shader_model)"]
     fn ce_shader_model_clear_reference_saves() {
         let defs = crate::core::test_kits::definitions();
         let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(
@@ -2202,7 +2756,7 @@ mod tests {
             return;
         }
         let group = u32::from_be_bytes(*b"soso");
-        let out = std::env::temp_dir().join("baboon_ce_clear_ref.shader_model");
+        let out = crate::core::test_kits::unique_temp_path("ce-clear-ref").with_extension("shader_model");
         let load = || {
             crate::core::source::read_tag_at_path(tag_path, Some(GameId::HaloCe), Some(defs), group)
                 .expect("read CE shader_model tag")
@@ -2266,6 +2820,8 @@ mod tests {
                 input: "-0.65, 0, 1.25".to_owned(),
             }],
             &mut dirty,
+            // A Campaign Evolved tag: `shader_model` is CE's `mod  `.
+            Some(GameId::HaloCe),
         );
 
         assert_eq!(
@@ -2292,6 +2848,30 @@ mod tests {
         assert!((value.yaw + 0.65f32.to_radians()).abs() < 0.0001);
         assert!(value.pitch.abs() < 0.0001);
         assert!((value.roll - 1.25f32.to_radians()).abs() < 0.0001);
+    }
+
+    /// An op that fails after it has started changing the tag still marks it
+    /// dirty. A function byte block aimed at a block whose elements have no
+    /// `Value` field clears that block, then fails writing the first byte: the
+    /// tag is changed, and it used to be left clean -- no save prompt, no
+    /// modified badge.
+    #[test]
+    fn an_op_that_fails_partway_still_marks_the_tag_dirty() {
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/model.json")).unwrap();
+        let region = |name: &str| ModelVariantRegionChoice { region_name: name.to_owned(), permutation_name: "default".to_owned() };
+        apply_model_variant_ops(
+            &mut tag,
+            vec![ModelVariantOp::Create { name: "test".to_owned(), regions: vec![region("body")] }],
+            &mut Dirty::default(),
+        );
+        let variants = |tag: &TagFile| format!("{:?}", tag.root().field_path("variants[0]/name").and_then(|f| f.value()));
+        let before = variants(&tag);
+        let data = blam_tags::tag_function::H2Function::new(blam_tags::tag_function::FunctionType::Identity).to_bytes();
+        let mut dirty = Dirty::default();
+        let status = apply_function_data_ops(&mut tag, vec![FunctionDataOp { block_path: "variants".to_owned(), data }], &mut dirty);
+        assert!(status.as_deref().is_some_and(|status| status.contains("failed")), "{status:?}");
+        assert_ne!(variants(&tag), before, "the failed op did not change the tag, so this tests nothing");
+        assert!(dirty.is_set(), "a tag the failed op had changed was left clean");
     }
 
     #[test]
@@ -2361,6 +2941,7 @@ mod tests {
                 },
             ],
             &mut dirty,
+            None,
         );
 
         assert_eq!(
@@ -2409,17 +2990,7 @@ mod tests {
     }
 
     fn assert_h2_render_model_write_atomic_verifies(tag: &TagFile) {
-        let mut path = std::env::temp_dir();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!(
-            "baboon_h2_render_model_marker_{}_{}.render_model",
-            std::process::id(),
-            stamp
-        ));
-        let _ = std::fs::remove_file(&path);
+        let path = crate::core::test_kits::unique_temp_path("h2-render-model-marker").with_extension("render_model");
         tag.write_atomic(&path).unwrap_or_else(|error| {
             panic!(
                 "write_atomic verification failed for {}: {error}",
@@ -2521,7 +3092,7 @@ mod tests {
             .and_then(|count| count.parse::<usize>().ok())
             .unwrap_or(usize::MAX);
         let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
-        let loaded = crate::core::source::load_monolithic_blob_index(blob_index, &names)
+        let loaded = crate::core::source::load_monolithic_blob_index(&blob_index, &names)
             .expect("open the monolithic build");
 
         let total = loaded.entries.len().min(limit);
@@ -2531,6 +3102,9 @@ mod tests {
         // Reading a tag can panic inside the engine's geometry decoder on this
         // build. That is not what this test is about, so it is caught, counted,
         // and named rather than allowed to end the sweep at the first one.
+        // The panic hook is process-wide: while it is replaced, panics in any
+        // test running beside this one print nothing. Run this sweep on its own
+        // (`cargo test a_monolithic_tag_edit_is_stored_big_endian -- --ignored`).
         let previous_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         // Distinctive enough that finding its 4 bytes in a tag is not a
@@ -2558,7 +3132,7 @@ mod tests {
             };
             assert_eq!(tag.endian, Endian::Be, "a monolithic build is big-endian");
             assert!(
-                is_editable_tag(entry, &tag),
+                is_editable_tag(entry),
                 "every tag in the build must be editable"
             );
             assert!(
@@ -2661,14 +3235,13 @@ mod tests {
                 if let Some(found) = first_real_field_path(nested, depth + 1, &path) {
                     return Some(found);
                 }
-            } else if let Some(block) = field.as_block() {
-                if let Some(element) = block.element(0) {
+            } else if let Some(block) = field.as_block()
+                && let Some(element) = block.element(0) {
                     let element_path = format!("{path}[0]");
                     if let Some(found) = first_real_field_path(element, depth + 1, &element_path) {
                         return Some(found);
                     }
                 }
-            }
         }
         None
     }
@@ -2678,18 +3251,7 @@ mod tests {
     /// what Guerilla writes. The root used to be left at the zero-fill.
     #[test]
     fn a_fresh_root_has_block_indices_at_none_like_a_new_element() {
-        let block_index = |tag: &TagFile, path: &str| match tag.root().field_path(path)?.value()? {
-            TagFieldData::CharBlockIndex(v) | TagFieldData::CustomCharBlockIndex(v) => {
-                Some(v as i64)
-            }
-            TagFieldData::ShortBlockIndex(v) | TagFieldData::CustomShortBlockIndex(v) => {
-                Some(v as i64)
-            }
-            TagFieldData::LongBlockIndex(v) | TagFieldData::CustomLongBlockIndex(v) => {
-                Some(v as i64)
-            }
-            _ => None,
-        };
+        let block_index = |tag: &TagFile, path: &str| block_index_value(&tag.root().field_path(path)?.value()?);
         let effect = TagFile::new(test_definition_path("haloreach_mcc/effect.json")).unwrap();
         assert_eq!(block_index(&effect, "loop start event"), Some(-1));
 

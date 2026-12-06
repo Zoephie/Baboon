@@ -9,13 +9,21 @@ pub(in crate::app) const INPUT_CORNER_RADIUS: egui::CornerRadius = egui::CornerR
 pub(in crate::app) fn read_only_input_scope<R>(ui: &mut Ui, read_only: bool, draw: impl FnOnce(&mut Ui) -> R) -> R {
     let opacity = ui.opacity();
     let disabled_alpha = ui.visuals().disabled_alpha;
+    // `visuals_mut` deep-copies a style the Ui still shares with its parent,
+    // so it is written only when the value changes: nested read-only scopes
+    // (and a box drawn every frame inside one) find it at 1.0 already.
+    let set_alpha = read_only && disabled_alpha != 1.0;
     if read_only {
         ui.set_opacity(opacity.min(0.5));
+    }
+    if set_alpha {
         ui.visuals_mut().disabled_alpha = 1.0;
     }
     let result = draw(ui);
     if read_only {
         ui.set_opacity(opacity);
+    }
+    if set_alpha {
         ui.visuals_mut().disabled_alpha = disabled_alpha;
     }
     result
@@ -67,13 +75,13 @@ pub(in crate::app) fn input_appearance(
     }
 }
 
-/// Native text editing and accessibility with Baboon's shared input frame.
-/// Explicit frames opt out for search pills and embedded tag-cell editors.
 /// Shows a [`SinglelineTextEdit`]'s inner text edit in place of
 /// [`egui::TextEdit::show`].
 pub(in crate::app) type ShowTextEdit<'s> =
     &'s mut dyn FnMut(&mut Ui, egui::TextEdit<'_>) -> egui::text_edit::TextEditOutput;
 
+/// Native text editing and accessibility with Baboon's shared input frame.
+/// Explicit frames opt out for search pills and embedded tag-cell editors.
 pub(in crate::app) struct SinglelineTextEdit<'a> {
     edit: egui::TextEdit<'a>,
     state: InputState,
@@ -98,7 +106,6 @@ pub(in crate::app) fn singleline_text_edit(
 }
 
 pub(in crate::app) fn singleline_text_edit_with_error<'a>(
-    _ui: &Ui,
     text: &'a mut dyn egui::TextBuffer,
     invalid: bool,
 ) -> SinglelineTextEdit<'a> {

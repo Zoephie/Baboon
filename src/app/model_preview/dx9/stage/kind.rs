@@ -115,8 +115,83 @@ pub(in crate::app) enum Dx9VertexStage {
     CeActiveCamo,
     /// A Halo 2 decorator's classification of its vertex shader, translated
     /// from the tag's own source, which the pass carries (`vertex_source`).
-    Decorator(super::super::super::h2::shader::decorator_stage::DecoratorSlot),
+    Decorator(crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot),
     /// A Halo CE detail object's, translated from the kit's own source,
     /// which the pass carries.
-    DetailObject(super::super::super::decorators::DetailFacing),
+    DetailObject(crate::app::model_preview::decorators::DetailFacing),
+}
+
+/// [`Dx9VertexStage::PLAIN`] and [`Dx9VertexStage::is_plain`] from one list:
+/// `is_plain`'s match has no catch-all, so a variant neither listed nor
+/// named as carrying its own source does not build (the tests' build, which
+/// alone uses them).
+macro_rules! plain_stages {
+    ($($stage:ident,)+) => {
+        #[cfg(test)]
+        impl Dx9VertexStage {
+            /// Every stage whose source the preview holds, each once: all
+            /// but a decorator's and a detail object's, which the pass
+            /// carries.
+            pub(in crate::app) const PLAIN: [Self; [$(Self::$stage),+].len()] = [$(Self::$stage),+];
+
+            /// Whether the preview holds this stage's source (it is in
+            /// [`Self::PLAIN`]) rather than the pass carrying it.
+            pub(in crate::app) fn is_plain(self) -> bool {
+                match self {
+                    $(Self::$stage)|+ => true,
+                    Self::Decorator(_) | Self::DetailObject(_) => false,
+                }
+            }
+        }
+    };
+}
+
+plain_stages! {
+    CeActiveCamo,
+    CePlasma,
+    CeGlassLit,
+    CeGlassFlat,
+    CeMeter,
+    CeWaterOpacity,
+    CeModel,
+    CeTransparent,
+    CeTransparentReflection,
+    CeTransparentObject,
+    CeTransparentViewer,
+    CeTransparentScreen,
+    LightDiffuseTarget,
+    LightDiffuseDetail,
+    LightDiffuse,
+    LightGel,
+    LightGelTarget,
+    LightGelDetail,
+    LightSpecular,
+    LightFrustum,
+    LightFrustumTarget,
+    LightFrustumDetail,
+    Emissive,
+    Environment,
+    LightmapTarget,
+    LightmapTargetEye,
+    ActiveCamo,
+    ShadowCaster,
+    ShadowMask,
+    TextureCamera,
+    Water,
+    Hologram,
+    Prt,
+    PrtDetail,
+    LightmapEye,
+    LightmapEyeBlend,
+    Texaccum,
+    Lightmap,
+    LightmapEnv,
+    LightmapMark,
+    LightmapEnvStencil,
+    LightmapMarkStencil,
+    LightmapStencil,
+    Default,
+    Reflection,
+    Offset,
+    Bumped,
 }

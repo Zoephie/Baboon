@@ -1,4 +1,4 @@
-use super::super::h2::function_exports::{DEVICE_EXPORTS, OBJECT_EXPORTS, TypeExports};
+use crate::app::model_preview::h2::function_exports::{DEVICE_EXPORTS, OBJECT_EXPORTS, TypeExports};
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
@@ -15,7 +15,7 @@ fn identity() -> Arc<TagFunction> {
 
 #[test]
 fn an_events_function_goes_by_its_field_and_a_region_name_does_not() {
-    use super::super::effects::is_event_function;
+    use crate::app::model_preview::effects::is_event_function;
     assert!(is_event_function("firing effect: firing"));
     assert!(is_event_function(
         "transition effect (generic): human_explosion_large"
@@ -203,6 +203,18 @@ fn a_switch_reads_its_switch_function_and_makes_its_export() {
     for name in ["pick", "red_out", "red"] {
         assert!(reached.iter().any(|known| known == name), "{name}");
     }
+}
+
+/// A switch's export gets its own row beside the functions', so it can be
+/// seen and set as a script would.
+#[test]
+fn the_panel_lists_a_switch_export_beside_the_function_exports() {
+    let functions = ObjectFunctions {
+        functions: vec![function("red", "red_out"), function("blue", "red_out")],
+        switches: vec![switch("pick", "color", &[([0.0, 1.0], "red_out")])],
+        ..Default::default()
+    };
+    assert_eq!(functions.panel_exports(), ["red_out", "color"]);
 }
 
 /// With `BLAM_TEST_H4EK`: Cortana's hologram colors come from switches.
@@ -482,11 +494,16 @@ fn always_exports_value_keeps_its_value_while_off() {
 fn a_range_name_feeds_the_curves_range() {
     // A curve whose output is its range: a constant of 0 below, 1 above.
     let mut ranged = blam_tags::tag_function::H2Function::new(FunctionType::Constant);
+    // A Halo 2 constant reads its range only with RANGE set; without it the
+    // curve is 0 at every range.
+    ranged.set_ranged(true);
     ranged.set_clamp_range(0.0, 1.0).unwrap();
     let encoding = blam_tags::tag_function::FunctionEncoding::H2;
     let curve = TagFunction::parse_encoded(encoding, &ranged.to_bytes()).unwrap();
     let low = curve.evaluate(0.5, 0.0);
     let high = curve.evaluate(0.5, 1.0);
+    // Two ranges that drew alike would let a range that never arrives pass.
+    assert_ne!(low.clamp(0.0, 1.0), high.clamp(0.0, 1.0), "the fixture's range must matter");
     let function = ObjectFunction {
         range: "heat".to_owned(),
         function: Arc::new(curve),
@@ -507,6 +524,36 @@ fn a_range_name_feeds_the_curves_range() {
     );
 }
 
+/// The panel offers a range name as an input, and what it sets there
+/// reaches the curve through `values`, as the game's value would.
+#[test]
+fn a_range_name_is_an_input_the_panel_sets() {
+    let mut ranged = blam_tags::tag_function::H2Function::new(FunctionType::Constant);
+    ranged.set_ranged(true);
+    ranged.set_clamp_range(0.0, 1.0).unwrap();
+    let encoding = blam_tags::tag_function::FunctionEncoding::H2;
+    let curve = TagFunction::parse_encoded(encoding, &ranged.to_bytes()).unwrap();
+    let functions = ObjectFunctions {
+        functions: vec![ObjectFunction {
+            range: "heat".to_owned(),
+            function: Arc::new(curve.clone()),
+            ..function("speed", "glow")
+        }],
+        ..Default::default()
+    };
+    assert!(functions.imports().contains(&"heat"));
+    assert!(functions.reaching(&["glow".to_owned()]).iter().any(|name| name == "heat"));
+    let glow = |heat: f32| {
+        let mut inputs = FunctionInputs::new();
+        inputs.insert(0, "speed", 0.5);
+        inputs.insert(0, "heat", heat);
+        functions.values(&inputs, 0, &[], 0.0, 0)["glow"]
+    };
+    assert_eq!(glow(0.0), curve.evaluate(0.5, 0.0).clamp(0.0, 1.0));
+    assert_eq!(glow(1.0), curve.evaluate(0.5, 1.0).clamp(0.0, 1.0));
+    assert_ne!(glow(0.0), glow(1.0), "the range moves the curve");
+}
+
 #[test]
 fn the_last_function_of_a_name_stands_and_a_loop_ends() {
     let list = vec![function("speed", "glow"), function("power", "glow")];
@@ -519,4 +566,25 @@ fn the_last_function_of_a_name_stands_and_a_loop_ends() {
         ..function("speed", "glow")
     };
     assert_eq!(value(vec![looped], "glow", &[("speed", 1.0)]), 0.0);
+}
+
+/// The panel's inputs are kept per object: a name reads back by borrowing
+/// it, releasing an object's last input forgets the object, and a weapon
+/// change carries the inputs over by name, leaving other objects alone.
+#[test]
+fn function_inputs_are_kept_per_object_and_carried_by_name() {
+    let mut inputs = FunctionInputs::new();
+    inputs.insert(7, "fire", 1.0);
+    inputs.insert(7, "speed", 0.25);
+    inputs.insert(8, "fire", 0.5);
+    assert_eq!(inputs.get(7, "speed"), Some(0.25));
+    assert_eq!(inputs.get(9, "speed"), None);
+    inputs.carry(7, 9);
+    assert_eq!(inputs.get(9, "fire"), Some(1.0));
+    assert_eq!(inputs.get(8, "fire"), Some(0.5), "another object's went with it");
+    inputs.retain_of(7, |name| name != "fire");
+    assert_eq!(inputs.names_of(7).collect::<Vec<_>>(), ["speed"]);
+    inputs.remove(7, "speed");
+    assert_eq!(inputs.names_of(7).count(), 0);
+    assert_eq!(inputs.len(), 3);
 }

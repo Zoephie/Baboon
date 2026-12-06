@@ -1,6 +1,6 @@
 //! A hologram's targets and its screen: bounds, sphere and picture.
 
-use super::super::super::ModelGpuFrame;
+use crate::app::model_preview::frame::ModelGpuFrame;
 use super::{Gen3Material, H4HologramPost, Made, Sampling, Texels};
 use eframe::glow;
 use eframe::glow::HasContext as _;
@@ -17,6 +17,9 @@ const BOUNDS_EXPAND: f32 = 0.0;
 /// X360 0x83AFD0A0). `hologram_composite` undoes the view's.
 pub(super) const IDENTITY_CURVE: [f32; 5] = [0.0, 1.0, 0.0, 0.0, 1.0];
 
+/// One screen material's textures, by sampler name.
+type ScreenTextures = HashMap<String, glow::NativeTexture>;
+
 /// The surfaces: `_surface_hologram_bias` (62) with its depth (63), and
 /// `_surface_hologram_temp` (61), all RGBA8 at the picture's size.
 pub(in crate::app::model_preview) struct H4Holograms {
@@ -29,36 +32,44 @@ pub(in crate::app::model_preview) struct H4Holograms {
     /// The screen materials' bitmaps, and the post they were uploaded from.
     /// Holding the post keeps its address from going to a later preview's,
     /// so a new load always uploads its own.
-    pub(super) uploaded: Option<(Arc<H4HologramPost>, HashMap<String, glow::NativeTexture>)>,
+    /// One map per screen material, combine then composite, since the two
+    /// may name a sampler alike with different bitmaps.
+    pub(super) uploaded:
+        crate::app::model_preview::gl::upload::ArcKeyed<H4HologramPost, [ScreenTextures; 2]>,
 }
 
 impl H4Holograms {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn new(gl: &glow::Context, size: [i32; 2]) -> Option<Self> {
-        let mut made = Made::new(gl);
-        unsafe {
-            let color = made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
-            let combined =
-                made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
-            // Only drawn into, never sampled.
-            let depth = made.texture(size, Texels::DEPTH24_STENCIL8, Sampling::NEAREST)?;
-            let framebuffer = made.framebuffer(&[
-                (glow::COLOR_ATTACHMENT0, color),
-                (glow::DEPTH_STENCIL_ATTACHMENT, depth),
-            ])?;
-            let combined_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, combined)])?;
-            made.keep();
-            Some(Self {
-                size,
-                color,
-                depth,
-                framebuffer,
-                combined,
-                combined_framebuffer,
-                uploaded: None,
-            })
-        }
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { crate::app::model_preview::gl::current::CurrentGl::assume_current(gl) });
+        let color = made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
+        let combined =
+            made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
+        // Only drawn into, never sampled.
+        let depth = made.texture(size, Texels::DEPTH24_STENCIL8, Sampling::NEAREST)?;
+        let framebuffer = made.framebuffer(&[
+            (glow::COLOR_ATTACHMENT0, color),
+            (glow::DEPTH_STENCIL_ATTACHMENT, depth),
+        ])?;
+        let combined_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, combined)])?;
+        made.keep();
+        Some(Self {
+            size,
+            color,
+            depth,
+            framebuffer,
+            combined,
+            combined_framebuffer,
+            uploaded: Default::default(),
+        })
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
@@ -68,8 +79,10 @@ impl H4Holograms {
             }
             for texture in self
                 .uploaded
+                .into_uploaded()
                 .into_iter()
-                .flat_map(|(_, map)| map.into_values())
+                .flatten()
+                .flat_map(HashMap::into_values)
             {
                 gl.delete_texture(texture);
             }
@@ -90,22 +103,36 @@ pub(in crate::app::model_preview) struct HologramScreen {
     pub(super) bloom_scale: f32,
 }
 
+/// The camera a hologram's sphere is seen from: its `right` and `up` axes,
+/// whether it sits inside the sphere's box, its `vertical_fov` in radians,
+/// and the picture's `size`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct HologramCamera {
+    pub(in crate::app::model_preview) right: [f32; 3],
+    pub(in crate::app::model_preview) up: [f32; 3],
+    pub(in crate::app::model_preview) inside: bool,
+    pub(in crate::app::model_preview) vertical_fov: f32,
+    pub(in crate::app::model_preview) size: [i32; 2],
+}
+
 /// `GetHologramScreenBounds` (X360 0x83B2DE68), `GetHologramScreenCoverage`
 /// (0x83B2E210) and `GetHologramBloomIntensityScale` (0x83B2E170) for one
 /// sphere, its centre `center` and radius `radius`. `window` maps a world
-/// point to GL pixels and its view depth, or none behind the eye; `right` and
-/// `up` are the camera's; `vertical_fov` is in radians and `size` the
-/// picture's. None when nothing of it is on the picture.
+/// point to GL pixels and its view depth, or none behind the eye; `camera`
+/// is the view it is seen from. None when nothing of it is on the picture.
 pub(in crate::app::model_preview) fn hologram_screen(
     center: [f32; 3],
     radius: f32,
     window: impl Fn([f32; 3]) -> Option<([f32; 2], f32)>,
-    right: [f32; 3],
-    up: [f32; 3],
-    camera_inside: bool,
-    vertical_fov: f32,
-    size: [i32; 2],
+    camera: HologramCamera,
 ) -> Option<HologramScreen> {
+    let HologramCamera {
+        right,
+        up,
+        inside: camera_inside,
+        vertical_fov,
+        size,
+    } = camera;
     let [width, height] = size.map(|side| side as f32);
     let along = |axis: [f32; 3], by: f32| std::array::from_fn(|i| center[i] + axis[i] * by);
     // The world box of one sphere encloses both the last frame's sphere and
@@ -277,6 +304,10 @@ pub(in crate::app::model_preview) fn draws_as_hologram(material: &Gen3Material) 
 
 /// `alpha_blend_max` (22), the blend pass's state: an alpha blend whose alpha
 /// keeps the larger [inferred from the name; MCC's state table not read].
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(super) unsafe fn set_alpha_blend_max(gl: &glow::Context) {
     unsafe {
         gl.blend_equation_separate(glow::FUNC_ADD, glow::MAX);

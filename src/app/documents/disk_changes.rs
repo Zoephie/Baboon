@@ -75,6 +75,10 @@ pub(in crate::app) struct DiskWatch {
     /// The burst they cause is not a change: the save already updated the
     /// browser, the tag and its previews.
     pub(in crate::app) own_writes: HashMap<String, DiskStamp>,
+    /// Loose saves being written on a worker, tag key to file. The file is
+    /// Baboon's own while it is written, and its document is left out of
+    /// the checks against disk until the save lands and restamps it.
+    pub(in crate::app) saving: HashMap<String, PathBuf>,
 }
 
 impl DiskWatch {
@@ -102,6 +106,9 @@ impl DiskWatch {
             return true;
         }
         let key = file_key(path);
+        if self.saving.values().any(|saving| file_key(saving) == key) {
+            return true;
+        }
         if let Some(stamp) = self.own_writes.get(&key) {
             return stamp.check(path) == DiskCheck::Same;
         }
@@ -202,7 +209,7 @@ impl Baboon {
     /// (the OS refused one) the focus check still catches changes.
     pub(in crate::app) fn start_folder_watch(&mut self, index: usize) {
         let kit = &mut self.model.kits[index];
-        let Some(TagSource::LooseFolder { root, .. }) = kit.source.as_ref().map(|source| &source.source) else {
+        let Some(root) = kit.source.as_ref().and_then(|source| source.source.loose_root()) else {
             return;
         };
         let ctx = self.egui_ctx.clone();
@@ -229,7 +236,7 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return;
         };
-        if !matches!(source.source, TagSource::LooseFolder { .. }) {
+        if !source.source.is_loose_folder() {
             return;
         }
         // Held documents (a Material Editor's shaders) are checked as tabs are.
@@ -237,6 +244,7 @@ impl Baboon {
             .open_tabs
             .iter()
             .chain(kit.held_documents.keys().filter(|key| !kit.open_tabs.contains(key)))
+            .filter(|key| !kit.disk.saving.contains_key(*key))
             .filter_map(|key| {
                 let stamp = kit.parsed_tags.get(key)?.disk?;
                 let TagEntryLocation::LooseFile(path) = &kit.entry_for_key(key)?.location else {
@@ -249,6 +257,8 @@ impl Baboon {
             return;
         }
         let id = kit.id;
+        #[cfg(test)]
+        DISK_CHECKS_STARTED.with(|started| started.set(started.get() + 1));
         spawn_worker(
             &self.tx,
             ctx,
@@ -269,16 +279,16 @@ impl Baboon {
         kit: KitId,
         checks: Vec<OpenTagCheck>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(index) = self.model.resolve_kit(kit) else {
-            return true;
+            return;
         };
         // A move that started while the check ran: a file it already moved
         // is not missing, and its tab is about to follow it. The check runs
         // again once it ends.
         if self.tag_ops.folder_refactor.is_some() {
             self.model.kits[index].disk.check_due = true;
-            return false;
+            return;
         }
         for OpenTagCheck { key, checked, result } in checks {
             let kit = &mut self.model.kits[index];
@@ -287,9 +297,10 @@ impl Baboon {
             let Some(doc) = kit.parsed_tags.get_mut(&key) else {
                 continue;
             };
-            // Saved, reloaded or closed and reopened while the check ran:
-            // the answer is about a file the document no longer stands for.
-            if doc.disk != Some(checked) {
+            // Saved (or being saved), reloaded or closed and reopened while
+            // the check ran: the answer is about a file the document no
+            // longer stands for.
+            if doc.disk != Some(checked) || kit.disk.saving.contains_key(&key) {
                 continue;
             }
             // The file is back: whatever it holds is answered below.
@@ -303,8 +314,19 @@ impl Baboon {
                     if kit.loading_tags.contains(&key) {
                         continue;
                     }
-                    kit.disk.reloads.insert(key.clone(), DiskReload::Unedited);
-                    self.load_tag_in(index, key, ctx.clone(), true);
+                    // Resolved before the Missing notice went: a file deleted,
+                    // forgotten by a refresh, then put back has no other entry
+                    // until the next refresh, and a reload that found none
+                    // left the tab stale and unsaveable.
+                    let Some(entry) = entry else {
+                        continue;
+                    };
+                    // Recorded only for a read that started; a reason left
+                    // behind lands on the next read of the key, whatever its
+                    // document holds by then.
+                    if self.load_entry_in(index, key.clone(), entry, &ctx.clone(), true) {
+                        self.model.kits[index].disk.reloads.insert(key, DiskReload::Unedited);
+                    }
                 }
                 // Unsaved edits are never replaced without asking. A banner
                 // already up takes the newer file, so Keep accepts that one.
@@ -320,7 +342,6 @@ impl Baboon {
                 }
             }
         }
-        false
     }
 
     /// Carry out the answer to a tag's changed-on-disk banner.
@@ -334,12 +355,12 @@ impl Baboon {
             self.focus_kit(index);
             match self.save_tag_by_key(&key) {
                 Ok(path) => {
-                    self.model.status = format!("Saved {}", path.display());
+                    self.model.info(format!("Saved {}", path.display()));
                     // The save the save-changes prompt (closing a tab,
                     // quitting) stopped on: carry on with it.
                     self.resume_save_changes_prompt(ctx);
                 }
-                Err(error) => self.model.status = format!("Save failed: {error}"),
+                Err(error) => self.model.error(format!("Save failed: {error}")),
             }
             return;
         }
@@ -347,7 +368,7 @@ impl Baboon {
             // The banner stays until the tab is gone: the save-changes
             // prompt this may raise can be cancelled.
             self.focus_kit(index);
-            self.request_close_action(PendingCloseAction::CloseTab(key), ctx);
+            self.request_close_action(PendingCloseAction::Tab { kit, key }, ctx);
             return;
         }
         let kit = &mut self.model.kits[index];
@@ -362,9 +383,14 @@ impl Baboon {
                     doc.disk = Some(now);
                 }
             }
-            (DiskChoice::ReloadFromDisk, DiskNotice::Changed(_)) => {
-                kit.disk.reloads.insert(key.clone(), DiskReload::DiscardEdits);
-                self.load_tag_in(index, key, ctx.clone(), true);
+            (DiskChoice::ReloadFromDisk, DiskNotice::Changed(now)) => {
+                if self.load_tag_in(index, key.clone(), &ctx.clone(), true) {
+                    self.model.kits[index].disk.reloads.insert(key, DiskReload::DiscardEdits);
+                } else {
+                    // Nothing to read it from: the banner stays, and the
+                    // edits with it.
+                    self.model.kits[index].disk.notices.insert(key, DiskNotice::Changed(now));
+                }
             }
             // Not offered for a missing file; it keeps its banner.
             (_, notice) => {
@@ -372,6 +398,14 @@ impl Baboon {
             }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Disk checks started on this thread, so a test can tell that none
+    /// started without waiting on the absence of a worker's answer, which a
+    /// slow machine delivers late.
+    static DISK_CHECKS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -433,7 +467,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert_ne!(doc.id, first, "the tag was read again");
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(7.5));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(7.5));
         assert!(doc.journal.top_id().is_none(), "undo cannot bring back the old version");
         assert_eq!(app.model.status, "Reloaded warthog.model: changed on disk");
     }
@@ -460,7 +494,7 @@ mod tests {
 
         frame(&mut app, true, 2.0);
         pump_until(&mut app, "the reload", |app| {
-            real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE) == Some(7.5)
+            real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE) == Some(7.5)
         });
     }
 
@@ -499,8 +533,6 @@ mod tests {
         assert_eq!(app.model.kits[0].parsed_tags[&key].id, first);
     }
 
-    /// A tag edited to 3 whose file was then rewritten with 7.5, checked: the
-    /// state a banner is up in.
     /// The folder watch notices a change with no focus change and no
     /// explicit check: only the frame's settled-burst poll runs.
     #[test]
@@ -523,7 +555,7 @@ mod tests {
                 app.process_worker_messages(&ctx);
             }
             let doc = &app.model.kits[0].parsed_tags[&key];
-            if real_of(&doc.tag, DISTANCE) == Some(7.5) {
+            if real_of(doc.tag(), DISTANCE) == Some(7.5) {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "timed out; status: {}", app.model.status);
@@ -543,6 +575,7 @@ mod tests {
         app.model.kits[0].disk.folder = None;
         let key = fixture.open(&mut app, "warthog.model");
         app.tag_ops.folder_refactor = Some(crate::app::shell::worker::FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
             phase: "Moving files".to_owned(),
             progress: None,
@@ -550,16 +583,18 @@ mod tests {
         fixture.write_mcc("warthog", "model", |tag| set_distance(tag, 7.5));
         bump_modified(&path);
         let ctx = ctx();
+        let started = DISK_CHECKS_STARTED.with(std::cell::Cell::get);
         app.check_open_tags_on_disk(&ctx);
         app.check_open_tags_on_watch(&ctx);
-        assert!(app.rx.recv_timeout(Duration::from_millis(200)).is_err(), "no check during the move");
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started, "no check during the move");
         assert!(app.model.kits[0].disk.check_due);
 
         app.tag_ops.folder_refactor = None;
         app.check_open_tags_on_watch(&ctx);
         assert!(!app.model.kits[0].disk.check_due);
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started + 1, "the put-off check runs");
         pump_until(&mut app, "the reload", |app| {
-            real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE) == Some(7.5)
+            real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE) == Some(7.5)
         });
     }
 
@@ -583,7 +618,7 @@ mod tests {
         while !listed(&app) {
             assert!(std::time::Instant::now() < deadline, "timed out; status: {}", app.model.status);
             app.check_open_tags_on_watch(&ctx);
-            app.maybe_refresh_entry_index(ctx.clone());
+            app.maybe_refresh_entry_index(&ctx.clone());
             if let Ok(message) = app.rx.recv_timeout(Duration::from_millis(50)) {
                 app.apply_worker_message(message, &ctx);
                 app.process_worker_messages(&ctx);
@@ -635,6 +670,7 @@ mod tests {
         assert!(!app.model.kits[0].disk.own_writes.is_empty(), "the save is noted");
 
         let ctx = ctx();
+        let started = DISK_CHECKS_STARTED.with(std::cell::Cell::get);
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !app.model.kits[0].disk.own_writes.is_empty() {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for the save's burst");
@@ -643,7 +679,7 @@ mod tests {
         }
 
         assert_eq!(app.model.kits[0].index_jobs.next_refresh_at, f64::INFINITY, "no rescan");
-        assert!(app.rx.try_recv().is_err(), "and no check of the open tags");
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started, "and no check of the open tags");
         assert!(app.model.kits[0].disk.trusted(), "the save shows the watch is running");
     }
 
@@ -779,14 +815,13 @@ mod tests {
     /// when they are saved (the file then holds what it drew).
     #[test]
     fn discarding_edits_a_preview_shows_reloads_it_from_the_file() {
-        use crate::core::source::reads::{Edited, ReadFiles, file_key, record_reads};
+        use crate::core::source::reads::{OpenTag, ReadFiles, file_key, record_reads};
         let (fixture, mut app, key, shader) = previewed_rock("preview-unsaved-discard");
         let rock = fixture.open(&mut app, "objects/rock/shaders/rock.shader");
         app.model.kits[0].parsed_tags.get_mut(&rock).unwrap().dirty.touch();
         // Drawn from the shader's edits, as a load with the option on reads it.
-        let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
-        let bytes = std::fs::read(&shader).unwrap();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(bytes) })]));
+        let (tag, stamp) = app.model.kits[0].parsed_tags[&rock].share();
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::edits(tag, stamp))]));
         {
             let _recording = record_reads(&reads);
             let source = app.model.kits[0].source.as_ref().unwrap().source.clone();
@@ -804,8 +839,8 @@ mod tests {
         assert!(!preview(&app, &key).reads_changed, "saved: the file holds what it drew");
 
         app.model.kits[0].parsed_tags.get_mut(&rock).unwrap().dirty.touch();
-        let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(Vec::new()) })]));
+        let (tag, stamp) = app.model.kits[0].parsed_tags[&rock].share();
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::edits(tag, stamp))]));
         {
             let _recording = record_reads(&reads);
             crate::core::source::reads::note_read(&shader);
@@ -833,6 +868,8 @@ mod tests {
         }
     }
 
+    /// A tag edited to 3 whose file was then rewritten with 7.5, checked: the
+    /// state a banner is up in.
     fn edited_then_changed_on_disk(name: &str) -> (LooseKit, Baboon, String, PathBuf) {
         let fixture = LooseKit::new(name, "halo3_mcc");
         let path = fixture.write_mcc("warthog", "model", |_| {});
@@ -863,7 +900,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(3.0));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(3.0));
         assert!(matches!(app.model.kits[0].disk.notices.get(&key), Some(DiskNotice::Changed(_))));
     }
 
@@ -875,7 +912,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(!doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(7.5));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(7.5));
         assert!(app.model.kits[0].disk.notices.is_empty());
         assert_eq!(app.model.status, "Reloaded warthog.model from disk; unsaved edits discarded");
     }
@@ -893,7 +930,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(3.0));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(3.0));
         assert!(app.model.kits[0].disk.notices.is_empty(), "the same file is not asked about twice");
     }
 
@@ -946,7 +983,7 @@ mod tests {
         let kit = &app.model.kits[0];
         assert!(kit.disk.notices.is_empty());
         assert!(!kit.parsed_tags[&key].dirty.is_set());
-        assert!(app.model.status.starts_with("Saved "), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Saved "), "{}", app.model.status);
     }
 
     /// The save backstop: a file changed while Baboon kept the focus, so no
@@ -1019,7 +1056,7 @@ mod tests {
     /// file go. The fixture kit has no cached index to compare against.
     fn refresh_index(app: &mut Baboon) {
         app.model.kits[0].index_jobs.refresh_browser = true;
-        app.begin_refresh_entry_index(ctx());
+        app.begin_refresh_entry_index(&ctx());
         pump_until(app, "the index refresh", |app| !app.model.kits[0].index_jobs.refreshing);
     }
 
@@ -1029,7 +1066,7 @@ mod tests {
 
         let kit = &app.model.kits[0];
         assert!(kit.open_tabs.contains(&key));
-        assert_eq!(real_of(&kit.parsed_tags[&key].tag, DISTANCE), Some(4.0));
+        assert_eq!(real_of(kit.parsed_tags[&key].tag(), DISTANCE), Some(4.0));
         assert!(kit.disk.missing_entry(&key).is_some());
     }
 
@@ -1079,11 +1116,34 @@ mod tests {
         let (fixture, mut app, key, _) = opened_then_deleted("disk-missing-back");
         let kit = app.model.kits[0].id;
 
-        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 4.0));
+        // Different bytes, so the reload is seen to land.
+        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 6.0));
         check_and_wait(&mut app, kit);
 
         assert!(app.model.kits[0].disk.notices.is_empty());
-        assert_eq!(real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE), Some(4.0));
+        assert_eq!(real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE), Some(6.0));
+    }
+
+    /// Put back after a refresh forgot it, the Missing notice held the tag's
+    /// only entry: the reload reads from that entry, lands, and leaves the
+    /// tab saveable, with no reload reason left behind.
+    #[test]
+    fn a_missing_file_put_back_after_a_refresh_reloads_its_new_bytes() {
+        let (fixture, mut app, key, _) = opened_then_deleted("disk-missing-back-refreshed");
+        let kit = app.model.kits[0].id;
+        refresh_index(&mut app);
+        assert!(
+            app.model.kits[0].source.as_ref().unwrap().entry_for_key(&key).is_none(),
+            "the refresh forgot the file"
+        );
+
+        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 6.0));
+        check_and_wait(&mut app, kit);
+
+        let kit = &app.model.kits[0];
+        assert!(kit.disk.notices.is_empty());
+        assert!(kit.disk.reloads.is_empty());
+        assert_eq!(real_of(kit.parsed_tags[&key].tag(), DISTANCE), Some(6.0));
     }
 
     #[test]

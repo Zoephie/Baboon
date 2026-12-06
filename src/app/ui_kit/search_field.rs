@@ -1,0 +1,298 @@
+//! The browser search box: a 24-point pill with its icon inside, keyword pills
+//! ahead of the text, and the suggestions a typed word lists.
+
+use super::*;
+use crate::app::browser::keyword_bar::{
+    KeywordPick, KeywordSuggestionFrame, draw_keyword_suggestions, forget_keyword_suggestions,
+    keyword_list_holds_tab, place_caret_at_end,
+};
+use crate::app::editor::search_clear_control_at;
+use crate::app::shell::frame::pane_header::pane_header_input_stroke;
+
+const BROWSER_SEARCH_HEIGHT: f32 = 24.0;
+const BROWSER_SEARCH_RADIUS: f32 = BROWSER_SEARCH_HEIGHT * 0.5;
+const BROWSER_SEARCH_ICON_SIZE: f32 = 16.0;
+const BROWSER_SEARCH_LEFT_PADDING: f32 = 4.0;
+const BROWSER_SEARCH_ICON_TEXT_GAP: f32 = 8.0;
+
+/// The shared browser search field. Its icon lives inside the 24-point pill so
+/// the compact sidebar and a wide folder pane use exactly the same geometry.
+/// `id_salt` names the box (its pane, its kit): see
+/// [`browser_search_field_with_keywords`].
+pub(in crate::app) fn browser_search_field(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    hint: &str,
+) -> egui::Response {
+    browser_search_field_with_keywords(ui, id_salt, value, &mut Vec::new(), hint, None, false)
+}
+
+/// What a search box reads to suggest keywords: the kit's keywords and the
+/// shared list's spelling, colours and order.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct KeywordReads<'a> {
+    pub(in crate::app) store: &'a crate::core::keywords::KeywordStore,
+    pub(in crate::app) catalog: &'a crate::core::keyword_catalog::KeywordCatalog,
+}
+
+/// [`browser_search_field`] with keyword pills: `pills` show inside the box
+/// ahead of the text, each with its own ×, and Backspace in an empty box
+/// takes off the last. `keywords` gives the pills their spelling and colour;
+/// with `suggest` too (the Keywords scope is on), the word being typed
+/// suggests matching keywords, and picking one makes it a pill.
+///
+/// The box's state (focus, caret, the highlighted suggestion) is keyed by
+/// `id_salt`, which must name this box among all others (its pane and kit),
+/// not by where it lands in the layout. A folder pane draws its box in one of
+/// two places depending on its width, and a layout-derived id dropped the text
+/// being typed whenever the pane crossed that width.
+pub(in crate::app) fn browser_search_field_with_keywords(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    pills: &mut Vec<String>,
+    hint: &str,
+    keywords: Option<KeywordReads<'_>>,
+    suggest: bool,
+) -> egui::Response {
+    const PILL_HEIGHT: f32 = 18.0;
+    const PILL_REMOVE: f32 = 16.0;
+    let id = egui::Id::unique(("browser_search", id_salt));
+    let width = ui.available_width().max(BROWSER_SEARCH_HEIGHT);
+    let (rect, background_response) =
+        ui.allocate_exact_size(Vec2::new(width, BROWSER_SEARCH_HEIGHT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, BROWSER_SEARCH_RADIUS, browser_search_bg());
+
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + BROWSER_SEARCH_LEFT_PADDING,
+            rect.center().y - BROWSER_SEARCH_ICON_SIZE * 0.5,
+        ),
+        Vec2::splat(BROWSER_SEARCH_ICON_SIZE),
+    );
+    // Muted as the hint text is.
+    paint_button_icon_at(ui, ButtonIcon::SearchBar, icon_rect, text_dark().gamma_multiply(0.5));
+    let icon_response = ui.interact(
+        icon_rect,
+        id.with("search_icon"),
+        Sense::click(),
+    );
+
+    let clear_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - BROWSER_SEARCH_LEFT_PADDING - BROWSER_SEARCH_ICON_SIZE * 0.5,
+            rect.center().y,
+        ),
+        Vec2::splat(BROWSER_SEARCH_ICON_SIZE),
+    );
+
+    let edit_id = id.with("search_text");
+    // Backspace in an empty box takes off the last pill, before the text
+    // edit sees the key.
+    let edit_focused = ui.memory(|memory| memory.has_focus(edit_id));
+    let mut pills_changed = false;
+    if edit_focused
+        && value.is_empty()
+        && !pills.is_empty()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+    {
+        pills.pop();
+        pills_changed = true;
+    }
+    let mut x = icon_rect.right() + BROWSER_SEARCH_ICON_TEXT_GAP;
+    let pill_font = FontId::proportional(12.0);
+    let mut removed = None;
+    let mut hidden_from = None;
+    for (index, pill) in pills.iter().enumerate() {
+        let (label, colour) = match keywords {
+            Some(KeywordReads { catalog, .. }) => (catalog.display(pill), catalog.colour(pill)),
+            None => (pill.as_str(), None),
+        };
+        let pill_width = crate::app::ui_kit::keyword_pill_width(
+            ui.painter(),
+            label,
+            &pill_font,
+            PILL_REMOVE + 2.0,
+        );
+        // Keep room for some text after the pills.
+        if x + pill_width > clear_rect.left() - 60.0 {
+            hidden_from = Some(index);
+            break;
+        }
+        let pill_rect = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - PILL_HEIGHT / 2.0),
+            Vec2::new(pill_width, PILL_HEIGHT),
+        );
+        crate::app::ui_kit::paint_keyword_pill(ui.painter(), pill_rect, label, &pill_font, colour);
+        let remove_rect = egui::Rect::from_center_size(
+            egui::pos2(pill_rect.right() - PILL_REMOVE / 2.0 - 1.0, pill_rect.center().y),
+            Vec2::splat(14.0),
+        );
+        let remove = ui
+            .interact(remove_rect, id.with(("remove_pill", index)), Sense::click())
+            .on_hover_text("Remove keyword from search");
+        crate::app::ui_kit::paint_close_control(ui, &remove);
+        if remove.clicked() {
+            removed = Some(index);
+        }
+        x = pill_rect.right() + 4.0;
+    }
+    // The pills that did not fit still filter the results, so say so: a chip
+    // counting them, listing them on hover.
+    if let Some(from) = hidden_from {
+        let label = format!("+{}", pills.len() - from);
+        let chip_width = crate::app::ui_kit::keyword_pill_width(ui.painter(), &label, &pill_font, 0.0);
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - PILL_HEIGHT / 2.0),
+            Vec2::new(chip_width, PILL_HEIGHT),
+        );
+        crate::app::ui_kit::paint_keyword_pill(ui.painter(), chip_rect, &label, &pill_font, None);
+        ui.interact(chip_rect, id.with("hidden_pills"), Sense::hover())
+            .on_hover_ui(|ui| {
+                ui.label("Also searching for:");
+                for pill in &pills[from..] {
+                    let label = keywords.map_or(pill.as_str(), |reads| reads.catalog.display(pill));
+                    ui.label(label);
+                }
+            });
+        x = chip_rect.right() + 4.0;
+    }
+    if let Some(index) = removed {
+        pills.remove(index);
+        pills_changed = true;
+    }
+    let edit_rect = egui::Rect::from_min_max(
+        egui::pos2(x, rect.top()),
+        egui::pos2(clear_rect.left() - BROWSER_SEARCH_ICON_TEXT_GAP, rect.bottom()),
+    );
+    let hint = if pills.is_empty() { hint } else { "" };
+    let suggestions_id = edit_id.with("keyword_suggestions");
+    // While suggestions show, Tab picks one rather than moving on.
+    let suggesting = suggest && keywords.is_some() && keyword_list_holds_tab(ui, suggestions_id, value);
+    let edit_response = ui.put(
+        edit_rect,
+        crate::app::ui_kit::singleline_text_edit(value)
+            .id(edit_id)
+            .lock_focus(suggesting)
+            .hint_text(placeholder_text(hint))
+            .text_color(text_dark())
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::same(0))
+            .vertical_align(egui::Align::Center)
+            .min_size(edit_rect.size()),
+    );
+    if icon_response.clicked() {
+        edit_response.request_focus();
+    }
+    let mut response = background_response
+        .union(icon_response)
+        .union(edit_response.clone());
+    if pills_changed {
+        edit_response.request_focus();
+        response.mark_changed();
+    }
+    // The word being typed suggests keywords; picking one makes it a pill.
+    //
+    // Only while the suggestions can act: the words it looks at are read to be turned into
+    // a pill the user is on their way to typing. Every keyword-scoped pane paints this box,
+    // so the old unconditional version walked the kit's keywords and the whole shared
+    // catalog on every frame they were on screen (the audit's WP02b-02, with the cheap
+    // probe below). Focus alone is not the gate: Enter on a highlighted suggestion and a
+    // click on the list both land in a frame where the box has just lost the keyboard.
+    let live = KeywordSuggestionFrame::read(ui, suggestions_id, &edit_response).live();
+    let mut listed = false;
+    if let Some(KeywordReads { store, catalog }) = keywords.filter(|_| suggest && live) {
+        // The longest run of typed words, at the end, that some keyword
+        // matches: "to be d" can be one keyword, and "elite wi" text then
+        // a keyword.
+        let starts = std::iter::once(0).chain(
+            value
+                .char_indices()
+                .filter(|(_, c)| c.is_whitespace())
+                .map(|(at, c)| at + c.len_utf8()),
+        );
+        let mut start = value.len();
+        for candidate in starts {
+            let fragment = value[candidate..].trim();
+            if !fragment.is_empty()
+                && store.any_match(fragment, pills, catalog.keyword_names())
+            {
+                start = candidate;
+                break;
+            }
+        }
+        let mut word = value[start..].trim().to_owned();
+        if !word.is_empty() && !word.starts_with('^') && !word.contains('|') {
+            listed = true;
+            let picked = draw_keyword_suggestions(
+                ui,
+                suggestions_id,
+                &edit_response,
+                rect,
+                crate::app::browser::keyword_bar::KnownKeywords { keywords: store, catalog, existing: pills },
+                &mut word,
+            );
+            let entered = edit_response.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            // Tab fills the word in: in a search box, that picks it, even
+            // when the word was already typed exactly as the keyword is.
+            let keyword = match picked {
+                KeywordPick::Clicked(keyword) | KeywordPick::Completed(keyword) => Some(keyword),
+                KeywordPick::Highlighted(keyword) if entered => Some(keyword),
+                _ => None,
+            };
+            if let Some(keyword) = keyword {
+                value.truncate(start);
+                let kept = value.trim_end().len();
+                value.truncate(kept);
+                if !pills.contains(&keyword) {
+                    pills.push(keyword);
+                }
+                // The list was for the word that just became a pill; left up,
+                // it would hold Tab in the box for another frame.
+                forget_keyword_suggestions(ui, suggestions_id);
+                // The word was cut off the text, so the caret goes to the end
+                // of what is left rather than staying where the word ended.
+                place_caret_at_end(ui.ctx(), edit_id, value);
+                edit_response.request_focus();
+                response.mark_changed();
+            }
+        }
+    }
+    // No list this frame (nothing typed, a regex, an alternation, or the box
+    // let go): last frame's list must not keep holding Tab in the box.
+    if suggest && keywords.is_some() && !listed {
+        forget_keyword_suggestions(ui, suggestions_id);
+    }
+    if !value.is_empty() || !pills.is_empty() {
+        let clear = search_clear_control_at(
+            ui,
+            clear_rect,
+            edit_response.id.with("clear_search"),
+        );
+        if clear.clicked() {
+            value.clear();
+            pills.clear();
+            edit_response.request_focus();
+            response.mark_changed();
+        }
+        response = response.union(clear);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        BROWSER_SEARCH_RADIUS,
+        pane_header_input_stroke(ui, response.hovered(), edit_response.has_focus()),
+        egui::StrokeKind::Middle,
+    );
+    response
+}
+
+pub(in crate::app) fn browser_favorites_divider(ui: &mut Ui, favorites_visible: bool) {
+    if favorites_visible {
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+    }
+}

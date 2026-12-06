@@ -16,6 +16,15 @@ pub(in crate::app) fn workspace_has_focus(ctx: &egui::Context) -> bool {
         .is_none_or(|state| state.focused.is_none())
 }
 
+/// Take the keyboard away from whichever widget holds it, if any.
+pub(in crate::app) fn surrender_keyboard_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
 pub(in crate::app) fn install_focus_outlines(ctx: &egui::Context) {
     ctx.on_end_pass("baboon_focus_outlines", Arc::new(|ui| paint_window_focus(ui.ctx())));
 }
@@ -146,10 +155,7 @@ mod tests {
             ] {
                 frame(&ctx, vec![egui::Event::PointerMoved(position)], false);
                 for pressed in [true, false] {
-                    frame(&ctx, vec![egui::Event::PointerButton {
-                        pos: position, button: egui::PointerButton::Primary, pressed,
-                        modifiers: Default::default(),
-                    }], false);
+                    frame(&ctx, vec![crate::app::loose_fixture::primary(position, pressed)], false);
                 }
                 assert_eq!(focused(&ctx), expected);
                 assert_eq!(workspace_has_focus(&ctx), expected.is_none());

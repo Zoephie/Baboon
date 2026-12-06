@@ -1,18 +1,19 @@
 //! Collision models as preview geometry: the JMS scene, posed by the bind pose, and its error points.
 
-use super::super::super::{
-    MAX_PREVIEW_BONES, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer,
-    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewVertex, TagFile, collision_jms_for_game,
+use crate::app::{
+    model_preview::{renderer::MAX_PREVIEW_BONES, data::{ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}},
+    export::collision_jms_for_game,
 };
-use super::super::errors::append_model_errors;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
-    COLLISION_COLOR, JMS_SCALE, Overflow, VertexBase, empty_preview,
-    ensure_preview_region_permutation, face_normal, finish_preview, point, rotate,
+    COLLISION_COLOR, Overflow, VertexBase, empty_preview, ensure_preview_region_permutation,
+    face_normal, finish_preview, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::JmsFile;
 use blam_tags::jms_split::MaterialLabel;
+use std::collections::HashMap;
 
 /// Preserve a collision JMS's actual region/permutation cells and bone
 /// influences. The generic derived-mesh path intentionally flattens both,
@@ -32,52 +33,57 @@ pub(super) fn append_collision_jms(
     // Each region and permutation's faces, by collision material: a batch
     // each, so every material takes its own colour and Inspect names it.
     let mut cells: Vec<(String, String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
+    // Each (material, region) pair's cell, found once: the names below are
+    // parsed and compared only the first time a pair turns up.
+    let mut cell_of: HashMap<(Option<usize>, i32), usize> = HashMap::new();
 
     for triangle in &jms.triangles {
-        let label = jms
-            .materials
-            .get(triangle.material.max(0) as usize)
-            .map(|material| MaterialLabel::parse(&material.material_name));
-        let (region_name, permutation_name) = if let Some(label) = label
-            .as_ref()
-            .filter(|label| label.region != "default" || label.permutation != "default")
-        {
-            (label.region.clone(), label.permutation.clone())
-        } else if !jms.regions.is_empty() {
-            (
-                jms.regions
-                    .get(triangle.region.max(0) as usize)
-                    .cloned()
-                    .unwrap_or_else(|| "default".to_owned()),
-                "default".to_owned(),
-            )
-        } else {
-            let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
-            (label.region, label.permutation)
-        };
-        let surface = jms
-            .materials
-            .get(triangle.material.max(0) as usize)
-            .map(|material| material.name.clone())
-            .unwrap_or_default();
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
         let [Some(a), Some(b), Some(c)] = corners else {
             continue;
         };
         let source_vertices = [a, b, c];
-        let positions = source_vertices.map(|vertex| {
-            let p = point(&vertex.position);
-            [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
-        });
+        let positions = source_vertices.map(|vertex| to_world(point(&vertex.position)));
         let normal = face_normal(positions[0], positions[1], positions[2]);
-        let cell = if let Some(index) = cells.iter().position(|(region, permutation, material, _)| {
-            region == &region_name && permutation == &permutation_name && material == &surface
-        }) {
-            &mut cells[index].3
-        } else {
-            cells.push((region_name.clone(), permutation_name.clone(), surface, Vec::new()));
-            &mut cells.last_mut().expect("just pushed collision cell").3
-        };
+        // A negative material is a face with none: it keeps the plain
+        // collision colour rather than taking material 0's name and colour.
+        let material_index = usize::try_from(triangle.material)
+            .ok()
+            .filter(|&index| index < jms.materials.len());
+        let key = (material_index, triangle.region.max(0));
+        let index = *cell_of.entry(key).or_insert_with(|| {
+            let material = material_index.and_then(|index| jms.materials.get(index));
+            let label = material.map(|material| MaterialLabel::parse(&material.material_name));
+            let (region_name, permutation_name) = if let Some(label) = label
+                .as_ref()
+                .filter(|label| label.region != "default" || label.permutation != "default")
+            {
+                (label.region.clone(), label.permutation.clone())
+            } else if !jms.regions.is_empty() {
+                (
+                    jms.regions
+                        .get(triangle.region.max(0) as usize)
+                        .cloned()
+                        .unwrap_or_else(|| "default".to_owned()),
+                    "default".to_owned(),
+                )
+            } else {
+                let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
+                (label.region, label.permutation)
+            };
+            // Borrowed to find the face's cell; owned only by a new cell.
+            let surface = material.map_or("", |material| material.name.as_str());
+            cells
+                .iter()
+                .position(|(region, permutation, material, _)| {
+                    region == &region_name && permutation == &permutation_name && material == surface
+                })
+                .unwrap_or_else(|| {
+                    cells.push((region_name, permutation_name, surface.to_owned(), Vec::new()));
+                    cells.len() - 1
+                })
+        });
+        let cell = &mut cells[index].3;
         for (source, position) in source_vertices.into_iter().zip(positions) {
             let mut indices = [0.0; 4];
             let mut weights = [0.0; 4];
@@ -176,23 +182,8 @@ pub(in crate::app::model_preview) fn collision_material_color(name: &str) -> [u8
     }
     // A second hash byte varies the shade, so neighbouring hues still part.
     let value = if (hash >> 16) & 1 == 0 { 0.92 } else { 0.72 };
-    hsv_to_rgb(hue, 0.6, value)
-}
-
-fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> [u8; 3] {
-    let chroma = value * saturation;
-    let sector = hue / 60.0;
-    let x = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
-    let (r, g, b) = match sector as u32 {
-        0 => (chroma, x, 0.0),
-        1 => (x, chroma, 0.0),
-        2 => (0.0, chroma, x),
-        3 => (0.0, x, chroma),
-        4 => (x, 0.0, chroma),
-        _ => (chroma, 0.0, x),
-    };
-    let lift = value - chroma;
-    [r, g, b].map(|channel| ((channel + lift) * 255.0).round() as u8)
+    crate::app::model_preview::common::color::hsv_to_rgb([hue / 360.0, 0.6, value])
+        .map(|channel| (channel * 255.0).round() as u8)
 }
 
 /// A collision tag (`coll`, or H1 `model_collision_geometry`) as solid flat
@@ -296,12 +287,11 @@ fn pose_collision_value(
         let Some(node) = skeleton.get(target_index) else {
             continue;
         };
-        let mut transformed = rotate(&node.rotation, value);
-        if include_translation {
-            transformed[0] += node.translation.x / JMS_SCALE;
-            transformed[1] += node.translation.y / JMS_SCALE;
-            transformed[2] += node.translation.z / JMS_SCALE;
-        }
+        let transformed = if include_translation {
+            place(&node.rotation, to_world(point(&node.translation)), value)
+        } else {
+            rotate(&node.rotation, value)
+        };
         for axis in 0..3 {
             posed.value[axis] += weight * transformed[axis];
         }

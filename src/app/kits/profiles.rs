@@ -2,51 +2,128 @@
 //! command line, and finding or asking for the kit's folder.
 
 use super::*;
+use super::loading::spawn_source_load;
 
-impl Baboon {
-    pub(in crate::app) fn load_editing_kit_shortcut(
-        &mut self,
-        shortcut: EditingKitShortcut,
-        ctx: egui::Context,
-    ) {
-        let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned() else {
-            if let Some(profile) = self
-                .model.prefs
-                .custom_editing_kit_profiles
-                .iter()
-                .find(|profile| profile.game == shortcut.game.as_str())
-                .cloned()
-            {
-                self.load_custom_editing_kit_profile(profile, ctx);
-                return;
-            }
-            self.prompt_for_editing_kit_path(
-                shortcut,
-                format!("Set the {} path in Settings first", shortcut.label),
-            );
-            return;
-        };
-        let status = self
-            .kit_tools.editing_kit_validation
-            .refresh_builtin(shortcut, Some(&path));
-        let Some(layout) = status.layout().cloned() else {
-            self.prompt_for_editing_kit_path(shortcut, status.message());
-            return;
-        };
-        if shortcut.game.is_campaign_evolved() {
-            self.begin_load_folder_path(path, ctx);
-        } else {
-            self.begin_load_editing_kit_layout(
-                layout,
-                shortcut.game.as_str().to_owned(),
-                shortcut.game.display_name().to_owned(),
-                None,
-                false,
-                ctx,
-            );
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum CustomEditingKitIconDraft {
+    Default,
+    Existing(PathBuf),
+    Selected(PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum CustomEditingKitInput {
+    Name,
+    Root,
+    Tags,
+    Data,
+    Recovery,
+    Icon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum EditingKitFormTab {
+    General,
+    Advanced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct CustomEditingKitDraft {
+    pub(in crate::app) tab: EditingKitFormTab,
+    pub(in crate::app) recovery: crate::core::recovery::RecoveryLocation,
+    pub(in crate::app) recovery_input: String,
+    pub(in crate::app) original_recovery_folder: Option<PathBuf>,
+    pub(in crate::app) read_only: bool,
+    pub(in crate::app) git_tracked: bool,
+    pub(in crate::app) editing_id: Option<String>,
+    pub(in crate::app) name: String,
+    pub(in crate::app) game: GameId,
+    pub(in crate::app) root_input: String,
+    /// The tags and data folder inputs, shown only for engines that can use
+    /// them. Empty is the root's own folder.
+    pub(in crate::app) tags_folder_input: String,
+    pub(in crate::app) data_folder_input: String,
+    /// Whether each folder input still holds what choosing the root filled in.
+    /// Changing the root refills only these, never a folder the user picked.
+    pub(in crate::app) tags_folder_auto: bool,
+    pub(in crate::app) data_folder_auto: bool,
+    pub(in crate::app) icon: CustomEditingKitIconDraft,
+    pub(in crate::app) error: Option<String>,
+    pub(in crate::app) error_input: Option<CustomEditingKitInput>,
+    pub(in crate::app) icon_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct CustomEditingKitRemoval {
+    pub(in crate::app) id: String,
+    pub(in crate::app) name: String,
+}
+
+impl CustomEditingKitDraft {
+    /// Whether the draft's chosen game is Campaign Evolved.
+    pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
+        self.game.is_campaign_evolved()
+    }
+
+    pub(in crate::app) fn new() -> Self {
+        Self {
+            tab: EditingKitFormTab::General,
+            recovery: Default::default(),
+            recovery_input: String::new(),
+            original_recovery_folder: None,
+            read_only: false,
+            git_tracked: false,
+            editing_id: None,
+            name: String::new(),
+            game: GameId::Halo2,
+            root_input: String::new(),
+            tags_folder_input: String::new(),
+            data_folder_input: String::new(),
+            tags_folder_auto: true,
+            data_folder_auto: true,
+            icon: CustomEditingKitIconDraft::Default,
+            error: None,
+            error_input: None,
+            icon_warning: None,
         }
     }
 
+    pub(in crate::app) fn from_profile(profile: &CustomEditingKitProfile) -> Self {
+        Self {
+            tab: EditingKitFormTab::General,
+            recovery: profile.recovery.clone(),
+            recovery_input: profile.recovery.folder.as_ref().map(|folder| folder.display().to_string())
+                .unwrap_or_default(),
+            original_recovery_folder: Some(crate::app::kits::recovery::profile_recovery_folder(profile)),
+            read_only: profile.read_only,
+            git_tracked: profile.git_tracked,
+            editing_id: Some(profile.id.clone()),
+            name: profile.name.clone(),
+            game: profile.game,
+            root_input: profile.root.display().to_string(),
+            tags_folder_input: folder_input(profile.tags_folder.as_deref()),
+            data_folder_input: folder_input(profile.data_folder.as_deref()),
+            tags_folder_auto: profile.tags_folder.is_none(),
+            data_folder_auto: profile.data_folder.is_none(),
+            icon: profile
+                .icon
+                .clone()
+                .map(CustomEditingKitIconDraft::Existing)
+                .unwrap_or(CustomEditingKitIconDraft::Default),
+            error: None,
+            error_input: None,
+            icon_warning: None,
+        }
+    }
+}
+
+fn folder_input(folder: Option<&Path>) -> String {
+    folder
+        .map(|folder| folder.display().to_string())
+        .unwrap_or_default()
+}
+
+impl Baboon {
     pub(in crate::app) fn begin_command_line_launch(
         &mut self,
         launch: CommandLineLaunch,
@@ -57,10 +134,10 @@ impl Baboon {
             .copied()
             .find(|shortcut| shortcut.game == launch.game)
         else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Command line: {} is not a supported MCC editing kit",
                 launch.kit_label
-            );
+            ));
             return;
         };
         // Several kits of one game can share a root, each with its own tags
@@ -71,13 +148,13 @@ impl Baboon {
             .and_then(|tag| {
                 let tag = canonical_or_clean(tag);
                 profiles.iter().find(|profile| {
-                    profile.game == shortcut.game.as_str() && tag.starts_with(profile_tags_folder(profile))
+                    profile.game == shortcut.game && tag.starts_with(profile_tags_folder_checked(profile))
                 })
             })
             .or_else(|| {
                 profiles
                     .iter()
-                    .find(|profile| profile.game == shortcut.game.as_str())
+                    .find(|profile| profile.game == shortcut.game)
             })
             .cloned();
         if let Some(profile) = profile
@@ -88,90 +165,80 @@ impl Baboon {
             self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
             if !self.load_custom_editing_kit_profile(profile, ctx) {
                 self.model.kits[self.model.active].restore.pending_launch_tags = None;
-                self.model.status = format!("Command line: {}", self.model.status);
+                self.model.info(format!("Command line: {}", self.model.status));
             }
             return;
         }
-        let from_profile = profile.is_some();
-        let Some(path) = profile
-            .map(|profile| profile.root)
-            .or_else(|| self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned())
-        else {
-            self.model.status = format!(
-                "Command line: set the {} path in Settings before launching tags",
+        let Some(path) = profile.map(|profile| profile.root) else {
+            self.model.warning(format!(
+                "Command line: add the {} editing kit in Settings before launching tags",
                 launch.kit_label
-            );
+            ));
             return;
         };
-        // A profile's root is the profile's, not the built-in kit's: cached as
-        // the built-in's status, it listed a built-in kit in the menu with no
-        // path configured, and drawing the menu panicked.
-        let status = if from_profile {
-            validate_builtin_editing_kit(shortcut, Some(&path))
-        } else {
-            self.kit_tools
-                .editing_kit_validation
-                .refresh_builtin(shortcut, Some(&path))
-        };
+        let status = validate_builtin_editing_kit(shortcut, Some(&path));
         let Some(layout) = status.layout().cloned() else {
-            self.model.status = format!("Command line: {}", status.message());
+            self.model.info(format!("Command line: {}", status.message()));
             return;
         };
         self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
         self.begin_load_editing_kit_layout(
             layout,
-            shortcut.game.as_str().to_owned(),
+            shortcut.game,
             shortcut.game.display_name().to_owned(),
             None,
             false,
-            ctx,
+            &ctx,
         );
     }
 
-    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, ctx: egui::Context) {
-        let Some(requested) = self.model.kits[self.model.active].restore.pending_launch_tags.take() else {
+    /// Open the tags the command line named, in kit `kit_index`, once its
+    /// source has loaded.
+    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, kit_index: usize, ctx: &egui::Context) {
+        let Some(requested) = self.model.kits[kit_index].restore.pending_launch_tags.take() else {
             return;
         };
         // Command-line startup deliberately remains popup-free. Indexing still
         // runs in the background and remains visible in the status bar.
         self.dialogs.close::<IndexingNotice>();
-        let Some(source) = self.model.source() else {
-            self.model.status = "Command line: the editing-kit source did not load".to_owned();
+        let Some(source) = self.model.kits[kit_index].source.as_ref() else {
+            self.model.warning("Command line: the editing-kit source did not load");
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
-            self.model.status = "Command line: the selected source is not a loose editing kit".to_owned();
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
+            self.model.warning("Command line: the selected source is not a loose editing kit");
             return;
         };
-        let root = root.clone();
         let names = source.names.clone();
         let resolved = match resolve_launch_tag_entries(&root, &requested, &names) {
             Ok(resolved) => resolved,
             Err(error) => {
-                self.model.status = format!("Command line: {error}");
+                self.model.error(format!("Command line: {error}"));
                 return;
             }
         };
         let errors = resolved.errors;
         let entries = resolved.entries;
-        let folder_seeds = self.model.kits[self.model.active].folder_seeds();
-        if let Some(source) = self.source_mut() {
-            for entry in &entries {
-                if source.entry_for_key(&entry.key).is_none() {
-                    source.upsert_entry(entry.clone(), &folder_seeds);
-                }
-            }
+        let folder_seeds = self.model.kits[kit_index].folder_seeds();
+        if let Some(source) = self.model.kits[kit_index].source.as_mut() {
+            let mut seen = HashSet::new();
+            let missing: Vec<TagEntry> = entries
+                .iter()
+                .filter(|entry| source.entry_for_key(&entry.key).is_none() && seen.insert(entry.key.as_str()))
+                .cloned()
+                .collect();
+            source.upsert_entries(missing, &folder_seeds);
         }
         for entry in &entries {
-            self.select_entry(entry.key.clone(), ctx.clone());
+            self.select_entry_in(kit_index, entry.key.clone(), &ctx.clone());
         }
-        self.model.status = match (entries.len(), errors.len()) {
-            (opened, 0) => format!("Opened {opened} command-line tag(s)"),
-            (opened, skipped) => format!(
+        self.model.set_status(match (entries.len(), errors.len()) {
+            (opened, 0) => Status::info(format!("Opened {opened} command-line tag(s)")),
+            (opened, skipped) => Status::warning(format!(
                 "Opened {opened} command-line tag(s); skipped {skipped}: {}",
                 errors.join("; ")
-            ),
-        };
+            )),
+        });
     }
 
     pub(in crate::app) fn load_custom_editing_kit_profile(
@@ -182,29 +249,38 @@ impl Baboon {
         let layout = match self.kit_tools.editing_kit_validation.refresh_custom(&profile) {
             Ok(layout) => layout,
             Err(error) => {
-                self.model.status = format!("{} is unavailable: {error}", profile.name);
+                self.model.error(format!("{} is unavailable: {error}", profile.name));
                 return false;
             }
         };
         if profile.is_campaign_evolved() {
             self.begin_load_folder_path(profile.root.clone(), ctx);
-            self.model.kits[self.model.active].profile = Some(EditingKitProfileIdentity {
-                id: profile.id,
-                name: profile.name,
-            });
+            // A load refused before it started released the workspace it had
+            // reserved; the profile written there would label whatever loads
+            // into it next, so it goes only on a kit reserved or loaded.
+            let kit = &mut self.model.kits[self.model.active];
+            if !kit.can_accept_source_load() {
+                kit.profile = Some(EditingKitProfileIdentity {
+                    id: profile.id,
+                    name: profile.name,
+                });
+            }
             return true;
         }
         let chosen_folders = profile.has_chosen_folders();
+        // A profile for a game this build does not know is never loaded
+        // (`unusable_kit_entries` keeps it aside).
+        let game = profile.game;
         self.begin_load_editing_kit_layout(
             layout,
-            profile.game.clone(),
+            game,
             profile.name.clone(),
             Some(EditingKitProfileIdentity {
                 id: profile.id,
                 name: profile.name,
             }),
             chosen_folders,
-            ctx,
+            &ctx,
         );
         true
     }
@@ -217,18 +293,12 @@ impl Baboon {
     pub(in crate::app) fn begin_load_editing_kit_layout(
         &mut self,
         layout: EditingKitLayout,
-        game: String,
+        game: GameId,
         label: String,
         profile: Option<EditingKitProfileIdentity>,
         chosen_folders: bool,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
-        // Profiles keep the game id they were saved with; one this build does
-        // not know has no definitions to load against.
-        let Some(game) = GameId::from_id(&game) else {
-            self.model.status = format!("{label} is for a game this version of Baboon does not know ({game})");
-            return;
-        };
         let chosen_layout = chosen_folders.then(|| KitLayout {
             root: layout.root.clone(),
             tags: layout.tags.clone(),
@@ -250,19 +320,17 @@ impl Baboon {
                     == Some(profile_identity.id.as_str())
             }) {
                 self.focus_kit(index);
-                self.model.status = format!("Switched to {}", label);
+                self.model.info(format!("Switched to {}", label));
                 return;
             }
             // A kit already open on this profile's tags folder (opened as a
             // folder) becomes this profile's. Matched on the tags folder, not
-            // the root: kits sharing a root are different kits.
+            // the root: kits sharing a root are different kits. Whichever
+            // folder was picked to open it (the root or the tags folder
+            // itself) does not matter.
             if !chosen_folders
                 && let Some(index) = self.model.kits.iter().position(|kit| {
-                    kit.requested_path
-                        .as_deref()
-                        .is_some_and(|open| same_recent_path(open, &layout.root))
-                        && kit
-                            .source
+                    kit.source
                             .as_ref()
                             .and_then(LoadedSourceData::kit_layout)
                             .is_some_and(|open| same_recent_path(&open.tags, &layout.tags))
@@ -275,7 +343,7 @@ impl Baboon {
             {
                 self.focus_kit(index);
                 self.model.kits[index].profile = Some(profile_identity.clone());
-                self.model.status = format!("Switched to {}", label);
+                self.model.info(format!("Switched to {}", label));
                 return;
             }
             if !self.model.kits[self.model.active].can_accept_source_load() {
@@ -283,69 +351,53 @@ impl Baboon {
             }
             self.model.kits[self.model.active].requested_path = Some(identity_path.clone());
         } else if self.open_kit_for(&layout.root) {
-            self.model.status = format!("Switched to {}", label);
+            self.model.info(format!("Switched to {}", label));
             return;
         }
         self.model.kits[self.model.active].profile = profile;
         self.model.kits[self.model.active].loading_label = Some(label.clone());
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         let tags_root = layout.tags;
         let recent_path = identity_path;
-        self.model.status = format!("Indexing {} as {game}", tags_root.display());
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
-                    .map(|mut source| {
-                        source.chosen_kit_layout = chosen_layout;
-                        source
-                    })
-                    .map_err(|error| error.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result,
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        self.model.info(format!("Indexing {} as {game}", tags_root.display()));
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
+                .map(|mut source| {
+                    source.chosen_kit_layout = chosen_layout;
+                    source
+                })
+                .map_err(|error| error.to_string())
+        });
     }
 
+    /// Browse for `shortcut`'s kit in the first-run wizard. Like a typed
+    /// path, the folder picked fills the kit's box and becomes a profile
+    /// only when the wizard finishes.
     pub(in crate::app) fn choose_editing_kit_path(&mut self, shortcut: EditingKitShortcut) {
         let title = if shortcut.game.is_campaign_evolved() {
             "Select Campaign Evolved Install or Paks Folder".to_owned()
         } else {
-            format!("Select {} Editing Kit Folder", shortcut.label)
+            format!("Select {} Editing Kit Folder", shortcut.label())
         };
         let mut dialog = rfd::FileDialog::new().set_title(title);
-        if let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()) {
+        if let Some(path) = self
+            .kit_tools
+            .editing_kit_path_inputs
+            .get(&shortcut.game)
+            .map(|input| PathBuf::from(input.trim()))
+            .filter(|path| !path.as_os_str().is_empty())
+        {
             if path.is_dir() {
-                dialog = dialog.set_directory(path);
+                dialog = dialog.set_directory(&path);
             } else if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
                 dialog = dialog.set_directory(parent);
             }
         }
         if let Some(path) = dialog.pick_folder() {
-            self.model.prefs
-                .editing_kit_paths
-                .insert(shortcut.game.as_str().to_owned(), path.clone());
             self.kit_tools.editing_kit_path_inputs
-                .insert(shortcut.game.as_str().to_owned(), path.display().to_string());
-            if self.kit_tools.editing_kit_path_attention.as_deref() == Some(shortcut.game.as_str()) {
-                self.kit_tools.editing_kit_path_attention = None;
-            }
-            self.model.status = format!("{} path set to {}", shortcut.label, path.display());
-            self.refresh_builtin_editing_kit_validation(shortcut);
+                .insert(shortcut.game, path.display().to_string());
+            self.model.info(format!("{} path set to {}", shortcut.label(), path.display()));
         }
     }
 
@@ -356,34 +408,23 @@ impl Baboon {
             &mut self.model.prefs.custom_editing_kit_profiles,
             &detected,
         );
-        if added > 0 {
-            let prefs = self.current_prefs();
-            if let Err(error) = save_gui_prefs(
-                &prefs,
-                &self.kit_tools.terminal_open_games,
-                self.dialogs.get::<FirstRunWizardState>().is_none(),
-            ) {
-                self.model.prefs.custom_editing_kit_profiles = previous;
-                self.model.status = error;
-                return;
-            }
-            self.saved_prefs = prefs;
-            self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
+        if added > 0
+            && let Err(error) = self.write_profile_prefs()
+        {
+            self.model.prefs.custom_editing_kit_profiles = previous;
+            self.model.error(error);
+            return;
         }
         self.refresh_editing_kit_validation();
-        self.model.status = if added == 0 {
+        // Show what was found (or saved by an earlier run) in the path boxes.
+        crate::app::kits::detect::fill_blank_editing_kit_inputs(
+            &mut self.kit_tools.editing_kit_path_inputs,
+            &self.model.prefs,
+        );
+        self.model.info(if added == 0 {
             "No new editing kit paths detected".to_owned()
         } else {
             format!("Detected {added} editing kit path(s)")
-        };
-    }
-
-    pub(in crate::app) fn prompt_for_editing_kit_path(&mut self, shortcut: EditingKitShortcut, status: String) {
-        self.open_settings(Some(SettingsTab::EditingKits));
-        self.kit_tools.editing_kit_path_attention = Some(shortcut.game.as_str().to_owned());
-        self.kit_tools.editing_kit_path_inputs
-            .entry(shortcut.game.as_str().to_owned())
-            .or_default();
-        self.model.status = status;
+        });
     }
 }

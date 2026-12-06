@@ -7,7 +7,7 @@
 pub(super) mod cheap;
 mod gl;
 pub(in crate::app::model_preview) use cheap::{
-    CHEAP_FLOATS, CheapGl, link_cheap_gl, upload_cheap_render_texture,
+    CheapGl, link_cheap_gl, upload_cheap_render_texture,
 };
 pub(in crate::app::model_preview) use gl::*;
 
@@ -16,13 +16,15 @@ use super::common::image::Image;
 use super::common::named_function::tag_function_at;
 use super::common::view::ViewFrame;
 use super::effects::EffectOnsets;
-use super::effects::{EffectTimes, ObjectEffect, object_effects, part_runs_by};
+use super::effects::{
+    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
+};
 use super::functions::FunctionValues;
 use super::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
 use super::gen3::materials::{
     Gen3Bitmap, read_gen3_bitmap, read_resolved_map, resolve_embedded_method,
 };
-use super::gen3::pipeline::EXPOSURE as FIXED_EXPOSURE;
+use super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::gen3::pipeline::{
     probe_lightmap_tint, probe_particle_light, stops_alt_exposure, stops_exposure,
 };
@@ -32,9 +34,8 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
-use crate::app::model_preview::common::random::{high_bits, lcg_step};
 use crate::core::game::GameId;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod rules;
 pub(in crate::app::model_preview) use rules::*;

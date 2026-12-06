@@ -11,18 +11,15 @@ pub(in crate::app) enum KitSurface {
     Chimp,
 }
 
+#[derive(Default)]
 pub(in crate::app) enum ChimpMount {
+    #[default]
     Idle,
     Loading,
     Ready(Arc<World>),
     Failed(String),
 }
 
-impl Default for ChimpMount {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ChimpBrowser {
@@ -160,11 +157,12 @@ impl ChimpFolderNode {
 #[derive(Default)]
 pub(in crate::app) struct ChimpState {
     pub(in crate::app) mount: ChimpMount,
-    /// The generation the mount in flight (or the one that produced the
-    /// mounted world) was started at. The world depends only on the Paks
-    /// folder, which a tag edit bumping the generation doesn't change; a new
-    /// source rebuilds this state, so a mount from the old one finds no
-    /// match.
+    /// The id of the mount in flight (or of the one that produced the
+    /// mounted world). The world depends only on the Paks folder, which a
+    /// tag edit bumping the generation doesn't change, so work for it is
+    /// matched by this id rather than the generation. Every mount gets a new
+    /// one, so a superseded mount at the same generation finds no match; a
+    /// new source rebuilds this state, so neither does one from the old.
     pub(in crate::app) mount_request: Option<u64>,
     pub(in crate::app) selected_package: Option<String>,
     pub(in crate::app) open_packages: Vec<String>,
@@ -197,6 +195,10 @@ pub(in crate::app) struct ChimpView {
     pub(super) folder_selection: ChimpFolderSelection,
     pub(super) selected_file: Option<String>,
     pub(super) document_tree: Option<egui_tiles::Tree<String>>,
+    /// Unsaved edits the mount could not restore, said again after the
+    /// mount's later status lines ("Reopening…", "classified…"), which
+    /// replaced it before anyone could read it. Cleared with the last of them.
+    pub(super) recovery_notice: Option<String>,
 }
 
 /// One open Unreal package's content: its bytes and decoded header, payloads
@@ -206,6 +208,12 @@ pub(in crate::app) struct ChimpDocument {
     pub(super) package: String,
     pub(super) provider: PackageProvider,
     pub(super) original: Vec<u8>,
+    /// The bytes `header` and `payloads` were decoded from, when they are
+    /// not `original`: a restored recovery checkpoint, an undo step, or a
+    /// save that landed after the document moved on. The struct resolver
+    /// reads in-package layouts at the header's offsets, so it needs bytes
+    /// that agree with the header; see [`ChimpDocument::decoded_bytes`].
+    pub(super) decoded_from: Option<Vec<u8>>,
     pub(super) header: FZenPackageHeader,
     pub(super) payloads: Vec<Vec<u8>>,
     pub(super) exports: Vec<ChimpExport>,
@@ -224,6 +232,20 @@ pub(in crate::app) struct ChimpDocument {
     pub(super) edits: u64,
     /// Undo and redo, as rebuilt packages. See the `edit` module.
     pub(super) journal: EditJournal,
+    /// The exports a property edit has changed since the document was opened
+    /// or last saved. Only these are validated on a rebuild: the validator
+    /// refuses shapes the reader itself produces (a raw zero-masked value),
+    /// and one such export anywhere in an untouched part of the package
+    /// refused every save, extraction and undo step of the whole document.
+    pub(super) edited_exports: std::collections::BTreeSet<usize>,
+}
+
+impl ChimpDocument {
+    /// The bytes `header` was decoded from, for a struct resolver: its
+    /// offsets applied to any other bytes read the wrong layouts.
+    pub(super) fn decoded_bytes(&self) -> &[u8] {
+        self.decoded_from.as_deref().unwrap_or(&self.original)
+    }
 }
 
 /// One open package's pane: which tab and export it shows, the text and
@@ -234,6 +256,10 @@ pub(in crate::app) struct ChimpDocumentUi {
     pub(super) mesh_preview: Option<Result<ModelPreviewData, String>>,
     pub(super) mesh_preview_state: ModelPreviewState,
     pub(super) selected_export: usize,
+    /// The export the Texture view shows, once one is picked there. Kept apart
+    /// from `selected_export` so opening the Texture view never moves the
+    /// Properties selection behind the user's back.
+    pub(super) selected_texture_export: Option<usize>,
     pub(super) view: ChimpDocumentView,
     pub(super) document_text: String,
     pub(super) document_lines: ChimpJsonLines,
@@ -390,6 +416,20 @@ impl ChimpView {
         Arc::make_mut(&mut self.filtered_packages).clear();
         Arc::make_mut(&mut self.filtered_files).clear();
         self.filtered_groups.clear();
+        // Which containers' paths match, once per refresh: there are a few
+        // dozen containers and about a hundred thousand packages naming them.
+        let matching_containers: Vec<bool> = world
+            .containers()
+            .iter()
+            .map(|container| contains_ignore_ascii_case(&container.path.to_string_lossy(), &query))
+            .collect();
+        let matching_pak_containers: Vec<bool> = world
+            .pak_containers()
+            .iter()
+            .map(|container| contains_ignore_ascii_case(&container.path.to_string_lossy(), &query))
+            .collect();
+        let container_matches =
+            |matching: &[bool], container: usize| matching.get(container).copied().unwrap_or(false);
         Arc::make_mut(&mut self.filtered_packages).extend(
             world
                 .packages()
@@ -414,12 +454,7 @@ impl ChimpView {
                             || type_matches
                             || contains_ignore_ascii_case(&package.name, &query)
                             || package.providers.iter().any(|provider| {
-                                contains_ignore_ascii_case(
-                                    &world.containers()[provider.container]
-                                        .path
-                                        .to_string_lossy(),
-                                    &query,
-                                )
+                                container_matches(&matching_containers, provider.container)
                             }))
                 })
                 .map(|(index, _)| index),
@@ -440,14 +475,9 @@ impl ChimpView {
                     };
                     archive_matches
                         && (query.is_empty()
-                            || contains_ignore_ascii_case(&file.path, &query)
+                            || contains_ignore_ascii_case(&file.name, &query)
                             || file.providers.iter().any(|provider| {
-                                contains_ignore_ascii_case(
-                                    &world.pak_containers()[provider.container]
-                                        .path
-                                        .to_string_lossy(),
-                                    &query,
-                                )
+                                container_matches(&matching_pak_containers, provider.container)
                             }))
                 })
                 .map(|(index, _)| index),
@@ -456,20 +486,23 @@ impl ChimpView {
         for &index in self.filtered_packages.iter() {
             self.content_tree
                 .insert_package(index, &world.packages()[index].name);
-            self.filtered_groups
-                .entry(
-                    self.package_types
-                        .get(index)
-                        .and_then(Option::as_deref)
-                        .unwrap_or("Unknown")
-                        .to_owned(),
-                )
-                .or_default()
-                .push(index);
+            let kind = self
+                .package_types
+                .get(index)
+                .and_then(Option::as_deref)
+                .unwrap_or("Unknown");
+            // Looked up before an owned key is made: a group exists after its
+            // first package, and the rest of a hundred thousand need no copy.
+            match self.filtered_groups.get_mut(kind) {
+                Some(group) => group.push(index),
+                None => {
+                    self.filtered_groups.insert(kind.to_owned(), vec![index]);
+                }
+            }
         }
         for &index in self.filtered_files.iter() {
             self.content_tree
-                .insert_file(index, &world.pak_files()[index].path);
+                .insert_file(index, &world.pak_files()[index].name);
         }
     }
 

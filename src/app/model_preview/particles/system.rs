@@ -1,13 +1,15 @@
 //! Particle systems: their parts, the strips they carry, and reading them off an effect.
 
-use super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::emitter::{Emitter, ParticleTrigger, read_emitter};
 use super::look::{ParticleLook, read_look};
 use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};
-use super::sim::location;
+use super::sim::{Synchronized, SystemSeeding, location, system_seed_from, system_stream};
+use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::view::PartFollow;
 use super::{
-    EffectTimes, Gen3StripAt, MarkerFrame, ObjectEffect, ViewFrame, attached, dot, elements,
-    has_flag, has_flag_labelled, object_effects, part_runs_by, read_carried_strips,
+    EffectTimes, Gen3StripAt, MarkerFrame, OpenEffect, ViewFrame, attached, dot, elements,
+    for_each_attached_effect, has_flag, has_flag_labelled, part_runs_by, read_carried_strips,
 };
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -36,13 +38,16 @@ pub(crate) struct ParticleSystem {
     pub(super) attached: Vec<(ParticleTrigger, usize)>,
     /// Started by a particle, at the particle: nothing of its own runs it.
     pub(super) child: bool,
-    /// `use parent position but world orientation`: its axes do not turn.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its axes still ([`PartFollow`]).
+    pub(super) follow: PartFollow,
     /// Contrails its particles start, each following the particle.
     pub(super) carried: Vec<Arc<Gen3StripAt>>,
     pub(super) hidden: bool,
     pub(super) die_with_effect: bool,
     pub(super) lod: Option<[f32; 4]>,
+    /// How its random seeds are drawn.
+    pub(super) seeding: SystemSeeding,
 }
 
 /// What a tag's `particle system` holds, wherever it ends up.
@@ -53,6 +58,8 @@ pub(super) struct ParticleSystemParts {
     /// `particles die when effect ends`.
     die_with_effect: bool,
     lod: Option<[f32; 4]>,
+    /// Reach's `use synchronized random seed` ([`Synchronized`]).
+    synchronized: bool,
     sort_bias: f32,
     world: bool,
     near_range: f32,
@@ -132,6 +139,7 @@ pub(super) fn read_system_parts(
                 None
             }
         },
+        synchronized: flagged("use synchronized random seed"),
         sort_bias: system.read_int_any("sort bias").unwrap_or(0) as f32,
         world: system.read_enum_option("coordinate system").as_deref() == Some("world"),
         near_range: near_fade_range(look.later_look, real("near fade range")),
@@ -153,10 +161,11 @@ fn read_attached_parts(
 )> {
     let mut parts = Vec::new();
     for (trigger, path) in &look.attachments {
-        let Ok(effect) = reader.load(path, "effect", b"effe") else {
+        let Ok(effect) = reader.load(path, "effect", *b"effe") else {
             continue;
         };
-        let times = Arc::new(EffectTimes::read(effect.root()));
+        let baked = reader.rules().particles.bakes_event_durations;
+        let times = Arc::new(EffectTimes::read(effect.root(), baked));
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for system in elements(event, "particle systems") {
                 if let Some(read) = read_system_parts(reader, system) {
@@ -166,7 +175,7 @@ fn read_attached_parts(
         }
     }
     let carried = look.carried_systems.as_ref();
-    if let Some(tag) = carried.and_then(|path| reader.load(path, "particle", b"prt3").ok()) {
+    if let Some(tag) = carried.and_then(|path| reader.load(path, "particle", *b"prt3").ok()) {
         let lasting = Arc::new(EffectTimes::lasting());
         for system in elements(tag.root(), "attached particle systems") {
             if let Some(read) = read_system_parts(reader, system) {
@@ -192,6 +201,45 @@ pub(in crate::app::model_preview) fn carried_strips(
 }
 
 impl ParticleSystem {
+    /// `parts` placed at a marker (its frame, node and the marker itself),
+    /// on `owner`, run by `times`' event, as a child system is: no scale or
+    /// children of its own, not world oriented, carrying nothing. A parent
+    /// system overrides those.
+    fn placed(
+        parts: ParticleSystemParts,
+        (place, node, marker): (&MarkerFrame, usize, &RenderModelPreviewMarker),
+        owner: u8,
+        (times, event): (Arc<EffectTimes>, usize),
+        location_seed: f32,
+    ) -> Self {
+        Self {
+            node,
+            position: place.position,
+            axes: place.axes,
+            only_under: marker.only_under.clone(),
+            object: owner,
+            scale_by: String::new(),
+            secondary_by: String::new(),
+            sort_bias: parts.sort_bias,
+            world: parts.world,
+            location_seed,
+            near_range: parts.near_range,
+            near_cutoff: parts.near_cutoff,
+            times,
+            event,
+            look: parts.look,
+            emitters: parts.emitters,
+            attached: Vec::new(),
+            child: true,
+            follow: PartFollow::Turned,
+            carried: Vec::new(),
+            hidden: parts.hidden,
+            die_with_effect: parts.die_with_effect,
+            lod: parts.lod,
+            seeding: SystemSeeding::Indexed,
+        }
+    }
+
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
     }
@@ -199,6 +247,37 @@ impl ParticleSystem {
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]
     }
+}
+
+/// Where a system of an effect that is, or is not, `use parent position but
+/// world orientation` stands at `place`, and how it follows the node. On a
+/// marker that carries its node's bind (a Reach object's own), laid out as
+/// `effect_get_part_to_world` (Reach 0x82ea9258) lays it, about the node's
+/// origin with no turn ([`MarkerFrame::unturned`]); without one (an attached
+/// object's, mapped rigidly onto the parent's node) at the marker, its axes
+/// the marker's, kept still.
+fn world_oriented_place(place: MarkerFrame, world_oriented: bool) -> (MarkerFrame, PartFollow) {
+    if !world_oriented {
+        return (place, PartFollow::Turned);
+    }
+    match place.unturned() {
+        Some((unturned, anchor)) => (
+            unturned,
+            PartFollow::World {
+                anchor: Some(anchor),
+            },
+        ),
+        None => (place, PartFollow::World { anchor: None }),
+    }
+}
+
+/// A seed of the preview's own for an effect that fixes none: the game takes
+/// a fresh one each play; this one is the path's (FNV-1a, letter case
+/// folded), so a preview repeats.
+fn play_seed(path: &str) -> u32 {
+    path.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// The systems of an object's attached effects, one at each marker of a location.
@@ -210,20 +289,31 @@ pub(in crate::app::model_preview) fn read_particles(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> Vec<ParticleSystem> {
     let mut systems = Vec::new();
-    for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", b"effe") else {
-            continue;
-        };
-        let locations = elements(effect.root(), "locations");
-        let times = Arc::new(object_effect.times_of(effect.root()));
-        let world_oriented = ObjectEffect::world_oriented(effect.root());
-        for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+    for_each_attached_effect(reader, object, |open| {
+        let OpenEffect {
+            effect: object_effect,
+            root,
+            world_oriented,
+            ..
+        } = *open;
+        let times = &open.times;
+        // The effect's own stream (`effect_seed`): its `fixed random seed`
+        // where it sets one, else a value of this play's, here the path's.
+        let streams = reader.rules().particles.system_streams;
+        let effect_seed = root
+            .read_int_any("fixed random seed")
+            .and_then(|seed| u32::try_from(seed).ok())
+            .filter(|seed| *seed != 0)
+            .unwrap_or_else(|| play_seed(&object_effect.path));
+        let mut effect_stream = Random(effect_seed);
+        for (at, event) in open.events() {
             for system in elements(event, "particle systems") {
-                let location = usize::try_from(system.read_block_index("location")).ok();
-                let Some(location) = location.and_then(|location| locations.get(location)) else {
+                // Each system of the event draws its seed in block order.
+                let system_seed = system_seed_from(&mut effect_stream);
+                let Some(location) = open.location(system, "location") else {
                     continue;
                 };
-                let name = object_effect.marker_of(*location);
+                let name = object_effect.marker_of(location);
                 let Some(parts) = read_system_parts(reader, system) else {
                     continue;
                 };
@@ -236,71 +326,74 @@ pub(in crate::app::model_preview) fn read_particles(
                     .flat_map(|(_, path)| read_carried_strips(reader, path))
                     .map(Arc::new)
                     .collect();
-                for marker in &object_effect.locations(markers, &name, &frame) {
+                // The same children at every marker.
+                let attached: Vec<_> = children
+                    .iter()
+                    .enumerate()
+                    .map(|(at, child)| (child.0, at + 1))
+                    .collect();
+                let placed = object_effect.locations(markers, &name, &frame);
+                let synchronized = parts
+                    .synchronized
+                    .then(|| Synchronized::of_effect(effect_seed));
+                for (location, marker) in placed.iter().enumerate() {
                     let (place, node) = frame(marker);
-                    let attached = children
-                        .iter()
-                        .enumerate()
-                        .map(|(at, child)| (child.0, at + 1))
-                        .collect();
+                    let (own, follow) = world_oriented_place(place, world_oriented);
                     let parts = parts.clone();
+                    // Each marker is one of the system's locations.
+                    let (location_seed, seeding) = if streams {
+                        let location = location as u32;
+                        let (_, location_seed, _) = system_stream(system_seed, location);
+                        let seeding = SystemSeeding::Stream {
+                            system_seed,
+                            location,
+                            locations: placed.len() as u32,
+                            synchronized,
+                        };
+                        (location_seed, seeding)
+                    } else {
+                        let location_seed = (systems.len() as f32 * 0.618_034).fract();
+                        (location_seed, SystemSeeding::Indexed)
+                    };
                     systems.push(ParticleSystem {
-                        node,
-                        position: place.position,
-                        axes: place.axes,
-                        only_under: marker.only_under.clone(),
-                        object: owner,
+                        seeding,
                         scale_by: object_effect.scale_by.clone(),
                         secondary_by: object_effect.secondary_by.clone(),
-                        sort_bias: parts.sort_bias,
-                        world: parts.world,
-                        location_seed: (systems.len() as f32 * 0.618_034).fract(),
-                        near_range: parts.near_range,
-                        near_cutoff: parts.near_cutoff,
-                        times: Arc::clone(&times),
-                        event: at,
-                        look: parts.look,
-                        emitters: parts.emitters,
-                        attached,
+                        attached: attached.clone(),
                         child: false,
-                        world_oriented,
+                        follow,
                         carried: carried.clone(),
-                        hidden: parts.hidden,
-                        die_with_effect: parts.die_with_effect,
-                        lod: parts.lod,
+                        ..ParticleSystem::placed(
+                            parts,
+                            (&own, node, marker),
+                            owner,
+                            (Arc::clone(times), at),
+                            location_seed,
+                        )
                     });
                     for (_, parts, times, event) in &children {
-                        let parts = parts.clone();
+                        let location_seed = (systems.len() as f32 * 0.618_034).fract();
                         systems.push(ParticleSystem {
-                            node,
-                            position: place.position,
-                            axes: place.axes,
-                            only_under: marker.only_under.clone(),
-                            object: owner,
-                            scale_by: String::new(),
-                            secondary_by: String::new(),
-                            sort_bias: parts.sort_bias,
-                            world: parts.world,
-                            location_seed: (systems.len() as f32 * 0.618_034).fract(),
-                            near_range: parts.near_range,
-                            near_cutoff: parts.near_cutoff,
-                            times: Arc::clone(times),
-                            event: *event,
-                            look: parts.look,
-                            emitters: parts.emitters,
-                            attached: Vec::new(),
-                            child: true,
-                            world_oriented: false,
-                            carried: Vec::new(),
-                            hidden: parts.hidden,
-                            die_with_effect: parts.die_with_effect,
-                            lod: parts.lod,
+                            seeding: if streams {
+                                SystemSeeding::StreamPerRun {
+                                    synchronized: parts.synchronized,
+                                }
+                            } else {
+                                SystemSeeding::Indexed
+                            },
+                            ..ParticleSystem::placed(
+                                parts.clone(),
+                                (&place, node, marker),
+                                owner,
+                                (Arc::clone(times), *event),
+                                location_seed,
+                            )
                         });
                     }
                 }
             }
         }
-    }
+    });
     systems
 }
 
@@ -314,3 +407,44 @@ impl ParticleSystem {
 }
 
 attached!(ParticleSystem);
+
+#[cfg(test)]
+impl ParticleSystem {
+    /// A system at `object`, scaled by `scale_by`, running `emitters`: the shape a test steps
+    /// without reading a tag. See [`ParticleLook::for_test`] for what it leaves unconfigured.
+    pub(in crate::app::model_preview) fn for_test(
+        object: u8,
+        scale_by: &str,
+        emitters: Vec<Arc<Emitter>>,
+    ) -> Self {
+        Self {
+            node: 0,
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            only_under: None,
+            object,
+            scale_by: scale_by.to_owned(),
+            secondary_by: String::new(),
+            sort_bias: 0.0,
+            world: false,
+            location_seed: 0.0,
+            near_range: 0.0,
+            near_cutoff: 0.0,
+            times: Arc::new(EffectTimes::of_events(
+                &[([0.0; 2], [100.0; 2])],
+                true,
+            )),
+            event: 0,
+            look: Arc::new(ParticleLook::for_test()),
+            emitters,
+            attached: Vec::new(),
+            child: false,
+            follow: PartFollow::Turned,
+            carried: Vec::new(),
+            hidden: false,
+            die_with_effect: false,
+            lod: None,
+            seeding: SystemSeeding::Indexed,
+        }
+    }
+}

@@ -1,15 +1,16 @@
 //! A decorator set opened on its own: its types stood on a patch of ground
 //! (`model_preview::decorators`).
 
-use super::super::decorators::{
+use crate::app::model_preview::decorators::{
     DecoratorSet, DecoratorType, Layout, bake_halo_2, bake_halo_ce, bake_placements,
     halo_2_type_name, read_decorator_set, read_halo_2_set, read_halo_ce_collection, scatter,
     scatter_halo_2, scatter_halo_ce,
 };
-use super::super::{
-    ModelPreviewData, RenderModelPreviewMaterial, TagEntry, TagFile, TagNameIndex,
-    model_preview_data,
+use crate::app::{
+    model_preview::data::{ModelPreviewData, RenderModelPreviewMaterial, model_preview_data},
+    TagEntry, TagNameIndex,
 };
+use blam_tags::TagFile;
 use super::TagReader;
 use std::sync::Arc;
 
@@ -37,8 +38,7 @@ pub(super) fn load_decorator_set(
     set.layout = layout;
     set.placements = scatter(&set, layout);
     let material = RenderModelPreviewMaterial {
-        shader_path: crate::app::references::dependency_entry_reference_path(entry, names)
-            .unwrap_or_default(),
+        shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DECORATOR_SET_GROUP),
         ..Default::default()
     };
@@ -108,8 +108,7 @@ pub(super) fn load_detail_object_collection(
     let mut collection = read_halo_ce_collection(tag, reader)?;
     collection.instances = scatter_halo_ce(&collection, layout);
     let material = RenderModelPreviewMaterial {
-        shader_path: crate::app::references::dependency_entry_reference_path(entry, names)
-            .unwrap_or_default(),
+        shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DETAIL_OBJECT_COLLECTION_GROUP),
         ..Default::default()
     };

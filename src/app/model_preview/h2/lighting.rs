@@ -1,19 +1,24 @@
 //! Halo 2's own lights over its passes: `render_lights`' sphere lights and
 //! its gel lights, each drawn over the layers it lights.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::features::paths;
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::features::paths;
+use crate::app::model_preview::dx9::passes::{
     Dx9Compare, Dx9DrawPass, Dx9Layer, Dx9Light, PASS_GLSL_VERSION, shadow_pass,
 };
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::gl::glsl::fill;
-use super::super::{ModelGpuFrame, RenderCore};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::glsl::fill;
+use crate::app::model_preview::{frame::ModelGpuFrame, renderer::RenderCore};
 use super::prt::H2Binds;
 
 /// Draw the object's sphere lights over `order`, each over its diffuse and
 /// specular layers.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
     core: &mut RenderCore,
     gl: &glow::Context,
@@ -21,6 +26,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
     slot: usize,
     order: &[usize],
 ) {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         // `render_lights`: real lights draw whichever rig stands behind them.
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
@@ -44,7 +50,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
                     (point.diffuse_layer(), &light),
                     (Dx9Layer::LightSpecular, &specular),
                 ] {
-                    core.draw_dx9_layer(gl, frame, slot, order, layer, Some(light), &H2Binds);
+                    core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, layer, Some(light), &H2Binds);
                 }
             }
         }
@@ -53,6 +59,10 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
 
 /// Draw the object's gel lights over `order`, with their `gels` maps, by
 /// `h2.gel_lights`: a specular one masks first, and the mask is cleared after.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
     core: &mut RenderCore,
     gl: &glow::Context,
@@ -61,6 +71,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
     order: &[usize],
     gels: &[Option<glow::NativeTexture>],
 ) {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let mut masked = false;
@@ -80,9 +91,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
             if specular {
                 core.draw_dx9_layer(
                     gl,
-                    frame,
-                    slot,
-                    order,
+                    Dx9Batches { frame, slot, order },
                     Dx9Layer::GelMask,
                     Some(&light),
                     &H2Binds,
@@ -95,7 +104,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
                 Dx9Layer::LightGel
             };
             for _ in 0..draws {
-                core.draw_dx9_layer(gl, frame, slot, order, layer, Some(&light), &H2Binds);
+                core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, layer, Some(&light), &H2Binds);
             }
             core.dx9.gel_now = None;
         }

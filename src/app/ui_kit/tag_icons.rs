@@ -1,7 +1,9 @@
-//! Embedded tag-group icon lookup and display-scale selection.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
+//! Tag-group icons: which icon each group draws as in its game, and each
+//! recoloured in the theme's text colour and darkened to read on light panels.
 
 use super::*;
+use super::themes::color_math::{from_oklab, srgb_contrast as contrast, to_oklab};
+use std::fmt::Write as _;
 
 /// A tag-group icon: its name, which keys its texture, and its SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +34,15 @@ pub(in crate::app) const ARMATURE_ICON: TagIcon = tag_icon!("armature");
 /// Material effects, for a collision material named on its own.
 pub(in crate::app) const MATERIAL_EFFECTS_ICON: TagIcon = tag_icon!("material_effects");
 
+/// A group as its FOURCC and its name.
+type IconGroup = (&'static [u8; 4], &'static str);
+
 /// Each icon with the groups it stands for, each as its FOURCC and the
 /// group's name. A FOURCC alone is not enough: games reuse them for other
 /// groups (`gldf` is Halo 2's `chocolate_mountain` but Reach's
 /// `cheap_light`), so a group takes an icon only where its game gives the
 /// FOURCC that name. Halo CE's `mode` is named `model` there, and draws as
 /// the render model it is.
-/// A group as its FOURCC and its name.
-type IconGroup = (&'static [u8; 4], &'static str);
-
 const GROUP_ICONS: &[(TagIcon, &[IconGroup])] = &[
     (
         tag_icon!("light_volume"),
@@ -231,6 +233,18 @@ pub(in crate::app) fn tag_icon(group_tag: Option<u32>, game: Option<GameId>) -> 
     let (Some(group_tag), Some(game)) = (group_tag, game) else {
         return DEFAULT_ICON;
     };
+    // Asked for by every tree row every frame, and a function of bundled
+    // data alone: looked up once per group and game.
+    TAG_ICONS.with(|icons| {
+        *icons
+            .borrow_mut()
+            .entry((group_tag, game))
+            .or_insert_with(|| look_up_tag_icon(group_tag, game))
+    })
+}
+
+/// [`tag_icon`] worked out from the game's definitions.
+fn look_up_tag_icon(group_tag: u32, game: GameId) -> TagIcon {
     let groups = crate::app::help::bundled_group_hierarchy(Some(game));
     let Some(name) = groups.name(group_tag) else {
         return DEFAULT_ICON;
@@ -268,9 +282,9 @@ pub(in crate::app) fn paint_tag_icon_at(
     game: Option<GameId>,
     rect: egui::Rect,
 ) {
-    tag_icon_image(ui.ctx(), tag_icon(group_tag, game), rect.width())
-        .fit_to_exact_size(rect.size())
-        .paint_at(ui, rect);
+    let icon = tag_icon(group_tag, game);
+    let (id, color, tint) = tag_icon_look(icon);
+    super::icon_cache::paint_icon(ui, id, color, rect, tint, || look_svg(icon, color, id));
 }
 
 /// `icon` as an image drawn `size` points wide, rasterized for the display.
@@ -279,23 +293,32 @@ pub(in crate::app) fn tag_icon_image(
     icon: TagIcon,
     size: f32,
 ) -> egui::Image<'static> {
-    let uri = tag_icon_uri_for_pixels_per_point_and_size(icon.name, ctx.pixels_per_point(), size);
-    // On light panels the icons' bright colours wash out, so each is
-    // darkened, keeping its hue, until it reads against the tag tree's
-    // panel, the deepest they sit on.
+    let (id, color, tint) = tag_icon_look(icon);
+    super::icon_cache::icon_image(ctx, id, color, size, || look_svg(icon, color, id)).tint(tint)
+}
+
+/// How `icon` is drawn in the theme: its cache id, the ink written into it
+/// and the tint for that ink's alpha. On light panels the icons' bright
+/// colours wash out, so each is darkened, keeping its hue, until it reads
+/// against the tag tree's panel, the deepest they sit on.
+fn tag_icon_look(icon: TagIcon) -> (super::icon_cache::IconId, Color32, Color32) {
+    use super::icon_cache::IconId;
     let backdrop = icon_backdrop().map(|on| [on.r(), on.g(), on.b()]);
     if icon.svg.contains("currentColor") || backdrop.is_some() {
-        let [r, g, b, _] = text_dark().to_array();
-        let on = backdrop.map_or(String::new(), |[r, g, b]| format!("-on{r:02x}{g:02x}{b:02x}"));
-        return egui::Image::from_bytes(
-            format!(
-                "{}-rgb{r:02x}{g:02x}{b:02x}{on}.svg",
-                uri.trim_end_matches(".svg")
-            ),
-            themed_tag_icon_bytes(icon, [r, g, b], backdrop),
-        );
+        let (ink, alpha) = icon_ink(text_dark());
+        return (IconId::Tag { name: icon.name, backdrop }, ink, alpha);
     }
-    egui::Image::from_bytes(uri, icon.svg.as_bytes())
+    (IconId::TagAsDrawn(icon.name), Color32::WHITE, Color32::WHITE)
+}
+
+/// The SVG [`tag_icon_look`] chose for `icon`.
+fn look_svg(icon: TagIcon, ink: Color32, id: super::icon_cache::IconId) -> String {
+    match id {
+        super::icon_cache::IconId::Tag { backdrop, .. } => {
+            themed_tag_icon_svg(icon, [ink.r(), ink.g(), ink.b()], backdrop)
+        }
+        _ => icon.svg.to_owned(),
+    }
 }
 
 /// The colour `icon` is drawn in: the first `#RRGGBB` its artwork fills with.
@@ -311,10 +334,6 @@ pub(in crate::app) fn tag_icon_accent(icon: TagIcon) -> Option<egui::Color32> {
     ))
 }
 
-/// Each tag icon redrawn in a colour, by icon name and that colour.
-type ColoredIconBytes =
-    std::cell::RefCell<std::collections::HashMap<(&'static str, [u8; 3]), std::sync::Arc<[u8]>>>;
-
 /// `icon` drawn all in `color`, `size` points wide: over a fill of its own
 /// accent, say, where the accent itself would not show.
 pub(in crate::app) fn tag_icon_image_in(
@@ -323,65 +342,40 @@ pub(in crate::app) fn tag_icon_image_in(
     size: f32,
     color: egui::Color32,
 ) -> egui::Image<'static> {
-    let uri = tag_icon_uri_for_pixels_per_point_and_size(icon.name, ctx.pixels_per_point(), size);
-    let [r, g, b, _] = color.to_array();
-    let bytes = COLORED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, [r, g, b]))
-            .or_insert_with(|| {
-                let to = format!("#{r:02x}{g:02x}{b:02x}");
-                let mut svg = icon.svg.replace("currentColor", &to);
-                if let Some(accent) = tag_icon_accent(icon) {
-                    let [ar, ag, ab, _] = accent.to_array();
-                    for from in [
-                        format!("#{ar:02X}{ag:02X}{ab:02X}"),
-                        format!("#{ar:02x}{ag:02x}{ab:02x}"),
-                    ] {
-                        svg = svg.replace(&from, &to);
-                    }
-                }
-                svg.into_bytes().into()
-            })
-            .clone()
-    });
-    egui::Image::from_bytes(
-        format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg")),
-        bytes,
-    )
+    let (ink, alpha) = icon_ink(color);
+    let id = super::icon_cache::IconId::TagIn(icon.name);
+    super::icon_cache::icon_image(ctx, id, ink, size, || tag_icon_svg_in(icon, ink)).tint(alpha)
 }
 
-/// Each tag icon in the theme: its text colour, and the backdrop its own
-/// colours are darkened against (light mode only).
-type ThemedIconBytes = std::cell::RefCell<
-    std::collections::HashMap<(&'static str, [u8; 3], Option<[u8; 3]>), std::sync::Arc<[u8]>>,
->;
+/// `icon` with `currentColor` and its accent both in `ink`.
+fn tag_icon_svg_in(icon: TagIcon, ink: Color32) -> String {
+    let [r, g, b, _] = ink.to_array();
+    let to = format!("#{r:02x}{g:02x}{b:02x}");
+    let mut svg = icon.svg.replace("currentColor", &to);
+    if let Some(accent) = tag_icon_accent(icon) {
+        let [ar, ag, ab, _] = accent.to_array();
+        for from in [
+            format!("#{ar:02X}{ag:02X}{ab:02X}"),
+            format!("#{ar:02x}{ag:02x}{ab:02x}"),
+        ] {
+            svg = svg.replace(&from, &to);
+        }
+    }
+    svg
+}
 
 /// `icon` with `currentColor` as `rgb`, and, given a `backdrop`, each of its
-/// own colours darkened until it reads against that backdrop.
-fn themed_tag_icon_bytes(
-    icon: TagIcon,
-    rgb: [u8; 3],
-    backdrop: Option<[u8; 3]>,
-) -> std::sync::Arc<[u8]> {
-    THEMED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, rgb, backdrop))
-            .or_insert_with(|| {
-                let [r, g, b] = rgb;
-                let svg = icon
-                    .svg
-                    .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
-                match backdrop {
-                    Some(backdrop) => darken_hex_colors(&svg, backdrop),
-                    None => svg,
-                }
-                .into_bytes()
-                .into()
-            })
-            .clone()
-    })
+/// own colours darkened until it reads against that backdrop. The ink is
+/// left as it is, as button icons leave theirs, so the icon never draws
+/// darker than the text beside it.
+fn themed_tag_icon_svg(icon: TagIcon, rgb: [u8; 3], backdrop: Option<[u8; 3]>) -> String {
+    let [r, g, b] = rgb;
+    // Darkened before the ink goes in, so only the icon's own colours are.
+    let own = match backdrop {
+        Some(backdrop) => darken_hex_colors(icon.svg, backdrop),
+        None => icon.svg.to_owned(),
+    };
+    own.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
 /// The contrast an icon's colour needs against its panel: WCAG's minimum
@@ -405,7 +399,7 @@ fn darken_hex_colors(svg: &str, backdrop: [u8; 3]) -> String {
             Some(value) => {
                 let color = [(value >> 16) as u8, (value >> 8) as u8, value as u8];
                 let [r, g, b] = readable_on(color, backdrop);
-                out.push_str(&format!("#{r:02x}{g:02x}{b:02x}"));
+                let _ = write!(out, "#{r:02x}{g:02x}{b:02x}");
                 rest = &rest[at + 7..];
             }
             None => {
@@ -439,77 +433,19 @@ fn readable_on(color: [u8; 3], backdrop: [u8; 3]) -> [u8; 3] {
         .unwrap_or(color)
 }
 
-fn linear(channel: u8) -> f32 {
-    let value = channel as f32 / 255.0;
-    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
-}
-
-fn encoded(value: f32) -> u8 {
-    let value = if value <= 0.003_130_8 {
-        12.92 * value
-    } else {
-        1.055 * value.max(0.0).powf(1.0 / 2.4) - 0.055
-    };
-    (value * 255.0).round().clamp(0.0, 255.0) as u8
-}
-
-/// WCAG contrast between two sRGB colours.
-fn contrast(one: [u8; 3], other: [u8; 3]) -> f32 {
-    let luminance =
-        |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-    let (one, other) = (luminance(one), luminance(other));
-    (one.max(other) + 0.05) / (one.min(other) + 0.05)
-}
-
-fn to_oklab([r, g, b]: [u8; 3]) -> [f32; 3] {
-    let [r, g, b] = [linear(r), linear(g), linear(b)];
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    [
-        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
-        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
-    ]
-}
-
-fn from_oklab([lightness, a, b]: [f32; 3]) -> [u8; 3] {
-    let l = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
-    let m = (lightness - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
-    let s = (lightness - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
-    [
-        encoded(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
-        encoded(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
-        encoded(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
-    ]
-}
-
-#[cfg(test)]
-fn tag_icon_uri_for_pixels_per_point(icon: &str, pixels_per_point: f32) -> String {
-    tag_icon_uri_for_pixels_per_point_and_size(icon, pixels_per_point, 16.0)
-}
-
-/// Keyed by icon, not group: one FOURCC draws different icons in different
-/// games, and egui keeps the first bytes it is given for a URI.
-fn tag_icon_uri_for_pixels_per_point_and_size(
-    icon: &str,
-    pixels_per_point: f32,
-    size: f32,
-) -> String {
-    let dpi = (pixels_per_point * 100.0).round().max(1.0) as u32;
-    let pixels = (size * pixels_per_point).round().max(1.0) as u32;
-    format!("bytes://baboon_tag_icons/{icon}-dpi{dpi}-{pixels}px.svg")
+std::thread_local! {
+    static TAG_ICONS: std::cell::RefCell<std::collections::HashMap<(u32, GameId), TagIcon>> =
+        Default::default();
 }
 
 #[cfg(test)]
 mod tests {
-    //! Unit tests for tag-group icon selection.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
+    //! Which icon each group takes, and how icons are recoloured.
 
     use super::*;
 
-    fn icon(fourcc: &[u8; 4], game: GameId) -> &'static str {
-        tag_icon(Some(u32::from_be_bytes(*fourcc)), Some(game)).name
+    fn icon(fourcc: [u8; 4], game: GameId) -> &'static str {
+        tag_icon(Some(u32::from_be_bytes(fourcc)), Some(game)).name
     }
 
     /// A FOURCC means a different group in some games, and each game's tag
@@ -517,22 +453,22 @@ mod tests {
     #[test]
     fn a_fourcc_takes_the_icon_of_its_group_in_that_game() {
         // Halo 2's chocolate mountain; Reach's, H4's and H2A's cheap light.
-        assert_eq!(icon(b"gldf", GameId::Halo2), "chocolate_mountain");
+        assert_eq!(icon(*b"gldf", GameId::Halo2), "chocolate_mountain");
         for game in [GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp] {
-            assert_eq!(icon(b"gldf", game), "default_tag", "{game:?}");
+            assert_eq!(icon(*b"gldf", game), "default_tag", "{game:?}");
         }
         // Halo CE's meter shader; H2A's and H4's structure meta.
-        assert_eq!(icon(b"smet", GameId::HaloCe), "shader");
-        assert_eq!(icon(b"smet", GameId::Halo4), "default_tag");
-        assert_eq!(icon(b"smet", GameId::Halo2Amp), "default_tag");
+        assert_eq!(icon(*b"smet", GameId::HaloCe), "shader");
+        assert_eq!(icon(*b"smet", GameId::Halo4), "default_tag");
+        assert_eq!(icon(*b"smet", GameId::Halo2Amp), "default_tag");
         // Halo CE's `mode` is named `model` there; `hlmt` is `model` too.
-        assert_eq!(icon(b"mode", GameId::HaloCe), "render_model");
-        assert_eq!(icon(b"mode", GameId::HaloReach), "render_model");
-        assert_eq!(icon(b"hlmt", GameId::HaloReach), "model");
-        assert_eq!(icon(b"mod2", GameId::HaloCe), "render_model");
+        assert_eq!(icon(*b"mode", GameId::HaloCe), "render_model");
+        assert_eq!(icon(*b"mode", GameId::HaloReach), "render_model");
+        assert_eq!(icon(*b"hlmt", GameId::HaloReach), "model");
+        assert_eq!(icon(*b"mod2", GameId::HaloCe), "render_model");
         // A group a game doesn't have is nothing in it.
-        assert_eq!(icon(b"mod2", GameId::HaloReach), "default_tag");
-        assert_eq!(icon(b"actr", GameId::Halo3), "default_tag");
+        assert_eq!(icon(*b"mod2", GameId::HaloReach), "default_tag");
+        assert_eq!(icon(*b"actr", GameId::Halo3), "default_tag");
         // Without a game a FOURCC says nothing.
         assert_eq!(
             tag_icon(Some(u32::from_be_bytes(*b"bipd")), None).name,
@@ -571,7 +507,7 @@ mod tests {
         ] {
             for fourcc in fourccs {
                 assert_eq!(
-                    icon(fourcc, game),
+                    icon(**fourcc, game),
                     "shader",
                     "{game:?} {:?}",
                     String::from_utf8_lossy(*fourcc)
@@ -588,14 +524,14 @@ mod tests {
             (GameId::Halo3, b"vtsh"),
         ] {
             assert_eq!(
-                icon(fourcc, game),
+                icon(*fourcc, game),
                 "default_tag",
                 "{game:?} {:?}",
                 String::from_utf8_lossy(fourcc)
             );
         }
-        assert_eq!(icon(b"stem", GameId::Halo2), "shader_template");
-        assert_eq!(icon(b"spas", GameId::Halo2), "shader_pass");
+        assert_eq!(icon(*b"stem", GameId::Halo2), "shader_template");
+        assert_eq!(icon(*b"spas", GameId::Halo2), "shader_pass");
     }
 
     #[test]
@@ -609,7 +545,7 @@ mod tests {
             GameId::Halo2Amp,
             GameId::Halo4,
         ] {
-            assert_eq!(icon(b"hsc*", game), "scenario_hs_source_file", "{game:?}");
+            assert_eq!(icon(*b"hsc*", game), "scenario_hs_source_file", "{game:?}");
         }
     }
 
@@ -637,11 +573,11 @@ mod tests {
         }
         assert!(checked > 0);
         assert_eq!(
-            icon(b"hudg", GameId::HaloCe),
+            icon(*b"hudg", GameId::HaloCe),
             "hud_definition",
             "keep the dedicated HUD globals icon"
         );
-        assert_eq!(icon(b"bitm", GameId::Halo3), "bitmap");
+        assert_eq!(icon(*b"bitm", GameId::Halo3), "bitmap");
     }
 
     #[test]
@@ -676,24 +612,45 @@ mod tests {
         let icon = tag_icon(Some(u32::from_be_bytes(*b"coll")), Some(GameId::Halo3));
         assert_eq!(tag_icon_accent(icon), Some(egui::Color32::from_rgb(0xED, 0x5E, 0xBE)));
         let ctx = egui::Context::default();
-        let image = tag_icon_image_in(&ctx, icon, 16.0, egui::Color32::WHITE);
-        let egui::ImageSource::Bytes { bytes, .. } = image.source(&ctx) else {
-            panic!("an icon from bytes");
-        };
-        let svg = std::str::from_utf8(&bytes).unwrap();
+        let svg = tag_icon_svg_in(icon, egui::Color32::WHITE);
         assert!(svg.contains("#ffffff") && !svg.contains("#ED5EBE"), "{svg}");
+        let image = tag_icon_image_in(&ctx, icon, 16.0, egui::Color32::WHITE);
+        assert!(matches!(image.source(&ctx), egui::ImageSource::Texture(_)), "drawn from the icon cache");
     }
 
+    /// A `currentColor` icon takes the theme's ink, and each ink is one
+    /// texture, made once however often the icon is drawn.
     #[test]
-    fn current_color_icons_reuse_bytes_for_each_theme_color() {
+    fn current_color_icons_take_one_texture_per_theme_color() {
         let icon = tag_icon!("default_tag");
-        let dark = themed_tag_icon_bytes(icon, [255; 3], None);
-        assert!(std::sync::Arc::ptr_eq(&dark, &themed_tag_icon_bytes(icon, [255; 3], None)));
-        let light = themed_tag_icon_bytes(icon, [0; 3], None);
-        assert!(!std::sync::Arc::ptr_eq(&dark, &light));
-        assert!(std::str::from_utf8(&dark).unwrap().contains("#ffffff"));
-        assert!(std::str::from_utf8(&light).unwrap().contains("#000000"));
-        assert!(!std::str::from_utf8(&dark).unwrap().contains("currentColor"));
+        let dark = themed_tag_icon_svg(icon, [255; 3], None);
+        let light = themed_tag_icon_svg(icon, [0; 3], None);
+        assert!(dark.contains("#ffffff"));
+        assert!(light.contains("#000000"));
+        assert!(!dark.contains("currentColor"));
+        let ctx = egui::Context::default();
+        let texture = |color| match tag_icon_image_in(&ctx, icon, 16.0, color).source(&ctx) {
+            egui::ImageSource::Texture(texture) => texture.id,
+            _ => panic!("drawn from the icon cache"),
+        };
+        let white = texture(egui::Color32::WHITE);
+        assert_eq!(white, texture(egui::Color32::WHITE));
+        assert_ne!(white, texture(egui::Color32::BLACK));
+        assert_eq!(super::super::icon_cache::cached(&ctx).len(), 2);
+    }
+
+    /// In light mode only an icon's own colours are darkened: its ink, the
+    /// theme's text colour, stays as the theme wrote it, even one too faint
+    /// to reach 3:1 on the backdrop.
+    #[test]
+    fn light_mode_leaves_a_tag_icons_ink_undarkened() {
+        let icon = tag_icon!("default_tag");
+        assert!(icon.svg.contains("currentColor"));
+        let backdrop = [235, 229, 224];
+        let faint = [0xC8, 0xC8, 0xC8];
+        assert!(contrast(faint, backdrop) < ICON_CONTRAST);
+        let svg = themed_tag_icon_svg(icon, faint, Some(backdrop));
+        assert!(svg.contains("#c8c8c8"));
     }
 
     /// Every `#RRGGBB` an icon paints with, fills, strokes and gradient
@@ -728,8 +685,8 @@ mod tests {
         assert_eq!(readable_on([0x3A, 0x1C, 0x08], backdrop), [0x3A, 0x1C, 0x08]);
         assert_eq!(readable_on([255; 3], backdrop), [255; 3], "white stays white");
         for (icon, _) in GROUP_ICONS {
-            let svg = themed_tag_icon_bytes(*icon, [0; 3], Some(backdrop));
-            let svg = std::str::from_utf8(&svg).unwrap();
+            let svg = themed_tag_icon_svg(*icon, [0; 3], Some(backdrop));
+            let svg = svg.as_str();
             for color in painted_colors(svg) {
                 assert!(
                     color == [255; 3] || contrast(color, backdrop) >= ICON_CONTRAST - 0.01,
@@ -738,8 +695,8 @@ mod tests {
                 );
             }
         }
-        let biped = themed_tag_icon_bytes(tag_icon!("biped"), [0; 3], Some(backdrop));
-        assert!(!std::str::from_utf8(&biped).unwrap().to_lowercase().contains("#ff6619"));
+        let biped = themed_tag_icon_svg(tag_icon!("biped"), [0; 3], Some(backdrop));
+        assert!(!biped.to_lowercase().contains("#ff6619"));
     }
 
     /// In each light theme, every tag icon reads at 3:1 on every surface
@@ -753,8 +710,8 @@ mod tests {
                 let rgb = |colour: egui::Color32| [colour.r(), colour.g(), colour.b()];
                 let darkest = rgb(icon_backdrop().unwrap());
                 for (icon, _) in GROUP_ICONS {
-                    let svg = themed_tag_icon_bytes(*icon, [0; 3], Some(darkest));
-                    let svg = std::str::from_utf8(&svg).unwrap();
+                    let svg = themed_tag_icon_svg(*icon, [0; 3], Some(darkest));
+                    let svg = svg.as_str();
                     for color in painted_colors(svg) {
                         if color == [255; 3] {
                             continue;
@@ -803,41 +760,39 @@ mod tests {
         }
     }
 
+    /// Every icon's artwork rasterises, as drawn and in a light theme.
     #[test]
-    fn themed_tag_icons_load_as_svg() {
-        let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
+    fn themed_tag_icons_rasterise() {
         for asset in [DEFAULT_ICON, SHADER_ICON]
             .into_iter()
             .chain(GROUP_ICONS.iter().map(|(icon, _)| *icon))
         {
-            let icon = tag_icon_image(&ctx, asset, 16.0);
-            match icon.load_for_size(&ctx, Vec2::splat(16.0)) {
-                Ok(egui::load::TexturePoll::Ready { .. }) => {}
-                Ok(_) => panic!("embedded SVG should load immediately"),
-                Err(error) => panic!("icon {} failed to load: {error}", asset.name),
+            for backdrop in [None, Some([235, 229, 224])] {
+                let svg = themed_tag_icon_svg(asset, [255; 3], backdrop);
+                let image = super::super::icon_cache::rasterize(svg.as_bytes(), [16, 16])
+                    .unwrap_or_else(|error| panic!("icon {} failed to rasterise: {error}", asset.name));
+                assert!(image.pixels.iter().any(|pixel| pixel.a() > 0), "icon {} drew nothing", asset.name);
             }
         }
     }
 
+    /// An icon is rasterised for the display's scale.
     #[test]
-    fn tag_icon_uri_changes_with_pixels_per_point() {
-        let low = tag_icon_uri_for_pixels_per_point("bipd", 1.0);
-        let high = tag_icon_uri_for_pixels_per_point("bipd", 2.0);
-        assert_ne!(low, high);
-        assert!(low.contains("dpi100"));
-        assert!(high.contains("dpi200"));
+    fn a_tag_icon_is_rasterised_for_the_pixels_per_point() {
+        let pixels = |scale| {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let mut size = [0, 0];
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let image = tag_icon_image(ui.ctx(), DEFAULT_ICON, 16.0);
+                let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
+                    panic!("drawn from the icon cache");
+                };
+                size = ui.ctx().tex_manager().read().meta(texture.id).unwrap().size;
+            });
+            size
+        };
+        assert_eq!(pixels(1.0), [16, 16]);
+        assert_eq!(pixels(2.0), [32, 32]);
     }
-}
-
-std::thread_local! {
-    static COLORED_SVGS: ColoredIconBytes = Default::default();
-    static THEMED_SVGS: ThemedIconBytes = Default::default();
-}
-
-/// Empties the recoloured tag icons, for a theme that changed colours. Their
-/// URIs carry their colours, so none needs forgetting.
-pub(super) fn forget_tag_icon_svgs() {
-    COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
-    THEMED_SVGS.with(|cache| cache.borrow_mut().clear());
 }

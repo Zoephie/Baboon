@@ -5,6 +5,16 @@ use super::*;
 use crate::app::documents::saving::load_new_tag_groups;
 use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
 
+/// The tag an import lands: the converted draft's in Convert mode, the
+/// picked file's otherwise. Taken only once nothing can refuse the import.
+fn take_import_tag(dialog: &mut ImportTagDialog) -> Option<TagFile> {
+    let converted = match &mut dialog.mode {
+        ImportMode::Convert { draft, .. } => draft.take().map(|draft| draft.tag),
+        ImportMode::Native { .. } => None,
+    };
+    converted.or_else(|| dialog.tag.take())
+}
+
 impl Baboon {
     /// Open the "Import tag" dialog: pick a self-describing MCC/Reach tag file,
     /// parse it, validate its schema against our JSON, and seed the dialog.
@@ -14,7 +24,7 @@ impl Baboon {
             return;
         }
         if !self.model.current_source_is_container() {
-            self.model.status = "Import tag is only for Campaign Evolved containers".to_owned();
+            self.model.warning("Import tag is only for Campaign Evolved containers");
             return;
         }
         let Some(picked) = rfd::FileDialog::new().set_title("Import Tag").pick_file() else {
@@ -23,19 +33,19 @@ impl Baboon {
         let bytes = match fs::read(&picked) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.model.status = format!("Could not read {}: {error}", picked.display());
+                self.model.error(format!("Could not read {}: {error}", picked.display()));
                 return;
             }
         };
         let tag = match TagFile::read_from_bytes(&bytes) {
             Ok(tag) => tag,
             Err(error) => {
-                self.model.status = format!("Not a valid MCC tag file: {error}");
+                self.model.error(format!("Not a valid MCC tag file: {error}"));
                 return;
             }
         };
         if tag.classic_engine().is_some() || tag.endian != Endian::Le {
-            self.model.status = "Only little-endian MCC tags can be imported".to_owned();
+            self.model.warning("Only little-endian MCC tags can be imported");
             return;
         }
         let group_tag = tag.header.group_tag;
@@ -45,7 +55,6 @@ impl Baboon {
             .map(str::to_owned)
             .or_else(|| group_tag_to_extension(group_tag).map(str::to_owned))
             .unwrap_or_else(|| format_group_tag(group_tag));
-        let extension = group_name.clone();
         let (profile_verdicts, mode) = self.model.classify_import_source(group_tag, &tag);
         let name = picked
             .file_stem()
@@ -59,7 +68,6 @@ impl Baboon {
             name,
             group_tag,
             group_name,
-            extension,
             tag: Some(tag),
             mode,
             profile_verdicts,
@@ -81,16 +89,17 @@ impl Baboon {
             dialog.error = Some("No tag to convert".to_owned());
             return;
         };
-        let source_game = source_game.clone();
-        match analyze_conversion(
+        let source_game = *source_game;
+        match analyze_tag_conversion(
             source,
-            &source_game,
+            source_game.as_str(),
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         ) {
             Ok(analyzed) => {
-                *draft = Some(analyzed);
+                *draft = Some(Box::new(analyzed));
                 dialog.error = None;
             }
             Err(error) => {
@@ -99,8 +108,6 @@ impl Baboon {
             }
         }
     }
-
-
 
     /// Apply the pending import: validate the schema gate, resolve the target
     /// path against existing tags, and either overwrite an existing tag's
@@ -118,7 +125,7 @@ impl Baboon {
         };
         if !self.focus_navigation_kit(kit) {
             self.dialogs.close::<ImportTagDialog>();
-            self.model.status = "The workspace this import came from is closed".to_owned();
+            self.model.warning("The workspace this import came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -146,6 +153,12 @@ impl Baboon {
                 comparison,
                 import_anyway,
             } => {
+                // Nothing to compare against means nothing was checked; a
+                // gate that waved those through failed open.
+                if comparison.is_none() {
+                    dialog.error = Some(NO_NATIVE_SCHEMA.to_owned());
+                    return;
+                }
                 if let Some(cmp) = comparison {
                     if !cmp.group_match || !cmp.version_match || !cmp.root_size_match {
                         dialog.error = Some(
@@ -175,15 +188,15 @@ impl Baboon {
         let logical = tag_path::join(&folder, &leaf);
         let group_tag = dialog.group_tag;
         let group_name = dialog.group_name.clone();
-        let extension = dialog.extension.clone();
         // In Convert mode the converted draft is what lands, not the file that
         // was picked — the picked bytes are the wrong shape, which is the whole
-        // reason the mode exists.
+        // reason the mode exists. Worked on in place: the dialog keeps it until
+        // nothing can fail, so a refused name can be changed and retried.
         let converted = match &mut dialog.mode {
-            ImportMode::Convert { draft, .. } => draft.take().map(|draft| draft.tag),
+            ImportMode::Convert { draft, .. } => draft.as_mut().map(|draft| &mut draft.tag),
             ImportMode::Native { .. } => None,
         };
-        let Some(mut tag) = converted.or_else(|| dialog.tag.take()) else {
+        let Some(tag) = converted.or(dialog.tag.as_mut()) else {
             dialog.error = Some("No tag to import".to_owned());
             return;
         };
@@ -193,7 +206,7 @@ impl Baboon {
         // tag authored for another kit, or by a Baboon old enough to leave the
         // header zeroed, would otherwise land in the paks claiming a generation
         // the simulation never ships.
-        if let Err(error) = apply_editing_kit_mcc_header(&mut tag, GameId::CampaignEvolved.as_str()) {
+        if let Err(error) = apply_editing_kit_mcc_header(tag, GameId::CampaignEvolved.as_str()) {
             dialog.error = Some(error);
             return;
         }
@@ -205,6 +218,23 @@ impl Baboon {
                 .map(|(c, r)| (c, r.to_owned())),
             _ => None,
         });
+        // A new tag's path is checked before the tag leaves the dialog.
+        let new_entry = if existing.is_some() {
+            None
+        } else {
+            match self.new_container_tag_entry(&logical, group_tag, &group_name, &group_name) {
+                Ok(entry) => Some(entry),
+                Err(error) => {
+                    if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
+                        dialog.error = Some(error);
+                    }
+                    return;
+                }
+            }
+        };
+        let Some(tag) = self.dialogs.get_mut::<ImportTagDialog>().and_then(take_import_tag) else {
+            return;
+        };
         if let Some((container, rel_path)) = existing {
             let key = self.model.source().and_then(|s| {
                 s.entries
@@ -217,16 +247,11 @@ impl Baboon {
             });
             let Some(key) = key else {
                 self.dialogs.close::<ImportTagDialog>();
-                self.model.status = "Could not resolve the existing tag to overwrite".to_owned();
+                self.model.error("Could not resolve the existing tag to overwrite");
                 return;
             };
-            // Already open with unsaved edits → confirm discard first.
-            if self.model.kits[self.model.active]
-                .parsed_tags
-                .get(&key)
-                .map(|d| d.dirty.is_set())
-                .unwrap_or(false)
-            {
+            // Unsaved edits, open or stashed → confirm discard first.
+            if self.model.holds_unsaved_edits(self.model.active, &key) {
                 self.dialogs.open(PendingImport {
                     kit: self.model.active_kit_id(),
                     tag,
@@ -237,18 +262,10 @@ impl Baboon {
             }
             self.apply_import_over_existing(&key, tag);
             self.dialogs.close::<ImportTagDialog>();
-        } else {
-            match self.add_new_container_tag(&logical, group_tag, &group_name, &extension, tag) {
-                Ok(()) => {
-                    self.dialogs.close::<ImportTagDialog>();
-                    self.model.status = format!("Imported {logical}.{extension} (unsaved)");
-                }
-                Err(error) => {
-                    if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
-                        dialog.error = Some(error);
-                    }
-                }
-            }
+        } else if let Some(entry) = new_entry {
+            self.register_in_memory_tag(entry, tag);
+            self.dialogs.close::<ImportTagDialog>();
+            self.model.info(format!("Imported {logical}.{group_name} (unsaved)"));
         }
     }
 
@@ -264,9 +281,8 @@ impl Baboon {
             .parsed_tags
             .insert(key.to_owned(), TagDocument::modified(tag));
         let label = self.model.tag_path_label(key);
-        self.model.status = format!("Imported over {label} (unsaved)");
+        self.model.info(format!("Imported over {label} (unsaved)"));
     }
-
 
     /// Resolve the pending "discard unsaved edits?" import confirmation.
     pub(in crate::app) fn apply_import_discard(&mut self) {
@@ -274,26 +290,37 @@ impl Baboon {
             return;
         };
         if !self.focus_navigation_kit(pending.kit) {
-            self.model.status = "The workspace this import came from is closed".to_owned();
+            self.model.warning("The workspace this import came from is closed");
             return;
         }
         self.apply_import_over_existing(&pending.target_key, pending.tag);
     }
 }
 
-/// Compare an imported tag's embedded layout against one profile's shipped JSON
-/// definition for its group. `None` if that profile ships no schema for the
-/// group, or the schema cannot be built.
-pub(in crate::app) fn compare_import_against_profile(
-    game: &str,
-    group_tag: u32,
-    imported: &TagFile,
-) -> Option<blam_tags::LayoutComparison> {
+/// Why a Native import with no definition to compare against is refused.
+pub(in crate::app) const NO_NATIVE_SCHEMA: &str =
+    "Campaign Evolved does not define this group, so the tag cannot be checked and is not imported.";
+
+/// A fresh tag of `group_tag` built from `game`'s shipped JSON definition.
+/// `None` if that profile ships no schema for the group, or the schema cannot
+/// be built.
+fn profile_schema_tag(game: GameId, group_tag: u32) -> Option<TagFile> {
     let group = load_new_tag_groups(game)
         .ok()?
         .into_iter()
         .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+    TagFile::new(&group.schema_path).ok()
+}
+
+/// Compare an imported tag's embedded layout against one profile's shipped JSON
+/// definition for its group. `None` if that profile ships no schema for the
+/// group, or the schema cannot be built.
+pub(in crate::app) fn compare_import_against_profile(
+    game: GameId,
+    group_tag: u32,
+    imported: &TagFile,
+) -> Option<blam_tags::LayoutComparison> {
+    let expected = profile_schema_tag(game, group_tag)?;
     Some(blam_tags::compare_root_layout(&expected, imported))
 }
 
@@ -303,12 +330,8 @@ pub(in crate::app) fn compare_import_against_profile(
 /// root is exactly where the interesting cases agree: a Halo Reach
 /// `model_animation_graph` and a Campaign Evolved one declare identical root
 /// structs and diverge four structs down.
-pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
-    let group = load_new_tag_groups(game)
-        .ok()?
-        .into_iter()
-        .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+pub(in crate::app) fn profile_fit(game: GameId, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
+    let expected = profile_schema_tag(game, group_tag)?;
     if expected.header.group_tag != imported.header.group_tag {
         return Some(ProfileFit::WrongGroup);
     }
@@ -343,17 +366,15 @@ pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile
 /// The returned verdict list is evidence, not a decision. It seeds the mode and
 /// stays on the dialog so the user can see why, and correct an unusual file.
 pub(in crate::app) fn classify_import_source_for(
-    target_game: &str,
+    target_game: GameId,
     group_tag: u32,
     imported: &TagFile,
-) -> (Vec<(String, ProfileFit)>, ImportMode) {
-    let mut verdicts = CONVERSION_PROFILES
-        .iter()
-        .filter_map(|profile| {
-            profile_fit(profile, group_tag, imported).map(|fit| ((*profile).to_owned(), fit))
-        })
+) -> (Vec<(GameId, ProfileFit)>, ImportMode) {
+    let mut verdicts = crate::app::import::tags::conversion_profiles()
+        .filter_map(|profile| profile_fit(profile, group_tag, imported).map(|fit| (profile, fit)))
         .collect::<Vec<_>>();
-    verdicts.sort_by(|a, b| a.0.cmp(&b.0));
+    // In id order, as when the games were id strings.
+    verdicts.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
 
     let native = || ImportMode::Native {
         comparison: compare_import_against_profile(target_game, group_tag, imported),
@@ -364,7 +385,7 @@ pub(in crate::app) fn classify_import_source_for(
     // shape, and no other profile's opinion can change that.
     if verdicts
         .iter()
-        .any(|(game, fit)| game == target_game && fit.is_identical())
+        .any(|(game, fit)| *game == target_game && fit.is_identical())
     {
         return (verdicts, native());
     }
@@ -372,11 +393,18 @@ pub(in crate::app) fn classify_import_source_for(
     // Otherwise a profile that *does* fit names the game this tag was authored
     // for. Prefer Reach when several do, since it is the profile Campaign
     // Evolved's own schemas descend from.
+    // Only a profile that can convert into the destination: Campaign Evolved
+    // pairs with Halo Reach alone, and offering another game's conversion
+    // leads to an Analyze that always fails with no other way forward.
     let foreign = verdicts
         .iter()
-        .filter(|(game, fit)| fit.is_identical() && game != target_game)
-        .map(|(game, _)| game.clone())
-        .min_by_key(|game| (game != GameId::HaloReach.as_str(), game.clone()));
+        .filter(|(game, fit)| {
+            fit.is_identical()
+                && *game != target_game
+                && blam_tags::convert::conversion_pair_supported(game.as_str(), target_game.as_str())
+        })
+        .map(|(game, _)| *game)
+        .min_by_key(|game| (*game != GameId::HaloReach, game.as_str()));
 
     match foreign {
         Some(source_game) => (
@@ -387,12 +415,38 @@ pub(in crate::app) fn classify_import_source_for(
             },
         ),
         // Nothing claims it. This is the dev-era layout drift the gate was
-        // originally calibrated for, so keep the override available.
-        None => (verdicts, native()),
+        // originally calibrated for, so keep the override available. A root
+        // that matches says nothing about the structs inside it: when the
+        // whole-graph walk found the destination differs below the root, the
+        // copy needs the explicit override, never a clean "matches".
+        None => {
+            let mut mode = native();
+            let diverges_below = verdicts
+                .iter()
+                .any(|(game, fit)| *game == target_game && matches!(fit, ProfileFit::Diverges(_)));
+            if diverges_below
+                && let ImportMode::Native { comparison: Some(comparison), .. } = &mut mode
+                && comparison.severity == blam_tags::LayoutSeverity::Match
+            {
+                comparison.severity = blam_tags::LayoutSeverity::Drift;
+            }
+            (verdicts, mode)
+        }
     }
 }
 
 impl Model {
+    /// Whether `key` in kit `kit` has edits that are not saved: an open, dirty
+    /// document, or edits that live only in the workspace stash (closed with
+    /// Stash for Mod, or restored from the recovery file and not reopened).
+    /// Replacing either loses work, so both are asked about first; the next
+    /// stash capture would otherwise write the replacement over the stashed
+    /// edit with no prompt.
+    pub(in crate::app) fn holds_unsaved_edits(&self, kit: usize, key: &str) -> bool {
+        self.kits[kit].parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+            || self.tag_has_stashed_overlay(kit, key)
+    }
+
     /// If an import at `folder_rel`/`name` (group `group_tag`) would land on an
     /// existing base-game tag, return that tag's logical path; else `None` (a new
     /// tag). Used by the Import dialog's overwrite-vs-new banner.
@@ -425,12 +479,12 @@ impl Model {
         &self,
         group_tag: u32,
         imported: &TagFile,
-    ) -> (Vec<(String, ProfileFit)>, ImportMode) {
+    ) -> (Vec<(GameId, ProfileFit)>, ImportMode) {
         let target_game = self
             .source()
             .and_then(|s| s.game)
             .unwrap_or(GameId::CampaignEvolved);
-        classify_import_source_for(target_game.as_str(), group_tag, imported)
+        classify_import_source_for(target_game, group_tag, imported)
     }
 }
 
@@ -438,6 +492,61 @@ impl Model {
 mod tests {
     use super::*;
     use crate::app::documents::saving::load_new_tag_groups;
+
+    /// A new tag whose path is refused stays in the dialog: the user can
+    /// change the name and try again, rather than meeting "No tag to import".
+    #[test]
+    fn a_refused_new_tag_path_leaves_the_tag_in_the_dialog() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "Campaign Evolved".to_owned(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/import-retry-test/Paks"),
+                    containers: Vec::new(),
+                    index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                    packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
+        });
+        let open = |app: &mut Baboon| {
+            let kit = app.model.kits[0].id;
+            let tag = TagFile::new(locate_definitions_root().join("haloce_evolved").join("weapon.json"))
+                .expect("a Campaign Evolved weapon");
+            // Compared against itself: a Native import is checked, and one
+            // with nothing to check against is refused before the path is.
+            let comparison = Some(blam_tags::compare_root_layout(&tag, &tag));
+            app.dialogs.open(ImportTagDialog {
+                kit,
+                source_path: PathBuf::from("/no/such/retry.weapon"),
+                folder_rel: "objects\\weapons".to_owned(),
+                name: "retry".to_owned(),
+                group_tag: u32::from_be_bytes(*b"weap"),
+                group_name: "weapon".to_owned(),
+                tag: Some(tag),
+                mode: ImportMode::Native { comparison, import_anyway: false },
+                profile_verdicts: Vec::new(),
+                error: None,
+            });
+        };
+        open(&mut app);
+        app.confirm_import_tag();
+        if let Some(dialog) = app.dialogs.get::<ImportTagDialog>() {
+            // No template to build a new container tag from here: nothing
+            // further to check, but the tag must still be in the dialog.
+            assert!(dialog.tag.is_some(), "{:?}", dialog.error);
+            return;
+        }
+        // The same path again is taken now.
+        open(&mut app);
+        app.confirm_import_tag();
+        let dialog = app.dialogs.get::<ImportTagDialog>().expect("the dialog stays open");
+        assert!(dialog.error.as_deref().is_some_and(|error| error.contains("already exists")), "{:?}", dialog.error);
+        assert!(dialog.tag.is_some(), "the tag left the dialog with the refusal");
+    }
 
     /// The "will overwrite" warning is about the kit the import lands in. It
     /// used to look in the focused kit, so moving to another game while the
@@ -454,24 +563,17 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/overwrite-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(index),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/overwrite-test/Paks"),
+                    containers: Vec::new(),
+                    index: Arc::new(index),
+                    packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
         });
         let container_kit = app.model.kits[0].id;
         app.add_kit();
@@ -512,7 +614,7 @@ mod tests {
     // struct graph. These tests pin the hole and that it is now closed.
 
     fn definitions() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
+        crate::core::test_kits::definitions().to_path_buf()
     }
 
     fn definition(game: &str, group: &str) -> std::path::PathBuf {
@@ -611,11 +713,11 @@ mod tests {
     fn a_reach_animation_graph_is_classified_as_needing_conversion() {
         let reach = tag_from("haloreach_mcc", "model_animation_graph");
         let group_tag = group_tag_of("haloce_evolved", "model_animation_graph");
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &reach);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &reach);
 
         match mode {
             ImportMode::Convert { source_game, draft } => {
-                assert_eq!(source_game, "haloreach_mcc");
+                assert_eq!(source_game, GameId::HaloReach);
                 assert!(draft.is_none(), "nothing has been converted yet");
             }
             ImportMode::Native { .. } => panic!("a Reach jmad must not import as native bytes"),
@@ -623,18 +725,18 @@ mod tests {
 
         // The classification rests on two facts, so assert both rather than just
         // the conclusion: Reach claims the tag, and Campaign Evolved does not.
-        let fit = |game: &str| {
+        let fit = |game: GameId| {
             verdicts
                 .iter()
-                .find(|(candidate, _)| candidate == game)
+                .find(|(candidate, _)| *candidate == game)
                 .map(|(_, fit)| fit)
                 .unwrap_or_else(|| panic!("{game} defines model_animation_graph"))
         };
         assert!(
-            fit("haloreach_mcc").is_identical(),
+            fit(GameId::HaloReach).is_identical(),
             "Reach claims it outright"
         );
-        match fit(GameId::CampaignEvolved.as_str()) {
+        match fit(GameId::CampaignEvolved) {
             // The walk reports the *first* divergence in declaration order, which is
             // `animation_graph_node_block` under `definitions/skeleton nodes` --
             // Reach carries two extra flag bytes there. It is one of the four
@@ -655,7 +757,7 @@ mod tests {
     fn a_campaign_evolved_tag_still_imports_natively() {
         let evolved = tag_from("haloce_evolved", "model_animation_graph");
         let group_tag = group_tag_of("haloce_evolved", "model_animation_graph");
-        let (_, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &evolved);
+        let (_, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &evolved);
 
         match mode {
             ImportMode::Native {
@@ -684,7 +786,7 @@ mod tests {
     fn a_group_both_games_agree_on_imports_natively() {
         let reach = tag_from("haloreach_mcc", "sound_looping");
         let group_tag = group_tag_of("haloce_evolved", "sound_looping");
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &reach);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &reach);
 
         assert!(
             matches!(mode, ImportMode::Native { .. }),
@@ -700,11 +802,12 @@ mod tests {
     /// run here.
     #[test]
     fn a_real_hrek_animation_graph_imports_as_a_conversion() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/cinematics/052lb_reflection/objects/052lb_reflection_030/elevator_1.model_animation_graph",
+        let source_path = crate::core::test_kits::hrek_tags().join(
+            "cinematics/052lb_reflection/objects/052lb_reflection_030/elevator_1.model_animation_graph",
         );
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let bytes = std::fs::read(source_path).expect("read the HREK graph");
@@ -713,24 +816,25 @@ mod tests {
 
         // 1. The gate recognizes it as another game's tag rather than waving it
         //    through on a root-struct match.
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &imported);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &imported);
         let ImportMode::Convert { source_game, .. } = mode else {
             panic!("a real Reach animation graph must not import as native bytes: {verdicts:?}");
         };
-        assert_eq!(source_game, "haloreach_mcc");
+        assert_eq!(source_game, GameId::HaloReach);
 
         // 2. It converts, and the converted tag is a Campaign Evolved one.
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &imported,
-            &source_game,
+            source_game.as_str(),
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("the import path must be able to convert it: {error}"));
 
         assert!(
-            draft.report.transferred_resources > 0,
+            draft.report.transferred_resources() > 0,
             "the animation payload has to come with it",
         );
         assert_eq!(draft.target_group_name, "model_animation_graph");
@@ -749,7 +853,7 @@ mod tests {
     fn a_campaign_evolved_only_group_is_claimed_by_nothing_else() {
         let evolved = tag_from("haloce_evolved", "skull_globals");
         let group_tag = group_tag_of("haloce_evolved", "skull_globals");
-        let (verdicts, _) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &evolved);
+        let (verdicts, _) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &evolved);
 
         assert_eq!(
             verdicts
@@ -775,25 +879,26 @@ mod tests {
     #[test]
     #[ignore]
     fn the_spartans_animation_graph_converts_whole() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/objects/characters/spartans/spartans.model_animation_graph",
-        );
+        let source_path =
+            crate::core::test_kits::hrek_tags().join("objects/characters/spartans/spartans.model_animation_graph");
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans graph");
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &source,
             "haloreach_mcc",
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("the spartans graph must convert: {error}"));
 
         assert!(
-            draft.report.transferred_resources > 0,
+            draft.report.transferred_resources() > 0,
             "the animation payload has to come with it",
         );
         let bytes = draft.tag.write_to_bytes().expect("serialize it");
@@ -808,15 +913,20 @@ mod tests {
     #[test]
     #[ignore]
     fn the_whole_hrek_animation_corpus_converts() {
-        let root = std::path::Path::new("D:/SteamLibrary/steamapps/common/HREK/tags");
+        let root = crate::core::test_kits::hrek_tags();
+        let root = root.as_path();
         if !root.is_dir() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let definitions = locate_definitions_root();
-        let mut graphs = Vec::new();
-        collect_graphs(root, &mut graphs);
-        graphs.sort();
+        let graphs: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
+            })
+            .collect();
         assert!(!graphs.is_empty(), "HREK should ship animation graphs");
 
         let mut converted = 0usize;
@@ -826,12 +936,13 @@ mod tests {
                 failures.push(format!("{}: unreadable", path.display()));
                 continue;
             };
-            match analyze_conversion(
+            match analyze_tag_conversion(
                 &source,
                 "haloreach_mcc",
                 GameId::CampaignEvolved.as_str(),
                 &definitions,
                 None,
+                &ConversionOptions::default(),
             ) {
                 Ok(_) => converted += 1,
                 Err(error) => failures.push(format!("{}: {error}", path.display())),
@@ -849,23 +960,6 @@ mod tests {
         );
     }
 
-    fn collect_graphs(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_graphs(&path, out);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
-            {
-                out.push(path);
-            }
-        }
-    }
-
     /// A Halo Reach `model` converts, even though Campaign Evolved has no
     /// `render_model` group to point its render reference at.
     ///
@@ -879,25 +973,25 @@ mod tests {
     /// author has to reconnect.
     #[test]
     fn a_reach_model_converts_despite_campaign_evolved_having_no_render_model() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/objects/characters/spartans/spartans.model",
-        );
+        let source_path = crate::core::test_kits::hrek_tags().join("objects/characters/spartans/spartans.model");
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans model");
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &source,
             "haloreach_mcc",
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("a Reach model must convert: {error}"));
 
         assert!(
-            draft.report.dropped_references > 0,
+            draft.report.dropped_references() > 0,
             "the render_model reference has nowhere to go and must be counted",
         );
         let named = draft
@@ -920,21 +1014,23 @@ mod tests {
     #[test]
     #[ignore]
     fn the_hrek_objects_tree_converts() {
-        let root = std::path::Path::new("D:/SteamLibrary/steamapps/common/HREK/tags/objects");
+        let root = crate::core::test_kits::hrek_tags().join("objects");
+        let root = root.as_path();
         if !root.is_dir() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let definitions = locate_definitions_root();
-        let ce_groups: std::collections::HashSet<String> = load_new_tag_groups(GameId::CampaignEvolved.as_str())
+        let ce_groups: std::collections::HashSet<String> = load_new_tag_groups(GameId::CampaignEvolved)
             .expect("Campaign Evolved definitions")
             .into_iter()
             .map(|group| group.name)
             .collect();
 
-        let mut files = Vec::new();
-        collect_all(root, &mut files);
-        files.sort();
+        let files: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| path.extension().is_some())
+            .collect();
 
         let mut converted = 0usize;
         let mut skipped_group = 0usize;
@@ -954,12 +1050,13 @@ mod tests {
                 skipped_group += 1;
                 continue;
             }
-            match analyze_conversion(
+            match analyze_tag_conversion(
                 &source,
                 "haloreach_mcc",
                 GameId::CampaignEvolved.as_str(),
                 &definitions,
                 None,
+                &ConversionOptions::default(),
             ) {
                 Ok(_) => converted += 1,
                 Err(error) => failures.entry(extension).or_default().push(format!(
@@ -983,19 +1080,5 @@ mod tests {
             "{} group(s) failed to convert",
             failures.len()
         );
-    }
-
-    fn collect_all(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_all(&path, out);
-            } else if path.extension().is_some() {
-                out.push(path);
-            }
-        }
     }
 }

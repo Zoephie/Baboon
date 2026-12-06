@@ -1,13 +1,17 @@
-//! Main application shell: menus, toolbar, sidebar, tabs, terminal, and status areas.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
+//! The root frame and the workspace chrome around the kits: the order a frame
+//! draws and settles in, the deferred file actions and status expiry, the
+//! status bar, the indexing notice, the terminal panel, and the lock shown
+//! while a folder operation runs. Menus live in `menus`, tabs in `tag_tiles`
+//! and `kit_tiles`.
 
 use super::*;
 use crate::app::shell::actions::pressed_shortcuts;
 use crate::app::editor::DraftFlush;
-use crate::app::shell::frame::terminal_line_is_strong;
-use crate::app::shell::frame::terminal_line_color;
+use crate::app::shell::frame::kit_banner::terminal_line_is_strong;
+use crate::app::shell::frame::kit_banner::terminal_line_color;
 use crate::app::kits::terminal::open_terminal_log;
-use crate::app::shell::frame::draw_index_progress_bar;
+use crate::app::shell::frame::kit_banner::draw_index_progress_bar;
+use std::fmt::Write as _;
 
 /// How often a progress bar is redrawn while its job runs.
 const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(200);
@@ -26,7 +30,6 @@ impl Baboon {
             self.apply_commands(ctx);
             return;
         }
-        self.handle_browser_selection_input(ctx);
         self.prepare_root_frame(ctx);
 
         let menu = self.menu_state(ctx);
@@ -37,11 +40,11 @@ impl Baboon {
             ui,
             self.export.container_dump_job.as_ref(),
             self.tag_ops.folder_refactor.as_ref(),
-            self.shell.available_update.as_ref(),
+            self.shell.available_update(),
         );
         // Terminal panel — rendered AFTER status so it sits above it.
         let active = self.model.kits[self.model.active].id;
-        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.kit_tools, &mut self.views[active]);
+        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
         set_window_work_area(ctx, ui.available_rect_before_wrap());
 
         // Before the kits draw: their folders can't reach the model to say
@@ -83,9 +86,7 @@ impl Baboon {
             Some(kit) => {
                 let index = self.model.resolve_kit(kit);
                 if index.is_none() {
-                    self.model.status =
-                        "The editing kit this was opened from has closed; the edit was dropped."
-                            .to_owned();
+                    self.model.warning("The editing kit this was opened from has closed; the edit was dropped.");
                 }
                 index
             }
@@ -121,26 +122,28 @@ impl Baboon {
             kits.iter()
                 .any(|kit| kit.open_tabs.iter().any(|key| key == tag_key))
         });
-        let sound_root = if !self.audio.pending.is_empty() {
-            self.model.source_tags_root().map(std::path::Path::to_path_buf)
-        } else {
-            None
-        };
-        self.audio.process(sound_root.as_deref(), ctx);
+        // Each play carries its own tab's tags root; the active kit's would
+        // be another kit's whenever a pane from a second kit is open.
+        self.audio.process(ctx);
+        // A bank rebuild leaves documents as they were, so the players'
+        // per-revision "nothing to preview" sets would outlive it.
+        if self.audio.banks_changed_for_players() {
+            crate::app::editor::forget_unplayable_previews(ctx);
+        }
         // A single interaction can queue a transport update before playback
         // (most notably H3's language fallback followed by Play). Draining only
         // one item left Play waiting for a repaint that might never arrive,
         // making the click silently do nothing. Preserve queue order, but
         // settle the whole interaction in this frame.
         while !self.audio.pending.is_empty() {
-            self.audio.process(sound_root.as_deref(), ctx);
+            self.audio.process(ctx);
         }
         // Drain a queued sound extraction (decode + write files off the render
         // hot loop) and a reimport hand-off (opens the tool runner pre-filled).
         if let Some(request) = self.export.pending_sound_extract.take() {
             self.audio.run_extract(request, ctx);
             if let Some(status) = self.audio.status.clone() {
-                self.model.status = status;
+                self.model.set_status(status);
             }
         }
         self.process_pending_tool_import(ctx);
@@ -153,8 +156,9 @@ impl Baboon {
     /// than from `status`, so expiring it never blanks a running scan.
     pub(in crate::app) fn expire_status(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|input| input.time);
-        if self.model.status != self.status_shown {
-            self.status_shown = self.model.status.clone();
+        // The same words raised again restart the time, not just new words.
+        if !self.model.status.is_same_message(&self.status_shown) {
+            self.status_shown.clone_from(&self.model.status);
             self.status_changed_at = now;
         }
         if self.model.status.is_empty() {
@@ -162,7 +166,7 @@ impl Baboon {
         }
         let elapsed = now - self.status_changed_at;
         if elapsed >= STATUS_LINGER_SECS {
-            self.model.status.clear();
+            self.model.clear_status();
             self.status_shown.clear();
         } else {
             // Nothing else may be animating, so ask for the frame that will
@@ -181,48 +185,64 @@ impl Baboon {
         if self.editor.deferred_file_action.is_some() {
             self.commit_drafts(DraftFlush::All);
         }
-        match self.editor.deferred_file_action.take() {
-            Some(DeferredFileAction::SaveCurrentTag)
+        let Some((kit, action)) = self.editor.deferred_file_action.take() else {
+            return;
+        };
+        // Worker results are handled between the frame that queued the action
+        // and this one, and some move focus to another kit. The save, poke or
+        // close acts on the kit it was asked for in, or not at all. Every
+        // close names its own target (the app, a kit, or a kit's tabs), so it
+        // goes ahead whichever kit is active.
+        let names_its_target = matches!(action, DeferredFileAction::Close(_));
+        match self.model.resolve_kit(kit) {
+            Some(index) if index != self.model.active && !names_its_target => self.focus_kit(index),
+            Some(_) => {}
+            None if names_its_target => {}
+            None => {
+                self.model.warning("The editing kit this was asked for in has closed.");
+                return;
+            }
+        }
+        match action {
+            DeferredFileAction::SaveCurrentTag
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
             {
                 self.open_chimp_save_dialog(self.model.active)
             }
-            Some(DeferredFileAction::SaveCurrentTag) => self.save_current_tag(ctx),
-            Some(DeferredFileAction::SaveCurrentTagAs) => self.save_current_tag_as(),
-            Some(DeferredFileAction::SaveProject) => {
+            DeferredFileAction::SaveCurrentTag => self.save_current_tag(ctx),
+            DeferredFileAction::SaveCurrentTagAs => self.save_current_tag_as(),
+            DeferredFileAction::SaveProject => {
                 let (kit, now) = (self.model.active, ctx.input(|input| input.time));
                 self.save_campaign_project_file(kit, now);
             }
-            Some(DeferredFileAction::SaveProjectAs) => {
+            DeferredFileAction::SaveProjectAs => {
                 let (kit, now) = (self.model.active, ctx.input(|input| input.time));
                 self.save_campaign_project_file_as(kit, now);
             }
-            Some(DeferredFileAction::ExportMod) => self.export_mod(),
-            Some(DeferredFileAction::ExtractAllContainerTags) => {
+            DeferredFileAction::ExportMod => self.export_mod(),
+            DeferredFileAction::ExtractAllContainerTags => {
                 self.begin_extract_all_container_tags(ctx.clone())
             }
-            Some(DeferredFileAction::PokeCurrentTag) => self.begin_poke_current_tag(ctx.clone()),
-            Some(DeferredFileAction::Close(action)) => self.request_close_action(action, ctx),
-            Some(DeferredFileAction::CloseCurrentTab)
+            DeferredFileAction::PokeCurrentTag => self.begin_poke_current_tag(&ctx.clone()),
+            DeferredFileAction::Close(action) => self.request_close_action(action, ctx),
+            DeferredFileAction::CloseCurrentTab
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
             {
                 if let Some(package) = self.model.kits[self.model.active].chimp.selected_package.clone() {
                     let kit = self.model.active;
                     if !self.close_chimp_package(kit, &package) {
-                        self.model.status =
-                            "Save or discard modified Chimp packages before closing them."
-                                .to_owned();
+                        self.model.warning("Save or discard modified Chimp packages before closing them.");
                     }
                 }
             }
-            Some(DeferredFileAction::CloseCurrentTab) => {
+            DeferredFileAction::CloseCurrentTab => {
                 if let Some(key) = self.model.kits[self.model.active].selected_key.clone() {
-                    self.request_close_action(PendingCloseAction::CloseTab(key), ctx);
+                    let kit = self.model.kits[self.model.active].id;
+                    self.request_close_action(PendingCloseAction::Tab { kit, key }, ctx);
                 }
             }
-            None => {}
         }
     }
 
@@ -240,12 +260,19 @@ impl Baboon {
                 keyword_notice = Some(notice);
             }
         }
-        self.model.keyword_catalog.save_if_dirty();
-        if let Some(notice) = self.model.keyword_catalog.take_notice() {
-            keyword_notice = Some(notice);
+        // Runs every frame, so read before reaching through the `Arc`: with the
+        // browser's tables holding a clone, `Arc::make_mut` would copy the whole catalog
+        // per frame whether or not anything had changed.
+        if self.model.keyword_catalog.is_dirty() {
+            self.model.keyword_catalog_mut().save_if_dirty();
+        }
+        if self.model.keyword_catalog.has_notice() {
+            // The catalog's problem is still the latest word on the status line, as it was
+            // before the guard above.
+            keyword_notice = self.model.keyword_catalog_mut().take_notice().or(keyword_notice);
         }
         if let Some(notice) = keyword_notice {
-            self.model.status = notice;
+            self.model.error(notice);
         }
     }
 
@@ -254,12 +281,8 @@ impl Baboon {
         action: DeferredFileAction,
         ctx: &egui::Context,
     ) {
-        ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused() {
-                memory.surrender_focus(focused);
-            }
-        });
-        self.editor.deferred_file_action = Some(action);
+        surrender_keyboard_focus(ctx);
+        self.editor.deferred_file_action = Some((self.model.active_kit_id(), action));
         // It runs at the start of the next frame, which a window with
         // nothing else to do would otherwise never draw.
         ctx.request_repaint();
@@ -270,7 +293,7 @@ impl Baboon {
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let (id, slot) = self.model.prefs.active_theme(ctx.system_theme());
         if let Some(status) = crate::app::ui_kit::apply_theme(id, slot) {
-            self.model.status = status;
+            self.model.warning(status);
         }
         crate::app::ui_kit::forget_icon_images(ctx);
     }
@@ -278,7 +301,7 @@ impl Baboon {
     fn prepare_root_frame(&mut self, ctx: &egui::Context) {
         ctx.set_zoom_factor(self.model.prefs.ui_scale);
         self.handle_pixels_per_point_change(ctx);
-        self.maybe_refresh_entry_index(ctx.clone());
+        self.maybe_refresh_entry_index(&ctx.clone());
         self.apply_theme(ctx);
         ctx.set_theme(egui_theme());
         // Pushed the same way and for the same reason as the theme: the two
@@ -296,13 +319,14 @@ impl Baboon {
         // save or open them until it lands, so no shortcut or dropped file is
         // taken, and no text field keeps the keyboard.
         if self.tag_ops.folder_refactor.is_some() {
-            ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+            surrender_keyboard_focus(ctx);
             return;
         }
+        // After the lock: the lock is an area, not a modal, and the focus it
+        // takes leaves egui wanting no keyboard, so the browser's own keys
+        // (F5, Alt+Up, and on the first locked frame Enter or Delete) would
+        // still reach it.
+        self.handle_browser_selection_input(ctx);
         let shortcuts = pressed_shortcuts(ctx);
         let shortcuts = shortcuts.into_iter().filter(|_| !self.shell.home_open).collect::<Vec<_>>();
         // Save, close and poke act on the tags as they stand. Giving up the
@@ -310,18 +334,13 @@ impl Baboon {
         // commit on this pass; given up when the action is applied, after
         // the draw, the field committed a frame after the save had run.
         if shortcuts.iter().any(|action| matches!(action, AppAction::Defer(_))) {
-            ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+            surrender_keyboard_focus(ctx);
         }
         for action in shortcuts {
             // Opened now, before Find refreshes and draws below; applied with
             // the frame's commands, it opened a frame late.
             if matches!(action, AppAction::OpenFind | AppAction::OpenReplace) {
-                self.set_find_mode(matches!(action, AppAction::OpenReplace), ctx);
-                self.open_find_in_context(ctx);
+                self.open_find_with_mode(matches!(action, AppAction::OpenReplace), ctx);
             } else {
                 self.commands.send(action);
             }
@@ -336,14 +355,14 @@ impl Baboon {
                 .collect::<Vec<_>>()
         });
         if !dropped_paths.is_empty() {
-            self.open_dropped_files(dropped_paths, ctx.clone());
+            self.open_dropped_files(dropped_paths, &ctx.clone());
         }
         // The other direction: a browser drag that ends on Sapien's window.
         self.track_kit_tool_drop(ctx);
     }
 
     fn draw_auxiliary_windows(&mut self, ctx: &egui::Context) {
-        self.diff_expanded_mod_export_rows();
+        self.diff_expanded_mod_export_rows(ctx);
         // Walk any expanded rows whose fields are not known yet before the
         // window reads them.
         self.refresh_ref_jump_occurrences(ctx);
@@ -360,14 +379,13 @@ impl Baboon {
             draw_folder_refactor_lock(ctx, self.tag_ops.folder_refactor.as_ref(), control.as_deref());
         }
         let phase = self.tag_ops.folder_refactor.as_ref().map(|progress| progress.phase.as_str());
-        if let Some(merge) = &mut self.tag_ops.folder_merge {
-            if reviewing {
+        if let Some(merge) = &mut self.tag_ops.folder_merge
+            && reviewing {
                 crate::app::tag_ops::folder_merge_review::draw(ctx, merge, phase);
                 if merge.items_preview.is_some() {
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
             }
-        }
         end_wheel_gesture(ctx);
     }
 
@@ -477,7 +495,6 @@ pub(in crate::app) fn draw_terminal_output(
 
 /// The status bar: the status line, index and job progress, the update
 /// link and the workspace's project.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_status_bar(
     cx: &Ctx,
     ui: &mut egui::Ui,
@@ -496,6 +513,39 @@ pub(in crate::app) fn draw_status_bar(
         .show(ui, |ui| {
             // Text the bar does not colour itself is the bar's own.
             ui.visuals_mut().override_text_color = Some(status_bar_text());
+            // Anchored to the right edge, out of the way of the status text
+            // and the progress bars that share this row. The status line
+            // expires on a timer, so an update found by the silent startup
+            // check would otherwise scroll past unread; this link stays until
+            // the next check clears it.
+            let update = available_update;
+            // Which `.baboon` this workspace's changes belong to, and where
+            // they are actually being kept. Autosave and Save write different
+            // files, and a workspace that has never been saved writes only the
+            // recovery file — none of which was visible anywhere before.
+            let project = cx
+                .model.current_source_is_campaign_project_capable(cx.model.active)
+                .then(|| cx.model.kits[cx.model.active].project.active.as_ref())
+                .flatten()
+                // A workspace with neither a project file nor a stash has
+                // nothing to say here, and saying it anyway on every
+                // Campaign Evolved kit would just be furniture.
+                .filter(|project| {
+                    project.project_path.is_some() || !project.overlays.is_empty()
+                })
+                .map(|project| (format!("Project: {}", project.label()), project));
+            // An explicit colour beats the app-wide `override_text_color`,
+            // which would otherwise flatten both this and the link colour to
+            // ordinary body text. `strong()` only brightens; the weight comes
+            // from the bold family, at the body size of the row it sits in.
+            let update_label = update.map(|update| {
+                RichText::new(format!("Update available: {}", update.short_name()))
+                    .font(bold_font(12.0))
+                    .color(good_news())
+            });
+            let project_label = project
+                .as_ref()
+                .map(|(label, _)| RichText::new(label).small().color(subtle_dark()));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Status").strong());
 
@@ -508,20 +558,7 @@ pub(in crate::app) fn draw_status_bar(
                         .unwrap_or("Indexing tags...");
                     ui.label(RichText::new(label).strong());
                     if let Some(progress) = progress {
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.processed as f32 / progress.total as f32
-                        };
-                        let text = if progress.total == 0 {
-                            "Discovering files...".to_owned()
-                        } else {
-                            format!(
-                                "{} / {} files, {} tags",
-                                progress.processed, progress.total, progress.matched
-                            )
-                        };
-                        draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
+                        draw_index_progress_bar(ui, 260.0, Some(progress.fraction()), &progress.text());
                     }
                 } else if cx.model.kits[cx.model.active].index_jobs.building_references {
                     let progress = cx.model.kits[cx.model.active]
@@ -533,16 +570,32 @@ pub(in crate::app) fn draw_status_bar(
                         .unwrap_or("Building reference index...");
                     ui.label(RichText::new(label).strong());
                     if let Some(progress) = progress {
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.processed as f32 / progress.total as f32
-                        };
-                        let text = format!("{} / {} tags", progress.processed, progress.total);
-                        draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
+                        draw_index_progress_bar(ui, 260.0, Some(progress.fraction()), &progress.text());
                     }
                 } else {
-                    ui.label(&cx.model.status);
+                    let room = status_text_room(
+                        ui,
+                        [update_label.clone(), project_label.clone()],
+                        container_dump.is_some(),
+                        folder_refactor.is_some(),
+                    );
+                    status_text_label(ui, &cx.model.status, room);
+                }
+                // Beside the progress, not instead of it: a status raised
+                // during a long index build (a save's result, a worker's
+                // error) used to be hidden, then expired unseen.
+                let kit = &cx.model.kits[cx.model.active];
+                if (kit.scanning_entries || kit.index_jobs.building_references)
+                    && !cx.model.status.is_empty()
+                {
+                    ui.separator();
+                    let room = status_text_room(
+                        ui,
+                        [update_label.clone(), project_label.clone()],
+                        container_dump.is_some(),
+                        folder_refactor.is_some(),
+                    );
+                    status_text_label(ui, &cx.model.status, room);
                 }
                 // Additive rather than part of the chain above: the
                 // extraction outlives whatever the user does next, and its
@@ -580,80 +633,32 @@ pub(in crate::app) fn draw_status_bar(
                 if let Some(progress) = folder_refactor {
                     ui.separator();
                     ui.label(RichText::new(&progress.label).strong());
-                    let mut bar = if let Some(value) = progress.progress {
-                        egui::ProgressBar::new(value.clamp(0.0, 1.0))
-                    } else {
-                        egui::ProgressBar::new(0.0).animate(true)
-                    };
-                    bar = bar
-                        .desired_width(180.0)
-                        .text(RichText::new(&progress.phase).color(text_dark()));
-                    ui.add(bar);
-                    // An indeterminate bar asks for its own frames while
-                    // it animates.
+                    ui.add(
+                        folder_refactor_bar(progress)
+                            .desired_width(180.0)
+                            .text(RichText::new(&progress.phase).color(text_dark())),
+                    );
+                    // A few times a second picks up the phase and fraction
+                    // the worker reports.
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
-                // Anchored to the right edge, out of the way of the status
-                // text and the progress bars that share this row. The
-                // status line expires on a timer, so an update found by the
-                // silent startup check would otherwise scroll past unread;
-                // this link stays until the next check clears it.
-                let update = available_update.cloned();
-                // Which `.baboon` this workspace's changes belong to, and
-                // where they are actually being kept. Autosave and Save write
-                // different files, and a workspace that has never been saved
-                // writes only the recovery file — none of which was visible
-                // anywhere before.
-                let project = cx
-                    .model.current_source_is_campaign_project_capable(cx.model.active)
-                    .then(|| cx.model.kits[cx.model.active].project.active.as_ref())
-                    .flatten()
-                    // A workspace with neither a project file nor a stash has
-                    // nothing to say here, and saying it anyway on every
-                    // Campaign Evolved kit would just be furniture.
-                    .filter(|project| {
-                        project.project_path.is_some() || !project.overlays.is_empty()
-                    })
-                    .map(|project| {
-                        let mut hover = match project.project_path.as_deref() {
-                            Some(path) => format!("Baboon project: {}", path.display()),
-                            None => "This workspace has no saved Baboon project yet — use \
-                                     File > Save Baboon Project"
-                                .to_owned(),
-                        };
-                        hover.push_str(&format!(
-                            "\nAutosaved to {}",
-                            project.recovery_path.display()
-                        ));
-                        (format!("Project: {}", project.label()), hover)
-                    });
                 if update.is_some() || project.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(update) = update {
-                            let label = format!("Update available: {}", update.short_name());
+                        if let (Some(update), Some(label)) = (update, update_label) {
                             let hover = match update.channel {
                                 UpdateChannel::Stable => "Open the release page on GitHub",
                                 UpdateChannel::Development => {
                                     "Open the latest development build on GitHub"
                                 }
                             };
-                            // An explicit colour beats the app-wide
-                            // `override_text_color`, which would otherwise
-                            // flatten both this and the link colour to
-                            // ordinary body text. `strong()` only brightens;
-                            // the weight comes from the bold family, at the
-                            // body size of the row it sits in.
-                            ui.hyperlink_to(
-                                RichText::new(label)
-                                    .font(bold_font(12.0))
-                                    .color(good_news()),
-                                &update.release_url,
-                            )
-                            .on_hover_text(hover);
-                        }
-                        if let Some((label, hover)) = project {
-                            ui.label(RichText::new(label).small().color(subtle_dark()))
+                            ui.hyperlink_to(label, &update.release_url)
                                 .on_hover_text(hover);
+                        }
+                        if let (Some((_, project)), Some(label)) = (project, project_label) {
+                            // Built only while hovered: the bar draws every frame.
+                            ui.label(label).on_hover_ui(|ui| {
+                                ui.label(project_hover(project));
+                            });
                         }
                     });
                 }
@@ -663,7 +668,70 @@ pub(in crate::app) fn draw_status_bar(
         Stroke::new(1.0, chrome_edge()));
 }
 
-/// The "please wait" window shown while the active kit is still indexing.
+/// The hover text of the status bar's project label: the `.baboon` the
+/// workspace belongs to, and the recovery file it autosaves to.
+fn project_hover(project: &crate::app::mods::project::ActiveCampaignProject) -> String {
+    let mut hover = match project.project_path.as_deref() {
+        Some(path) => format!("Baboon project: {}", path.display()),
+        None => "This workspace has no saved Baboon project yet — use \
+                 File > Save Baboon Project"
+            .to_owned(),
+    };
+    let _ = write!(hover, "\nAutosaved to {}", project.recovery_path.display());
+    hover
+}
+
+/// How wide the status text may be: what is left of the row once the
+/// right-anchored labels and any job bars that follow it have their room.
+/// A label in a horizontal row does not wrap, so an unbounded one (an I/O
+/// error with a full path) ran off the edge and under the update link.
+fn status_text_room(
+    ui: &Ui,
+    right: [Option<RichText>; 2],
+    container_dump: bool,
+    folder_refactor: bool,
+) -> f32 {
+    let spacing = ui.spacing().item_spacing.x;
+    let right_width: f32 = right
+        .into_iter()
+        .flatten()
+        .map(|text| {
+            egui::WidgetText::from(text)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                .size()
+                .x
+                + spacing
+        })
+        .sum();
+    // The job bars' widths as drawn below, with room for their labels.
+    const JOB_LABEL_ROOM: f32 = 160.0;
+    let jobs = f32::from(u8::from(container_dump)) * (220.0 + JOB_LABEL_ROOM + 60.0)
+        + f32::from(u8::from(folder_refactor)) * (180.0 + JOB_LABEL_ROOM);
+    (ui.available_width() - right_width - jobs - 2.0 * spacing).max(0.0)
+}
+
+/// The status text, cut to `room` with an ellipsis; a cut label shows the
+/// whole text on hover. A caution or a failure takes its kind's colour;
+/// anything else is the bar's own text.
+fn status_text_label(ui: &mut Ui, status: &Status, room: f32) {
+    let text = match status.kind() {
+        StatusKind::Info => RichText::new(status.text()),
+        StatusKind::Warning => RichText::new(status.text()).color(status_bar_warning_text()),
+        StatusKind::Error => RichText::new(status.text()).color(status_bar_error_text()),
+    };
+    ui.allocate_ui(egui::vec2(room, ui.available_height()), |ui| {
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
+/// A folder operation's progress bar. A phase that reports no fraction
+/// shows a still, empty bar under its phase text rather than egui's animated
+/// one, which asks for a frame on every frame while it shows: with the lock
+/// up, that redrew the whole window at full rate for the length of the phase.
+fn folder_refactor_bar(progress: &FolderRefactorUiState) -> egui::ProgressBar {
+    egui::ProgressBar::new(progress.progress.map_or(0.0, |value| value.clamp(0.0, 1.0)))
+}
+
 /// "Please wait" while the active workspace indexes its tags or their
 /// references. Opened when an index job starts and closed when it ends; between
 /// jobs of its own it stays open and draws nothing.
@@ -679,16 +747,14 @@ impl Dialog for IndexingNotice {
         {
             let mut open = true;
             let mut hide_notice = false;
-            egui::Window::new("Indexing")
+            WindowHeader::new("Indexing").icon(ButtonIcon::Search).close(&mut open)
+                .width(window_width(ctx, 420.0)).gap(12.0).show(ctx, |window| window
+                .id(egui::Id::unique("indexing_notice_window"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .title_bar(false)
-                .frame(Frame::window(&ctx.global_style()))
-                .show(ctx, |ui| {
-                    ui.set_width(window_width(ctx, 420.0));
-                    crate::app::search::draw_icon_window_header(ui, "Indexing", ButtonIcon::Search, &mut open);
-                    ui.add_space(12.0);
+                .frame(Frame::window(&ctx.global_style())),
+                |ui| {
                     ui.label("Please wait until indexing is completed for best compatibility.");
                     ui.add_space(8.0);
                     if cx.model.kits[cx.model.active].scanning_entries {
@@ -701,20 +767,7 @@ impl Dialog for IndexingNotice {
                             .unwrap_or("Indexing tags...");
                         ui.label(RichText::new(label).strong());
                         if let Some(progress) = progress {
-                            let fraction = if progress.total == 0 {
-                                0.0
-                            } else {
-                                progress.processed as f32 / progress.total as f32
-                            };
-                            let text = if progress.total == 0 {
-                                "Discovering files...".to_owned()
-                            } else {
-                                format!(
-                                    "{} / {} files, {} tags",
-                                    progress.processed, progress.total, progress.matched
-                                )
-                            };
-                            draw_index_progress_bar(ui, 330.0, Some(fraction), &text);
+                            draw_index_progress_bar(ui, 330.0, Some(progress.fraction()), &progress.text());
                         }
                     } else if cx.model.kits[cx.model.active]
                         .index_jobs
@@ -726,13 +779,7 @@ impl Dialog for IndexingNotice {
                             .reference_progress
                             .as_ref()
                         {
-                            let fraction = if progress.total == 0 {
-                                0.0
-                            } else {
-                                progress.processed as f32 / progress.total as f32
-                            };
-                            let text = format!("{} / {} tags", progress.processed, progress.total);
-                            draw_index_progress_bar(ui, 330.0, Some(fraction), &text);
+                            draw_index_progress_bar(ui, 330.0, Some(progress.fraction()), &progress.text());
                         } else {
                             draw_index_progress_bar(
                                 ui,
@@ -759,7 +806,6 @@ impl Dialog for IndexingNotice {
 pub(in crate::app) fn draw_terminal_panel(
     cx: &Ctx,
     ui: &mut egui::Ui,
-    kit_tools: &mut KitsFeature,
     view: &mut KitView,
 ) {
     if view.terminal.open {
@@ -810,41 +856,48 @@ pub(in crate::app) fn draw_terminal_panel(
                                     )
                                     .clicked()
                                     {
-                                        kit_tools.terminal.lines.clear();
+                                        cx.send(KitsCommand::ClearTerminal);
                                     }
                                     let open_log_enabled =
-                                        kit_tools.terminal.last_log_path.is_some();
+                                        view.terminal.last_log_path.is_some();
                                     let mut open_log_button = ui.add_enabled(
                                         open_log_enabled,
                                         egui::Button::new(
                                             RichText::new("Open full log").small(),
                                         ),
                                     );
-                                    if let Some(path) = kit_tools.terminal.last_log_path.as_ref() {
+                                    if let Some(path) = view.terminal.last_log_path.as_ref() {
                                         open_log_button = open_log_button
                                             .on_hover_text(path.display().to_string());
                                     }
                                     if open_log_button.clicked()
-                                        && let Some(path) = kit_tools.terminal.last_log_path.clone()
+                                        && let Some(path) = view.terminal.last_log_path.clone()
                                         && let Err(error) = open_terminal_log(&path)
                                     {
-                                        cx.set_status(error);
+                                        cx.set_status(Status::error(error));
                                     }
-                                    if kit_tools.terminal.running {
-                                        if kit_tools.terminal.process.is_some()
+                                    if view.terminal.running {
+                                        if view.terminal.process.is_some()
                                             && ui.small_button("Stop").clicked()
                                         {
                                             cx.send(KitsCommand::StopTerminal);
                                         }
-                                        let running_label = kit_tools
+                                        let running_label = view
                                             .terminal
                                             .running_command
                                             .as_deref()
                                             .unwrap_or("running...");
-                                        ui.small(
-                                            RichText::new(running_label)
-                                                .color(subtle_dark())
-                                                .monospace(),
+                                        // Cut to the room left beside the
+                                        // buttons: a long `tool` command line
+                                        // otherwise grew over the title.
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(running_label)
+                                                    .color(subtle_dark())
+                                                    .monospace()
+                                                    .small(),
+                                            )
+                                            .truncate(),
                                         );
                                     }
                                 },
@@ -868,22 +921,22 @@ pub(in crate::app) fn draw_terminal_panel(
                             let button_w = 52.0;
                             let text_w = (ui.available_width() - button_w - 8.0).max(40.0);
                             let resp = ui.add_enabled(
-                                !kit_tools.terminal.running,
-                                crate::app::ui_kit::singleline_text_edit(&mut kit_tools.terminal.input)
+                                !view.terminal.running,
+                                crate::app::ui_kit::singleline_text_edit(&mut view.terminal.input)
                                     .desired_width(text_w)
                                     .font(egui::TextStyle::Monospace)
                                     .hint_text(placeholder_text("tool <command> …")),
                             );
-                            if kit_tools.terminal.refocus_input && !kit_tools.terminal.running {
+                            if view.terminal.refocus_input && !view.terminal.running {
                                 resp.request_focus();
-                                kit_tools.terminal.refocus_input = false;
+                                view.terminal.refocus_input = false;
                             }
                             let run_clicked = ui
-                                .add_enabled(!kit_tools.terminal.running, egui::Button::new("Run"))
+                                .add_enabled(!view.terminal.running, egui::Button::new("Run"))
                                 .clicked();
                             let enter = lost_focus_once(&resp)
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if resp.has_focus() && !kit_tools.terminal.running {
+                            if resp.has_focus() && !view.terminal.running {
                                 let recall = ui.input(|i| {
                                     if i.key_pressed(egui::Key::ArrowUp) {
                                         -1
@@ -894,7 +947,7 @@ pub(in crate::app) fn draw_terminal_panel(
                                     }
                                 });
                                 if recall != 0 {
-                                    kit_tools.terminal.recall_history(recall);
+                                    view.terminal.recall_history(recall);
                                     resp.request_focus();
                                 }
                             }
@@ -921,9 +974,9 @@ pub(in crate::app) fn draw_terminal_panel(
                             }),
                     )
                     .show(ui, |ui| {
-                        let want_scroll_bottom = kit_tools.terminal.scroll_to_bottom;
-                        kit_tools.terminal.scroll_to_bottom = false;
-                        draw_terminal_output(ui, &kit_tools.terminal.lines, want_scroll_bottom);
+                        let want_scroll_bottom = view.terminal.scroll_to_bottom;
+                        view.terminal.scroll_to_bottom = false;
+                        draw_terminal_output(ui, &view.terminal.lines, want_scroll_bottom);
                     });
             });
     }
@@ -936,6 +989,31 @@ pub(in crate::app) fn draw_terminal_panel(
 /// edit, save or second refactor in the meantime would be overwritten or
 /// would race it. Drawn last and in the foreground so no window or panel
 /// sits above it.
+/// A folder-operation lock's title, icon and the line under its progress
+/// bar, by what the lock is for.
+fn folder_lock_presentation(progress: &FolderRefactorUiState) -> (&str, ButtonIcon, &'static str) {
+    match progress.kind {
+        LockKind::Move => ("Moving Tag", ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        LockKind::Rename => ("Renaming Tag", ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        LockKind::Folder => (&progress.label, ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        // Preparing the bulk delete review only reads; say so, so it doesn't
+        // look like the delete has already started.
+        LockKind::DeleteReview => (
+            &progress.label,
+            ButtonIcon::Garbage,
+            "Finding the tags that reference these items. Nothing is deleted until you confirm.",
+        ),
+        LockKind::Port => (
+            &progress.label,
+            ButtonIcon::Port,
+            "Baboon is locked until the port finishes. Cancel takes out every tag ported so far.",
+        ),
+        LockKind::UndoPort => (&progress.label, ButtonIcon::Port, "Baboon is locked until the port is undone."),
+    }
+}
+
+const FOLDER_LOCK_NOTE: &str = "Baboon is locked until the folder operation finishes.";
+
 pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refactor: Option<&FolderRefactorUiState>, control: Option<&crate::app::tag_ops::folder_merge_review::MergeControl>) {
     let Some(progress) = folder_refactor else {
         return;
@@ -953,41 +1031,12 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
             ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
                 Frame::window(&ctx.global_style()).show(ui, |ui| {
                     ui.set_width(panel.width());
-                    let title = match progress.label.as_str() {
-                        "Moving tag" => "Moving Tag",
-                        "Renaming tag" => "Renaming Tag",
-                        label => label,
-                    };
-                    // Preparing the bulk delete review only reads; say so, so it
-                    // doesn't look like the delete has already started.
-                    let reviewing_delete = title == crate::app::tag_ops::folder_merge_review::DELETE_REVIEW_TITLE;
-                    let porting = title == crate::app::import::PORT_LOCK_TITLE;
-                    let undoing_port = title == crate::app::import::UNDO_PORT_LOCK_TITLE;
-                    let icon = if reviewing_delete {
-                        ButtonIcon::Garbage
-                    } else if porting || undoing_port {
-                        ButtonIcon::Port
-                    } else {
-                        ButtonIcon::FolderClosed
-                    };
-                    crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
-                    ui.add_space(4.0);
-                    let bar = match progress.progress {
-                        Some(value) => egui::ProgressBar::new(value.clamp(0.0, 1.0)),
-                        None => egui::ProgressBar::new(0.0).animate(true),
-                    };
-                    ui.add(bar.text(RichText::new(&progress.phase).color(text_dark())));
+                    let (title, icon, note) = folder_lock_presentation(progress);
+                    WindowHeader::new(title).icon(icon).gap(4.0).draw(ui);
+                    ui.add(folder_refactor_bar(progress).text(RichText::new(&progress.phase).color(text_dark())));
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(if reviewing_delete {
-                            "Finding the tags that reference these items. Nothing is deleted until you confirm."
-                        } else if porting {
-                            "Baboon is locked until the port finishes. Cancel takes out every tag ported so far."
-                        } else if undoing_port {
-                            "Baboon is locked until the port is undone."
-                        } else {
-                            "Baboon is locked until the folder operation finishes."
-                        })
+                        RichText::new(note)
                         .color(subtle_dark())
                         .small(),
                     );
@@ -1035,7 +1084,7 @@ pub(in crate::app) mod tests {
     ) -> std::time::Duration {
         let started = std::time::Instant::now();
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1056,7 +1105,7 @@ pub(in crate::app) mod tests {
     fn painted(ctx: &egui::Context, lines: &[TerminalLineEntry], bottom: bool) -> Vec<String> {
         LINES_BUILT.with(|built| built.set(0));
         let output = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1097,7 +1146,12 @@ pub(in crate::app) mod tests {
         // Scrolling animates over frames; land in one.
         ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
         painted(&ctx, &lines, true);
-        let bottom = (0..3).map(|_| painted(&ctx, &lines, false)).last().unwrap();
+        // Three frames, each painted (`.map(..).last()` style shortcuts can skip
+        // the side effects of all but the last).
+        let mut bottom = Vec::new();
+        for _ in 0..3 {
+            bottom = painted(&ctx, &lines, false);
+        }
         assert!(starts(&bottom, "19999: "), "the last line is in view");
         assert!(!starts(&bottom, "0: "));
         let built = LINES_BUILT.with(std::cell::Cell::get);
@@ -1124,14 +1178,14 @@ pub(in crate::app) mod tests {
         let mut app = Baboon::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
-            GuiPrefs::default(),
-            HashSet::new(),
+            &GuiPrefs::default(),
             None,
             TagNameIndex::default(),
             None,
         );
         if locked {
             app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                kind: crate::app::shell::LockKind::Folder,
                 label: "Renaming creep to shadow".to_owned(),
                 phase: "Moving files".to_owned(),
                 progress: Some(0.5),
@@ -1214,6 +1268,119 @@ pub(in crate::app) mod tests {
         app.editor.deferred_file_action.is_some()
     }
 
+    /// Clear in the terminal header goes through the command queue, as Close,
+    /// Stop and Run do, rather than editing the shared output mid-draw.
+    #[test]
+    fn the_terminal_clear_command_empties_the_output() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.handle_terminal_line("hello".to_owned());
+        assert!(!app.terminal().lines.is_empty());
+        app.apply_kits_command(KitsCommand::ClearTerminal, &ctx);
+        assert!(app.terminal().lines.is_empty());
+    }
+
+    /// The lock is titled and explained by its kind, not by its label's
+    /// words: a folder that happens to be named "tag" moving is a folder
+    /// move, and a tag move is titled as one whatever its label says.
+    #[test]
+    fn the_folder_lock_reads_its_kind_not_its_label() {
+        let lock = |kind, label: &str| FolderRefactorUiState {
+            kind,
+            label: label.to_owned(),
+            phase: String::new(),
+            progress: None,
+        };
+        let moving_tag = lock(LockKind::Move, "Moving tag");
+        assert_eq!(folder_lock_presentation(&moving_tag).0, "Moving Tag");
+        let folder_named_tag = lock(LockKind::Folder, "Moving tag");
+        assert_eq!(folder_lock_presentation(&folder_named_tag).0, "Moving tag");
+        let review = lock(LockKind::DeleteReview, "Deleting Items");
+        assert!(folder_lock_presentation(&review).2.contains("Nothing is deleted"));
+        let port = lock(LockKind::Port, crate::app::import::PORT_LOCK_TITLE);
+        assert!(folder_lock_presentation(&port).2.contains("Cancel takes out"));
+        let titled_like_a_port = lock(LockKind::Folder, crate::app::import::PORT_LOCK_TITLE);
+        assert_eq!(folder_lock_presentation(&titled_like_a_port).2, FOLDER_LOCK_NOTE);
+    }
+
+    /// A folder phase with no fraction does not keep the app redrawing every
+    /// frame behind the lock: it waits the progress pace between frames.
+    #[test]
+    fn an_indeterminate_folder_phase_redraws_at_the_progress_pace() {
+        let mut app = Baboon::for_test();
+        app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
+            label: "Moving folder".to_owned(),
+            phase: "Moving folder to deleted-tags".to_owned(),
+            progress: None,
+        });
+        let delay = crate::app::loose_fixture::repaint_delay_after(
+            &mut app,
+            |app, ui| draw_folder_refactor_lock(ui.ctx(), app.tag_ops.folder_refactor.as_ref(), None),
+            |_| {},
+        );
+        assert!(delay >= PROGRESS_REPAINT / 2, "redraws every {delay:?}");
+    }
+
+    /// A long status is cut to the room the row has left, so it cannot run
+    /// under the right-anchored labels.
+    #[test]
+    fn a_long_status_is_cut_to_the_room_left_in_the_row() {
+        let ctx = egui::Context::default();
+        let status = "Could not save: ".to_owned() + &"C:\\Halo\\tags\\objects\\".repeat(40);
+        let mut width = 0.0;
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| {
+                let before = ui.cursor().left();
+                status_text_label(ui, &Status::error(status.clone()), 200.0);
+                width = ui.cursor().left() - before;
+            });
+        });
+        assert!(width <= 200.0 + ctx.global_style().spacing.item_spacing.x + 0.5, "the status took {width}");
+    }
+
+    /// A deferred action runs in the kit it was asked for in, even if a
+    /// worker result moved focus in between, and is dropped once that kit has
+    /// closed rather than acting on whichever kit is active.
+    #[test]
+    fn a_deferred_action_runs_in_the_kit_it_was_asked_for_in() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let first = app.model.kits[0].id;
+        let second = app.add_kit();
+        app.focus_kit(0);
+        app.defer_file_action(DeferredFileAction::CloseCurrentTab, &ctx);
+        app.focus_kit(1);
+        app.run_deferred_file_action(&ctx);
+        assert_eq!(app.model.active_kit_id(), first);
+
+        app.focus_kit(1);
+        app.defer_file_action(DeferredFileAction::CloseCurrentTab, &ctx);
+        app.remove_kit(second);
+        app.model.clear_status();
+        app.run_deferred_file_action(&ctx);
+        assert!(app.editor.deferred_file_action.is_none());
+        assert_eq!(app.model.status, "The editing kit this was asked for in has closed.");
+    }
+
+    /// Press F5 with no loose folder loaded; whether the browser answered.
+    fn f5_reaches_the_browser(locked: bool) -> bool {
+        let mut app = app(locked);
+        let ctx = egui::Context::default();
+        let _ = crate::app::run_ui_test(
+            &ctx,
+            input(vec![egui::Event::Key {
+                key: egui::Key::F5,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            |_| app.prepare_root_frame(&ctx),
+        );
+        app.model.status == "No loose tag folder is loaded"
+    }
+
     #[test]
     fn shortcuts_do_not_run_while_locked() {
         assert!(
@@ -1224,6 +1391,8 @@ pub(in crate::app) mod tests {
             !ctrl_s_queues_save(true),
             "Ctrl+S must not run under the lock"
         );
+        assert!(f5_reaches_the_browser(false), "control: F5 reaches the browser unlocked");
+        assert!(!f5_reaches_the_browser(true), "F5 must not reach the browser under the lock");
     }
 
     // A confirmed colour or function popup edits the kit it was opened from.
@@ -1323,7 +1492,7 @@ pub(in crate::app) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Ctrl+F opens Find on the frame the key is pressed, before Find draws.
+    /// Ctrl+H opens Replace before it draws, and Ctrl+F switches back.
     #[test]
     fn ctrl_h_opens_replace_before_it_draws_and_ctrl_f_switches_back() {
         let mut app = Baboon::for_test();
@@ -1338,6 +1507,7 @@ pub(in crate::app) mod tests {
         }
     }
 
+    /// Ctrl+F opens Find on the frame the key is pressed, before Find draws.
     #[test]
     fn ctrl_f_opens_find_before_it_draws() {
         let mut app = Baboon::for_test();

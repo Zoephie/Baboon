@@ -5,7 +5,7 @@
 
 use blam_tags::TagFile;
 
-use super::super::common::fields::{has_flag, object_block};
+use crate::app::model_preview::common::fields::{has_flag, object_block};
 use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
 
 /// `set_depth_biases(DynamicLightShadowBias, DynamicLightShadowSlopeScaledBias)`
@@ -28,11 +28,13 @@ pub(crate) const DIRECT_FLOOR: f32 = 0.3;
 
 /// `RenderObjectGetShadowTypeFromObjectDefinition` (X360 0x83ABF928, MCC
 /// 0x1408A64A0) for the third-person path: a lightmap shadow (types 2, 3, 4).
-/// `hires` is type 4, which `CalculateShadowMode` gives its own map and the
-/// apply without its normal test (explicit 87).
+/// `blob` is type 4, the game's blob shadow (`render_object_has_blob_shadow`):
+/// its own resolution-throttled pass (`render_third_person_shadows`
+/// 0x83A98D18, `compute_object_shadow_resolution`) and the apply without its
+/// normal test (explicit 87).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct H4ShadowCaster {
-    pub(crate) hires: bool,
+    pub(crate) blob: bool,
 }
 
 pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
@@ -43,22 +45,56 @@ pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
     let mode = holder
         .read_enum_option("lightmap shadow mode")
         .unwrap_or_default();
-    shadow_type(&mode, &object.group().tag.to_be_bytes())
-        .filter(|kind| matches!(kind, 2..=4))
-        .map(|kind| H4ShadowCaster { hires: kind == 4 })
+    let kind = shadow_type(&mode, object.group().tag.to_be_bytes());
+    kind.has_lightmap().then_some(H4ShadowCaster {
+        blob: kind == ShadowType::LightmapBlob,
+    })
 }
 
-/// The shadow type by `lightmap shadow mode` and object group.
-fn shadow_type(mode: &str, group: &[u8; 4]) -> Option<u8> {
+/// `RenderObjectGetShadowTypeFromObjectDefinition`'s result, the game's
+/// `ObjectShadowType` (H4 X360 debug 0x83ABF928): which of the dynamic and
+/// lightmap shadows an object casts — `render_object_has_dynamic_shadow` is
+/// types 1 and 2, `render_object_has_lightmap_shadow` types 2, 3 and 4.
+/// [`Self::LightmapBlob`] (type 4) is the blob shadow
+/// (`render_object_has_blob_shadow`), drawn in its own resolution-throttled
+/// pass; a BSP flagged "make all shadows blob" treats every object so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShadowType {
+    None = 0,
+    Dynamic = 1,
+    DynamicAndLightmap = 2,
+    /// No `lightmap shadow mode` gives it with no cinematic or object flags.
+    #[cfg_attr(not(test), expect(dead_code, reason = "named for has_lightmap; no mode the preview reads gives it"))]
+    Lightmap = 3,
+    LightmapBlob = 4,
+}
+
+impl ShadowType {
+    /// Types 2, 3 and 4: the third-person (lightmap) shadow.
+    fn has_lightmap(self) -> bool {
+        matches!(self, Self::DynamicAndLightmap | Self::Lightmap | Self::LightmapBlob)
+    }
+
+    /// Types 1 and 2: the dynamic shadow.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the preview draws no dynamic shadow; kept beside has_lightmap as 0x83ABF928's callers read it"))]
+    fn has_dynamic(self) -> bool {
+        matches!(self, Self::Dynamic | Self::DynamicAndLightmap)
+    }
+}
+
+/// The shadow type by `lightmap shadow mode` and object group, with no
+/// cinematic and no object flags (the mapping 0x83ABF928 makes, by object type index: weapon 2 and crate 11 give 4, machine 7 gives 1; equipment 3, projectile 5 and sound_scenery 10 never cast). No mode
+/// gives type 3.
+fn shadow_type(mode: &str, group: [u8; 4]) -> ShadowType {
     match mode {
-        "default" => match group {
-            b"bipd" | b"vehi" => Some(2),
-            b"weap" | b"bloc" => Some(4),
-            b"mach" => Some(1),
-            _ => None,
+        "default" => match &group {
+            b"bipd" | b"vehi" => ShadowType::DynamicAndLightmap,
+            b"weap" | b"bloc" => ShadowType::LightmapBlob,
+            b"mach" => ShadowType::Dynamic,
+            _ => ShadowType::None,
         },
-        "always" | "blur" => (!matches!(group, b"eqip" | b"proj" | b"ssce")).then_some(2),
-        _ => None,
+        "always" | "blur" if !matches!(&group, b"eqip" | b"proj" | b"ssce") => ShadowType::DynamicAndLightmap,
+        _ => ShadowType::None,
     }
 }
 
@@ -154,21 +190,26 @@ mod tests {
 
     #[test]
     fn bipeds_vehicles_weapons_and_crates_cast_by_default() {
-        assert_eq!(shadow_type("default", b"bipd"), Some(2));
+        assert_eq!(shadow_type("default", *b"bipd"), ShadowType::DynamicAndLightmap);
         assert_eq!(
-            shadow_type("default", b"weap"),
-            Some(4),
-            "weapons and crates take the high resolution map"
+            shadow_type("default", *b"weap"),
+            ShadowType::LightmapBlob,
+            "weapons and crates take the blob shadow"
         );
         assert_eq!(
-            shadow_type("default", b"mach"),
-            Some(1),
+            shadow_type("default", *b"mach"),
+            ShadowType::Dynamic,
             "a machine's shadow is dynamic, not this one"
         );
-        assert_eq!(shadow_type("default", b"scen"), None);
-        assert_eq!(shadow_type("always", b"scen"), Some(2));
-        assert_eq!(shadow_type("always", b"eqip"), None);
-        assert_eq!(shadow_type("never", b"bipd"), None);
+        assert!(!ShadowType::Dynamic.has_lightmap() && ShadowType::Dynamic.has_dynamic());
+        assert!(ShadowType::DynamicAndLightmap.has_lightmap() && ShadowType::DynamicAndLightmap.has_dynamic());
+        assert!(ShadowType::Lightmap.has_lightmap() && !ShadowType::Lightmap.has_dynamic());
+        assert!(ShadowType::LightmapBlob.has_lightmap() && !ShadowType::LightmapBlob.has_dynamic());
+        assert!(!ShadowType::None.has_lightmap() && !ShadowType::None.has_dynamic());
+        assert_eq!(shadow_type("default", *b"scen"), ShadowType::None);
+        assert_eq!(shadow_type("always", *b"scen"), ShadowType::DynamicAndLightmap);
+        assert_eq!(shadow_type("always", *b"eqip"), ShadowType::None);
+        assert_eq!(shadow_type("never", *b"bipd"), ShadowType::None);
     }
 
     /// The sphere sits in the box: its top on the light plane at clip depth
@@ -214,7 +255,7 @@ mod tests {
     }
 
     /// The Chief casts as a biped; the assault rifle, a weapon left at
-    /// `default`, casts on the high resolution map.
+    /// `default`, casts the blob shadow.
     #[test]
     fn the_kits_chief_and_rifle_cast() {
         use crate::app::export::geometry::load_referenced_tag_from_source;
@@ -222,7 +263,7 @@ mod tests {
             return;
         };
         let load = |path: &str, extension: &str, group: &[u8; 4]| {
-            load_referenced_tag_from_source(&source, path, extension, group).unwrap()
+            load_referenced_tag_from_source(&source, path, extension, *group).unwrap()
         };
         let chief = load(
             "objects\\characters\\storm_masterchief\\storm_masterchief",
@@ -231,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             h4_shadow_caster(&chief),
-            Some(H4ShadowCaster { hires: false })
+            Some(H4ShadowCaster { blob: false })
         );
         let rifle = load(
             "objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle",
@@ -240,7 +281,7 @@ mod tests {
         );
         assert_eq!(
             h4_shadow_caster(&rifle),
-            Some(H4ShadowCaster { hires: true })
+            Some(H4ShadowCaster { blob: true })
         );
     }
 }

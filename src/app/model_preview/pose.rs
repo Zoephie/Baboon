@@ -19,7 +19,7 @@
 //! about forward and its angle off the plane square to left; a limited
 //! hinge's turn about up, measured from left.
 
-use super::RenderModelPreviewNode;
+use crate::app::model_preview::data::RenderModelPreviewNode;
 use super::common::fields::elements;
 use blam_tags::math::{Matrix4, RealQuaternion, RealVector3d};
 use crate::core::game::GameId;
@@ -44,6 +44,11 @@ pub(crate) struct PoseEdit {
     pub selection: BTreeSet<usize>,
     /// The drag under way: the joint dragged.
     pub dragging: Option<PoseDrag>,
+    /// Each selected joint's scale at a scale drag's press, which the drag
+    /// scales from: every joint keeps its own proportion to the pointer, so
+    /// one held at [`SCALE_RANGE`]'s end comes back as it was. Empty with no
+    /// scale drag under way.
+    pub scales_at_press: BTreeMap<usize, f32>,
     /// How many nodes above a dragged joint turn to follow it: its parent
     /// alone at 1. Set in the pose strip, or while dragging with `[` and
     /// `]` or the wheel; a joint with fewer above it turns all it has.
@@ -59,9 +64,25 @@ pub(crate) struct PoseEdit {
     pub pins: BTreeMap<usize, [f32; 3]>,
     /// How far the skeleton's roots are moved, in model space.
     pub offset: [f32; 3],
-    /// The geometry the turns are for (`ModelPreviewData::geometry_id`);
-    /// another model's nodes start unposed.
-    pub geometry: u64,
+    /// The skeleton the turns are for ([`skeleton_key`]): a reload of the
+    /// same model (a weapon pick, Game Shaders, a level of detail) keeps the
+    /// pose, and another skeleton's nodes start unposed.
+    pub skeleton: u64,
+}
+
+/// What identifies a skeleton across reloads: its node count, and each
+/// node's name and parent in order. A pose's node indices mean the same
+/// joints for any load with the same key, whatever its geometry id.
+pub(crate) fn skeleton_key(nodes: &[RenderModelPreviewNode]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    nodes.len().hash(&mut hasher);
+    for node in nodes {
+        node.name.hash(&mut hasher);
+        node.parent.hash(&mut hasher);
+    }
+    // 0 is the key of no pose yet.
+    hasher.finish().max(1)
 }
 
 /// A joint being dragged.
@@ -100,16 +121,15 @@ pub(crate) struct ScaleGrab {
     pub centre: [f32; 2],
     /// The pointer's distance from it at the press, in points.
     pub press: f32,
-    /// The joint's scale at the press.
-    pub from: f32,
 }
 
 impl ScaleGrab {
-    /// The scale the drag asks for with the pointer at `pointer`, held
-    /// within [`SCALE_RANGE`].
-    pub(crate) fn scale(&self, pointer: [f32; 2]) -> f32 {
+    /// How many times its scale at the press the pointer at `pointer` asks
+    /// of each joint the drag takes, unclamped ([`PoseEdit::scale_from_press`]
+    /// holds each within [`SCALE_RANGE`]).
+    pub(crate) fn factor(&self, pointer: [f32; 2]) -> f32 {
         let distance = (pointer[0] - self.centre[0]).hypot(pointer[1] - self.centre[1]);
-        (self.from * distance / self.press.max(1.0)).clamp(SCALE_RANGE[0], SCALE_RANGE[1])
+        distance / self.press.max(1.0)
     }
 }
 
@@ -243,13 +263,14 @@ impl Default for PoseEdit {
             selected: None,
             selection: BTreeSet::new(),
             dragging: None,
+            scales_at_press: BTreeMap::new(),
             chain: DEFAULT_CHAIN,
             limits: true,
             gizmo: GizmoMode::Move,
             local: false,
             pins: BTreeMap::new(),
             offset: [0.0; 3],
-            geometry: 0,
+            skeleton: 0,
         }
     }
 }
@@ -283,19 +304,25 @@ impl PoseEdit {
         }
     }
 
-    /// Unposed, for `geometry`'s nodes, if the turns are another model's.
-    pub(crate) fn follow(&mut self, geometry: u64) {
-        if self.geometry != geometry {
+    /// Unposed, for `nodes`, if the turns are another skeleton's.
+    pub(crate) fn follow(&mut self, nodes: &[RenderModelPreviewNode]) {
+        let skeleton = skeleton_key(nodes);
+        if self.skeleton != skeleton {
             *self = Self {
                 on: self.on,
                 chain: self.chain,
                 limits: self.limits,
                 gizmo: self.gizmo,
                 local: self.local,
-                geometry,
+                skeleton,
                 ..Self::default()
             };
         }
+    }
+
+    /// Whether the turns are for `nodes`' skeleton.
+    pub(crate) fn is_for(&self, nodes: &[RenderModelPreviewNode]) -> bool {
+        self.skeleton == skeleton_key(nodes)
     }
 
     /// Every turn, scale, move and pin undone.
@@ -305,6 +332,23 @@ impl PoseEdit {
         self.pins.clear();
         self.offset = [0.0; 3];
         self.dragging = None;
+        self.scales_at_press.clear();
+    }
+
+    /// Note each of `joints`' scales as a scale drag presses.
+    pub(crate) fn press_scales(&mut self, joints: &[usize]) {
+        self.scales_at_press = joints.iter().map(|&joint| (joint, self.scale_of(joint))).collect();
+    }
+
+    /// Scale each of `joints` to its scale at the press times `factor`,
+    /// held within [`SCALE_RANGE`]: where the drag is depends only on the
+    /// pointer, never on the way it came. A joint the press didn't note
+    /// scales from where it is.
+    pub(crate) fn scale_from_press(&mut self, joints: &[usize], factor: f32) {
+        for &joint in joints {
+            let from = self.scales_at_press.get(&joint).copied().unwrap_or_else(|| self.scale_of(joint));
+            self.set_scale(joint, from * factor);
+        }
     }
 
     /// Every selected joint, the active one among them, in node order.
@@ -383,6 +427,16 @@ impl PoseEdit {
     }
 }
 
+/// The parent of node `index`, taken only where it comes before the node,
+/// as the games store skeletons: a malformed parent list then reads as a
+/// root rather than a loop, and every walk of the hierarchy agrees on it.
+fn parent_of(nodes: &[RenderModelPreviewNode], index: usize) -> Option<usize> {
+    nodes
+        .get(index)
+        .and_then(|node| usize::try_from(node.parent).ok())
+        .filter(|&parent| parent < index)
+}
+
 /// Whether `node` is `ancestor` or hangs anywhere below it.
 pub(crate) fn descends(nodes: &[RenderModelPreviewNode], node: usize, ancestor: usize) -> bool {
     let mut at = node;
@@ -391,7 +445,7 @@ pub(crate) fn descends(nodes: &[RenderModelPreviewNode], node: usize, ancestor: 
         if at == ancestor {
             return true;
         }
-        match nodes.get(at).and_then(|node| usize::try_from(node.parent).ok()).filter(|&parent| parent < at) {
+        match parent_of(nodes, at) {
             Some(parent) => at = parent,
             None => return false,
         }
@@ -421,14 +475,14 @@ pub(in crate::app::model_preview) fn apply(
     matrices: &mut [Matrix4],
     edit: &PoseEdit,
 ) {
+    #[cfg(test)]
+    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::POSE_APPLY_CALLS);
     if !edit.is_posed() {
         return;
     }
     let before = matrices.to_vec();
-    for (index, node) in nodes.iter().enumerate().take(matrices.len()) {
-        let parent = usize::try_from(node.parent)
-            .ok()
-            .filter(|&parent| parent < index);
+    for index in 0..nodes.len().min(matrices.len()) {
+        let parent = parent_of(nodes, index);
         // Its transform relative to its parent, as posed beneath.
         let local = match parent {
             Some(parent) => before[parent].inverse() * before[index],
@@ -480,10 +534,8 @@ pub(crate) fn twist(
     let Some(at) = matrices.get(joint).map(Matrix4::translation) else {
         return;
     };
-    let child = nodes
-        .iter()
-        .position(|node| usize::try_from(node.parent).ok() == Some(joint));
-    let parent = usize::try_from(nodes[joint].parent).ok();
+    let child = (0..nodes.len()).find(|&index| parent_of(nodes, index) == Some(joint));
+    let parent = parent_of(nodes, joint);
     let bone = match (child, parent) {
         (Some(child), _) => sub(matrices[child].translation(), at),
         (None, Some(parent)) => sub(at, matrices[parent].translation()),
@@ -526,7 +578,7 @@ pub(crate) fn rotate(
         return;
     }
     let along = RealVector3d { i: axis[0], j: axis[1], k: axis[2] };
-    let parent = usize::try_from(nodes[joint].parent).ok();
+    let parent = parent_of(nodes, joint);
     edit.turn_by(
         joint,
         parent.and_then(|parent| matrices.get(parent)),
@@ -568,11 +620,7 @@ pub(crate) fn chain_above(
     let mut chain = Vec::new();
     let mut at = joint;
     while chain.len() < links {
-        let Some(parent) = nodes
-            .get(at)
-            .and_then(|node| usize::try_from(node.parent).ok())
-            .filter(|&parent| parent < nodes.len())
-        else {
+        let Some(parent) = parent_of(nodes, at) else {
             break;
         };
         chain.push(parent);
@@ -686,11 +734,7 @@ fn refine(
                     if norm(from) < 1e-6 || norm(to) < 1e-6 {
                         continue;
                     }
-                    let cross = [
-                        from[1] * to[2] - from[2] * to[1],
-                        from[2] * to[0] - from[0] * to[2],
-                        from[0] * to[1] - from[1] * to[0],
-                    ];
+                    let cross = super::common::math::cross(from, to);
                     let sine = cross.iter().zip(&axis).map(|(a, b)| a * b).sum::<f32>();
                     let cosine = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>();
                     let axis = RealVector3d {
@@ -995,8 +1039,7 @@ pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: 
         .iter()
         .map(|node| node.read_string_id("name").unwrap_or_default())
         .collect();
-    let real =
-        |holder: &TagStruct<'_>, name: &str| holder.read_real(name).unwrap_or(0.0).to_radians();
+    let real = |holder: &TagStruct<'_>, name: &str| limit_radians(holder.read_real(name));
     let ordered = |low: f32, high: f32| [low.min(high), low.max(high)];
     let negated = |low: f32, high: f32| ordered(-low, -high);
     // Reach's and Halo 4's: a quarter turn at most either side of straight,
@@ -1036,6 +1079,15 @@ pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: 
         limits.extend(read_bodies(&constraint, &names, kind));
     }
     limits
+}
+
+/// A limit's degrees in radians, 0 for one missing or not finite: a NaN
+/// bound would make every `clamp` on the limit panic mid-drag.
+fn limit_radians(degrees: Option<f32>) -> f32 {
+    degrees
+        .filter(|degrees| degrees.is_finite())
+        .unwrap_or(0.0)
+        .to_radians()
 }
 
 /// A constraint's `constraint bodies`: its two nodes and their frames.
@@ -1280,6 +1332,29 @@ mod tests {
     use super::*;
     use blam_tags::math::RealPoint3d;
 
+    #[test]
+    fn a_chain_stops_at_a_parent_that_does_not_come_before_its_child() {
+        // Node 2 names node 3 as its parent, and node 3 names node 2: a loop
+        // the walks that pose the skeleton read as two roots.
+        let nodes: Vec<RenderModelPreviewNode> = [-1, 0, 3, 2]
+            .iter()
+            .enumerate()
+            .map(|(index, &parent)| RenderModelPreviewNode { name: format!("node {index}"), parent, ..Default::default() })
+            .collect();
+        assert_eq!(chain_above(&nodes, 2, 8), Vec::<usize>::new());
+        assert_eq!(chain_above(&nodes, 3, 8), [2]);
+        assert_eq!(chain_above(&nodes, 1, 8), [0]);
+        assert!(!descends(&nodes, 2, 3));
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_number_reads_as_straight() {
+        assert_eq!(limit_radians(Some(f32::NAN)), 0.0);
+        assert_eq!(limit_radians(Some(f32::INFINITY)), 0.0);
+        assert_eq!(limit_radians(None), 0.0);
+        assert!((limit_radians(Some(90.0)) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
     /// A point as the math types take it.
     fn point(position: [f32; 3]) -> RealPoint3d {
         RealPoint3d {
@@ -1287,27 +1362,6 @@ mod tests {
             y: position[1],
             z: position[2],
         }
-    }
-
-    /// A chain of three nodes a unit apart along x, as bind matrices.
-    fn chain() -> (Vec<RenderModelPreviewNode>, Vec<Matrix4>) {
-        let nodes: Vec<RenderModelPreviewNode> = (0..3)
-            .map(|index| RenderModelPreviewNode {
-                name: format!("node {index}"),
-                parent: index as i16 - 1,
-                ..Default::default()
-            })
-            .collect();
-        let matrices = (0..3)
-            .map(|index| {
-                Matrix4::from_loc_rot_scale(
-                    point([index as f32, 0.0, 0.0]),
-                    RealQuaternion::IDENTITY,
-                    1.0,
-                )
-            })
-            .collect();
-        (nodes, matrices)
     }
 
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -1333,7 +1387,6 @@ mod tests {
     /// right-handed twist of −8° is within, one of +8° is held at none.
     #[test]
     fn a_ragdolls_twist_is_held_in_havoks_measure() {
-        let degrees = |value: f32| value.to_radians();
         let twist_of = |turn: RealQuaternion| 2.0 * turn.i.atan2(turn.w);
         let range = [0.0, degrees(10.0)];
         let quarter = std::f32::consts::FRAC_PI_2;
@@ -1356,17 +1409,27 @@ mod tests {
     }
 
     /// A stock character's nodes, bind pose and limits, read as its game
-    /// reads them; none without the game's kit.
+    /// reads them; none without the game's kit. With the kit set, a physics
+    /// model that will not load fails the test rather than skipping it.
     fn stock_limits(game: GameId, path: &str) -> Option<(Vec<RenderModelPreviewNode>, Vec<Matrix4>, Vec<ResolvedLimit>)> {
+        use crate::app::model_preview::{state::ModelPreviewState, animation::pose_beneath};
+        let (data, limits) = stock_rig(game, path)?;
+        let base = pose_beneath(&data, &ModelPreviewState::default());
+        Some((data.preview.nodes.clone(), base, limits))
+    }
+
+    /// The kit's render model at `path` as the panel loads it, and its
+    /// physics model's limits resolved on its nodes; `None` without the kit.
+    fn stock_rig(game: GameId, path: &str) -> Option<(crate::app::model_preview::data::ModelPreviewData, Vec<ResolvedLimit>)> {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, pose_beneath};
         let (root, source) = (kit_root(game)?, kit_source(game)?);
-        let physics = TagReader::new(&source).load(path, "physics_model", b"phmo").ok()?;
-        let data = kit_preview(&root, game, path, "render_model", b"mode");
-        let base = pose_beneath(&data, &ModelPreviewState::default());
+        let physics = TagReader::new(&source)
+            .load(path, "physics_model", *b"phmo")
+            .unwrap_or_else(|error| panic!("{game:?} {path}.physics_model: {error}"));
+        let data = kit_preview(&root, game, path, "render_model", *b"mode");
         let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
-        Some((data.preview.nodes.clone(), base, limits))
+        Some((data, limits))
     }
 
     /// `node` turned by `angle` about the world `axis`, over `edit`.
@@ -1386,9 +1449,11 @@ mod tests {
     /// each joint's child first, which the hold turns, not the parent.
     #[test]
     fn every_games_elbows_and_knees_bend_the_way_they_bend() {
-        let mut tried = 0;
         for (game, path) in stock_characters() {
             let Some((nodes, base, limits)) = stock_limits(game, path) else { continue };
+            // Counted per game: one game's two elbows and two knees must not
+            // stand in for another whose limits resolve none.
+            let mut tried = 0;
             for limit in &limits {
                 let LimitKind::Hinge { .. } = limit.kind else { continue };
                 let name = nodes[limit.moving].name.to_ascii_lowercase();
@@ -1438,9 +1503,7 @@ mod tests {
                 );
                 tried += 1;
             }
-        }
-        if tried > 0 {
-            assert!(tried >= 4, "the elbows and knees were found: {tried}");
+            assert!(tried >= 4, "{game:?}: the elbows and knees were found: {tried}");
         }
     }
 
@@ -1511,7 +1574,7 @@ mod tests {
     /// joint and all below it; a plain click selects one alone.
     #[test]
     fn the_selection_adds_takes_out_and_takes_all_below() {
-        let (nodes, _) = chain();
+        let (nodes, _) = line(3);
         let mut edit = PoseEdit::default();
         edit.select_only(Some(0));
         edit.toggle_selected(2);
@@ -1548,7 +1611,7 @@ mod tests {
     /// up: the tip swings a half turn round from where it pointed.
     #[test]
     fn nested_turns_add_up() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         for joint in [1, 2] {
             rotate(&nodes, &base, &mut edit, joint, GLOBAL_AXES[2], std::f32::consts::FRAC_PI_2, &[]);
@@ -1564,11 +1627,11 @@ mod tests {
     /// Back to 1, nothing is scaled; Reset undoes a scale.
     #[test]
     fn a_scale_carries_down_and_leaves_the_joint_where_it_stands() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         edit.set_scale(1, 2.0);
         assert!(edit.is_posed());
-        let mut matrices = base.clone();
+        let mut matrices = base;
         apply(&nodes, &mut matrices, &edit);
         assert!(near(matrices[0].translation(), [0.0; 3]));
         assert!(near(matrices[1].translation(), [1.0, 0.0, 0.0]));
@@ -1586,7 +1649,7 @@ mod tests {
     /// now are: a target only the longer bone can reach is reached.
     #[test]
     fn a_scaled_chain_reaches_with_its_scaled_lengths() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         edit.set_scale(1, 2.0);
         // 2.6 from the root: past the unscaled reach of 2, in the scaled 3.
@@ -1602,17 +1665,40 @@ mod tests {
     /// is twice the scale it began with; in to the joint stops at the least.
     #[test]
     fn the_scale_grab_scales_by_the_pointers_distance() {
-        let grab = ScaleGrab { centre: [10.0, 10.0], press: 50.0, from: 1.5 };
-        assert!((grab.scale([110.0, 10.0]) - 3.0).abs() < 1e-5);
-        assert!((grab.scale([10.0, 35.0]) - 0.75).abs() < 1e-5);
-        assert_eq!(grab.scale([10.0, 10.0]), SCALE_RANGE[0]);
+        let grab = ScaleGrab { centre: [10.0, 10.0], press: 50.0 };
+        let mut edit = PoseEdit::default();
+        edit.set_scale(0, 1.5);
+        edit.press_scales(&[0]);
+        let mut scale_at = |pointer: [f32; 2]| {
+            edit.scale_from_press(&[0], grab.factor(pointer));
+            edit.scale_of(0)
+        };
+        assert!((scale_at([110.0, 10.0]) - 3.0).abs() < 1e-5);
+        assert!((scale_at([10.0, 35.0]) - 0.75).abs() < 1e-5);
+        assert_eq!(scale_at([10.0, 10.0]), SCALE_RANGE[0]);
+    }
+
+    /// Several joints scaled together each keep their own scale from the
+    /// press: one held at the most comes back as it was once the drag
+    /// returns, not the active joint's ratio applied to where it got stuck.
+    #[test]
+    fn joints_scaled_together_each_scale_from_the_press() {
+        let mut edit = PoseEdit::default();
+        edit.set_scale(2, 10.0);
+        edit.press_scales(&[1, 2]);
+        edit.scale_from_press(&[1, 2], 3.0);
+        assert_eq!(edit.scale_of(1), 3.0);
+        assert_eq!(edit.scale_of(2), SCALE_RANGE[1], "held at the most");
+        edit.scale_from_press(&[1, 2], 1.0);
+        assert_eq!(edit.scale_of(1), 1.0);
+        assert_eq!(edit.scale_of(2), 10.0, "back as it was at the press");
     }
 
     /// Turning the middle node a quarter about up swings the tip round it
     /// and keeps every bone's length; the root stays.
     #[test]
     fn a_turn_swings_what_hangs_below_and_keeps_lengths() {
-        let (nodes, mut matrices) = chain();
+        let (nodes, mut matrices) = line(3);
         let mut edit = PoseEdit::default();
         let quarter = swing([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]).unwrap();
         edit.turn_by(1, Some(&matrices[0].clone()), quarter);
@@ -1630,13 +1716,13 @@ mod tests {
     /// parent turns beneath it, as over an animation.
     #[test]
     fn a_turn_rides_its_parent() {
-        let (nodes, bind) = chain();
+        let (nodes, bind) = line(3);
         let mut edit = PoseEdit::default();
         let quarter = swing([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]).unwrap();
         edit.turn_by(1, Some(&bind[0].clone()), quarter);
         // Beneath, the root turns a quarter about up too.
         let root_turn = swing([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
-        let mut matrices: Vec<Matrix4> = bind.clone();
+        let mut matrices: Vec<Matrix4> = bind;
         let mut animated = PoseEdit::default();
         animated.turn_by(0, None, root_turn);
         apply(&nodes, &mut matrices, &animated);
@@ -1649,19 +1735,32 @@ mod tests {
         );
     }
 
-    /// Another model's nodes start unposed; the same one keeps its pose.
+    /// Another skeleton's nodes start unposed; a reload of the same one (a
+    /// new geometry id, the same nodes) keeps its pose.
     #[test]
-    fn a_pose_belongs_to_its_geometry() {
+    fn a_pose_belongs_to_its_skeleton() {
+        let node = |name: &str, parent: i16| RenderModelPreviewNode {
+            name: name.into(),
+            parent,
+            bind_rotation: [0.0, 0.0, 0.0, 1.0],
+            bind_translation: [0.0; 3],
+            inverse_bind: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        };
+        let skeleton = vec![node("pelvis", -1), node("spine", 0)];
         let mut edit = PoseEdit {
             on: true,
-            geometry: 1,
             ..Default::default()
         };
-        edit.turns.insert(0, RealQuaternion::IDENTITY);
-        edit.follow(1);
-        assert!(edit.is_posed());
-        edit.follow(2);
-        assert!(!edit.is_posed() && edit.on);
+        edit.follow(&skeleton);
+        edit.turns.insert(1, RealQuaternion::IDENTITY);
+        edit.follow(&skeleton.clone());
+        assert!(edit.is_posed() && edit.is_for(&skeleton), "reloaded: kept");
+        let other = vec![node("pelvis", -1), node("head", 0)];
+        assert!(!edit.is_for(&other));
+        edit.follow(&other);
+        assert!(!edit.is_posed() && edit.on, "another skeleton starts unposed");
+        let reparented = vec![node("pelvis", -1), node("head", -1)];
+        assert!(!edit.is_for(&reparented), "the parents are part of it");
     }
 
     /// With `BLAM_TEST_H3EK`: the Chief's arm dragged up, unanimated. Every
@@ -1671,7 +1770,7 @@ mod tests {
     fn a_dragged_arm_keeps_every_bone_and_skins_the_mesh() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
         use crate::app::model_preview::{
-            ModelPreviewState, animation_skinning_rows, armature_node_matrices,
+            state::ModelPreviewState, animation::{animation_skinning_rows, armature_node_matrices},
         };
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else {
@@ -1682,10 +1781,10 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let nodes = &data.preview.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (upperarm, hand) = (find("r_upperarm"), find("r_hand"));
@@ -1696,7 +1795,7 @@ mod tests {
         );
         let parent = usize::try_from(nodes[upperarm].parent)
             .ok()
-            .map(|parent| bind[parent].clone());
+            .map(|parent| bind[parent]);
         let pivot = bind[upperarm].translation();
         let elbow = bind[find("r_forearm")].translation();
         let raised = [elbow[0], elbow[1], elbow[2] + 0.2];
@@ -1826,7 +1925,9 @@ mod tests {
     #[test]
     fn the_chiefs_hand_reaches_with_its_arm() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let Some(root) = kit_root(GameId::Halo3) else {
             return;
@@ -1836,10 +1937,10 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let nodes = &data.preview.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let hand = find("r_hand");
@@ -1957,7 +2058,9 @@ mod tests {
     fn the_chiefs_elbow_keeps_to_its_hinge() {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
         let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
         else {
@@ -1968,7 +2071,7 @@ mod tests {
             .load(
                 "objects\\characters\\masterchief\\masterchief",
                 "physics_model",
-                b"phmo",
+                *b"phmo",
             )
             .unwrap();
         let limits = read_joint_limits(&physics, Some(GameId::Halo3));
@@ -1984,7 +2087,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let nodes = &data.preview.nodes;
         let resolved = resolve_limits(nodes, &limits);
@@ -2004,7 +2107,7 @@ mod tests {
             panic!("the elbow is a hinge")
         };
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let base = pose_beneath(&data, &state);
         let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
         let shoulder = base[find("r_upperarm")].translation();
@@ -2044,10 +2147,10 @@ mod tests {
             offset: [0.0, 0.0, 0.5],
             ..Default::default()
         };
-        let mut posed = base.clone();
+        let mut posed = base;
         apply(&nodes, &mut posed, &edit);
-        for index in 0..3 {
-            assert!(near(posed[index].translation(), [index as f32, 0.0, 0.5]));
+        for (index, node) in posed.iter().take(3).enumerate() {
+            assert!(near(node.translation(), [index as f32, 0.0, 0.5]));
         }
     }
 
@@ -2135,33 +2238,18 @@ mod tests {
     /// pelvis: his feet stay put, his knees bend within their hinges.
     #[test]
     fn the_chief_crouches_on_pinned_feet() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let base = pose_beneath(&data, &state);
         let feet = [find("l_foot"), find("r_foot")];
         for foot in feet {
@@ -2241,34 +2329,19 @@ mod tests {
     /// rising as high as his arm and its limits let it.
     #[test]
     fn a_hand_held_to_an_axis_stays_on_it_past_its_reach() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let hand = nodes.iter().position(|node| node.name == "l_hand").unwrap();
         for limited in [false, true] {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(data.geometry_id);
+            state.pose.follow(&data.preview.nodes);
             let base = pose_beneath(&data, &state);
             let start = base[hand].translation();
             let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
@@ -2304,30 +2377,15 @@ mod tests {
     /// where it stood. Ragdolls are built so the legs splay but don't cross.
     #[test]
     fn a_leg_splays_outward_but_does_not_cross() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
+        use crate::app::model_preview::{
+            state::ModelPreviewState, animation::{armature_node_matrices, pose_beneath},
+        };
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (thigh, foot) = (find("l_thigh"), find("l_foot"));
         let hip = limits
@@ -2339,7 +2397,7 @@ mod tests {
         // `angle` (out to the left for a positive one) and held.
         let swung = |angle: f32| {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(data.geometry_id);
+            state.pose.follow(&data.preview.nodes);
             let base = pose_beneath(&data, &state);
             let parent = base[nodes[thigh].parent as usize];
             // About +x: a leg hanging down swings toward +y, the left.

@@ -1,18 +1,20 @@
 //! The one place the loader names a game: what each game reads of an
 //! object, a model and a Halo CE object of its own.
 
-use super::super::animation::{DecodedAnimationPose, PreviewAnimationEntry};
-use super::super::cloth::{ClothGame, ClothRules};
-use super::super::common::marker::MarkerFrame;
-use super::super::common::streams::{VertexStream, VertexStreamKind};
-use super::super::dx9::passes::{Dx9DrawPass, Dx9Layer};
-use super::super::functions::{FunctionRules, TypeExporter};
-use super::super::{
-    GameId, ModelPreviewData, RenderModelPreview, TagEntry, TagFile, TagSource,
-    is_object_family_group,
+use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
+use crate::app::model_preview::cloth::{ClothGame, ClothRules};
+use crate::app::model_preview::common::marker::MarkerFrame;
+use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind};
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer};
+use crate::app::model_preview::functions::{FunctionRules, TypeExporter};
+use crate::app::{
+    GameId, model_preview::data::{ModelPreviewData, RenderModelPreview}, TagEntry, TagSource,
+    editor::is_object_family_group,
 };
-use super::super::{
-    MaterialTextures, RenderModelPreviewMarker, RenderModelPreviewMaterial, ResolveCaches,
+use blam_tags::TagFile;
+use crate::app::model_preview::{
+    materials::{MaterialTextures, ResolveCaches},
+    data::{RenderModelPreviewMarker, RenderModelPreviewMaterial},
 };
 use super::jobs::PreviewLoadSettings;
 use super::object::ObjectLoad;
@@ -22,13 +24,13 @@ use std::sync::Arc;
 /// The kit's game's load rules: its own folder's.
 pub(in crate::app::model_preview) fn rules(game: Option<GameId>) -> &'static GameRules {
     match game {
-        Some(GameId::HaloCe) => &super::super::ce::rules::RULES,
-        Some(GameId::Halo2) => &super::super::h2::rules::RULES,
-        Some(GameId::Halo3) => &super::super::h3::rules::RULES,
-        Some(GameId::Halo3Odst) => &super::super::h3::rules::ODST_RULES,
-        Some(GameId::HaloReach) => &super::super::reach::rules::RULES,
-        Some(GameId::Halo4) => &super::super::h4::rules::RULES,
-        Some(GameId::CampaignEvolved) => &super::super::campaign_evolved::rules::RULES,
+        Some(GameId::HaloCe) => &crate::app::model_preview::ce::rules::RULES,
+        Some(GameId::Halo2) => &crate::app::model_preview::h2::rules::RULES,
+        Some(GameId::Halo3) => &crate::app::model_preview::h3::rules::RULES,
+        Some(GameId::Halo3Odst) => &crate::app::model_preview::h3::rules::ODST_RULES,
+        Some(GameId::HaloReach) => &crate::app::model_preview::reach::rules::RULES,
+        Some(GameId::Halo4) => &crate::app::model_preview::h4::rules::RULES,
+        Some(GameId::CampaignEvolved) => &crate::app::model_preview::campaign_evolved::rules::RULES,
         _ => &GameRules::DEFAULT,
     }
 }
@@ -53,7 +55,7 @@ pub(in crate::app::model_preview) fn type_exports(
     object: &TagFile,
     model: Option<&TagFile>,
 ) -> Option<Arc<dyn TypeExporter>> {
-    let exports = super::super::h2::function_exports::TypeExports::of(object, model)?;
+    let exports = crate::app::model_preview::h2::function_exports::TypeExports::of(object, model)?;
     Some(Arc::new(exports))
 }
 
@@ -69,16 +71,12 @@ pub(super) fn read_object_features(
         object: model_tag,
         model,
     } = *object;
-    let game = match &reader.source {
-        TagSource::LooseFolder { game, .. } => *game,
-        _ => None,
-    };
-    match game {
+    match reader.source.game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => {
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.preview);
             feature_into(notes, "its lights and effects", preview, |preview| {
-                super::super::h3::object::read_h3_object_features(
+                crate::app::model_preview::h3::object::read_h3_object_features(
                     reader, model_tag, model, preview,
                 );
             });
@@ -89,7 +87,7 @@ pub(super) fn read_object_features(
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.preview);
             feature_into(notes, "its flares and lights", preview, |preview| {
-                super::super::reach::object::read_reach_object_features(
+                crate::app::model_preview::reach::object::read_reach_object_features(
                     reader, model_tag, model, preview,
                 );
             });
@@ -98,7 +96,7 @@ pub(super) fn read_object_features(
         // attachments, lights and effects wait on their own readers.
         Some(GameId::Halo4) => {
             object.read_colors_and_functions(data, notes);
-            super::super::h4::object::read_h4_object_features(
+            crate::app::model_preview::h4::object::read_h4_object_features(
                 reader, model_tag, model, data, notes,
             );
         }
@@ -106,7 +104,7 @@ pub(super) fn read_object_features(
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.preview);
             feature_into(notes, "its lights and effects", preview, |preview| {
-                super::super::h2::attached::read_h2_object_features(reader, model_tag, preview);
+                crate::app::model_preview::h2::attached::read_h2_object_features(reader, model_tag, preview);
             });
         }
         _ => {}
@@ -117,6 +115,25 @@ pub(super) fn read_object_features(
 /// Reach's own (`Game::of` calls them `Halo3` too, and they read their
 /// attachments, lights and held weapons differently), the Halo 3 family's
 /// with the unit's extension weapons, or Halo 2's.
+/// What Halo 4's and Reach's own-object loads start from: the unit's markers
+/// its IK sets and chains place (set on `preview`), then a copy of its
+/// markers and `object_get_bounding_sphere`'s middle, as the leaves take it.
+pub(in crate::app::model_preview) fn own_load_start(
+    preview: &mut RenderModelPreview,
+) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
+    let own = |frame: &MarkerFrame| (frame.axes, frame.position);
+    preview.gen3.ik_markers = crate::app::model_preview::animation::ik::solve::ik_markers(
+        preview,
+        crate::app::model_preview::animation::ik::solve::IkHolder::Unit,
+        own,
+        None,
+    );
+    (
+        preview.markers.clone(),
+        crate::app::model_preview::common::camera::preview_center(preview),
+    )
+}
+
 pub(in crate::app::model_preview) fn read_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
@@ -124,21 +141,19 @@ pub(in crate::app::model_preview) fn read_attached_features<
     attached: &RenderModelPreview,
     preview: &mut RenderModelPreview,
 ) {
-    let center = || {
-        std::array::from_fn(|axis| (attached.bounds_min[axis] + attached.bounds_max[axis]) * 0.5)
-    };
+    let center = || crate::app::model_preview::common::camera::preview_center(attached);
     match cx.reader.source.game() {
         Some(GameId::Halo4) => {
-            super::super::h4::attached::read_h4_attached_features(cx, center(), preview);
+            crate::app::model_preview::h4::attached::read_h4_attached_features(cx, center(), preview);
         }
         Some(GameId::HaloReach) => {
-            super::super::reach::attached::read_reach_attached_features(cx, center(), preview);
+            crate::app::model_preview::reach::attached::read_reach_attached_features(cx, center(), preview);
         }
         _ if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 => {
-            super::super::h3::attached::read_h3_attached_features(cx, preview);
-            super::super::weapons::attached::read_extension_weapons(cx, preview);
+            crate::app::model_preview::h3::attached::read_h3_attached_features(cx, preview);
+            crate::app::model_preview::weapons::attached::read_extension_weapons(cx, preview);
         }
-        _ => super::super::h2::attached::read_h2_features(cx, preview),
+        _ => crate::app::model_preview::h2::attached::read_h2_features(cx, preview),
     }
 }
 
@@ -152,9 +167,9 @@ pub(in crate::app::model_preview) fn read_extension_weapon_features<
     preview: &mut RenderModelPreview,
 ) {
     if blam_tags::game::Game::of(cx.object) == blam_tags::game::Game::Halo3 {
-        super::super::h3::attached::read_h3_attached_features(cx, preview);
+        crate::app::model_preview::h3::attached::read_h3_attached_features(cx, preview);
     } else {
-        super::super::h2::attached::read_h2_extension_weapon_features(cx, preview);
+        crate::app::model_preview::h2::attached::read_h2_extension_weapon_features(cx, preview);
     }
 }
 
@@ -166,14 +181,14 @@ pub(super) fn read_model_features(reader: Option<&TagReader>, data: &mut ModelPr
     }) {
         // Just built: no other handle shares it, so this does not copy.
         Arc::make_mut(&mut data.preview).h4.color_grading =
-            super::super::h4::lighting::read_h4_color_grading(reader);
+            crate::app::model_preview::h4::lighting::read_h4_color_grading(reader);
     }
 }
 
 /// The shaders a `.model` lays over its render model: Halo 2's hologram and
 /// shield shaders, which no other game's `.model` names.
 pub(super) fn add_overlay_shaders(model_tag: &TagFile, preview: &mut RenderModelPreview) {
-    super::super::h2::overlays::add_overlay_shaders(model_tag, preview);
+    crate::app::model_preview::h2::overlays::add_overlay_shaders(model_tag, preview);
 }
 
 /// The collision and physics overlays of an object whose game builds them
@@ -186,7 +201,7 @@ pub(super) fn own_object_overlays(
     let object = is_object_family_group(model.header.group_tag, reader.source.game());
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1 && object).then(|| {
         (
-            super::super::ce::overlays::halo1_object_collision_overlay(model, reader),
+            crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(model, reader),
             Ok(None),
         )
     })
@@ -199,7 +214,7 @@ pub(in crate::app::model_preview) fn list_own_animations(
     model: &TagFile,
 ) -> Option<Result<Vec<PreviewAnimationEntry>, String>> {
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1)
-        .then(|| super::super::ce::animation::list_ce_animations(source, model))
+        .then(|| crate::app::model_preview::ce::animation::list_ce_animations(source, model))
 }
 
 /// One of a model's animations, decoded, where its game decodes them its own
@@ -210,7 +225,7 @@ pub(in crate::app::model_preview) fn decode_own_animation(
     animation_index: usize,
 ) -> Option<Result<DecodedAnimationPose, String>> {
     (blam_tags::game::Game::of(model) == blam_tags::game::Game::Halo1)
-        .then(|| super::super::ce::animation::decode_ce_animation(source, model, animation_index))
+        .then(|| crate::app::model_preview::ce::animation::decode_ce_animation(source, model, animation_index))
 }
 
 /// What the clip `group` of `graphs[0]` solves after its sampled pose, in
@@ -220,10 +235,10 @@ pub(in crate::app::model_preview) fn decode_own_animation(
 pub(in crate::app::model_preview) fn read_pose_solvers(
     graphs: &[&TagFile],
     group: &blam_tags::animation::AnimationGroup<'_>,
-) -> Vec<std::sync::Arc<dyn super::super::animation::ik::solve::PoseSolver>> {
-    const READERS: [super::super::animation::ik::solve::PoseSolverReader; 2] = [
-        super::super::h4::ik::read_h4_ik_set_solver,
-        super::super::reach::ik::read_reach_ik_chains,
+) -> Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>> {
+    const READERS: [crate::app::model_preview::animation::ik::solve::PoseSolverReader; 2] = [
+        crate::app::model_preview::h4::ik::read_h4_ik_set_solver,
+        crate::app::model_preview::reach::ik::read_reach_ik_chains,
     ];
     READERS
         .iter()
@@ -237,12 +252,12 @@ pub(in crate::app::model_preview) fn read_pose_solvers(
 /// `function_values`.
 pub(in crate::app::model_preview) fn own_state_moves(
     data: &ModelPreviewData,
-    function_values: Option<&super::super::functions::FunctionValues>,
+    function_values: Option<&crate::app::model_preview::functions::FunctionValues>,
 ) -> bool {
-    super::super::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
+    crate::app::model_preview::ce::frame::object_functions(data).any(|functions| functions.move_at_rest())
         || data.preview.reach.shield.as_ref().is_some_and(|shield| {
             let damage = function_values
-                .and_then(|values| values.get(super::super::gen3::pipeline::SHIELD_DAMAGE))
+                .and_then(|values| values.get(crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE))
                 .copied()
                 .unwrap_or(0.0);
             shield.settings.showing(damage)
@@ -255,20 +270,42 @@ pub(in crate::app::model_preview) fn own_shield_gates(data: &ModelPreviewData) -
     data.preview.reach.shield.is_some() || data.preview.h4.shield.is_some()
 }
 
+/// What [`own_clip_after_listing`] picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app::model_preview) enum OwnClip {
+    /// Not a model whose game picks its own clip, or no clip was waiting:
+    /// the selection is left to the rest.
+    NotOwn,
+    /// The game picks no clip.
+    NoClip,
+    /// The game picks this clip.
+    Clip(usize),
+}
+
 /// Once the clips are listed after a weapon change, the clip to play where
 /// the game picks it its own way: a Halo CE unit's, taking the `waiting`
-/// one. `None` for any other model, or with no clip waiting.
+/// one. [`OwnClip::NotOwn`] for any other model, or with no clip waiting.
 pub(in crate::app::model_preview) fn own_clip_after_listing(
     data: &ModelPreviewData,
     waiting: &mut Option<String>,
     held: Option<&String>,
     clips: &[PreviewAnimationEntry],
-) -> Option<Option<usize>> {
-    let weapons = data.ce.weapons.as_ref()?;
-    let clip = waiting.take()?;
-    Some(super::super::ce::weapons::clip_after_listing(
-        weapons, clips, &clip, held,
-    ))
+) -> OwnClip {
+    let Some(weapons) = data.ce.weapons.as_ref() else {
+        return OwnClip::NotOwn;
+    };
+    let Some(clip) = waiting.take() else {
+        return OwnClip::NotOwn;
+    };
+    match crate::app::model_preview::ce::weapons::clip_after_listing(
+        weapons,
+        clips,
+        &clip,
+        held.map(String::as_str),
+    ) {
+        Some(index) => OwnClip::Clip(index),
+        None => OwnClip::NoClip,
+    }
 }
 
 /// An object whose game loads it its own way: a Halo CE object, which names
@@ -284,14 +321,14 @@ pub(super) fn load_own_object(
         reader.and_then(|reader| reader.source.game()),
     );
     (blam_tags::game::Game::of(model_tag) == blam_tags::game::Game::Halo1 && object)
-        .then(|| super::super::ce::object::load_ce_object(model_tag, entry, reader, settings))
+        .then(|| crate::app::model_preview::ce::object::load_ce_object(model_tag, entry, reader, settings))
 }
 
 /// The view menu's own settings for `tag`, where its game shows such a model
 /// differently: a Campaign Evolved model drawn from its Unreal meshes.
 pub(in crate::app::model_preview) fn own_view_settings(tag: &TagFile) -> Option<OwnViewSettings> {
-    super::super::campaign_evolved::is_campaign_evolved_model(tag)
-        .then_some(super::super::campaign_evolved::VIEW_SETTINGS)
+    crate::app::model_preview::campaign_evolved::is_campaign_evolved_model(tag)
+        .then_some(crate::app::model_preview::campaign_evolved::VIEW_SETTINGS)
 }
 
 /// A Halo: Campaign Evolved `.model`, which names no `render model`: its
@@ -304,7 +341,7 @@ pub(super) fn load_unreal_model(
     reader: Option<&TagReader>,
     settings: &PreviewLoadSettings,
 ) -> Option<Result<ModelPreviewData, String>> {
-    super::super::campaign_evolved::load_campaign_evolved_preview(
+    crate::app::model_preview::campaign_evolved::load_campaign_evolved_preview(
         model_tag,
         entry,
         reader,
@@ -312,32 +349,16 @@ pub(super) fn load_unreal_model(
     )
 }
 
-/// What a render model's generation turns before it becomes a preview: Halo
-/// CE's markers.
-pub(super) fn turn_render_model(
-    generation: blam_tags::game::Game,
-    render_model: &mut blam_tags::RenderModel,
-) {
-    if generation == blam_tags::game::Game::Halo1 {
-        super::super::ce::render_model::turn_markers(render_model);
-    }
-}
-
-/// What a render model's generation keeps of its preview: Halo CE's sorting
-/// positions and shader permutations. The later games' sorting positions
-/// belong to a renderer the preview does not run.
+/// What a render model's generation adds to its preview: Halo CE's shader
+/// permutations. Where each game's parts sort is settled as they are built
+/// (`PartSort`).
 pub(super) fn finish_render_preview(
     generation: blam_tags::game::Game,
     render_tag: &TagFile,
     preview: &mut RenderModelPreview,
 ) {
     if generation == blam_tags::game::Game::Halo1 {
-        super::super::ce::render_model::read_shader_permutations(render_tag, preview);
-    } else {
-        preview
-            .batches
-            .iter_mut()
-            .for_each(|batch| batch.sort_position = None);
+        crate::app::model_preview::ce::render_model::read_shader_permutations(render_tag, preview);
     }
 }
 
@@ -351,12 +372,12 @@ pub(super) fn read_render_prt(
     render_meshes: &[blam_tags::render_model::RenderMesh],
     preview: &mut RenderModelPreview,
 ) {
-    preview.h2.prt = super::super::h2::prt::read_model_prt(render_tag, render_model, render_meshes)
+    preview.h2.prt = crate::app::model_preview::h2::prt::read_model_prt(render_tag, render_model, render_meshes)
         .filter(|prt| prt.vertices.len() == preview.vertices.len());
     // Instances draw `static_lighting_sh`, with no transfer of their own.
     let instance_vertices = preview.instances.vertex_count;
     preview.gen3.prt =
-        super::super::gen3::prt::read_gen3_prt(render_tag, render_model, render_meshes)
+        crate::app::model_preview::gen3::prt::read_gen3_prt(render_tag, render_model, render_meshes)
             .map(|mut prt| {
                 prt.pad(instance_vertices);
                 prt
@@ -375,16 +396,13 @@ pub(in crate::app::model_preview) fn function_rules(
     }
 }
 
-/// A shader whose game resolves it its own way: Halo 4's `material`, Halo
-/// CE's shaders, and Halo 2's template-and-parameters `shader`. `None` for a
-/// render method, which the shared resolver reads.
 /// Every lit dx9 material's and gen3 material's shadow passes: dx9's own,
 /// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
 /// same machinery.
 pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPass)> {
-    let mut passes = super::super::dx9::passes::dx9_shadow_passes().to_vec();
-    passes.push(super::super::h2::lighting::gel_mask_pass());
-    passes.push(super::super::h3::shadow::shadow_apply_pass());
+    let mut passes = crate::app::model_preview::dx9::passes::dx9_shadow_passes().to_vec();
+    passes.push(crate::app::model_preview::h2::lighting::gel_mask_pass());
+    passes.push(crate::app::model_preview::h3::shadow::shadow_apply_pass());
     passes
 }
 
@@ -392,9 +410,9 @@ pub(in crate::app::model_preview) fn shadow_passes() -> Vec<(Dx9Layer, Dx9DrawPa
 /// the slot uploads them.
 pub(in crate::app::model_preview) fn vertex_streams() -> [&'static dyn VertexStream; 3] {
     [
-        &super::super::h2::prt::H2PrtStream,
-        &super::super::gen3::prt::Gen3PrtStream,
-        &super::super::decorators::DecoratorStream,
+        &crate::app::model_preview::h2::prt::H2PrtStream,
+        &crate::app::model_preview::gen3::prt::Gen3PrtStream,
+        &crate::app::model_preview::decorators::DecoratorStream,
     ]
 }
 
@@ -429,19 +447,19 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
     caches: &mut ResolveCaches,
 ) -> Option<MaterialTextures> {
     if group == super::DECORATOR_SET_GROUP {
-        return Some(super::super::decorators::resolve_decorator_material(reader, shader, caches));
+        return Some(crate::app::model_preview::decorators::resolve_decorator_material(reader, shader, caches));
     }
     if group == super::DETAIL_OBJECT_COLLECTION_GROUP {
-        return Some(super::super::decorators::resolve_detail_object_material(reader, shader, caches));
+        return Some(crate::app::model_preview::decorators::resolve_detail_object_material(reader, shader, caches));
     }
     if group == *b"mat " {
-        return Some(super::super::h4::materials::resolve_h4_material(
+        return Some(crate::app::model_preview::h4::materials::resolve_h4_material(
             reader, shader, caches,
         ));
     }
     match blam_tags::game::Game::of(shader) {
         blam_tags::game::Game::Halo1 => {
-            Some(super::super::ce::shaders::resolve::resolve_ce_shader(
+            Some(crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader(
                 reader,
                 shader,
                 group,
@@ -450,7 +468,7 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
             ))
         }
         blam_tags::game::Game::Halo2 if group == *b"shad" => {
-            let mut textures = super::super::h2::shader::resolve::resolve_h2_shader(
+            let mut textures = crate::app::model_preview::h2::shader::resolve::resolve_h2_shader(
                 reader,
                 shader,
                 caches,
@@ -458,8 +476,8 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
             );
             // `decorator_tex` alpha-tests its base map at 128, and the decal
             // templates blend by its alpha: a decorator cuts out on it.
-            if material.h2.decorator.is_some() && textures.slots[super::super::TextureSlot::AlphaTest as usize].is_none() {
-                textures.slots[super::super::TextureSlot::AlphaTest as usize] = textures.slots[super::super::TextureSlot::Base as usize].clone();
+            if material.h2.decorator.is_some() {
+                textures.alpha_test_from_base();
             }
             Some(textures)
         }
@@ -471,9 +489,9 @@ impl ClothGame {
     /// The game's cloth rules, from its own folder.
     pub(crate) const fn rules(self) -> ClothRules {
         match self {
-            ClothGame::Halo2 => super::super::h2::cloth::CLOTH,
-            ClothGame::Halo3 => super::super::h3::cloth::CLOTH,
-            ClothGame::Reach => super::super::reach::cloth::CLOTH,
+            ClothGame::Halo2 => crate::app::model_preview::h2::cloth::CLOTH,
+            ClothGame::Halo3 => crate::app::model_preview::h3::cloth::CLOTH,
+            ClothGame::Reach => crate::app::model_preview::reach::cloth::CLOTH,
         }
     }
 }

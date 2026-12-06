@@ -4,15 +4,23 @@
 //! [`RenderModelPreview`]s; render_model decoding, the GL renderer, and the
 //! panel presentation belong elsewhere.
 
-use super::super::common::geometry::{Overflow, VertexBase};
-use super::super::{
-    ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
-    TagFile, model_preview_data, owning_model_skeleton,
+use crate::app::model_preview::common::geometry::{Overflow, VertexBase};
+use crate::app::model_preview::common::math::{cross, length, minus};
+use crate::app::{
+    model_preview::data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, model_preview_data},
+    TagEntry, export::owning_model_skeleton,
 };
-use super::{TagReader, expand_preview_bounds_local};
+use blam_tags::TagFile;
+use crate::app::model_preview::common::geometry::{
+    empty_preview, expand_preview_bounds_local, zero_unreached_bounds,
+};
+use super::TagReader;
 use blam_tags::JmsFile;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
+
+/// A derived surface's triangle corners, three per face, each a position
+/// and its normal.
+pub(super) type CornerList = Vec<([f32; 3], [f32; 3])>;
 
 mod collision;
 pub(in crate::app::model_preview) use collision::*;
@@ -49,19 +57,34 @@ fn rotate(q: &RealQuaternion, v: [f32; 3]) -> [f32; 3] {
     [r.i, r.j, r.k]
 }
 
+/// A JMS or ASS position, in centimetres, in world units.
+fn to_world(p: [f32; 3]) -> [f32; 3] {
+    [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
+}
+
+/// `local` turned by `q`, then moved to `at`.
+fn place(q: &RealQuaternion, at: [f32; 3], local: [f32; 3]) -> [f32; 3] {
+    let r = rotate(q, local);
+    [r[0] + at[0], r[1] + at[1], r[2] + at[2]]
+}
+
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
-    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let n = [
-        e1[1] * e2[2] - e1[2] * e2[1],
-        e1[2] * e2[0] - e1[0] * e2[2],
-        e1[0] * e2[1] - e1[1] * e2[0],
-    ];
-    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = cross(minus(b, a), minus(c, a));
+    let length = length(n);
     if length <= f32::EPSILON {
         [0.0, 0.0, 1.0]
     } else {
         [n[0] / length, n[1] / length, n[2] / length]
+    }
+}
+
+/// The layer a derived region draws on: collision and physics as the
+/// translucent overlays, whichever path (tag or ASS scene) built them.
+fn region_layer(region_name: &str) -> ModelPreviewLayer {
+    match region_name {
+        COLLISION_REGION => ModelPreviewLayer::Collision,
+        PHYSICS_REGION => ModelPreviewLayer::Physics,
+        _ => ModelPreviewLayer::Render,
     }
 }
 
@@ -73,6 +96,32 @@ fn push_derived_batch(
     preview: &mut RenderModelPreview,
     region_name: &str,
     color: Option<[u8; 3]>,
+    triples: &[([f32; 3], [f32; 3])],
+) {
+    push_derived_surface_batch(preview, region_name, color, "", triples);
+}
+
+/// A collision layer's faces as one batch per collision material, each named
+/// by its material (`surface`) and coloured by it, as a `coll` tag's are
+/// ([`append_collision_jms`]): the Inspect box names the material under the
+/// pointer. All in the one `collision` region, whose toggle shows them all.
+fn push_collision_surface_batches(
+    preview: &mut RenderModelPreview,
+    by_surface: Vec<(String, CornerList)>,
+) {
+    for (surface, triples) in by_surface {
+        let color = collision_material_color(&surface);
+        push_derived_surface_batch(preview, COLLISION_REGION, Some(color), &surface, &triples);
+    }
+}
+
+/// [`push_derived_batch`] with its material named `surface` (a collision
+/// material; empty for none).
+fn push_derived_surface_batch(
+    preview: &mut RenderModelPreview,
+    region_name: &str,
+    color: Option<[u8; 3]>,
+    surface: &str,
     triples: &[([f32; 3], [f32; 3])],
 ) {
     if triples.is_empty() {
@@ -98,9 +147,10 @@ fn push_derived_batch(
         .indices
         .extend((0..triples.len() as u32).map(|offset| vertex_base.offset(offset)));
     let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
-    preview
-        .materials
-        .push(RenderModelPreviewMaterial::default());
+    preview.materials.push(RenderModelPreviewMaterial {
+        surface: surface.to_owned(),
+        ..Default::default()
+    });
     preview.batches.push(RenderModelPreviewBatch {
         region_name: region_name.to_owned(),
         permutation_name: "default".to_owned(),
@@ -108,11 +158,7 @@ fn push_derived_batch(
         index_start,
         index_count: triples.len() as u32,
         flat_color: color,
-        layer: match region_name {
-            COLLISION_REGION => ModelPreviewLayer::Collision,
-            PHYSICS_REGION => ModelPreviewLayer::Physics,
-            _ => ModelPreviewLayer::Render,
-        },
+        layer: region_layer(region_name),
         outline: Default::default(),
         sort_position: None,
     });
@@ -149,14 +195,6 @@ fn ensure_preview_region_permutation(
     }
 }
 
-fn empty_preview() -> RenderModelPreview {
-    RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        ..Default::default()
-    }
-}
-
 fn finish_preview(
     mut preview: RenderModelPreview,
     what: &str,
@@ -164,10 +202,7 @@ fn finish_preview(
     if preview.vertices.is_empty() {
         return Err(format!("This {what} has no previewable geometry."));
     }
-    if !preview.bounds_min.iter().all(|b| b.is_finite()) {
-        preview.bounds_min = [0.0; 3];
-        preview.bounds_max = [0.0; 3];
-    }
+    zero_unreached_bounds(&mut preview);
     Ok(preview)
 }
 
@@ -193,10 +228,7 @@ fn append_jms_triangles(
         let (Some(a), Some(b), Some(c)) = (corners[0], corners[1], corners[2]) else {
             continue;
         };
-        let positions = [a, b, c].map(|vertex| {
-            let p = point(&vertex.position);
-            [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
-        });
+        let positions = [a, b, c].map(|vertex| to_world(point(&vertex.position)));
         let flat = face_normal(positions[0], positions[1], positions[2]);
         for (vertex, position) in [a, b, c].into_iter().zip(positions) {
             let normal = if authored_normals {
@@ -214,6 +246,36 @@ fn append_jms_triangles(
         }
     }
     push_derived_batch(preview, region_name, color, &triples);
+}
+
+/// A Halo CE structure BSP's collision JMS as the `collision` layer, a batch
+/// per collision material ([`push_collision_surface_batches`]), in the
+/// order each material is first met. A face whose material index names none
+/// takes no surface. Normals are the faces' own: the collision JMS writes a
+/// constant one.
+fn append_jms_collision_by_material(preview: &mut RenderModelPreview, jms: &JmsFile) {
+    let mut by_surface: Vec<(String, CornerList)> = Vec::new();
+    for triangle in &jms.triangles {
+        let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
+        let [Some(a), Some(b), Some(c)] = corners else {
+            continue;
+        };
+        let positions = [a, b, c].map(|vertex| to_world(point(&vertex.position)));
+        let normal = face_normal(positions[0], positions[1], positions[2]);
+        let surface = usize::try_from(triangle.material)
+            .ok()
+            .and_then(|index| jms.materials.get(index))
+            .map_or("", |material| material.name.as_str());
+        let slot = match by_surface.iter().position(|(name, _)| name == surface) {
+            Some(slot) => slot,
+            None => {
+                by_surface.push((surface.to_owned(), Vec::new()));
+                by_surface.len() - 1
+            }
+        };
+        by_surface[slot].1.extend(positions.map(|position| (position, normal)));
+    }
+    push_collision_surface_batches(preview, by_surface);
 }
 
 /// Collision and physics tags carry no render geometry of their own —

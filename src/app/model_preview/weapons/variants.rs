@@ -1,12 +1,15 @@
 //! A model variant's child objects, `model_variant_create_children`'s list,
 //! attached at their markers.
 
-use super::super::super::tag_path;
-use super::super::common::fields::elements;
-use super::super::common::fields::holder_of;
-use super::super::load::build_render_preview;
-use super::super::{ModelVariantPreview, RenderModelPreview, TagReader, object_default_variant};
-use super::attached::{AttachedObject, fold_attached};
+use crate::app::tag_path;
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::fields::holder_of;
+use crate::app::model_preview::load::build_render_preview;
+use crate::app::{
+    model_preview::{data::{ModelVariantPreview, RenderModelPreview}, load::TagReader},
+    editor::object_default_variant,
+};
+use super::attached::{AttachedObject, AttachedTags, fold_attached};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -55,10 +58,10 @@ fn child_model(
 ) -> Option<(Arc<TagFile>, Arc<TagFile>, Option<ModelVariantPreview>)> {
     let extension = blam_tags::paths::group_tag_to_extension(entry.group)?;
     let object = reader
-        .load(&entry.path, extension, &entry.group.to_be_bytes())
+        .load(&entry.path, extension, entry.group.to_be_bytes())
         .ok()?;
     let model = holder_of(object.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let chosen = object_variant(&object, &model, &entry.child_variant);
     Some((object, model, chosen))
 }
@@ -70,7 +73,7 @@ pub(in crate::app::model_preview) fn object_variant(
     model: &TagFile,
     wanted: &str,
 ) -> Option<ModelVariantPreview> {
-    let variants = super::super::load::read_model_variants(model);
+    let variants = crate::app::model_preview::load::read_model_variants(model);
     let wanted = match wanted {
         "" => object_default_variant(object).unwrap_or_default(),
         name => name.to_owned(),
@@ -107,8 +110,10 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
             continue;
         };
         let render = child_tag.root().read_tag_ref_path("render model");
-        let render = render.and_then(|path| reader.load(&path, "render_model", b"mode").ok());
-        let Some(attached) = render.and_then(|render| build_render_preview(&render).ok()) else {
+        let render = render.and_then(|path| reader.load(&path, "render_model", *b"mode").ok());
+        let Some(attached) =
+            render.and_then(|render| build_render_preview(&render, reader.source.game()).ok())
+        else {
             continue;
         };
         let parent = MarkerFrame::find(preview, &entry.parent_marker);
@@ -140,9 +145,13 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
             })
             .collect();
         let variant = chosen.as_ref().map_or("", |variant| variant.name.as_str());
-        let folded = fold_attached(
-            reader, &object, &child_tag, variant, attached, parent, child, owner, &name, preview,
-        );
+        let tags = AttachedTags {
+            object: &object,
+            model: &child_tag,
+            variant,
+            name: &name,
+        };
+        let folded = fold_attached(reader, tags, attached, parent, child, owner, preview);
         attached_objects.extend(folded);
         for (region, permutation) in choices {
             // With no variant chosen, no child shows.

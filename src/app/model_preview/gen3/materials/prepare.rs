@@ -1,7 +1,7 @@
 //! A material prepared for draw: its passes compiled, their values, textures and animations bound.
 
-use super::super::super::{ResolveCaches, TagReader, Values};
-use super::bitmap::gen3_image;
+use crate::app::model_preview::{materials::{ResolveCaches, Values}, load::TagReader};
+use super::bitmap::read_gen3_bitmap;
 use super::parameters::{
     gen3_extern_bitmap, gen3_extern_change_color, gen3_parameter_value, gen3_xform,
 };
@@ -16,6 +16,10 @@ use blam_tags::render_method::{
     RenderMethodParameterType, ResolvedValue,
 };
 use std::sync::Arc;
+
+/// The postprocess's `flags` bit `render_method_update_postprocess` sets for a
+/// single-pass method; the field is a plain integer, with no option names.
+const POSTPROCESS_SINGLE_PASS: i32 = 1 << 0;
 
 /// The first of these a family has is what lights its objects.
 const LIT_ENTRIES: [&str; 3] = ["static_sh", "static_per_vertex", "default"];
@@ -49,7 +53,11 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
         fringe: None,
         decorator: false,
     };
-    if compiled.blend == Gen3Blend::Opaque {
+    if takes_shield_impact(
+        compiled.blend,
+        compiled.decal,
+        reader.rules().gen3.dialect == RenderMethodDialect::Halo3,
+    ) {
         material.shield = gen3_shield(reader, caches);
     }
     let passes = material_passes(&material);
@@ -57,12 +65,24 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     material.animations = parameter_animations(method, clock);
     for pass in &passes {
         bind_pass_values(values, pass, &mut material);
-        bind_pass_textures(reader, values, pass, &mut material, caches);
+        bind_pass_textures(reader, values, pass, &mut material);
         if reader.rules().gen3.environment_maps {
-            default_environment_maps(reader, pass, &mut material, caches);
+            default_environment_maps(reader, pass, &mut material);
         }
     }
     Ok(material)
+}
+
+/// Whether a material's parts take the shield impact pass. Halo 3's and
+/// ODST's `submit_object_mesh_parts` (Ares `render_objects.cpp` 540-562)
+/// adds every lit part, opaque or transparent, decals left out, at
+/// `_transparent_sort_layer_post`; elsewhere only an opaque one.
+fn takes_shield_impact(blend: Gen3Blend, decal: bool, halo3: bool) -> bool {
+    if halo3 {
+        !decal
+    } else {
+        blend == Gen3Blend::Opaque
+    }
 }
 
 /// What a render method's definition compiles to for its options: its
@@ -126,7 +146,7 @@ fn compile_passes(
     let single_pass = method
         .postprocess_definition
         .as_ref()
-        .is_some_and(|baked| baked.flags & 1 != 0);
+        .is_some_and(|baked| baked.flags & POSTPROCESS_SINGLE_PASS != 0);
     let own_albedo = !opaque || single_pass;
     // `render_albedo_decals`: into the albedo target, to be lit with what's under.
     let decal = definition.is_decal();
@@ -150,7 +170,12 @@ fn compile_passes(
     .then(|| sources.pass(&definition, &options, "active_camo", false))
     .transpose()?;
     let camo = match rules.camo_pass {
-        Some(camo_pass) => camo.and_then(|pass| camo_pass(&pass)).map(Arc::new),
+        Some(camo_pass) => camo.and_then(|pass| {
+            camo_pass(&pass)
+                .map_err(|error| reader.note(format!("active camo not drawn: {error}")))
+                .ok()
+                .map(Arc::new)
+        }),
         None => camo,
     };
     let shadow_generate = (rules.shadow_generate && opaque && has("shadow_generate"))
@@ -321,7 +346,6 @@ fn bind_pass_textures(
     values: &Values<'_>,
     pass: &Gen3Pass,
     material: &mut Gen3Material,
-    caches: &mut ResolveCaches,
 ) {
     for (uniform, kind) in &pass.textures {
         let Some(name) = uniform.strip_prefix("UserParameterTexture_") else {
@@ -359,19 +383,19 @@ fn bind_pass_textures(
             TextureKind::Volume => SamplerKind::Volume,
             _ => SamplerKind::Texture2D,
         };
-        let Some((image, texels, mips)) = gen3_image(reader, &path, index, kind, caches) else {
+        let Some((image, texels, mips)) = read_gen3_bitmap(reader, &path, index, kind) else {
             continue;
         };
         let animated = material.animations.iter().any(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
         });
         let frames = if animated {
-            let tag = reader.load(&path, "bitmap", b"bitm").ok();
+            let tag = reader.load(&path, "bitmap", *b"bitm").ok();
             let count = tag
                 .as_ref()
                 .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
             (0..count)
-                .filter_map(|at| gen3_image(reader, &path, at as i16, kind, caches))
+                .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
                 .map(|(image, _, _)| image)
                 .collect()
         } else {
@@ -385,5 +409,23 @@ fn bind_pass_textures(
             sampler,
             frames,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WP16-a-S3-03: Halo 3 gives the shield impact to a transparent part
+    /// as well as an opaque one, never to a decal; the other games keep it
+    /// to opaque parts.
+    #[test]
+    fn halo_3_shields_every_lit_part_but_a_decal() {
+        assert!(takes_shield_impact(Gen3Blend::AlphaBlend, false, true));
+        assert!(takes_shield_impact(Gen3Blend::Additive, false, true));
+        assert!(takes_shield_impact(Gen3Blend::Opaque, false, true));
+        assert!(!takes_shield_impact(Gen3Blend::Opaque, true, true));
+        assert!(!takes_shield_impact(Gen3Blend::AlphaBlend, false, false));
+        assert!(takes_shield_impact(Gen3Blend::Opaque, false, false));
     }
 }

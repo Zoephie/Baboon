@@ -1,6 +1,6 @@
 //! Emitters: their shapes, custom points, triggers and axes, and how an emitter is read.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::look::{ParticleLook, unallocated_properties, used_states_of};
 use super::movement::{
     ParticleCollider, ParticleFlock, ParticlePhysics, ParticleTurbulence, read_collider,
@@ -12,7 +12,8 @@ use super::rules::{
     particle_update,
 };
 use super::seeds::{ALLOCATED_STATES, SeedAllocator};
-use super::sim::{Random, later_axis_scale};
+use super::sim::later_axis_scale;
+use crate::app::model_preview::common::random::Random;
 use super::{elements, has_flag};
 use blam_tags::TagStruct;
 
@@ -56,7 +57,7 @@ fn read_custom_points(reader: &TagReader, emitter: TagStruct<'_>) -> Vec<CustomP
         .filter(|path| !path.is_empty());
     let tag = path.and_then(|path| {
         reader
-            .load(&path, "particle_emitter_custom_points", b"pecp")
+            .load(&path, "particle_emitter_custom_points", *b"pecp")
             .ok()
     });
     let Some(tag) = tag else {
@@ -122,9 +123,9 @@ impl EmissionShape {
             "cylinder" => Self::Cylinder,
             "unweighted line" => Self::UnweightedLine,
             "plane" => Self::Plane,
-            // Reach's `particle_simulation_initialize_particle`, which needs
-            // a boat or a jetwash simulation the preview does not run.
-            "boat hull surface" | "jetwash" => return None,
+            // Among the rest, `boat hull surface` and `jetwash`: Reach's
+            // `particle_simulation_initialize_particle`, which needs a boat
+            // or a jetwash simulation the preview does not run.
             _ => return None,
         })
     }
@@ -160,13 +161,14 @@ impl ParticleAxis {
         }
     }
 
-    /// `initialize_particle`'s, about `reference` of x, y and z.
+    /// `initialize_particle`'s, about `reference` of x, y and z: the turn
+    /// drawn before the cone (Ares `particle_system_definitions.cpp` 365-367).
     pub(super) fn pick(self, reference: usize, angle: f32, random: &mut Random) -> [f32; 3] {
         let [i, j, k] = match self {
             Self::Constant => [1.0, 0.0, 0.0],
             Self::Cone => {
-                let cone = random.range(0.0, angle.to_radians());
                 let turn = random.range(0.0, std::f32::consts::TAU);
+                let cone = random.range(0.0, angle.to_radians());
                 [cone.cos(), turn.sin() * cone.sin(), turn.cos() * cone.sin()]
             }
             Self::Disc => {
@@ -304,7 +306,7 @@ pub(in crate::app::model_preview) fn read_movement(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let movements = if own.is_empty() {
         template

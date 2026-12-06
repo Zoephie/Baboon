@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use eframe::glow;
 
-use super::super::RenderModelPreviewBatch;
-use super::super::common::image::Image;
-use super::super::common::plain::PlainRender;
-use super::super::frame::ModelGpuFrame;
-use super::super::renderer::{FrameCx, GameRender, RenderCore};
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewBatch};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::plain::PlainRender;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::renderer::{FrameCx, GameRender, RenderCore, keep_sized};
 use super::effects::screen::Gen3ScreenSettings;
 use super::pipeline::stops_exposure;
 use super::pipeline::{FrameValues, Gen3PassHooks, NoPassHooks, PictureCopies, plain_frame_values};
@@ -18,7 +18,41 @@ use super::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
 use super::state::Gen3State;
 
 /// A batch the gen3 pipeline draws, with its material.
-pub(in crate::app::model_preview) type Gen3Batch = (RenderModelPreviewBatch, Arc<Gen3Material>);
+pub(in crate::app::model_preview) type Gen3Batch = (Gen3BatchRef, Arc<Gen3Material>);
+
+/// One of a preview's batches, held by its index: the pipeline gathers the
+/// frame's batches every frame, and a copy of each would copy its region and
+/// permutation names too. Reads as the batch itself.
+#[derive(Clone)]
+pub(in crate::app::model_preview) struct Gen3BatchRef {
+    preview: Arc<RenderModelPreview>,
+    index: usize,
+}
+
+impl Gen3BatchRef {
+    /// `preview`'s batch `index`, if it has one.
+    pub(in crate::app::model_preview) fn new(preview: &Arc<RenderModelPreview>, index: usize) -> Option<Self> {
+        preview.batches.get(index)?;
+        Some(Self {
+            preview: Arc::clone(preview),
+            index,
+        })
+    }
+
+    /// Its place among the preview's batches.
+    pub(in crate::app::model_preview) fn index(&self) -> usize {
+        self.index
+    }
+}
+
+impl std::ops::Deref for Gen3BatchRef {
+    type Target = RenderModelPreviewBatch;
+
+    fn deref(&self) -> &RenderModelPreviewBatch {
+        // `new` checked the index, and the preview behind the `Arc` never changes.
+        &self.preview.batches[self.index]
+    }
+}
 
 /// What a gen3 hook draws with: the frame's `FrameCx` and the gen3
 /// pipeline's own state.
@@ -33,6 +67,14 @@ pub(in crate::app::model_preview) struct Gen3Cx<'a> {
 /// Where the gen3 games differ inside the shared pipeline
 /// ([`Gen3State::draw`]). Each default is what a game without the stage
 /// does: Halo 3's and ODST's, whose own differences are the self shadow.
+///
+/// # Safety
+///
+/// Every `unsafe fn` hook here makes GL calls: call it only on the thread
+/// whose GL context `cx.gl` names is current, with every handle in `cx` (and
+/// in `self`) made in that context and not yet deleted. Draw ranges are
+/// checked where they are built (`model_draw_range`) and uploads pass Rust
+/// slices, so nothing else is asked of the caller.
 pub(in crate::app::model_preview) trait Gen3Game {
     /// What the game sets in its passes that the shared binder does not.
     fn pass_hooks(&self) -> Box<dyn Gen3PassHooks> {
@@ -100,7 +142,9 @@ pub(in crate::app::model_preview) trait Gen3Game {
     /// `nearer_than`.
     unsafe fn blended(&mut self, _cx: &mut Gen3Cx<'_>, _nearer_than: f32, _size: [i32; 2]) {}
 
-    /// Whether the camo pass draws, and if so whether opaque.
+    /// Whether the camo pass draws, and if so whether opaque: asked once a
+    /// frame, ahead of the blended transparents it sorts among. Pass values
+    /// set here hold for the camo's own draw alone.
     fn camo(&mut self, cx: &mut Gen3Cx<'_>) -> Option<bool> {
         cx.frame.active_camo.then_some(false)
     }
@@ -117,6 +161,19 @@ pub(in crate::app::model_preview) trait Gen3Game {
     /// The shield impact's settings the object names itself, ahead of any a
     /// material carries.
     fn shield_settings<'a>(&self, _frame: &'a ModelGpuFrame) -> Option<&'a Gen3ShieldSettings> {
+        None
+    }
+
+    /// What each object gives its own shield impact, for a game that gates
+    /// it per object (Halo 3's and ODST's; see [`Gen3ObjectShield`]); none
+    /// keeps every object on the shared readings and the opened object's
+    /// settings.
+    ///
+    /// [`Gen3ObjectShield`]: super::shaders::Gen3ObjectShield
+    fn object_shields<'a>(
+        &self,
+        _frame: &'a ModelGpuFrame,
+    ) -> Option<&'a [super::shaders::Gen3ObjectShield]> {
         None
     }
 
@@ -187,6 +244,24 @@ pub(in crate::app::model_preview) trait Gen3Game {
         false
     }
 
+    /// What the screen blur blurs and blends. ODST's light:
+    /// `render_postprocess_blur` (`atlas_tag_test.exe` 0x140936930) has
+    /// `blur_display` (0x14095DF50) downsample `display` into the
+    /// `R16G16B16A16_FLOAT` `aux_small` and blur it there, then copies it
+    /// back over `display` by the blend factor; `display` is
+    /// `R8G8B8A8_UNORM_SRGB` (surface table 0x1419503E0, made by
+    /// 0x140917BA0), so each read decodes and the blend mixes light. Halo 3
+    /// has no screen blur: its `area_screen_effect` has no blur fields, and
+    /// its `blur_display` serves only a UI bitmap's `render as screen blur`.
+    fn blur_space(&self) -> super::pipeline::Gen3BlurSpace {
+        super::pipeline::Gen3BlurSpace::Light
+    }
+
+    /// The frame's screen settings, once a frame before the picture effects,
+    /// whether or not any of them draws: for state that must see the frames
+    /// an effect is off (VISR's sweep starts over when it comes back).
+    fn screen_settled(&mut self, _slot: usize, _uploads: u64, _screen: &Gen3ScreenSettings) {}
+
     /// Over the finished picture, before its screen shaders.
     unsafe fn before_screen_shaders(
         &mut self,
@@ -207,7 +282,7 @@ pub(in crate::app::model_preview) trait Gen3Game {
 
     /// Each simulation the game keeps for `slot` while it holds its
     /// `uploads`th model, by name.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         _slot: usize,
@@ -249,9 +324,10 @@ impl<G: Gen3Game> Gen3Pipeline<G> {
 impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
     /// The scene's depth copy is the frame's own, made while its picture draws.
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
-        // The shared targets, for this frame (handed back in `finish`).
+        // The newest shared targets, for this frame (handed back in
+        // `finish`); `begin_frame` swaps them for a set that fits its scene.
         if self.state.targets.is_none() {
-            self.state.targets = cx.core.gen3_targets.take();
+            self.state.targets = cx.core.gen3_targets.pop();
         }
         self.state.depth_copy = None;
         // A frame that stopped before its last sprites leaves no queue for
@@ -276,9 +352,8 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
                 .draw_slot_batches(cx.gl, frame, cx.slot, &|core, material| {
                     core.gen3_material(frame, material).is_some()
                 });
-            let order = cx.frame.visible_batches.clone();
             let (state, game) = self.parts();
-            state.draw(cx.core, game, cx.gl, cx.frame, cx.slot, &order);
+            state.draw(cx.core, game, cx.gl, frame, cx.slot, &frame.visible_batches);
         }
     }
 
@@ -302,13 +377,13 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
         }
         // The targets go back for the next gen3 frame, whichever game's.
         if let Some(targets) = self.state.targets.take()
-            && let Some(other) = cx.core.gen3_targets.replace(targets)
+            && let Some(evicted) = keep_sized(&mut cx.core.gen3_targets, targets)
         {
-            unsafe { other.delete(cx.gl) };
+            unsafe { evicted.delete(cx.gl) };
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,
@@ -316,6 +391,37 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
         visit: &mut dyn FnMut(&str, &dyn std::fmt::Debug),
     ) {
         self.game.each_simulation(slot, uploads, visit);
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_ref_reads_its_own_batch_and_refuses_one_past_the_end() {
+        let preview = Arc::new(RenderModelPreview {
+            batches: vec![
+                RenderModelPreviewBatch {
+                    region_name: "hull".to_owned(),
+                    ..Default::default()
+                },
+                RenderModelPreviewBatch {
+                    region_name: "turret".to_owned(),
+                    material_index: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let batch = Gen3BatchRef::new(&preview, 1).expect("in range");
+        assert_eq!(batch.region_name, "turret");
+        assert_eq!(batch.material_index, 3);
+        assert_eq!(batch.index(), 1);
+        assert!(Gen3BatchRef::new(&preview, 2).is_none());
+        // A copy shares the preview rather than its names.
+        let copy = batch.clone();
+        assert!(std::ptr::eq(&*copy, &*batch));
     }
 }
 

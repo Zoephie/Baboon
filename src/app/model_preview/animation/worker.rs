@@ -1,10 +1,11 @@
 //! The background animation worker that decodes a preview's animations.
 
-use super::super::super::Baboon;
-use super::super::{
-    KitStamp, MAX_PREVIEW_BONES, ModelPreviewState, WorkerMessage, is_object_family_group,
-    spawn_worker,
+use crate::app::Baboon;
+use crate::app::{
+    kits::KitStamp, model_preview::{renderer::MAX_PREVIEW_BONES, state::ModelPreviewState},
+    shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
 };
+use crate::app::model_preview::load::OwnClip;
 use super::decode::decode_held_animation;
 use super::graph::list_model_animations;
 use super::playback::{PreviewAnimationEntry, PreviewAnimationPlayback};
@@ -85,11 +86,11 @@ impl Baboon {
                     result: list_model_animations(&source, &entry),
                 }
             },
-            move |_| WorkerMessage::ModelAnimationsListed {
+            move |panic| WorkerMessage::ModelAnimationsListed {
                 stamp,
                 key: panic_key,
                 geometry_id,
-                result: Err("the animation graph crashed the reader".to_owned()),
+                result: Err(format!("the animation graph crashed the reader: {panic}")),
             },
         );
         true
@@ -108,18 +109,9 @@ impl Baboon {
         let Some(state) = view.caches.model_previews.get(key) else {
             return false;
         };
-        let Some(selected) = state.animation.selected else {
+        let Some(selected) = clip_awaiting_decode(&state.animation) else {
             return false;
         };
-        if state.animation.decoding.is_some()
-            || state
-                .animation
-                .pose
-                .as_ref()
-                .is_some_and(|pose| pose.animation_index == selected)
-        {
-            return false;
-        }
         let Some(Ok(data)) = state.data.as_ref() else {
             return false;
         };
@@ -172,12 +164,12 @@ impl Baboon {
                     result: decode_held_animation(&source, &entry, selected, &layers),
                 }
             },
-            move |_| WorkerMessage::ModelAnimationDecoded {
+            move |panic| WorkerMessage::ModelAnimationDecoded {
                 stamp,
                 key: panic_key,
                 geometry_id,
                 animation_index: selected,
-                result: Err("this animation crashed the decoder".to_owned()),
+                result: Err(format!("this animation crashed the decoder: {panic}")),
             },
         );
         true
@@ -186,42 +178,44 @@ impl Baboon {
     pub(in crate::app) fn handle_model_animations_listed(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
         result: Result<Vec<PreviewAnimationEntry>, String>,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
-            return true;
+            return;
         };
         // Listed for geometry a reload has since replaced, which lists its own.
         if !is_current_geometry(state, geometry_id) {
-            return true;
+            return;
         }
         if stale {
             // Asked for once per preview, so a list dropped as stale has to be
             // asked for again, or it never arrives.
             state.animation.requested_list = false;
-            return true;
+            return;
         }
         match result {
             Ok(entries) => {
                 if let Some(Ok(data)) = state.data.as_mut() {
                     // Taken only by the game it is for: the rest read it below.
-                    if let Some(selected) = super::super::load::own_clip_after_listing(
+                    match crate::app::model_preview::load::own_clip_after_listing(
                         data,
                         &mut state.clip_after_load,
                         state.weapon.as_ref(),
                         &entries,
                     ) {
-                        state.animation.selected = selected;
+                        OwnClip::NotOwn => {}
+                        OwnClip::NoClip => state.animation.selected = None,
+                        OwnClip::Clip(index) => state.animation.selected = Some(index),
                     }
                     if let Some(weapons) = data.weapons.as_mut() {
                         let (class, kinds) = weapons
@@ -258,33 +252,32 @@ impl Baboon {
         if state.animation.selected.is_none() {
             state.animation.resume_on_decode = false;
         }
-        false
     }
 
     pub(in crate::app) fn handle_model_animation_decoded(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
         animation_index: usize,
         result: Result<DecodedAnimationPose, String>,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
+            return;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
-            return true;
+            return;
         };
         // Decoded for geometry a reload has since replaced: what it holds,
         // and its index, belong to the old clip list, and the reload's own
         // decode may be running for the same index.
         if !is_current_geometry(state, geometry_id) {
-            return true;
+            return;
         }
         // Cleared before the staleness check, so a decode dropped for a
         // generation bump does not leave the clip "decoding" for good.
@@ -292,15 +285,15 @@ impl Baboon {
             state.animation.decoding = None;
         }
         if stale {
-            return true;
+            return;
         }
         // The selection moved on while this decoded; the per-frame hook will
         // have started (or will start) the right one.
         if state.animation.selected != Some(animation_index) {
-            return true;
+            return;
         }
         let Some(Ok(data)) = state.data.as_ref() else {
-            return true;
+            return;
         };
         match result {
             Ok(decoded) => {
@@ -341,7 +334,7 @@ impl Baboon {
                 state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
                     loop_frame: decoded.loop_frame,
                     solvers: decoded.solvers,
-                    ..PreviewAnimationPose::new(animation_index, frames)
+                    ..PreviewAnimationPose::new(animation_index, frames, &data.preview.nodes)
                 }));
                 resume_or_start(&mut state.animation);
             }
@@ -351,8 +344,20 @@ impl Baboon {
                 state.animation.resume_on_decode = false;
             }
         }
-        false
     }
+}
+
+/// The picked clip, when it still wants a decode: none is running, none has
+/// landed for it, and its last decode did not fail. A failed clip waits for a
+/// new pick (which clears the error) or a reload (which resets playback);
+/// retrying it on the next frame would decode it again every frame, forever.
+pub(super) fn clip_awaiting_decode(playback: &PreviewAnimationPlayback) -> Option<usize> {
+    let selected = playback.selected?;
+    let decoded = playback
+        .pose
+        .as_ref()
+        .is_some_and(|pose| pose.animation_index == selected);
+    (playback.decoding.is_none() && !decoded && playback.error.is_none()).then_some(selected)
 }
 
 /// A decoded clip's playback: a clip carried through a reload resumes as it

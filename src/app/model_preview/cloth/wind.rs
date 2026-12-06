@@ -1,8 +1,11 @@
 //! The cloth winds of Halo 2, Halo 3 and Reach.
 
 use super::links::{away_from_pole, held_from_straight_up};
-use super::rules::NEARLY_ZERO;
-use super::{cross, dot, high_bits, lcg_step, minus, unit_or_unchanged};
+use super::{lcg_step, minus};
+use crate::app::model_preview::common::math::{checked_unit, length, rotate_about};
+use crate::app::model_preview::common::random::{
+    high16_over_65536, high16_times_inverse_65535, random_direction3d,
+};
 
 /// `cloth_update_wind` in Halo 2: its limit from straight up, and the ticks per
 /// second that its clock counts in.
@@ -18,15 +21,13 @@ const WIND_POLE_ANGLE: f32 = 20.0 * std::f32::consts::PI / 180.0;
 
 pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let between = minus(a, b);
-    dot(between, between).sqrt()
+    length(between)
 }
 
 /// `rotate_vector_about_axis`.
 pub(crate) fn turned_about(vector: [f32; 3], axis: [f32; 3], angle: f32) -> [f32; 3] {
     let (sin, cos) = angle.sin_cos();
-    let along = dot(axis, vector) * (1.0 - cos);
-    let across = cross(axis, vector);
-    std::array::from_fn(|at| vector[at] * cos + across[at] * sin + axis[at] * along)
+    rotate_about(vector, axis, sin, cos)
 }
 
 /// `cloth_update_wind`: one wind for everything, wandering by itself. It reads
@@ -48,28 +49,19 @@ impl Default for SharedWind {
     }
 }
 
-/// The random generator the winds draw on: the seed's next step, and the
-/// upper half of it.
-fn next_random(seed: &mut u32) -> f32 {
+/// The random generator the winds draw on: the seed's next step.
+fn next_random(seed: &mut u32) -> u32 {
     *seed = lcg_step(*seed);
-    high_bits(*seed) as f32
-}
-
-/// `random_direction3d`, from two of `next`'s draws in `0..1`.
-fn random_direction(mut next: impl FnMut() -> f32) -> [f32; 3] {
-    let z = next() * 2.0 - 1.0;
-    let (sin, cos) = (next() * std::f32::consts::TAU).sin_cos();
-    let flat = (1.0 - z * z).max(0.0).sqrt();
-    [flat * cos, flat * sin, z]
+    *seed
 }
 
 impl SharedWind {
     fn next(&mut self) -> f32 {
-        next_random(&mut self.random) / 65_536.0
+        high16_over_65536(next_random(&mut self.random))
     }
 
     fn random_direction(&mut self) -> [f32; 3] {
-        random_direction(|| self.next())
+        random_direction3d(|| self.next())
     }
 
     /// What the wind accelerates by this tick, `tick` counting from the start
@@ -113,11 +105,11 @@ impl Default for HeldWind {
 
 impl HeldWind {
     fn next(&mut self) -> f32 {
-        next_random(&mut self.random) * 1.525_902_2e-5
+        high16_times_inverse_65535(next_random(&mut self.random))
     }
 
     fn random_direction(&mut self) -> [f32; 3] {
-        random_direction(|| self.next())
+        random_direction3d(|| self.next())
     }
 
     /// What the wind accelerates by this tick, before the cloth's own scale.
@@ -170,9 +162,10 @@ pub(super) const FRAME_WIND_LEAST: f32 = 0.05;
 pub(super) const FRAME_WIND_MOST: f32 = 0.2;
 
 impl FrameWind {
-    /// `real_random`: the upper half of the seed over 65535.
+    /// `real_random`: the upper half of the seed times the `f32` nearest
+    /// 1/65535.
     fn next(&mut self) -> f32 {
-        next_random(&mut self.random) * (1.0 / 65_535.0)
+        high16_times_inverse_65535(next_random(&mut self.random))
     }
 
     /// What the wind accelerates by, before the cloth's own scale. It moves
@@ -182,9 +175,10 @@ impl FrameWind {
     pub(super) fn step(&mut self, frame: u64, t: f32) -> [f32; 3] {
         // Drawn once, and again only if it came out too short to turn.
         if self.direction == [0.0; 3] {
-            let direction = random_direction(|| self.next());
-            if dot(direction, direction).sqrt() >= NEARLY_ZERO {
-                self.direction = unit_or_unchanged(direction);
+            let direction = random_direction3d(|| self.next());
+            // Long enough from `NEARLY_ZERO` (1e-4) on, as `checked_unit` takes it.
+            if let Some(direction) = checked_unit(direction) {
+                self.direction = direction;
             }
         }
         if frame > self.last_frame {
@@ -192,7 +186,7 @@ impl FrameWind {
             let turn = (t * 0.005).cos();
             let angle = self.next() * turn * turn * 0.15;
             // `random_direction3d` is taken to draw as Halo 3's does. [inferred]
-            let about = random_direction(|| self.next());
+            let about = random_direction3d(|| self.next());
             self.direction = turned_about(self.direction, about, angle);
             self.direction = away_from_pole([0.0, 0.0, 1.0], WIND_POLE_ANGLE, self.direction);
             let slow = (t * 0.0001).cos();

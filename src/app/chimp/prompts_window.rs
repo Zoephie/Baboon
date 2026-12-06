@@ -17,16 +17,13 @@ impl Dialog for ChimpMeshTexturePrompt {
         let mut open = true;
         let mut with_textures: Option<ChimpTextureScope> = None;
         let mut cancel = false;
-        egui::Window::new("Export textures with this mesh?")
+        WindowHeader::new("Export textures with this mesh?").icon(ButtonIcon::Export).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("chimp_mesh_texture_prompt"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 600.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Export textures with this mesh?", ButtonIcon::Export, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(RichText::new(format!("{package} as {format_label}")).color(text_dark()));
                 ui.add_space(4.0);
                 ui.label(
@@ -150,16 +147,13 @@ impl Dialog for ChimpTextureExportPrompt {
         let mut go = false;
         let mut cancel = false;
 
-        egui::Window::new("Extract texture")
+        WindowHeader::new("Extract texture").icon(ButtonIcon::Export).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("chimp_texture_export_prompt"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 460.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Extract texture", ButtonIcon::Export, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(RichText::new(&name).color(text_dark()));
                 ui.add_space(10.0);
                 for choice in ChimpTextureFormat::ALL {
@@ -234,16 +228,13 @@ impl Dialog for ChimpLevelExportPrompt {
         let mut go = false;
         let mut cancel = false;
 
-        egui::Window::new("Export level")
+        WindowHeader::new("Export level").icon(ButtonIcon::Export).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("chimp_level_export_prompt"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 640.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Export level", ButtonIcon::Export, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(RichText::new(format!("{package} as {format_label}")).color(text_dark()));
                 ui.add_space(2.0);
                 ui.label(
@@ -339,9 +330,9 @@ impl Dialog for ChimpLevelExportPrompt {
                          segment that references it. The library has to stay beside the \
                          segments - a segment on its own imports as nothing."
                     } else {
-                        "Writes the geometry and a build_blend.py beside it. Baboon cannot \
+                        "Writes the geometry and a build_<level>.py beside it. Baboon cannot \
                          write .blend files, so Blender builds them: open the script and run \
-                         it, or blender --background --python build_blend.py."
+                         it, or blender --background --python build_<level>.py."
                     })
                     .color(subtle_dark())
                     .small(),

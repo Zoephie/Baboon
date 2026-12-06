@@ -2,6 +2,12 @@
 //! keeps and leaves, in every look.
 
 use super::*;
+use super::field_lines::fnv1a;
+use crate::app::model_preview::harness::shot::save_shot_png;
+
+/// A game, whose kit [`kit_source`](crate::app::model_preview::harness::kit::kit_source)
+/// finds, and its objects by path and look.
+type PixelGate = (GameId, &'static [(&'static str, &'static str)]);
 
 /// What G-px shoots of each game: a biped, a vehicle, and something that
 /// moves at rest (the phantom does for Halo 3 and ODST), each in every
@@ -9,10 +15,8 @@ use super::*;
 /// Halo 2 a cigar for its particles, a flag for its cloth and a Banshee for
 /// its contrail, Halo 4 a plasma turret and a power core for its effects'
 /// volumes and tracers, and Halo CE a flag for its flag widget.
-#[cfg(target_os = "macos")]
-const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
+const PIXEL_SET: &[PixelGate] = &[
     (
-        "BLAM_TEST_HCEEK",
         GameId::HaloCe,
         &[
             ("characters\\cyborg\\cyborg", "biped"),
@@ -24,7 +28,6 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "BLAM_TEST_H2EK",
         GameId::Halo2,
         &[
             ("objects\\characters\\masterchief\\masterchief", "biped"),
@@ -42,7 +45,6 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "BLAM_TEST_H3EK",
         GameId::Halo3,
         &[
             ("objects\\characters\\masterchief\\masterchief", "biped"),
@@ -50,7 +52,6 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "BLAM_TEST_ODSTEK",
         GameId::Halo3Odst,
         &[
             ("objects\\characters\\odst\\odst", "biped"),
@@ -59,7 +60,6 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "BLAM_TEST_HREK",
         GameId::HaloReach,
         &[
             ("objects\\characters\\spartans\\spartans", "biped"),
@@ -70,7 +70,6 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "BLAM_TEST_H4EK",
         GameId::Halo4,
         &[
             (
@@ -97,10 +96,8 @@ const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
 ];
 
 /// Each way G-px shoots an object, from a plain shot in the dark theme at rest.
-#[cfg(target_os = "macos")]
-type Look = fn(&mut super::super::harness::shot::ShotOptions);
+type Look = fn(&mut crate::app::model_preview::harness::shot::ShotOptions);
 
-#[cfg(target_os = "macos")]
 const LOOKS: &[(&str, Look)] = &[
     ("plain", |_| {}),
     ("light_grid", |options| {
@@ -145,22 +142,6 @@ const LOOKS: &[(&str, Look)] = &[
     }),
 ];
 
-/// Saves a shot as a PNG, upright.
-#[cfg(target_os = "macos")]
-fn save_png(path: &std::path::Path, pixels: &[u8]) {
-    use super::super::harness::shot::SHOT_SIZE;
-    let row = SHOT_SIZE[0] as usize * 4;
-    let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
-    let image =
-        image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).expect("a whole shot");
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    image
-        .save(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
 /// G-px, G-sim, G-gl and G-calls: each object of [`PIXEL_SET`], in each of
 /// [`LOOKS`], draws the same pixels as before, its slot keeps the same
 /// simulations (a line per field, under `sim/`), the paint leaves GL as it did
@@ -168,32 +149,24 @@ fn save_png(path: &std::path::Path, pixels: &[u8]) {
 /// the same order (a count and hash per shot, under `glcalls/`). Blessing
 /// keeps every shot as a PNG, and every call log, beside the hashes; a shot
 /// that differs is saved under `changed/` to set against it.
-#[cfg(target_os = "macos")]
 #[test]
 fn gate_pixels() {
-    use super::super::harness::shot::{Shot, ShotOptions, shoot};
-    use crate::core::source::TagSource;
+    use crate::app::model_preview::harness::shot::{Shot, ShotOptions, shoot};
     let Some(dir) = gate_dir() else {
         eprintln!("skipping: BABOON_GATE_DIR is not set");
         return;
     };
-    let (sim_dir, gl_dir, calls_dir, dir) = (
+    let (sim_dir, gl_dir, calls_dir, px_dir) = (
         dir.join("sim"),
         dir.join("gl"),
         dir.join("glcalls"),
         dir.join("px"),
     );
-    let bless = std::env::var_os("BABOON_GATE_BLESS").is_some();
+    let bless = super::blessing();
     let mut failures = Vec::new();
-    for (variable, game, objects) in PIXEL_SET {
-        let Ok(root) = std::env::var(variable) else {
-            eprintln!("skipping {game:?}: {variable} is not set");
+    for (game, objects) in PIXEL_SET {
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(*game) else {
             continue;
-        };
-        let source = TagSource::LooseFolder {
-            root: root.into(),
-            game: Some(*game),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
         };
         let mut names = Vec::new();
         let mut shots = Vec::new();
@@ -215,7 +188,22 @@ fn gate_pixels() {
             }
         }
         let started = std::time::Instant::now();
-        let images = shoot(&source, &shots);
+        // A shot that panics (an object missing from the kit, or one that
+        // will not load) is reported with the other games' results, and its
+        // game blesses nothing rather than half a set.
+        let shot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shoot(&source, &shots)));
+        let images = match shot {
+            Ok(images) => images,
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("a panic with no message");
+                failures.push(format!("{game:?}: a shot failed: {message}"));
+                continue;
+            }
+        };
         eprintln!(
             "{game:?}: {} shots in {:.1?}",
             images.len(),
@@ -250,9 +238,7 @@ fn gate_pixels() {
         let mut calls = String::new();
         for (name, shown) in names.iter().zip(&images) {
             let log = shown.gl_calls.join("\n");
-            let hash = log.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
+            let hash = fnv1a(log.as_bytes());
             let _ = writeln!(calls, "{name} {} {hash:016x}", shown.gl_calls.len());
             for row in shown.simulation.lines() {
                 let _ = writeln!(simulations, "{name} {row}");
@@ -261,13 +247,11 @@ fn gate_pixels() {
                 let _ = writeln!(gl_states, "{name} {row}");
             }
             let pixels = &shown.pixels;
-            let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-            });
+            let hash = fnv1a(pixels);
             let _ = writeln!(snapshot, "{name} {hash:016x}");
             if bless {
-                save_png(
-                    &dir.join(format!("{game:?}")).join(format!("{name}.png")),
+                save_shot_png(
+                    &px_dir.join(format!("{game:?}")).join(format!("{name}.png")),
                     pixels,
                 );
             }
@@ -280,32 +264,50 @@ fn gate_pixels() {
         // order. A shot that differs keeps its whole log under `changed/`, to
         // set against the one blessing keeps beside the hashes.
         let save_log =
-            |folder: &std::path::Path, name: &str, shown: &super::super::harness::shot::Shown| {
+            |folder: &std::path::Path, name: &str, shown: &crate::app::model_preview::harness::shot::Shown| {
                 let path = folder.join(format!("{game:?}")).join(format!("{name}.log"));
+                // As save_png: a log that cannot be written says so rather
+                // than leaving a bless without it.
                 if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent)
+                        .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
                 }
-                let _ = std::fs::write(&path, shown.gl_calls.join("\n"));
+                std::fs::write(&path, shown.gl_calls.join("\n"))
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             };
         if bless {
             for (name, shown) in names.iter().zip(&images) {
                 save_log(&calls_dir, name, shown);
             }
+        } else {
+            // Only this run's changed shots: one left from an earlier failing
+            // run would sit beside them looking current.
+            for folder in [&calls_dir, &px_dir] {
+                let stale = folder.join("changed").join(format!("{game:?}"));
+                if stale.exists() {
+                    std::fs::remove_dir_all(&stale)
+                        .unwrap_or_else(|error| panic!("{}: {error}", stale.display()));
+                }
+            }
         }
-        if let Err(report) = bless_or_compare(&calls_dir, &format!("{game:?}.txt"), &calls) {
+        let calls_file = format!("{game:?}.txt");
+        if let Err(report) = bless_or_compare(&calls_dir, &calls_file, &calls) {
+            let changed = super::changed_names(&calls_dir, &calls_file, &calls);
             for (name, shown) in names.iter().zip(&images) {
-                if report.contains(&format!("+ {name} ")) {
+                if changed.contains(name) {
                     save_log(&calls_dir.join("changed"), name, shown);
                 }
             }
             failures.push(report);
         }
-        if let Err(report) = bless_or_compare(&dir, &format!("{game:?}.txt"), &snapshot) {
+        let px_file = format!("{game:?}.txt");
+        if let Err(report) = bless_or_compare(&px_dir, &px_file, &snapshot) {
+            let changed = super::changed_names(&px_dir, &px_file, &snapshot);
             for (name, shown) in names.iter().zip(&images) {
                 let pixels = &shown.pixels;
-                if report.contains(&format!("+ {name} ")) {
-                    save_png(
-                        &dir.join("changed")
+                if changed.contains(name) {
+                    save_shot_png(
+                        &px_dir.join("changed")
                             .join(format!("{game:?}"))
                             .join(format!("{name}.png")),
                         pixels,

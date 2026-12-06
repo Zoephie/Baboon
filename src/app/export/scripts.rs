@@ -39,6 +39,8 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
     fs::create_dir_all(output)?;
     let mut written = 0usize;
     let mut empty = 0usize;
+    let mut used = std::collections::HashSet::new();
+    let mut renamed = Vec::new();
     for (index, (name, body)) in files.iter().enumerate() {
         // A source blob is stored NUL-terminated (the engine concatenates the
         // terminators too). Editors should not see the terminator, so cut it
@@ -48,8 +50,11 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
             empty += 1;
             continue;
         }
-        let path = output.join(hsc_file_name(name, index));
-        fs::write(&path, text)?;
+        let (file_name, clashed) = unique_hsc_file_name(name, index, &mut used);
+        if clashed {
+            renamed.push(format!("{name} as {file_name}"));
+        }
+        fs::write(output.join(file_name), text)?;
         written += 1;
     }
     if written == 0 {
@@ -58,7 +63,10 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
 
     let mut message = format!("Extracted {written} script file(s) to {}", output.display());
     if empty > 0 {
-        message.push_str(&format!("; skipped {empty} empty"));
+        let _ = write!(message, "; skipped {empty} empty");
+    }
+    if !renamed.is_empty() {
+        let _ = write!(message, "; renamed {} to keep names apart", renamed.join(", "));
     }
     Ok(message)
 }
@@ -78,7 +86,27 @@ pub(in crate::app) fn replace_scenario_scripts(
         anyhow::bail!("No .hsc files found in {}", folder.display());
     }
 
-    let previous = read_source_files(tag).map(|files| files.len()).unwrap_or(0);
+    let previous = read_source_files(tag).unwrap_or_default();
+    // The block is cleared before it is filled, so a value refused part-way
+    // (a name too long for its field, say) would leave the open document half
+    // rewritten. Put the old elements back on failure: they came out of this
+    // block, so they go back in.
+    if let Err(error) = fill_source_files(tag, &files) {
+        let _ = fill_source_files(tag, &previous);
+        return Err(error);
+    }
+
+    Ok(format!(
+        "Imported {} script file(s) from {} (replacing {}); \
+         compiled scripts were left as they were",
+        files.len(),
+        folder.display(),
+        previous.len()
+    ))
+}
+
+/// Replace the `source files` block's elements with `files`, as `(name, source)`.
+fn fill_source_files(tag: &mut TagFile, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     // Each handle borrows the one above it, so they have to stay in scope
     // rather than being chained into a single expression.
     let mut root = tag.root_mut();
@@ -89,7 +117,7 @@ pub(in crate::app) fn replace_scenario_scripts(
         .as_block_mut()
         .ok_or_else(|| anyhow::anyhow!("'source files' is not a block"))?;
     block.clear();
-    for (name, text) in &files {
+    for (name, text) in files {
         let index = block.add_element();
         let mut element = block
             .element_mut(index)
@@ -112,18 +140,12 @@ pub(in crate::app) fn replace_scenario_scripts(
             .set(TagFieldData::Data(body))
             .map_err(|error| anyhow::anyhow!("Could not set source file body: {error:?}"))?;
     }
-
-    Ok(format!(
-        "Imported {} script file(s) from {} (replacing {previous}); \
-         compiled scripts were left as they were",
-        files.len(),
-        folder.display()
-    ))
+    Ok(())
 }
 
 /// `(name, source bytes)` per element of the scenario's `source files` block.
 fn read_source_files(tag: &TagFile) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
-    crate::core::script_paths::scenario_source_files(tag)
+    crate::core::script_tags::scenario_source_files(tag)
         .ok_or_else(|| anyhow::anyhow!("Tag has no 'source files' block"))
 }
 
@@ -170,24 +192,49 @@ fn source_text(body: &[u8]) -> &[u8] {
 /// File name for a source-file element. Falls back to the element index when the
 /// element has no name, so an unnamed file still round-trips instead of
 /// colliding on an empty name.
+///
+/// The name is made writable by the shared rule for one untrusted name
+/// ([`blam_tags::paths::safe_file_name`]): separators, characters Windows
+/// refuses and control characters become `_`, outer dots and spaces go, and a
+/// reserved device name gets a leading `_`.
 fn hsc_file_name(name: &str, index: usize) -> String {
-    let mut stem: String = name
-        .trim()
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            other => other,
-        })
-        .collect();
-    if stem.is_empty() {
-        stem = format!("source_{index}");
-    }
+    let stem = blam_tags::paths::safe_file_name(name, &format!("source_{index}"));
     format!("{stem}.{HSC_EXTENSION}")
+}
+
+/// [`hsc_file_name`], made unique among the names already in `used`, and
+/// whether it had to change.
+///
+/// Two elements can sanitize to one name (`solo/a30` and `solo_a30`), or differ
+/// only in letter case, which a case-insensitive file system treats as one
+/// file; the second would silently overwrite the first.
+fn unique_hsc_file_name(
+    name: &str,
+    index: usize,
+    used: &mut std::collections::HashSet<String>,
+) -> (String, bool) {
+    let (path, clashed) =
+        super::import_info::unique_relative_path(PathBuf::from(hsc_file_name(name, index)), index, used);
+    (path.to_string_lossy().into_owned(), clashed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_source_files_that_sanitize_alike_get_separate_files() {
+        let mut used = std::collections::HashSet::new();
+        let (first, first_renamed) = unique_hsc_file_name("solo/a30", 0, &mut used);
+        let (second, second_renamed) = unique_hsc_file_name("solo_a30", 1, &mut used);
+        let (third, third_renamed) = unique_hsc_file_name("SOLO_A30", 2, &mut used);
+        assert_eq!(first, "solo_a30.hsc");
+        assert!(!first_renamed);
+        assert!(second_renamed && third_renamed);
+        let distinct: std::collections::HashSet<String> =
+            [&first, &second, &third].iter().map(|name| name.to_lowercase()).collect();
+        assert_eq!(distinct.len(), 3, "{first}, {second}, {third}");
+    }
 
     #[test]
     fn source_text_cuts_at_the_first_terminator() {
@@ -255,6 +302,11 @@ mod tests {
         assert_eq!(hsc_file_name("solo/a30", 3), "solo_a30.hsc");
         assert_eq!(hsc_file_name("   ", 7), "source_7.hsc");
         assert_eq!(hsc_file_name("", 2), "source_2.hsc");
+        // The shared rule's cases: names Windows can't write as given.
+        assert_eq!(hsc_file_name("con", 0), "_con.hsc", "a reserved device name");
+        assert_eq!(hsc_file_name("a30. ", 0), "a30.hsc", "a trailing dot and space Windows drops");
+        assert_eq!(hsc_file_name("a30:b\u{1}", 0), "a30_b_.hsc", "a colon and a control character");
+        assert_eq!(hsc_file_name("..", 4), "source_4.hsc", "dots alone are no name");
     }
 
     #[test]
@@ -265,9 +317,7 @@ mod tests {
 
     /// Build a scratch folder of `.hsc` files under a unique name.
     fn scratch(tag: &str, files: &[(&str, &[u8])]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("baboon_hsc_test_{tag}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::core::test_kits::unique_temp_dir(&format!("hsc-test-{tag}"));
         for (name, body) in files {
             fs::write(dir.join(name), body).unwrap();
         }
@@ -325,8 +375,7 @@ mod tests {
             );
         }
 
-        let out = std::env::temp_dir().join("baboon_hsc_test_out");
-        let _ = fs::remove_dir_all(&out);
+        let out = crate::core::test_kits::unique_temp_path("hsc-test-out");
         write_source_files(&tag, &out, "fixture").expect("extract");
 
         // Every .hsc must come back byte-identical to what went in.
@@ -362,18 +411,19 @@ mod tests {
     /// the schema-built fixture above; skips loudly when the corpus is absent.
     #[test]
     fn extract_then_import_round_trips_shipped_scenarios() {
-        let Ok(dir) = std::env::var("CE_SCENARIO_DIR") else {
-            eprintln!("skipping: set CE_SCENARIO_DIR to a folder of .scenario tags");
+        let dir = crate::core::test_kits::ce_scenarios();
+        if !dir.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE_SCENARIOS to a folder of .scenario tags");
             return;
-        };
+        }
         let scenarios: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("CE_SCENARIO_DIR is readable")
+            .expect("BLAM_TEST_CE_SCENARIOS is readable")
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
                 (path.extension()?.eq_ignore_ascii_case("scenario")).then_some(path)
             })
             .collect();
-        assert!(!scenarios.is_empty(), "no .scenario tags in {dir}");
+        assert!(!scenarios.is_empty(), "no .scenario tags in {}", dir.display());
 
         for path in &scenarios {
             let label = path.display().to_string();
@@ -383,11 +433,10 @@ mod tests {
                 continue;
             }
 
-            let out = std::env::temp_dir().join(format!(
-                "baboon_hsc_{}",
+            let out = crate::core::test_kits::unique_temp_path(&format!(
+                "hsc-{}",
                 path.file_stem().unwrap().to_string_lossy()
             ));
-            let _ = fs::remove_dir_all(&out);
             write_source_files(&tag, &out, &label).expect("extract");
             replace_scenario_scripts(&mut tag, &out).expect("import");
             let after = read_source_files(&tag).expect("still has source files");
@@ -408,7 +457,7 @@ mod tests {
                         (stem, normalised)
                     })
                     .collect();
-                kept.sort_by(|(a, _), (b, _)| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+                kept.sort_by_key(|(a, _)| a.to_ascii_lowercase());
                 kept
             };
             assert_eq!(after.len(), expected.len(), "{label}: element count");

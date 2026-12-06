@@ -1,8 +1,6 @@
 //! Shared SVG artwork, theme palette and native-glyph suppression for selection controls.
 use super::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use super::icon_cache::{IconId, paint_icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum SelectionState {
@@ -47,7 +45,13 @@ fn svg(palette: Palette) -> String {
     } else {
         source.to_owned()
     };
-    let colour = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    // A `Color32`'s channels are premultiplied: written into the SVG as they
+    // are, a see-through theme colour drew as an opaque darker one. Write the
+    // straight colour instead.
+    let colour = |c: Color32| {
+        let (ink, _) = icon_ink(c);
+        format!("#{:02x}{:02x}{:02x}", ink.r(), ink.g(), ink.b())
+    };
     let mut source = source
         .replace("currentColor", &colour(palette.foreground))
         .replace("#47AEEB", &colour(palette.accent));
@@ -80,30 +84,6 @@ fn svg(palette: Palette) -> String {
     source
 }
 
-fn image(palette: Palette) -> egui::Image<'static> {
-    let (uri, bytes) = SELECTION_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(palette)
-            .or_insert_with(|| {
-                (
-                    format!(
-                        "bytes://baboon_selection_controls/{:?}-{}-{}-{:08x}-{:08x}.svg",
-                        palette.state,
-                        u32::from_le_bytes(palette.well.to_array()),
-                        palette.hovered,
-                        u32::from_le_bytes(palette.foreground.to_array()),
-                        u32::from_le_bytes(palette.accent.to_array())
-                    ),
-                    svg(palette).into_bytes().into(),
-                )
-            })
-            .clone()
-    });
-    egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes))
-        .fit_to_exact_size(Vec2::splat(16.0))
-}
-
 /// Shared artwork for native-layout widgets and custom allocated checkbox rows.
 pub(in crate::app) fn paint_selection_control(
     ui: &Ui,
@@ -111,14 +91,25 @@ pub(in crate::app) fn paint_selection_control(
     state: SelectionState,
     hovered: bool,
 ) {
-    image(Palette {
+    let palette = Palette {
         state,
         well: control_well(),
         hovered,
         foreground: ui.ctx().global_style().visuals.text_color(),
         accent: ui.ctx().global_style().visuals.selection.bg_fill,
-    })
-    .paint_at(ui, rect);
+    };
+    paint_selection_art(ui, palette, rect);
+}
+
+/// `palette`'s artwork painted into `rect`, from the shared icon cache.
+fn paint_selection_art(ui: &Ui, palette: Palette, rect: egui::Rect) {
+    let id = IconId::Selection {
+        state: palette.state,
+        hovered: palette.hovered,
+        well: palette.well,
+        accent: palette.accent,
+    };
+    paint_icon(ui, id, palette.foreground, rect, Color32::WHITE, || svg(palette));
 }
 
 /// Preserve native input, text and accessibility while suppressing only its glyph paint.
@@ -163,6 +154,20 @@ mod tests {
             accent: Color32::from_rgb(64, 108, 134),
         }
     }
+    /// A see-through foreground is written as its straight colour, not its
+    /// darker premultiplied channels.
+    #[test]
+    fn selection_art_writes_a_see_through_colour_straight() {
+        let foreground = Color32::from_rgba_unmultiplied(200, 100, 50, 128);
+        let mut palette = palette(SelectionState::Unchecked, false, false);
+        palette.foreground = foreground;
+        let source = svg(palette);
+        let [r, g, b, _] = foreground.to_srgba_unmultiplied();
+        let premultiplied = format!("#{:02x}{:02x}{:02x}", foreground.r(), foreground.g(), foreground.b());
+        assert!(source.contains(&format!("#{r:02x}{g:02x}{b:02x}")), "straight colour written");
+        assert!(!source.contains(&premultiplied), "premultiplied channels not written");
+    }
+
     fn raster(palette: Palette) -> egui::ColorImage {
         egui_extras::image::load_svg_bytes(svg(palette).as_bytes(), &Default::default()).unwrap()
     }
@@ -195,30 +200,30 @@ mod tests {
         );
     }
 
+    /// Every state, hovered or not, in both themes, paints from a texture
+    /// of its own in the shared icon cache, rasterised at the glyph's size.
     #[test]
-    fn selection_images_load_through_the_apps_svg_loader() {
+    fn selection_art_paints_from_the_icon_cache() {
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        for dark in [false, true] {
-            for hovered in [false, true] {
-                for state in [
-                    SelectionState::Unchecked,
-                    SelectionState::Checked,
-                    SelectionState::Indeterminate,
-                    SelectionState::RadioUnchecked,
-                    SelectionState::RadioChecked,
-                ] {
-                    let image = image(palette(state, dark, hovered));
-                    let loaded = image.load_for_size(&ctx, Vec2::splat(16.0));
-                    assert!(
-                        matches!(loaded, Ok(egui::load::TexturePoll::Ready { .. })),
-                        "checkbox image must load in the app: {:?}, URI={:?}",
-                        loaded.as_ref().err(),
-                        image.uri()
-                    );
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            for dark in [false, true] {
+                for hovered in [false, true] {
+                    for state in [
+                        SelectionState::Unchecked,
+                        SelectionState::Checked,
+                        SelectionState::Indeterminate,
+                        SelectionState::RadioUnchecked,
+                        SelectionState::RadioChecked,
+                    ] {
+                        let rect = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), Vec2::splat(16.0));
+                        paint_selection_art(ui, palette(state, dark, hovered), rect);
+                    }
                 }
             }
-        }
+        });
+        let cached = super::super::icon_cache::cached(&ctx);
+        assert_eq!(cached.len(), 20, "one texture per palette");
+        assert!(cached.iter().all(|(key, _)| key.pixels == [16, 16]));
     }
 
     #[test]
@@ -229,20 +234,4 @@ mod tests {
             assert!(svg.contains("opacity=\"0.1\""));
         }
     }
-}
-
-std::thread_local! {
-    static SELECTION_SVGS: RefCell<HashMap<Palette, (String, Arc<[u8]>)>> = RefCell::new(HashMap::new());
-}
-
-/// Empties the recoloured-icon cache, for a theme that changed colours,
-/// and gives back the image URIs it registered.
-pub(super) fn forget_selection_svgs() -> Vec<String> {
-    SELECTION_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
 }

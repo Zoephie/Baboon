@@ -105,6 +105,8 @@ pub(super) fn apply_detail_level(
 /// higher level it has. A level a tag lacks is filled from above, as
 /// [`level_or_nearest`] fills one: the top of a run of one geometry is the
 /// level it belongs to.
+// The iterator is cloned once per level, which is how it is read: taken by value.
+#[allow(clippy::needless_pass_by_value)]
 fn own_levels<'a>(
     permutations: impl Iterator<Item = &'a Vec<Option<i16>>> + Clone,
     count: usize,
@@ -181,7 +183,7 @@ mod tests {
                     detail_level,
                     ..Default::default()
                 };
-                kit_preview_with(&root, game, path, extension, group, &settings).preview
+                kit_preview_with(&root, game, path, extension, *group, &settings).preview
             };
             let highest = at(None);
             let levels = highest.detail_levels.clone().expect("levels of detail");

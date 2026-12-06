@@ -39,8 +39,7 @@ fn owning_model_key(entries: &[TagEntry], clicked: &TagEntry) -> Option<String> 
     entries
         .iter()
         .find(|entry| {
-            entry.group_tag == hlmt
-                && entry.display_path.to_ascii_lowercase() == target
+            entry.group_tag == hlmt && entry.display_path.eq_ignore_ascii_case(&target)
         })
         .map(|entry| entry.key.clone())
 }
@@ -48,14 +47,8 @@ fn owning_model_key(entries: &[TagEntry], clicked: &TagEntry) -> Option<String> 
 /// A display path lowercased and stripped of its group extension — the shape
 /// two tags' paths compare in.
 fn normalized_tag_stem(display_path: &str) -> String {
-    let normalized = display_path.to_ascii_lowercase();
-    match normalized.rsplit_once('.') {
-        // Only a dot in the leaf is an extension; a dot in a folder name is not.
-        Some((stem, extension)) if !extension.contains(tag_path::SEPARATOR) && !stem.is_empty() => {
-            stem.to_owned()
-        }
-        _ => normalized,
-    }
+    // Only a dot in the leaf is an extension; a dot in a folder name is not.
+    tag_path::without_extension(&display_path.to_ascii_lowercase()).to_owned()
 }
 
 /// Rasterize preview geometry into a `max_edge`-square RGBA thumbnail.
@@ -129,7 +122,7 @@ pub(in crate::app) fn rasterize_model_thumbnail(
         if start >= end {
             continue;
         }
-        for triangle in preview.indices[start..end].chunks_exact(3) {
+        for triangle in preview.indices[start..end].as_chunks::<3>().0.iter() {
             let corners = [
                 rotated.get(triangle[0] as usize),
                 rotated.get(triangle[1] as usize),
@@ -224,9 +217,14 @@ pub(in crate::app) fn rasterize_model_thumbnail(
 impl Baboon {
     /// Open (or focus) the Model Library in the active kit.
     pub(in crate::app) fn open_model_library(&mut self) {
-        let kit = self.model.active;
+        self.open_model_library_in(self.model.active);
+    }
+
+    /// Open (or focus) the Model Library in kit `kit`, which need not have
+    /// focus.
+    pub(in crate::app) fn open_model_library_in(&mut self, kit: usize) {
         if self.model.kits[kit].source.is_none() {
-            self.model.status = "Load an editing kit before browsing its models".to_owned();
+            self.model.warning("Load an editing kit before browsing its models");
             return;
         }
         self.kit_and_view(kit).open_tag_pane(MODEL_LIBRARY_KEY);
@@ -247,6 +245,7 @@ impl ThumbnailSource for Models {
     const TEXTURE_PREFIX: &'static str = "model_thumb";
     /// The render model tag itself, with no owner resolution.
     const MENU_ITEM: &'static str = "Open render model tag";
+    const MENU_ICON: Option<ButtonIcon> = None;
     const LIBRARY: Library = Library::Models;
     const CRASHED: &'static str = "render model crashed while parsing";
 
@@ -289,7 +288,7 @@ impl ThumbnailSource for Models {
     ) -> Result<ThumbnailImage, String> {
         crate::core::source::read_entry(source, entry)
             .map_err(|error| error.to_string())
-            .and_then(|tag| build_render_preview(&tag))
+            .and_then(|tag| build_render_preview(&tag, source.game()))
             .and_then(|preview| rasterize_model_thumbnail(&preview, max_edge))
     }
 
@@ -297,8 +296,9 @@ impl ThumbnailSource for Models {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
     ) -> WorkerMessage {
-        WorkerMessage::ModelThumbnailRendered { stamp, key, result }
+        WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified }
     }
 }
 
@@ -336,12 +336,12 @@ mod tests {
     // render_model → `.model` owner resolution, and the CPU rasterizer that must
     // never panic on the geometry a shipped tag can hold.
 
-    fn entry(display_path: &str, group: &[u8; 4], group_name: Option<&str>) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4], group_name: Option<&str>) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
-            group_name: group_name.map(str::to_owned),
+            group_tag: u32::from_be_bytes(group),
+            group_name: group_name.map(crate::core::source::intern_group_name),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
     }
@@ -355,15 +355,15 @@ mod tests {
     fn render_geometry_is_listed_by_its_group_in_its_game() {
         let render_model = entry(
             "objects\\warthog.render_model",
-            b"mode",
+            *b"mode",
             Some("render_model"),
         );
-        let gbxmodel = entry("vehicles\\hog.gbxmodel", b"mod2", Some("gbxmodel"));
-        let halo_ce_model = entry("weapons\\rifle.model", b"mode", Some("model"));
-        let the_owning_model = entry("objects\\warthog.model", b"hlmt", Some("model"));
-        let unnamed = entry("objects\\warthog.render_model", b"mode", None);
-        let misnamed = entry("objects\\a", b"____", Some("render_model"));
-        let a_bitmap = entry("bitmaps\\e.bitmap", b"bitm", Some("bitmap"));
+        let gbxmodel = entry("vehicles\\hog.gbxmodel", *b"mod2", Some("gbxmodel"));
+        let halo_ce_model = entry("weapons\\rifle.model", *b"mode", Some("model"));
+        let the_owning_model = entry("objects\\warthog.model", *b"hlmt", Some("model"));
+        let unnamed = entry("objects\\warthog.render_model", *b"mode", None);
+        let misnamed = entry("objects\\a", *b"____", Some("render_model"));
+        let a_bitmap = entry("bitmaps\\e.bitmap", *b"bitm", Some("bitmap"));
 
         assert!(is_render_model_tag(&render_model));
         assert!(is_render_model_tag(&gbxmodel));
@@ -396,13 +396,13 @@ mod tests {
     fn double_clicking_resolves_the_owning_model_tag() {
         let render = entry(
             "objects\\vehicles\\warthog\\warthog.render_model",
-            b"mode",
+            *b"mode",
             Some("render_model"),
         );
-        // Different separators and case, as two build steps can leave them.
+        // Different case, as two build steps can leave it.
         let model = entry(
             "Objects\\Vehicles\\Warthog\\Warthog.model",
-            b"hlmt",
+            *b"hlmt",
             Some("model"),
         );
         let entries = vec![render.clone(), model.clone()];
@@ -414,8 +414,8 @@ mod tests {
     /// not exist must resolve to `None`, not to a guessed key.
     #[test]
     fn a_render_model_with_no_model_beside_it_opens_itself() {
-        let render = entry("objects\\orphan.render_model", b"mode", Some("render_model"));
-        let unrelated = entry("objects\\other.model", b"hlmt", Some("model"));
+        let render = entry("objects\\orphan.render_model", *b"mode", Some("render_model"));
+        let unrelated = entry("objects\\other.model", *b"hlmt", Some("model"));
         let entries = vec![render.clone(), unrelated];
 
         assert_eq!(owning_model_key(&entries, &render), None);
@@ -426,14 +426,14 @@ mod tests {
     /// mistaken for an owner.
     #[test]
     fn a_gbxmodel_never_redirects_to_a_legacy_dot_model() {
-        let gbx = entry("vehicles\\hog\\hog.gbxmodel", b"mod2", Some("gbxmodel"));
-        let legacy = entry("vehicles\\hog\\hog.model", b"mode", Some("model"));
+        let gbx = entry("vehicles\\hog\\hog.gbxmodel", *b"mod2", Some("gbxmodel"));
+        let legacy = entry("vehicles\\hog\\hog.model", *b"mode", Some("model"));
         let entries = vec![gbx.clone(), legacy.clone()];
 
         assert_eq!(owning_model_key(&entries, &gbx), None);
         // And the hlmt gate holds for a `mode` render model too: an H1 kit's
         // legacy `.model` is not an owner either.
-        let render = entry("vehicles\\hog\\hog.render_model", b"mode", None);
+        let render = entry("vehicles\\hog\\hog.render_model", *b"mode", None);
         let entries = vec![render.clone(), legacy];
         assert_eq!(owning_model_key(&entries, &render), None);
     }
@@ -516,8 +516,8 @@ mod tests {
 
         assert_eq!((image.width, image.height), (EDGE, EDGE));
         assert_eq!(image.rgba.len(), EDGE * EDGE * 4);
-        let opaque = image.rgba.chunks_exact(4).filter(|px| px[3] == 255).count();
-        let transparent = image.rgba.chunks_exact(4).filter(|px| px[3] == 0).count();
+        let opaque = image.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 255).count();
+        let transparent = image.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 0).count();
         assert!(opaque > 0, "the triangle covered no pixel at all");
         assert!(
             transparent > 0,
@@ -616,7 +616,7 @@ mod tests {
             let Ok(tag) = crate::core::source::read_tag_at_path(path, None, None, group) else {
                 continue;
             };
-            let Ok(preview) = build_render_preview(&tag) else {
+            let Ok(preview) = build_render_preview(&tag, None) else {
                 continue;
             };
             let Ok(image) = rasterize_model_thumbnail(&preview, CELL) else {
@@ -629,7 +629,7 @@ mod tests {
                 path.display()
             );
             assert!(
-                image.rgba.chunks_exact(4).any(|px| px[3] == 255),
+                image.rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
                 "{} rasterized to a fully transparent image",
                 path.display()
             );
@@ -650,43 +650,22 @@ mod tests {
     /// A library asks for its own kit's scan, not the focused kit's.
     #[test]
     fn a_library_scans_its_own_kit_not_the_focused_one() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-library-scan-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir("baboon-library-scan");
         let mut app = Baboon::for_test();
         let second = KitId(app.model.kits[0].id.0 + 1);
         app.push_kit(Kit::empty(second, TagNameIndex::default()));
         app.model.active = 1;
+        // Not scanned yet: that is what the library asks for.
         app.install_loaded_source(LoadedSourceData {
             label: "library kit".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::loose_for_test(root.clone(), Vec::new())
         });
         app.model.active = 0;
 
         app.refresh_thumbnail_library::<Models>(1, &egui::Context::default());
 
-        std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
         assert!(app.model.kits[1].scanning_entries, "the library's kit is scanned");
         assert!(!app.model.kits[0].scanning_entries, "the focused kit is not");
     }

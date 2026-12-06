@@ -1,25 +1,26 @@
 //! Halo 2's `light_volume`: sprites strung along a marker's forward, each a
 //! quad facing the screen, stretched along the axis as the view turns side on.
 
+use super::attachments::{LIGHT_MARKERS, h2_attachments, h2_markers};
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
-use super::super::common::image::Image;
-use super::super::common::named_function::tag_function_at;
-use super::super::common::view::{ViewFrame, posed_on};
-use super::super::effects::marker_name;
-use super::super::effects::{for_each_attached_part, part_markers};
-use super::super::functions::FunctionValues;
-use super::super::materials::{decode_image, read_glow};
-use super::super::{RenderModelPreviewMarker, TagReader};
-use super::effect_part::H2EffectPart;
-use crate::app::model_preview::common::attached::attached;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::named_function::function_of;
+use crate::app::model_preview::common::view::posed_on;
+use crate::app::model_preview::effects::{for_each_attached_part, part_markers};
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::common::lazy::Tried;
+use crate::app::model_preview::materials::{decode_image, read_glow};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use super::effect_part::{H2EffectPart, H2PartPlacement};
+use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
-use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::common::sprites::{AntennaQuad, facing_quad, screen_axes};
+use crate::core::shader_translate::SamplerKind;
 
 /// `sprites[256]`.
 const MOST_SPRITES: usize = 256;
@@ -53,11 +54,6 @@ enum Spacing {
 pub(crate) struct H2Volume {
     count: usize,
     fuzzy: bool,
-    /// `scaled by marker`, read off the first volume for them all.
-    scaled_by_marker: bool,
-    /// `not scaled by event duration`, likewise: an effect's volume keeps
-    /// its color over its event (`sub_515280`).
-    not_scaled_by_duration: bool,
     spacing: Spacing,
     offset: TagFunction,
     radius: TagFunction,
@@ -84,13 +80,61 @@ pub(crate) struct H2LightVolume {
     /// color tints it, if any.
     marker_scale: f32,
     change_color: Option<usize>,
+    /// `not scaled by event duration`, read off the tag's first volume for
+    /// them all: an effect's volume keeps its color over its event
+    /// (`sub_515280`).
+    not_scaled_by_duration: bool,
     volumes: Arc<Vec<H2Volume>>,
     /// The effect part that makes it, if it is no attachment of its own.
     effect: Option<H2EffectPart>,
 }
 
-fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
-    tag_function_at(&holder.descend(name)?, "function")
+/// A flag of the tag's first volume, which speaks for them all: read from
+/// the tag, so a first volume that fails to read doesn't hand it on to the
+/// second.
+fn first_volume_flag(volumes: &[TagStruct<'_>], wanted: &str) -> bool {
+    volumes
+        .first()
+        .is_some_and(|volume| has_flag(*volume, "flags", wanted))
+}
+
+/// What a `light_volume` tag gives each volume placed from it.
+struct VolumeTag {
+    volumes: Arc<Vec<H2Volume>>,
+    falloff: [f32; 2],
+    /// The first volume's `scaled by marker`.
+    scaled_by_marker: bool,
+    /// The first volume's `not scaled by event duration`.
+    not_scaled_by_duration: bool,
+}
+
+/// The `light_volume` at `path`, its volumes read with the globals' glow
+/// (read once, on the first tag that loads, into `glow`).
+fn read_volume_tag(
+    reader: &TagReader,
+    path: &str,
+    glow: &mut Tried<Arc<Image>>,
+) -> Option<VolumeTag> {
+    let tag = reader.load(path, "light_volume", *b"MGS2").ok()?;
+    let glow = glow.get_or_try(|| read_glow(reader)).map(|glow| &*glow);
+    let root = tag.root();
+    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let volumes = elements(root, "volumes");
+    let scaled_by_marker = first_volume_flag(&volumes, "scaled by marker");
+    let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
+    let volumes: Vec<H2Volume> = volumes
+        .iter()
+        .filter_map(|volume| read_volume(reader, *volume, glow))
+        .collect();
+    Some(VolumeTag {
+        volumes: Arc::new(volumes),
+        falloff: [
+            real("falloff distance from camera"),
+            real("cutoff distance from camera"),
+        ],
+        scaled_by_marker,
+        not_scaled_by_duration,
+    })
 }
 
 fn read_volume(
@@ -139,17 +183,16 @@ fn read_volume(
         tolerance: setting("x-delta max error").clamp(0.001, 0.1),
     };
     let solver = Solver {
-        max_iterations: (integer("x-buffer max iterations") as usize)
-            .max(solver.min_iterations)
-            .min(256),
+        // Clamped before the cast, as its neighbours are: a negative count
+        // would otherwise wrap to the most iterations.
+        max_iterations: (integer("x-buffer max iterations").clamp(1, 256) as usize)
+            .max(solver.min_iterations),
         ..solver
     };
     let forced = |wanted: &str| flagged(wanted);
     Some(H2Volume {
         count,
         fuzzy: flagged("fuzzy"),
-        scaled_by_marker: flagged("scaled by marker"),
-        not_scaled_by_duration: flagged("not scaled by event duration"),
         spacing: postprocessed_spacing(
             &radius,
             count,
@@ -183,7 +226,8 @@ pub(in crate::app::model_preview) fn read_h2_bitmap(
 /// white, as bright as the light's scale (`sub_6BEDF0`). Then its effects'
 /// `light_volume` parts, which `sub_515280` submits at every marker of their
 /// location while their event runs: scale 1, white faded over the event, as
-/// bright as the part's A and B scales.
+/// bright as the part's A and B scales; and the volume of each light an
+/// effect makes, at the light's one place.
 pub(in crate::app::model_preview) fn read_h2_light_volumes(
     reader: &TagReader,
     object: &TagFile,
@@ -193,20 +237,13 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
 ) -> Vec<H2LightVolume> {
     let (volume_group, light_group) = (u32::from_be_bytes(*b"MGS2"), u32::from_be_bytes(*b"ligh"));
     let mut found = Vec::new();
-    let mut glow = None;
-    let attachments =
-        object_block(object, "attachments").map(|block| elements(block, "attachments"));
-    for attachment in attachments.unwrap_or_default() {
-        let Some((kind, path)) = attachment
-            .read_tag_ref_with_group("type")
-            .filter(|(_, path)| !path.is_empty())
-        else {
-            continue;
-        };
+    let mut glow = Tried::Untried;
+    for attachment in h2_attachments(object) {
+        let (kind, path) = (attachment.group, attachment.path);
         let (path, attached) = if kind == volume_group {
             (path, true)
         } else if kind == light_group {
-            let Ok(light) = reader.load(&path, "light", b"ligh") else {
+            let Ok(light) = reader.load(&path, "light", *b"ligh") else {
                 continue;
             };
             let named = light
@@ -220,85 +257,89 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         } else {
             continue;
         };
-        let Ok(tag) = reader.load(&path, "light_volume", b"MGS2") else {
+        let Some(VolumeTag {
+            volumes,
+            falloff,
+            scaled_by_marker,
+            not_scaled_by_duration,
+        }) = read_volume_tag(reader, &path, &mut glow)
+        else {
             continue;
         };
-        let glow = glow.get_or_insert_with(|| read_glow(reader));
-        let root = tag.root();
-        let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-        let volumes = elements(root, "volumes");
-        let volumes: Vec<H2Volume> = volumes
-            .iter()
-            .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
-            .collect();
-        let scaled_by_marker = volumes
-            .first()
-            .is_some_and(|volume| volume.scaled_by_marker);
-        let volumes = Arc::new(volumes);
-        let name = marker_name(attachment, "marker");
         // `sub_86F0D0`: none, or one of the four. A light's own volume is white.
-        let change_color = function_slot_of(attachment, "change color").filter(|_| attached);
-        let named = markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name));
-        for marker in named.take(if attached { usize::MAX } else { 1 }) {
-            let (place, node) = frame(marker);
+        let change_color = attachment.change_color.filter(|_| attached);
+        let most = if attached { usize::MAX } else { LIGHT_MARKERS };
+        for marker in h2_markers(markers, &attachment.marker, most) {
+            let (place, node) = frame(&marker);
             found.push(H2LightVolume {
                 object: owner,
                 only_under: marker.only_under.clone(),
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                falloff: [
-                    real("falloff distance from camera"),
-                    real("cutoff distance from camera"),
-                ],
-                scale_by: attachment
-                    .read_string_id("primary scale")
-                    .unwrap_or_default(),
+                falloff,
+                scale_by: attachment.scale_by.clone(),
                 marker_scale: if attached && scaled_by_marker {
                     marker.scale
                 } else {
                     1.0
                 },
                 change_color,
+                not_scaled_by_duration,
                 volumes: Arc::clone(&volumes),
                 effect: None,
             });
         }
     }
     for_each_attached_part(reader, object, |part| {
-        if part.group != volume_group {
-            return;
-        }
-        let Ok(tag) = reader.load(&part.path, "light_volume", b"MGS2") else {
+        let (path, own_light) = if part.group == volume_group {
+            (part.path.clone(), false)
+        } else if part.group == light_group {
+            // `light_submit_lens_flares` (H2 tag_test 0x8EC8C0) submits the
+            // volume of every active light, whatever made it, through
+            // `sub_6BEDF0`: an effect's light shows its volume as an
+            // attachment's does, at the one place the effect puts the light.
+            let Ok(light) = reader.load(&part.path, "light", *b"ligh") else {
+                return;
+            };
+            let named = light
+                .root()
+                .read_tag_ref_path("light volume")
+                .filter(|path| !path.is_empty());
+            match named.filter(|_| super::lights::light_can_shine(light.root())) {
+                Some(named) => (named, true),
+                None => return,
+            }
+        } else {
             return;
         };
-        let glow = glow.get_or_insert_with(|| read_glow(reader));
-        let root = tag.root();
-        let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-        let volumes = elements(root, "volumes");
-        let volumes: Vec<H2Volume> = volumes
-            .iter()
-            .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
-            .collect();
-        let volumes = Arc::new(volumes);
-        for marker in part_markers(markers, &part.marker, part.effect.once) {
+        let Some(VolumeTag {
+            volumes,
+            falloff,
+            not_scaled_by_duration,
+            ..
+        }) = read_volume_tag(reader, &path, &mut glow)
+        else {
+            return;
+        };
+        // A light's own volume fades with the light, whatever its first
+        // volume says: `sub_6BEDF0` takes the light's age and scale.
+        let not_scaled_by_duration = !own_light && not_scaled_by_duration;
+        let placed = part_markers(markers, &part.marker, part.effect.once);
+        for marker in placed.into_iter().take(if own_light { 1 } else { usize::MAX }) {
             let (place, node) = frame(&marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node) = H2PartPlacement::Drawn.placed(place, node);
             found.push(H2LightVolume {
                 object: owner,
-                only_under: marker.only_under.clone(),
+                only_under: marker.only_under,
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                falloff: [
-                    real("falloff distance from camera"),
-                    real("cutoff distance from camera"),
-                ],
+                falloff,
                 scale_by: part.effect.scale_by.clone(),
                 marker_scale: 1.0,
                 change_color: None,
+                not_scaled_by_duration,
                 volumes: Arc::clone(&volumes),
                 effect: Some(H2EffectPart::new(&part)),
             });
@@ -413,6 +454,7 @@ fn solve_offsets(
             vec![0.0f32; last + 1],
             vec![0.0f32; last + 1],
         );
+        let mut solved = false;
         for pass in 0..solver.max_iterations {
             let mut worst = 0.0f32;
             let mut done = false;
@@ -435,6 +477,7 @@ fn solve_offsets(
                 }
             }
             if done {
+                solved = true;
                 break;
             }
             for at in 0..=last {
@@ -445,6 +488,13 @@ fn solve_offsets(
                     solver.min_fraction
                 };
                 sum[at] = r[at] + if at > 0 { sum[at - 1] } else { 0.0 };
+            }
+        }
+        // One pass only lays the samples out even, and the finished check
+        // is never reached, so they are the offsets as they stand.
+        if !solved {
+            for (sprite, entry) in table.iter_mut().enumerate() {
+                entry[range] = x[sprite * solver.spacing];
             }
         }
     }
@@ -519,6 +569,12 @@ impl H2Volume {
 }
 
 impl H2LightVolume {
+    /// Whether it changes with time alone: an effect's volume fades with its
+    /// event; an attachment's draws still at rest.
+    pub(crate) fn moves(&self) -> bool {
+        self.effect.as_ref().is_some_and(H2EffectPart::moves)
+    }
+
     #[cfg(test)]
     pub(crate) fn effect_part(&self) -> Option<&H2EffectPart> {
         self.effect.as_ref()
@@ -530,6 +586,12 @@ impl H2LightVolume {
 
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
+    }
+
+    /// Every name its brightness reads: its scale, and the B scale of the
+    /// effect part that makes it, if one does.
+    pub(crate) fn input_names(&self) -> [&str; 2] {
+        [&self.scale_by, self.effect.as_ref().map_or("", H2EffectPart::secondary_name)]
     }
 
     /// The color and brightness it is submitted with: an attachment's change
@@ -555,28 +617,29 @@ impl H2LightVolume {
             ));
         };
         let lit = part.light(&self.scale_by, values, time, onset)?;
-        let kept = self
-            .volumes
-            .first()
-            .is_some_and(|volume| volume.not_scaled_by_duration);
-        let fade = if lit.lasts && !kept { lit.fade } else { 1.0 };
+        let fade = if lit.lasts && !self.not_scaled_by_duration { lit.fade } else { 1.0 };
         Some(([fade; 3], lit.brightness))
     }
 
-    /// `rasterizer_light_volume_render`, as a quad a sprite.
-    #[allow(clippy::too_many_arguments)]
+    /// `rasterizer_light_volume_render`, as a quad a sprite, into `quads`
+    /// (cleared first).
     pub(crate) fn quads(
         &self,
         volume: &H2Volume,
-        values: Option<&FunctionValues>,
-        change_colors: &[[f32; 3]; 4],
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
-    ) -> Vec<AntennaQuad> {
+        draw: AttachmentDraw<'_>,
+        quads: &mut Vec<AntennaQuad>,
+    ) {
+        quads.clear();
+        let AttachmentDraw {
+            values,
+            change_colors,
+            bones,
+            view,
+            time,
+            onset,
+        } = draw;
         let Some((tint_by, submitted)) = self.submitted(values, change_colors, time, onset) else {
-            return Vec::new();
+            return;
         };
         let (origin, forward) = posed_on(self.node, self.position, self.forward, bones);
         let to_eye: [f32; 3] = std::array::from_fn(|axis| view.eye[axis] - origin[axis]);
@@ -585,7 +648,7 @@ impl H2LightVolume {
         let fade = camera_fade(self.falloff, distance);
         let brightness = fade * submitted;
         if brightness <= 0.0 {
-            return Vec::new();
+            return;
         }
         let facing_cosine = dot(unit_eye, forward).abs();
         let facing = 1.0
@@ -614,14 +677,10 @@ impl H2LightVolume {
         } else {
             (1.0, 0.0)
         };
-        let side: [f32; 3] =
-            std::array::from_fn(|axis| view.right[axis] * cos + view.up[axis] * sin);
-        let lift: [f32; 3] =
-            std::array::from_fn(|axis| view.up[axis] * cos - view.right[axis] * sin);
+        let (side, lift) = screen_axes(cos, sin, view);
         let geometric = (volume.spacing == Spacing::Geometric)
             .then(|| Geometric::of(&volume.radius, volume.count, facing));
-        (0..volume.count)
-            .filter_map(|sprite| {
+        quads.extend((0..volume.count).filter_map(|sprite| {
                 let along = volume.place_along(sprite, facing, geometric.as_ref());
                 let offset = volume.offset.evaluate(along, facing) * self.marker_scale;
                 let radius = volume.radius.evaluate(along, facing) * self.marker_scale;
@@ -652,38 +711,58 @@ impl H2LightVolume {
                 });
                 let center: [f32; 3] =
                     std::array::from_fn(|axis| origin[axis] + forward[axis] * offset);
-                let corner = |x: f32, y: f32, u: f32, v: f32| -> [f32; 5] {
-                    let [a, b, c] = std::array::from_fn(|axis| {
-                        center[axis] + side[axis] * x * half_wide + lift[axis] * y * half_high
-                    });
-                    [a, b, c, u, v]
-                };
-                Some(AntennaQuad {
-                    corners: [
-                        corner(-1.0, 1.0, 0.0, 0.0),
-                        corner(1.0, 1.0, 1.0, 0.0),
-                        corner(-1.0, -1.0, 0.0, 1.0),
-                        corner(1.0, -1.0, 1.0, 1.0),
-                    ],
-                    // `widget_light_volume`'s pixel shader: colour by its alpha by the
-                    // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
-                    // it only adds light and never darkens what is behind.
-                    color: [tint[0], tint[1], tint[2], 0.0],
-                })
-            })
-            .collect()
+                // `widget_light_volume`'s pixel shader: colour by its alpha by the
+                // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
+                // it only adds light and never darkens what is behind.
+                let color = [tint[0], tint[1], tint[2], 0.0];
+                Some(facing_quad(center, side, lift, [half_wide, half_high], color))
+            }));
     }
 }
 
-attached!(H2LightVolume);
+impl crate::app::model_preview::common::attached::Attached for H2LightVolume {
+    fn only_under(&self) -> Option<&(String, String)> {
+        self.only_under.as_ref()
+    }
+
+    fn on_attached(mut self, name: &str) -> Self {
+        crate::app::model_preview::effects::adopt_event_function(name, &mut self.scale_by, &mut self.object);
+        if let Some(part) = &mut self.effect {
+            part.on_attached(name);
+        }
+        crate::app::model_preview::common::attached::rename_region(&mut self.only_under, name);
+        self
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{TagSource, load_referenced_tag_from_source};
+    use crate::app::export::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::common::attached::Attached;
-    use crate::app::model_preview::harness::kit::kit_root;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at, tags_under};
     use crate::core::game::GameId;
+
+    /// With one pass the samples stay where they start, even, and those are
+    /// the offsets, not a table left at 0.
+    #[test]
+    fn a_single_pass_solve_spaces_the_sprites_evenly() {
+        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
+        let function = H2Function::new(FunctionType::Identity);
+        let radius = TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).unwrap();
+        let solver = Solver {
+            min_fraction: 0.25,
+            spacing: 2,
+            min_iterations: 1,
+            max_iterations: 1,
+            tolerance: 0.01,
+        };
+        let table = solve_offsets(&radius, 5, &solver, (0.0, 1.0));
+        for (sprite, entry) in table.iter().enumerate() {
+            let even = sprite as f32 / 4.0;
+            assert!((entry[0] - even).abs() < 1e-6 && (entry[1] - even).abs() < 1e-6, "{table:?}");
+        }
+    }
 
     /// A held weapon's firing-effect volume answers its owner's panel under
     /// the weapon's name, as its flares and lights do; a volume an ordinary
@@ -700,6 +779,7 @@ mod tests {
             scale_by: scale_by.to_owned(),
             marker_scale: 1.0,
             change_color: None,
+            not_scaled_by_duration: false,
             volumes: Arc::new(Vec::new()),
             effect: None,
         };
@@ -735,37 +815,24 @@ mod tests {
         let Some(tags) = kit_root(GameId::Halo2) else {
             return;
         };
-        let source = TagSource::LooseFolder {
-            root: tags.clone(),
-            game: Some(GameId::Halo2),
-            definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-        };
-        let mut paths = Vec::new();
-        let mut stack = vec![tags.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "light_volume") {
-                    paths.push(path);
-                }
-            }
-        }
+        let source = kit_source_at(&tags, GameId::Halo2);
         let (mut kinds, mut tables) = ([0usize; 4], 0);
-        for path in paths {
-            let relative = path.strip_prefix(&tags).unwrap().with_extension("");
-            let name = relative.to_string_lossy().replace('/', "\\");
+        // Each volume's read, which solves its offsets (WP15-12), for
+        // `BABOON_TIMING_LOG`.
+        let mut timed = Vec::new();
+        for name in tags_under(&tags, &tags, "light_volume") {
             let tag =
-                load_referenced_tag_from_source(&source, &name, "light_volume", b"MGS2").unwrap();
-            for volume in elements(tag.root(), "volumes") {
-                let Some(read) = read_volume(
-                    &crate::app::model_preview::load::TagReader::new(&source),
-                    volume,
-                    None,
-                ) else {
+                load_referenced_tag_from_source(&source, &name, "light_volume", *b"MGS2").unwrap();
+            for (index, volume) in elements(tag.root(), "volumes").into_iter().enumerate() {
+                let reader = crate::app::model_preview::load::TagReader::new(&source);
+                let start = std::time::Instant::now();
+                let read = read_volume(&reader, volume, None);
+                let spent = start.elapsed();
+                let Some(read) = read else {
                     continue;
                 };
+                let solved = matches!(read.spacing, Spacing::Table(_));
+                timed.push((format!("{name}[{index}]{}", if solved { " (solved)" } else { "" }), spent));
                 match &read.spacing {
                     Spacing::Linear => kinds[0] += 1,
                     Spacing::Geometric => kinds[1] += 1,
@@ -792,6 +859,7 @@ mod tests {
             "linear {}, geometric {}, table {}, nowhere {}",
             kinds[0], kinds[1], kinds[2], kinds[3]
         );
+        crate::app::model_preview::harness::frame_cost::timing_log("light volume read_volume (solve_offsets)", &mut timed);
         assert!(tables > 0, "no volume needed the solver");
     }
 

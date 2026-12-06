@@ -3,10 +3,11 @@
 //! its marker, once a game tick, under its point physics. The near end is the
 //! marker itself; [`super::Antenna`] draws the curve between.
 
-use super::super::cloth::FIXED_TICK_RATE;
-use super::super::common::view::posed_on;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
+use crate::app::model_preview::common::clock::{SimClock, resume_point};
+use crate::app::model_preview::common::view::posed_on;
 use super::Antenna;
-use crate::app::model_preview::common::math::{minus, plus, scaled};
+use crate::app::model_preview::common::math::{length, minus, plus, scaled};
 use crate::app::model_preview::common::point_physics::PointPhysics;
 
 /// The step `antennas_update` hands every antenna, whatever the tick's length:
@@ -32,13 +33,12 @@ pub(crate) struct AntennaSpring {
     pub(crate) physics: Option<PointPhysics>,
 }
 
-/// One antenna's two points as they stand: `point[0]` is where the marker
-/// was, `point[1]` the far end.
+/// One antenna's two points as they stand: `point[0]` is the marker itself,
+/// set afresh every tick, so only `point[1]`, the far end, is kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RunningAntenna {
     /// Where `antenna_update_attachment` last found the marker.
     attach: [f32; 3],
-    near: [f32; 3],
     far: [f32; 3],
     velocity: [f32; 3],
 }
@@ -50,7 +50,6 @@ impl RunningAntenna {
     fn at_rest(marker: [f32; 3], forward: [f32; 3], spring: &AntennaSpring) -> Self {
         Self {
             attach: marker,
-            near: marker,
             far: plus(marker, scaled(forward, spring.length)),
             velocity: [0.0; 3],
         }
@@ -61,14 +60,12 @@ impl RunningAntenna {
     fn step(&mut self, marker: [f32; 3], forward: [f32; 3], spring: &AntennaSpring) {
         let moved = minus(marker, self.attach);
         if moved.iter().any(|axis| axis.abs() > TELEPORT) {
-            self.near = plus(self.near, moved);
             self.far = plus(self.far, moved);
         }
         self.attach = marker;
-        // `point[0]`: the marker, and the rest its far end is pulled to. The
-        // game swings `global_up · length` onto the forward, which for a unit
-        // forward is this.
-        self.near = marker;
+        // `point[0]` is the marker; the rest its far end is pulled to is
+        // the game's `global_up · length` swung onto the forward, which for a
+        // unit forward is this.
         let rest = plus(marker, scaled(forward, spring.length));
         // `point[1]`.
         let mut place = self.far;
@@ -84,7 +81,7 @@ impl RunningAntenna {
         }
         // Held at its length from the near end, then eased toward its rest.
         let out = minus(place, marker);
-        let distance = out.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+        let distance = length(out);
         if distance > 0.0 {
             place = plus(marker, scaled(out, spring.length / distance));
         }
@@ -102,7 +99,7 @@ impl RunningAntenna {
 pub(crate) struct AntennaSprings {
     /// When it began, and the last time it was run to.
     start: f32,
-    time: Option<f32>,
+    clock: SimClock,
     /// The ticks run since `start`.
     ticks: u64,
     running: Vec<Option<RunningAntenna>>,
@@ -116,9 +113,10 @@ impl AntennaSprings {
         antennas: &[Antenna],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) -> Vec<Option<[f32; 3]>> {
         let marker_of = |antenna: &Antenna| antenna.marker(bones);
-        if self.running.len() != antennas.len() || self.time.is_none_or(|last| time < last) {
+        if self.clock.needs_reset(time, load) {
             self.running = antennas
                 .iter()
                 .map(|antenna| {
@@ -129,9 +127,16 @@ impl AntennaSprings {
                 .collect();
             (self.start, self.ticks) = (time, 0);
         }
-        self.time = Some(time);
+        // After a stall (a hidden pane, a long load) the springs pick up a
+        // frame gap short of `time`, as every frame-advanced simulation does,
+        // rather than stepping every tick of the gap in one frame.
+        let last = self.clock.last().filter(|last| *last <= time).unwrap_or(time);
+        let resume = resume_point(last, time, 0.0);
+        let skipped = ((resume - self.start) * TICKS_PER_SECOND).floor().max(0.0) as u64;
+        self.ticks = self.ticks.max(skipped);
+        self.clock.record(time);
         // `game_time > last_update_tick`: at most one step a tick.
-        let due = ((time - self.start) * FIXED_TICK_RATE).floor() as u64;
+        let due = ((time - self.start) * TICKS_PER_SECOND).floor() as u64;
         while self.ticks < due {
             self.ticks += 1;
             for (antenna, running) in antennas.iter().zip(&mut self.running) {
@@ -156,14 +161,9 @@ pub(in crate::app::model_preview) fn posed_marker(
     bones: Option<&[[f32; 4]]>,
 ) -> ([f32; 3], [f32; 3]) {
     let (place, forward) = posed_on(node, position, forward, bones);
-    let length = forward.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
     (
         place,
-        if length > 0.0 {
-            scaled(forward, 1.0 / length)
-        } else {
-            forward
-        },
+        crate::app::model_preview::common::math::unit_by_reciprocal_or_unchanged(forward),
     )
 }
 
@@ -241,13 +241,13 @@ mod tests {
     fn an_antenna_steps_by_the_tick_whatever_the_frame_rate() {
         let ticks_over_a_second = |frames: usize| {
             let mut field = AntennaSprings::default();
-            field.advance(&[], None, 10.0);
+            field.advance(&[], None, 10.0, 0);
             (1..=frames).for_each(|frame| {
-                _ = field.advance(&[], None, 10.0 + frame as f32 / frames as f32)
+                _ = field.advance(&[], None, 10.0 + frame as f32 / frames as f32, 0)
             });
             field.ticks
         };
-        assert_eq!(ticks_over_a_second(60), FIXED_TICK_RATE as u64);
-        assert_eq!(ticks_over_a_second(240), FIXED_TICK_RATE as u64);
+        assert_eq!(ticks_over_a_second(60), TICKS_PER_SECOND as u64);
+        assert_eq!(ticks_over_a_second(240), TICKS_PER_SECOND as u64);
     }
 }

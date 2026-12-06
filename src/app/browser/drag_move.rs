@@ -47,7 +47,12 @@ impl TagDrag {
         match (tag, items) {
             (Some(tag), _) => Some(Self::Tag(tag)),
             (None, Some(items)) => Some(match &items.tag {
-                Some(tag) => Self::Tag(Arc::new(tag.clone())),
+                // The items know which kit they came from even when the row
+                // that built the tag did not.
+                Some(tag) => Self::Tag(Arc::new(DraggedTagRef {
+                    kit: Some(items.kit),
+                    ..tag.clone()
+                })),
                 None => Self::Refused,
             }),
             (None, None) => None,
@@ -168,31 +173,40 @@ pub(super) fn verdict(
     if !writable {
         return Err("This kit can't be changed".into());
     }
-    let lower = folder.to_ascii_lowercase();
+    // Compared in place, without case: this runs on every frame the pointer
+    // is over a target, for every dragged item.
     let inside = |item: &DraggedItem| {
-        let path = item.path.to_ascii_lowercase();
-        lower == path || lower.starts_with(&format!("{path}\\"))
+        if item.path.is_empty() {
+            folder.is_empty()
+        } else {
+            tag_path::strip_folder_ignore_case(folder, &item.path).is_some()
+        }
     };
     if drag.items.iter().any(|item| item.folder && inside(item)) {
         return Err("A folder can't go inside itself".into());
     }
-    let parent = |item: &DraggedItem| {
+    let in_folder = |item: &DraggedItem| {
         tag_path::parent(&item.path)
             .unwrap_or("")
-            .to_ascii_lowercase()
+            .eq_ignore_ascii_case(folder)
     };
-    if !copy && drag.items.iter().all(|item| parent(item) == lower) {
+    if !copy && drag.items.iter().all(in_folder) {
         return Err(ALREADY_HERE.into());
     }
-    let target = if folder.is_empty() {
-        "the tags folder".to_owned()
-    } else {
-        tag_path::name(folder).to_owned()
-    };
+    let target = target_label(folder);
     Ok(format!(
         "{} to {target}",
         if copy { "Copy" } else { "Move" }
     ))
+}
+
+/// How a drop label names `folder`: its own name, or the tags folder.
+fn target_label(folder: &str) -> &str {
+    if folder.is_empty() {
+        "the tags folder"
+    } else {
+        tag_path::name(folder)
+    }
 }
 
 /// What dropping a drag from another kit into each open kit would do, as
@@ -231,11 +245,7 @@ fn kit_verdict(
         .filter(|drops| drops.frame == frame)
         .and_then(|drops| drops.verdicts.get(&kit).cloned())
         .unwrap_or_else(|| Err("Baboon can't port these tags into that kit".into()))?;
-    let target = if folder.is_empty() {
-        "the tags folder".to_owned()
-    } else {
-        tag_path::name(folder).to_owned()
-    };
+    let target = target_label(folder);
     Ok((format!("Port to {target} in {name}"), source))
 }
 
@@ -275,6 +285,17 @@ fn hint_id() -> egui::Id {
     egui::Id::unique("browser_drop_hint")
 }
 
+/// Whether a drop target has already set this frame's hint.
+fn hint_claimed(ctx: &egui::Context, frame: u64) -> bool {
+    ctx.data(|data| data.get_temp::<Hint>(hint_id()))
+        .is_some_and(|hint| hint.frame == frame)
+}
+
+/// Set this frame's hint, claiming it for the target that sets it.
+fn set_hint(ctx: &egui::Context, frame: u64, verdict: Option<Result<String, String>>) {
+    ctx.data_mut(|data| data.insert_temp(hint_id(), Hint { frame, verdict }));
+}
+
 /// The label a target gave the drag, if one did: what dropping does, or why
 /// it can't.
 #[cfg(test)]
@@ -290,7 +311,6 @@ pub(in crate::app) fn hint_this_frame(ctx: &egui::Context) -> Option<Result<Stri
 /// and on release returns the Move or Copy to start. The first target the
 /// pointer is over in a frame wins, so a folder row drawn before its pane
 /// takes the drop.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn drop_target(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -301,9 +321,7 @@ pub(in crate::app) fn drop_target(
     writable: bool,
 ) -> Option<BrowserAction> {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over {
         return None;
     }
@@ -325,43 +343,10 @@ pub(in crate::app) fn drop_target(
     // behind its row (showing the folder above) doesn't take the drop and
     // move the items up a level.
     if verdict.as_ref().is_err_and(|reason| reason == ALREADY_HERE) {
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                hint_id(),
-                Hint {
-                    frame,
-                    verdict: None,
-                },
-            )
-        });
+        set_hint(ctx, frame, None);
         return None;
     }
-    if verdict.is_ok() {
-        painter.rect_stroke(
-            rect.shrink(1.0),
-            3.0,
-            Stroke::new(1.5, foundation_blue()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let allowed = verdict.is_ok();
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(verdict),
-            },
-        )
-    });
-    if !ctx.input(|input| input.pointer.any_released()) {
-        return None;
-    }
-    // Taken either way: a refused drop lands nowhere else.
-    let drag = egui::DragAndDrop::take_payload::<DraggedItems>(ctx)?;
-    if !allowed {
-        return None;
-    }
+    let drag = finish_target(ctx, painter, rect, frame, verdict)?;
     if let Some(source) = copy_from {
         return Some(BrowserAction::CopyFromKit {
             from: drag.kit,
@@ -391,9 +376,7 @@ pub(in crate::app) fn kit_tab_target(
     verdict: impl FnOnce(&DraggedItems) -> Result<String, String>,
 ) -> Option<Arc<DraggedItems>> {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over {
         return None;
     }
@@ -401,7 +384,19 @@ pub(in crate::app) fn kit_tab_target(
     if drag.kit == kit {
         return None;
     }
-    let verdict = verdict(&drag);
+    finish_target(ctx, painter, rect, frame, verdict(&drag))
+}
+
+/// The end both drop targets share: outline `rect` when `verdict` allows the
+/// drop, claim this frame's hint with it, and on release take the drag,
+/// returned only when the drop was allowed.
+fn finish_target(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    frame: u64,
+    verdict: Result<String, String>,
+) -> Option<Arc<DraggedItems>> {
     let allowed = verdict.is_ok();
     if allowed {
         painter.rect_stroke(
@@ -411,15 +406,7 @@ pub(in crate::app) fn kit_tab_target(
             egui::StrokeKind::Inside,
         );
     }
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(verdict),
-            },
-        )
-    });
+    set_hint(ctx, frame, Some(verdict));
     if !ctx.input(|input| input.pointer.any_released()) {
         return None;
     }
@@ -514,21 +501,11 @@ pub(in crate::app) fn take_tree_drop(ctx: &egui::Context, kit: KitId) -> Option<
 /// the drag looking as if it would work. Letting go there does nothing.
 pub(in crate::app) fn refuse_drop(ctx: &egui::Context, over: bool, reason: &str) {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over || !egui::DragAndDrop::has_payload_of_type::<DraggedItems>(ctx) {
         return;
     }
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(Err(reason.to_owned())),
-            },
-        )
-    });
+    set_hint(ctx, frame, Some(Err(reason.to_owned())));
 }
 
 /// Once a frame, after the panes and tabs: while a Flat view drag is under
@@ -774,6 +751,32 @@ mod tests {
         );
     }
 
+    /// Side by side, a tag dragged from one kit's browser must not set a
+    /// reference in a tag of the other: its path names nothing there.
+    #[test]
+    fn a_dragged_tag_fits_only_its_own_kit() {
+        let tag = DraggedTagRef {
+            group_tag: 1,
+            input: "x".into(),
+            rel_path: "x".into(),
+            file_path: None,
+            kit: None,
+        };
+        let items = DraggedItems {
+            tag: Some(tag.clone()),
+            ..drag(&[("a.model", false)])
+        };
+        let from = items.kit;
+        let Some(TagDrag::Tag(carried)) = TagDrag::of(None, Some(Arc::new(items))) else {
+            panic!("one tag is offered");
+        };
+        assert_eq!(carried.kit, Some(from), "the items' kit is carried onto the tag");
+        assert!(carried.fits_kit(Some(from)));
+        assert!(!carried.fits_kit(Some(KitId(from.0.wrapping_add(1)))));
+        assert!(carried.fits_kit(None), "a view with no kit cannot tell, so it takes it");
+        assert!(tag.fits_kit(Some(from)), "nor can a drag that did not say");
+    }
+
     #[test]
     fn reference_fields_take_one_dragged_tag_and_refuse_the_rest() {
         let tag = DraggedTagRef {
@@ -781,6 +784,7 @@ mod tests {
             input: "x".into(),
             rel_path: "x".into(),
             file_path: None,
+            kit: None,
         };
         let one = DraggedItems {
             tag: Some(tag.clone()),
@@ -842,6 +846,11 @@ mod tests {
         let here = r"objects\characters";
         assert_eq!(
             verdict(&some, here, true, false).unwrap_err(),
+            ALREADY_HERE
+        );
+        // The items' own folder, spelled in another case, is still theirs.
+        assert_eq!(
+            verdict(&some, r"Objects\Characters", true, false).unwrap_err(),
             ALREADY_HERE
         );
         assert_eq!(

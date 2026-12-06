@@ -8,21 +8,21 @@
 //! `hlsl_include` tags, Halo 4's from the source its `material_shader`
 //! carries.
 
-use super::super::common::fields::elements;
-use super::super::dx9::passes::Dx9Layer;
-use super::super::functions::FunctionValues;
-use super::super::gen3::materials::gen3_image;
-use super::super::gen3::shaders::{
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::materials::read_gen3_bitmap;
+use crate::app::model_preview::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3MaterialExtension, Gen3Pass, Gen3Sources,
     Gen3Texture, pass_of,
 };
-use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass_feeding};
-use super::super::load::TagReader;
-use super::super::materials::{SlotBitmap, cached_bitmap};
-use super::super::{MaterialTextures, ResolveCaches, TextureSlot};
+use crate::app::model_preview::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass_feeding};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::{SlotBitmap, cached_bitmap};
+use crate::app::model_preview::materials::{MaterialTextures, ResolveCaches, TextureSlot};
 use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::Stage;
 use crate::core::hlsl::parse::{Scalar, Type};
 use blam_tags::TagFile;
@@ -115,17 +115,9 @@ fn game_material(
     texture: &str,
     caches: &mut ResolveCaches,
 ) -> Result<Gen3Material, String> {
-    let name = set.root().read_enum_option("render shader");
-    let shader = match &name {
-        Some(name) => DecoratorShader::from_option_name(name),
-        None => Some(DecoratorShader::first_option(reader.source.game())),
-    };
-    let shader = shader.ok_or_else(|| {
-        format!(
-            "no decorator shader is named \"{}\"",
-            name.unwrap_or_default()
-        )
-    })?;
+    let name = super::read::render_shader_name(set.root(), reader.source.game());
+    let shader = DecoratorShader::from_option_name(&name)
+        .ok_or_else(|| format!("no decorator shader is named \"{name}\""))?;
     let (lit, dialect) = if reader.source.game() == Some(GameId::Halo4) {
         let lit = halo_4_pass(reader, shader.source_file())?;
         (
@@ -152,14 +144,14 @@ fn game_material(
             .cloned()
     };
     let diffuse = sampler("diffuse_texture").ok_or("its shader samples no diffuse texture")?;
-    let mut textures = vec![texture_of(reader, &diffuse, texture, caches)?];
+    let mut textures = vec![texture_of(reader, &diffuse, texture)?];
     if let Some(wind) = sampler("wind_texture") {
         let gusts = WindDefinition::default_for(reader)
             .map(|wind| wind.gust_bitmap)
             .filter(|path| !path.is_empty())
             .or_else(|| default_bitmap(reader, DEFAULT_WIND_BITMAP))
             .ok_or("no gust noise for the wind")?;
-        textures.push(texture_of(reader, &wind, &gusts, caches)?);
+        textures.push(texture_of(reader, &wind, &gusts)?);
     }
     Ok(Gen3Material {
         dialect,
@@ -170,7 +162,7 @@ fn game_material(
         decal: false,
         decal_modulates_specular: false,
         after_lighting: false,
-        sort_layer: 0,
+        sort_layer: crate::app::model_preview::common::sprites::GlobalSortLayer::Invalid,
         prt: [None, None, None],
         camo: None,
         shadow_generate: None,
@@ -190,24 +182,16 @@ fn texture_of(
     reader: &TagReader,
     uniform: &str,
     path: &str,
-    caches: &mut ResolveCaches,
 ) -> Result<Gen3Texture, String> {
-    let (image, texels, mips) = gen3_image(reader, path, 0, SamplerKind::Texture2D, caches)
+    let (image, texels, mips) = read_gen3_bitmap(reader, path, 0, SamplerKind::Texture2D)
         .ok_or_else(|| format!("could not read {path}"))?;
-    Ok(Gen3Texture {
-        uniform: uniform.to_owned(),
-        image,
-        texels,
-        mips,
-        sampler: None,
-        frames: Vec::new(),
-    })
+    Ok(Gen3Texture::sampled(uniform, image, texels, mips, None))
 }
 
 /// `rasterizer_globals`' default bitmap `index`.
 fn default_bitmap(reader: &TagReader, index: usize) -> Option<String> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let defaults = elements(globals.root(), "default bitmaps");
     defaults
@@ -271,14 +255,6 @@ fn decode_rgbk(pass: &mut Gen3Pass) -> Result<(), String> {
 struct DecoratorExtension;
 
 impl Gen3MaterialExtension for DecoratorExtension {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
     fn frame(&self, _: &str, _: Option<&FunctionValues>, _: f32, _: u8) -> Option<usize> {
         None
     }

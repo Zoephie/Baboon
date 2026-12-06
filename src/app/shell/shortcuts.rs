@@ -19,10 +19,57 @@ impl AppShortcut {
     pub(in crate::app) fn key(&self) -> String {
         format!("app:{}", self.id)
     }
+
+    /// Whether `key` is this shortcut's [`key`](Self::key), without building
+    /// the key to compare: rows look shortcuts up by key every frame.
+    pub(in crate::app) fn has_key(&self, key: &str) -> bool {
+        key.strip_prefix("app:") == Some(self.id.as_str())
+    }
+}
+
+/// The kit a shortcut row is drawn for: its index in the open kits, and its
+/// key in the shortcut layouts, worked out once by the caller for all rows.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ShortcutKit<'a> {
+    pub index: usize,
+    pub key: &'a str,
+}
+
+/// The shortcuts every kit starts with, stored in the prefs under
+/// [`Builtin::key`]. A key no variant names is not a built-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Builtin {
+    /// Baboon's own Git Review window: always shown, never edited.
+    GitReview,
+    TagTest,
+    Sapien,
+}
+
+impl Builtin {
+    /// In the order a kit first lists them.
+    pub(in crate::app) const ALL: [Self; 3] = [Self::GitReview, Self::TagTest, Self::Sapien];
+
+    /// The key the prefs store this shortcut under.
+    pub(in crate::app) const fn key(self) -> &'static str {
+        match self {
+            Self::GitReview => "builtin:git_review",
+            Self::TagTest => "builtin:tag_test",
+            Self::Sapien => "builtin:sapien",
+        }
+    }
+
+    pub(in crate::app) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|builtin| builtin.key() == key)
+    }
+
+    /// Whether `key` is this built-in.
+    pub(in crate::app) fn is(self, key: &str) -> bool {
+        key == self.key()
+    }
 }
 
 fn editable_builtin(key: &str) -> bool {
-    matches!(key, "builtin:tag_test" | "builtin:sapien")
+    matches!(Builtin::from_key(key), Some(Builtin::TagTest | Builtin::Sapien))
 }
 
 fn builtin_override<'a>(prefs: &'a GuiPrefs, kit: &str, key: &str) -> Option<&'a AppShortcut> {
@@ -40,7 +87,7 @@ fn global_shortcut(prefs: &GuiPrefs, kit: &str, key: &str) -> Option<AppShortcut
     let app = if editable_builtin(key) {
         builtin_override(prefs, kit, key)
     } else {
-        prefs.app_shortcuts.iter().find(|app| app.key() == key)
+        prefs.app_shortcuts.iter().find(|app| app.has_key(key))
     }?;
     app.kit.is_none().then(|| app.clone())
 }
@@ -55,8 +102,8 @@ pub(in crate::app) fn migrate_blender_shortcut(prefs: &mut GuiPrefs) {
     if prefs.blender_shortcut_migrated {
         return;
     }
-    if let Some(path) = &prefs.blender_path {
-        if !prefs
+    if let Some(path) = &prefs.blender_path
+        && !prefs
             .app_shortcuts
             .iter()
             .any(|app| same_recent_path(&app.path, path))
@@ -68,7 +115,6 @@ pub(in crate::app) fn migrate_blender_shortcut(prefs: &mut GuiPrefs) {
                 path: path.clone(),
             });
         }
-    }
     prefs.blender_shortcut_migrated = true;
 }
 
@@ -76,7 +122,10 @@ pub(in crate::app) fn migrate_blender_shortcut(prefs: &mut GuiPrefs) {
 #[serde(default)]
 pub(in crate::app) struct ShortcutLayout {
     pub order: Vec<String>,
+    // Written in key order so saving preferences never reorders the file.
+    #[serde(serialize_with = "crate::app::prefs::serialize_sorted_map")]
     pub overrides: HashMap<String, AppShortcut>,
+    #[serde(serialize_with = "crate::app::prefs::serialize_sorted_set")]
     pub hidden: HashSet<String>,
 }
 
@@ -90,12 +139,12 @@ pub(in crate::app) fn shortcut_kit_key(model: &Model, kit: usize) -> String {
             .as_ref()
             .map(|source| source.source.root_path().to_owned())
     }) {
-        return shortcut_path_key(root);
+        return shortcut_path_key(&root);
     }
     format!("workspace:{}", model.kits[kit].id.0)
 }
 
-fn shortcut_path_key(root: PathBuf) -> String {
+fn shortcut_path_key(root: &Path) -> String {
     let path = clean_recent_path(root).to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     let path = path.to_lowercase();
@@ -117,9 +166,9 @@ fn existing_shortcut_kits(prefs: &GuiPrefs, kit: &str, open_kits: &[String]) -> 
             prefs
                 .editing_kit_favorites
                 .iter()
-                .map(|favorites| shortcut_path_key(favorites.tags_root.clone())),
+                .map(|favorites| shortcut_path_key(&favorites.tags_root)),
         )
-        .chain(prefs.recent_folders.iter().cloned().map(shortcut_path_key))
+        .chain(prefs.recent_folders.iter().map(|folder| shortcut_path_key(folder)))
         .collect();
     kits.sort();
     kits.dedup();
@@ -127,9 +176,9 @@ fn existing_shortcut_kits(prefs: &GuiPrefs, kit: &str, open_kits: &[String]) -> 
 }
 
 pub(in crate::app) fn shortcut_keys(prefs: &GuiPrefs, kit: &str) -> Vec<String> {
-    let available: Vec<String> = ["builtin:git_review", "builtin:tag_test", "builtin:sapien"]
+    let available: Vec<String> = Builtin::ALL
         .into_iter()
-        .map(str::to_owned)
+        .map(|builtin| builtin.key().to_owned())
         .chain(
             prefs
                 .app_shortcuts
@@ -148,7 +197,7 @@ pub(in crate::app) fn shortcut_keys(prefs: &GuiPrefs, kit: &str) -> Vec<String> 
     let mut keys = Vec::new();
     for key in order.iter().chain(available.iter()) {
         if available.contains(key)
-            && (key == "builtin:git_review" || !hidden.contains(key))
+            && (Builtin::GitReview.is(key) || !hidden.contains(key))
             && !keys.contains(key)
         {
             keys.push(key.clone());
@@ -183,7 +232,7 @@ fn reorder_shortcut(prefs: &mut GuiPrefs, kit: &str, source: &str, target: &str,
 }
 
 fn remove_shortcut(prefs: &mut GuiPrefs, kit: &str, key: &str) {
-    if key == "builtin:git_review" {
+    if Builtin::GitReview.is(key) {
         return;
     }
     if editable_builtin(key) {
@@ -196,7 +245,7 @@ fn remove_shortcut(prefs: &mut GuiPrefs, kit: &str, key: &str) {
     let shared = prefs
         .app_shortcuts
         .iter()
-        .any(|app| app.key() == key && app.kit.is_none());
+        .any(|app| app.has_key(key) && app.kit.is_none());
     if !shared {
         prefs
             .app_shortcuts
@@ -216,10 +265,11 @@ pub(in crate::app) fn builtin_shortcut(
     root: Option<&Path>,
     tag_test: &str,
 ) -> AppShortcut {
-    let (name, exe) = match key {
-        "builtin:git_review" => ("Git Review", None),
-        "builtin:tag_test" => ("Tag Test", Some(tag_test)),
-        _ => ("Sapien", Some("sapien.exe")),
+    let (name, exe) = match Builtin::from_key(key) {
+        Some(Builtin::GitReview) => ("Git Review", None),
+        Some(Builtin::TagTest) => ("Tag Test", Some(tag_test)),
+        // A key that names no built-in is drawn as Sapien, as it always was.
+        Some(Builtin::Sapien) | None => ("Sapien", Some("sapien.exe")),
     };
     let path = root
         .zip(exe)
@@ -250,7 +300,7 @@ fn save_shortcut(
 ) {
     app.kit = (!global).then(|| kit.to_owned());
     if let Some(key) = editing {
-        if key == "builtin:git_review" {
+        if Builtin::GitReview.is(key) {
             return;
         }
         if editable_builtin(key) {
@@ -288,7 +338,7 @@ fn save_shortcut(
             return;
         }
         if global {
-            if prefs.app_shortcuts.iter().any(|existing| existing.key() == key) {
+            if prefs.app_shortcuts.iter().any(|existing| existing.has_key(key)) {
                 share_matching_shortcuts(prefs, Some(key), app);
             }
             return;
@@ -296,7 +346,7 @@ fn save_shortcut(
         let Some(index) = prefs
             .app_shortcuts
             .iter()
-            .position(|existing| existing.key() == key)
+            .position(|existing| existing.has_key(key))
         else {
             return;
         };
@@ -323,7 +373,7 @@ fn save_shortcut(
                 let local_key = local.key();
                 for entry in &mut order {
                     if entry == key {
-                        *entry = local_key.clone();
+                        entry.clone_from(&local_key);
                     }
                 }
                 copies.push((existing, local, order));
@@ -348,7 +398,7 @@ fn save_shortcut(
 // Rejoin copies by executable path, so different app versions stay independent.
 fn share_matching_shortcuts(prefs: &mut GuiPrefs, editing: Option<&str>, mut app: AppShortcut) {
     let canonical = editing
-        .and_then(|key| prefs.app_shortcuts.iter().find(|existing| existing.key() == key))
+        .and_then(|key| prefs.app_shortcuts.iter().find(|existing| existing.has_key(key)))
         .or_else(|| {
             prefs.app_shortcuts.iter().find(|existing| {
                 existing.kit.is_none() && same_recent_path(&existing.path, &app.path)
@@ -356,19 +406,19 @@ fn share_matching_shortcuts(prefs: &mut GuiPrefs, editing: Option<&str>, mut app
         })
         .or_else(|| prefs.app_shortcuts.iter().find(|existing| same_recent_path(&existing.path, &app.path)));
     if let Some(existing) = canonical {
-        app.id = existing.id.clone();
+        app.id.clone_from(&existing.id);
     }
     app.kit = None;
     let key = app.key();
     let merged: HashSet<String> = prefs.app_shortcuts.iter()
-        .filter(|existing| existing.key() == key || same_recent_path(&existing.path, &app.path))
+        .filter(|existing| existing.has_key(&key) || same_recent_path(&existing.path, &app.path))
         .map(AppShortcut::key)
         .collect();
     let remap_order = |order: &mut Vec<String>| {
         let mut seen = HashSet::new();
         for entry in order.iter_mut() {
             if merged.contains(entry) {
-                *entry = key.clone();
+                entry.clone_from(&key);
             }
         }
         order.retain(|entry| seen.insert(entry.clone()));
@@ -379,12 +429,12 @@ fn share_matching_shortcuts(prefs: &mut GuiPrefs, editing: Option<&str>, mut app
         remap_order(&mut layout.order);
         layout.hidden.retain(|entry| entry != &key && !merged.contains(entry));
     }
-    if let Some(existing) = prefs.app_shortcuts.iter_mut().find(|existing| existing.key() == key) {
+    if let Some(existing) = prefs.app_shortcuts.iter_mut().find(|existing| existing.has_key(&key)) {
         *existing = app;
     } else {
         prefs.app_shortcuts.push(app);
     }
-    prefs.app_shortcuts.retain(|existing| existing.key() == key || !merged.contains(&existing.key()));
+    prefs.app_shortcuts.retain(|existing| existing.has_key(&key) || !merged.contains(&existing.key()));
 }
 
 #[derive(Clone)]
@@ -418,9 +468,9 @@ pub(in crate::app) fn shortcut_interactions(
     key: &str,
     area: egui::Id,
     root: Option<&Path>,
-    kit_index: usize,
+    kit: ShortcutKit<'_>,
 ) {
-    let kit = shortcut_kit_key(cx.model, kit_index);
+    let ShortcutKit { index: kit_index, key: kit } = kit;
     response.dnd_set_drag_payload(ShortcutDrag {
         key: key.to_owned(),
         area,
@@ -428,8 +478,8 @@ pub(in crate::app) fn shortcut_interactions(
     let after = ui
         .input(|input| input.pointer.hover_pos())
         .is_some_and(|pos| pos.y > response.rect.center().y);
-    if let Some(drag) = response.dnd_hover_payload::<ShortcutDrag>() {
-        if drag.area == area && drag.key != key {
+    if let Some(drag) = response.dnd_hover_payload::<ShortcutDrag>()
+        && drag.area == area && drag.key != key {
             let y = if after {
                 response.rect.bottom()
             } else {
@@ -441,25 +491,23 @@ pub(in crate::app) fn shortcut_interactions(
                 Stroke::new(2.0, ui.visuals().selection.stroke.color),
             );
         }
-    }
-    if let Some(drag) = response.dnd_release_payload::<ShortcutDrag>() {
-        if drag.area == area && drag.key != key {
+    if let Some(drag) = response.dnd_release_payload::<ShortcutDrag>()
+        && drag.area == area && drag.key != key {
             let source = drag.key.clone();
             let target = key.to_owned();
-            let kit = kit.clone();
+            let kit = kit.to_owned();
             cx.edit_prefs(move |prefs| reorder_shortcut(prefs, &kit, &source, &target, after));
         }
-    }
-    if key == "builtin:git_review" {
+    if Builtin::GitReview.is(key) {
         return;
     }
     response.context_menu(|ui| {
         crate::app::browser::style_tag_context_menu(ui);
-        if crate::app::browser::context_menu_button(ui, "Edit Shortcut...").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Edit, "Edit Shortcut...").clicked() {
             let app = if editable_builtin(key) {
                 Some(builtin_shortcut(
                     &cx.model.prefs,
-                    &kit,
+                    kit,
                     key,
                     root,
                     cx.model.tag_test_executable_for(kit_index),
@@ -469,18 +517,18 @@ pub(in crate::app) fn shortcut_interactions(
                     .prefs
                     .app_shortcuts
                     .iter()
-                    .find(|app| app.key() == key)
+                    .find(|app| app.has_key(key))
                     .cloned()
             };
             if let Some(app) = app {
                 cx.open_dialog(AddShortcutDialog {
                     name: app.name.clone(),
                     path: app.path.display().to_string(),
-                    kit: kit.clone(),
+                    kit: kit.to_owned(),
                     browse_root: cx.model.editing_kit_root_for(kit_index),
                     global: app.kit.is_none(),
                     builtin_default_path: (editable_builtin(key)
-                        && builtin_override(&cx.model.prefs, &kit, key)
+                        && builtin_override(&cx.model.prefs, kit, key)
                             .is_none_or(|app| app.path.as_os_str().is_empty()))
                     .then(|| app.path.clone()),
                     editing: Some(key.to_owned()),
@@ -489,12 +537,12 @@ pub(in crate::app) fn shortcut_interactions(
             }
             ui.close();
         }
-        if crate::app::browser::context_menu_button(ui, "Remove Shortcut").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Garbage, "Remove Shortcut").clicked() {
             if let Some(dialog) = AddShortcutDialog::for_global_removal(cx.model, kit_index, key) {
                 cx.open_dialog(dialog);
             } else {
                 let key = key.to_owned();
-                let kit = kit.clone();
+                let kit = kit.to_owned();
                 cx.edit_prefs(move |prefs| remove_shortcut(prefs, &kit, &key));
             }
             ui.close();
@@ -514,12 +562,23 @@ pub(in crate::app) struct AddShortcutDialog {
     error: Option<String>,
     confirmation: Option<ShortcutScopePrompt>,
     remove_from_other_kits: Option<bool>,
+    /// The path text last validated, and whether it named an app. The dialog
+    /// asks every frame; the file system is asked once per distinct text.
+    path_check: Option<(String, bool)>,
 }
 
 #[derive(Clone, Copy)]
 enum ShortcutScopePrompt {
     MakeLocal,
     Remove { from_editor: bool },
+}
+
+/// The scope prompt's title, which names what the prompt is about to do.
+fn scope_prompt_title(prompt: ShortcutScopePrompt) -> &'static str {
+    match prompt {
+        ShortcutScopePrompt::MakeLocal => "Make Shortcut Local",
+        ShortcutScopePrompt::Remove { .. } => "Remove Global Shortcut",
+    }
 }
 
 impl AddShortcutDialog {
@@ -548,7 +607,8 @@ impl AddShortcutDialog {
     fn show_scope_prompt(&mut self, cx: &Ctx) -> bool {
         let prompt = self.confirmation.unwrap();
         let removing = matches!(prompt, ShortcutScopePrompt::Remove { .. });
-        let title = "Remove Global Shortcut";
+        // Making a shortcut local keeps it here; only removal removes it.
+        let title = scope_prompt_title(prompt);
         let message = if removing {
             format!(
                 "Remove “{}” from this Editing Kit? You can also remove it from the other Editing Kits now, or keep those copies to remove manually.",
@@ -569,30 +629,19 @@ impl AddShortcutDialog {
             .frame(egui::Frame::window(&cx.egui.global_style()).inner_margin(margin))
             .show(cx.egui, |ui| {
                 // The custom header extends through the frame's actual padding.
-                ui.spacing_mut().window_margin = margin;
-                ui.set_width(window_width(cx.egui, 540.0));
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Pin);
-                ui.add_space(12.0);
+                WindowHeader::new(title).icon(ButtonIcon::Pin).margin(margin)
+                    .width(window_width(cx.egui, 540.0)).gap(12.0).draw(ui);
                 ui.label(message);
                 ui.add_space(8.0);
                 ui.label("Copies you keep will become local. New Editing Kit profiles won’t inherit this global setup.");
                 ui.add_space(12.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 40.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                        let mut painter = ui.painter().clone();
-                        painter.set_clip_rect(background.intersect(cx.egui.content_rect()));
-                        let mut rounding = ui.visuals().window_corner_radius;
-                        rounding.nw = 0;
-                        rounding.ne = 0;
-                        painter.rect_filled(background, rounding, foundation_block_bar());
+                popup_footer(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         cancel = ui.button("Cancel").clicked();
                         if ui.button("Keep Others as Copies").clicked() { choice = Some(false); }
                         if ui.button("Remove From Other Kits").clicked() { choice = Some(true); }
-                    },
-                );
+                    });
+                });
             });
         if cancel {
             self.confirmation = None;
@@ -631,8 +680,22 @@ impl AddShortcutDialog {
         }
     }
 
-    fn select_path(&mut self, path: PathBuf) {
-        self.name = app_name(&path);
+    /// Whether the typed path names an app that can be launched, validated
+    /// once per distinct text rather than once per frame.
+    fn typed_path_is_valid(&mut self) -> bool {
+        let typed = self.path.trim().trim_matches('"');
+        if let Some((checked, valid)) = &self.path_check
+            && checked == typed
+        {
+            return *valid;
+        }
+        let valid = crate::core::app_shortcut::validate_app_path(Path::new(typed)).is_ok();
+        self.path_check = Some((typed.to_owned(), valid));
+        valid
+    }
+
+    fn select_path(&mut self, path: &Path) {
+        self.name = app_name(path);
         self.path = path.display().to_string();
         self.error = None;
     }
@@ -643,7 +706,7 @@ impl AddShortcutDialog {
             return Err("Enter an app name.".to_owned());
         }
         let path = PathBuf::from(self.path.trim().trim_matches('"'));
-        let internal = self.editing.as_deref() == Some("builtin:git_review");
+        let internal = self.editing.as_deref().is_some_and(|key| Builtin::GitReview.is(key));
         if !internal {
             crate::core::app_shortcut::validate_app_path(&path)?;
         }
@@ -671,7 +734,7 @@ impl Dialog for AddShortcutDialog {
         let mut save = false;
         let mut remove = false;
         let editing = self.editing.is_some();
-        let internal = self.editing.as_deref() == Some("builtin:git_review");
+        let internal = self.editing.as_deref().is_some_and(|key| Builtin::GitReview.is(key));
         let title = if editing {
             "Edit Shortcut"
         } else {
@@ -683,19 +746,20 @@ impl Dialog for AddShortcutDialog {
             top: 0,
             bottom: 0,
         };
-        let _window = egui::Window::new(title)
+        let _window = WindowHeader::new(title).icon(ButtonIcon::Pin).margin(margin).show(ctx, |window| window
             .id(egui::Id::unique("add_shortcut_dialog"))
             .constrain_to(window_work_area(ctx))
-            .title_bar(false)
             .collapsible(false)
             .auto_sized()
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(margin))
             .default_width(window_width(ctx, 580.0))
-            .max_width(window_width(ctx, 580.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().window_margin = margin;
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Pin);
-                ui.add_space(8.0);
+            .max_width(window_width(ctx, 580.0)),
+            |ui| {
+                // Only a path that names an app gets its icon looked up: each
+                // lookup is a native call and a texture upload, and every
+                // prefix typed on the way (`/Applications`) would otherwise
+                // get one, cached for the session.
+                let path_is_valid = !internal && self.typed_path_is_valid();
                 let banner = ui
                     .allocate_ui_with_layout(
                         Vec2::new(ui.available_width(), 52.0),
@@ -705,8 +769,9 @@ impl Dialog for AddShortcutDialog {
                             let mut painter = ui.painter().clone();
                             painter.set_clip_rect(background.intersect(ctx.content_rect()));
                             painter.rect_filled(background, 0.0, foundation_block_bar());
-                            if let Some(icon) =
-                                app_icon(ctx, Path::new(self.path.trim().trim_matches('"')))
+                            if let Some(icon) = path_is_valid
+                                .then(|| app_icon(ctx, Path::new(self.path.trim().trim_matches('"'))))
+                                .flatten()
                             {
                                 ui.image((icon.id(), Vec2::splat(32.0)));
                             } else if internal {
@@ -763,7 +828,7 @@ impl Dialog for AddShortcutDialog {
                                 #[cfg(windows)]
                                 let dialog = dialog.add_filter("Application", &["exe"]);
                                 if let Some(path) = dialog.pick_file() {
-                                    self.select_path(path);
+                                    self.select_path(&path);
                                 }
                             }
                             ui.add_sized(
@@ -772,9 +837,7 @@ impl Dialog for AddShortcutDialog {
                             );
                         },
                     );
-                    if self.path != previous_path
-                        && crate::core::app_shortcut::validate_app_path(Path::new(self.path.trim().trim_matches('"'))).is_ok()
-                    {
+                    if self.path != previous_path && self.typed_path_is_valid() {
                         self.name = app_name(Path::new(self.path.trim().trim_matches('"')));
                         self.error = None;
                     }
@@ -795,36 +858,27 @@ impl Dialog for AddShortcutDialog {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.add_space(12.0);
-                let footer = ui
-                    .allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 40.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                            let mut painter = ui.painter().clone();
-                            painter.set_clip_rect(background.intersect(ctx.content_rect()));
-                            let mut rounding = ui.visuals().window_corner_radius;
-                            rounding.nw = 0;
-                            rounding.ne = 0;
-                            painter.rect_filled(background, rounding, foundation_block_bar());
-                            if editing && !internal {
-                                remove = ui.button("Remove Shortcut").clicked();
-                            }
-                            cancel = ui.button("Cancel").clicked();
-                            save = if editing {
-                                ui.button("Save").clicked()
-                            } else {
-                                icon_text_button(ui, ButtonIcon::Add, "Add Shortcut", true).clicked()
-                            };
-                            background
-                        },
-                    )
-                    .inner;
+                let footer = popup_footer(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if editing && !internal {
+                            remove = ui.button("Remove Shortcut").clicked();
+                        }
+                        cancel = ui.button("Cancel").clicked();
+                        save = if editing {
+                            ui.button("Save").clicked()
+                        } else {
+                            icon_text_button(ui, ButtonIcon::Add, "Add Shortcut", true).clicked()
+                        };
+                    });
+                });
+                // The band popup_footer paints reaches through the window's
+                // side and bottom margins.
+                let footer = footer.response.rect + margin;
                 (banner, footer)
-            });
+            }).window;
         #[cfg(test)]
-        if let Some(window) = _window {
-            if let Some((banner, footer)) = window.inner {
+        if let Some(window) = _window
+            && let Some((banner, footer)) = window.inner {
                 ctx.data_mut(|data| {
                     data.insert_temp(
                         egui::Id::unique("shortcut_dialog_geometry"),
@@ -832,7 +886,6 @@ impl Dialog for AddShortcutDialog {
                     )
                 });
             }
-        }
         if cancel {
             return false;
         }
@@ -922,6 +975,11 @@ fn windows_app_name(path: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` and each query key are NUL-terminated UTF-16 that outlive
+    // the calls. `data` is allocated at the size GetFileVersionInfoSizeW asks
+    // for and outlives every pointer VerQueryValueW returns into it, and each
+    // slice made from such a pointer uses the length VerQueryValueW reported
+    // (bytes for the translation table, UTF-16 units for a string value).
     unsafe {
         let size = GetFileVersionInfoSizeW(PCWSTR(wide.as_ptr()), None);
         if size == 0 {
@@ -944,7 +1002,8 @@ fn windows_app_name(path: &Path) -> Option<String> {
         };
         let (translations, bytes) = query("\\VarFileInfo\\Translation")?;
         for pair in std::slice::from_raw_parts(translations.cast::<u16>(), bytes as usize / 2)
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
         {
             for field in ["FileDescription", "ProductName"] {
                 if let Some((value, len)) = query(&format!(
@@ -977,16 +1036,7 @@ pub(in crate::app) fn app_icon(ctx: &egui::Context, path: &Path) -> Option<egui:
     if let Some(cached) = ctx.data_mut(|data| data.get_temp::<Option<egui::TextureHandle>>(id)) {
         return cached;
     }
-    let image = native_icon(path).or_else(|| {
-        let bytes = fs::read(path.with_extension("ico")).ok()?;
-        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Ico)
-            .ok()?
-            .into_rgba8();
-        Some(egui::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ))
-    });
+    let image = native_icon(path);
     let texture = image.map(|image| {
         ctx.load_texture(
             format!("app_icon_{}", path.display()),
@@ -1001,34 +1051,76 @@ pub(in crate::app) fn app_icon(ctx: &egui::Context, path: &Path) -> Option<egui:
 #[cfg(not(windows))]
 fn native_icon(path: &Path) -> Option<egui::ColorImage> {
     use crate::core::app_shortcut::AppIcon;
-    let bytes = match crate::core::app_shortcut::native_icon(path)? {
-        AppIcon::File(path) => {
-            let bytes = fs::read(&path).ok()?;
-            if path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
-            {
-                return egui_extras::image::load_svg_bytes_with_size(
-                    &bytes,
-                    egui::load::SizeHint::Width(64),
-                    &Default::default(),
-                )
-                .ok();
-            }
-            bytes
-        }
+    match crate::core::app_shortcut::native_icon(path)? {
+        AppIcon::File(path) => icon_file_image(&path),
         #[cfg(target_os = "macos")]
-        AppIcon::Png(bytes) => bytes,
-    };
-    let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+        AppIcon::Png(bytes) => icon_bytes_image(&bytes),
+    }
+}
+
+/// Decodes an icon image file: SVG by its extension, anything else (PNG,
+/// ICO) by its contents.
+fn icon_file_image(path: &Path) -> Option<egui::ColorImage> {
+    let bytes = fs::read(path).ok()?;
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+    {
+        return egui_extras::image::load_svg_bytes_with_size(
+            &bytes,
+            egui::load::SizeHint::Width(64),
+            &Default::default(),
+        )
+        .ok();
+    }
+    icon_bytes_image(&bytes)
+}
+
+fn icon_bytes_image(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
     ))
 }
 
+/// Turns the BGRA colour bits `GetDIBits` returns for an icon into RGBA with
+/// straight alpha. Icons with an alpha channel keep it; older icons carry
+/// their transparency in the AND `mask` instead (a set bit is transparent),
+/// and a masked-out pixel's colour is cleared so it cannot bleed into
+/// filtered edges.
+#[cfg(any(windows, test))]
+fn icon_bits_to_rgba(pixels: &mut [u8], mask: Option<&[u8]>) {
+    if let Some(mask) = mask {
+        for (pixel, mask) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
+            if mask[0] == 0 {
+                pixel[3] = 255;
+            } else {
+                *pixel = [0; 4];
+            }
+        }
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+}
+
 #[cfg(windows)]
 fn native_icon(path: &Path) -> Option<egui::ColorImage> {
+    // An app with no icon of its own may ship one beside it, as on the other
+    // platforms.
+    shell_icon(path).or_else(|| {
+        crate::core::app_shortcut::ICON_SIDECAR_EXTENSIONS
+            .iter()
+            .map(|extension| path.with_extension(extension))
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| icon_file_image(&candidate))
+    })
+}
+
+/// The icon Windows shows for an executable, read from its resources.
+#[cfg(windows)]
+fn shell_icon(path: &Path) -> Option<egui::ColorImage> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::{
@@ -1038,7 +1130,12 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
         core::PCWSTR,
     };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    // Every handle returned by ExtractIconEx/GetIconInfo is released, including failures.
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives every call.
+    // `bitmap`, `header`, `pixels` and `mask` are sized for what is asked of
+    // them: GetObjectW gets `size_of::<BITMAP>()`, and GetDIBits writes
+    // `height` rows of `width` 32-bit pixels, the size both buffers are made
+    // with. Every handle ExtractIconEx, GetIconInfo and GetDC return is
+    // released on every path, failures included.
     unsafe {
         let mut icon = HICON::default();
         ExtractIconExW(PCWSTR(wide.as_ptr()), 0, Some(&mut icon), None, 1);
@@ -1061,14 +1158,16 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                 if width <= 0 || height <= 0 || width > 1024 || height > 1024 {
                     return None;
                 }
-                let mut header = BITMAPINFO::default();
-                header.bmiHeader = BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
+                let mut header = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 let dc = GetDC(None);
@@ -1086,31 +1185,30 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                     DIB_RGB_COLORS,
                 );
                 // Older icons carry transparency in their AND mask rather than an alpha channel.
-                if pixels.chunks_exact(4).all(|p| p[3] == 0) {
-                    let mut mask = vec![0u8; pixels.len()];
+                let mut mask = None;
+                if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                    let mut bits = vec![0u8; pixels.len()];
                     if GetDIBits(
                         dc,
                         info.hbmMask,
                         0,
                         height as u32,
-                        Some(mask.as_mut_ptr().cast()),
+                        Some(bits.as_mut_ptr().cast()),
                         &mut header,
                         DIB_RGB_COLORS,
                     ) == height
                     {
-                        for (pixel, mask) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
-                            pixel[3] = if mask[0] == 0 { 255 } else { 0 };
-                        }
+                        mask = Some(bits);
                     }
                 }
                 ReleaseDC(None, dc);
                 if lines != height {
                     return None;
                 }
-                for pixel in pixels.chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                }
-                Some(egui::ColorImage::from_rgba_premultiplied(
+                icon_bits_to_rgba(&mut pixels, mask.as_deref());
+                // A 32-bit icon's alpha is straight, not premultiplied: read
+                // as premultiplied, antialiased edges draw too bright.
+                Some(egui::ColorImage::from_rgba_unmultiplied(
                     [width as usize, height as usize],
                     &pixels,
                 ))
@@ -1385,7 +1483,7 @@ mod tests {
                 recovery: Default::default(),
                 id: "closed-kit".to_owned(),
                 name: "Closed kit".to_owned(),
-                game: "halo3_mcc".to_owned(),
+                game: GameId::Halo3,
                 root: PathBuf::from("closed-kit"),
                 read_only: false,
                 git_tracked: false,
@@ -1766,8 +1864,13 @@ mod tests {
                     );
                     driver.frame(&mut app, Vec::new()); // Let a newly opened modal finish sizing.
                     let labels = driver.frame(&mut app, Vec::new());
+                    let title = if action == "make_local" {
+                        "Make Shortcut Local"
+                    } else {
+                        "Remove Global Shortcut"
+                    };
                     assert!(
-                        labels.iter().any(|(label, _)| label == "Remove Global Shortcut"),
+                        labels.iter().any(|(label, _)| label == title),
                         "missing prompt: builtin={builtin}, action={action}, choice={choice}, labels={labels:?}"
                     );
                     driver.click(&mut app, choice);
@@ -1848,6 +1951,7 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let cx = Ctx::new(&app.model, ctx, &app.commands, &jobs);
                     let area = ui.scope_id();
+                    let kit = shortcut_kit_key(&app.model, 0);
                     for key in shortcut_keys(&app.model.prefs, "workspace:0") {
                         ui.push_id(&key, |ui| {
                             let response = ui.add_sized(
@@ -1855,7 +1959,7 @@ mod tests {
                                 egui::Button::new(&key).sense(Sense::click_and_drag()),
                             );
                             rects.push(response.rect);
-                            shortcut_interactions(&cx, ui, &response, &key, area, None, 0);
+                            shortcut_interactions(&cx, ui, &response, &key, area, None, ShortcutKit { index: 0, key: &kit });
                         });
                     }
                 });
@@ -2026,7 +2130,7 @@ mod tests {
             path: PathBuf::from("app.exe"),
         };
         let key = app.key();
-        prefs.app_shortcuts.push(app.clone());
+        prefs.app_shortcuts.push(app);
         reorder_shortcut(&mut prefs, "kit-one", &key, "builtin:tag_test", false);
         remove_shortcut(&mut prefs, "kit-one", "builtin:sapien");
         assert!(!shortcut_keys(&prefs, "kit-one").contains(&"builtin:sapien".to_owned()));
@@ -2084,11 +2188,8 @@ mod tests {
 
     #[test]
     fn shortcut_path_autofills_name_and_keeps_display_name_editable() {
-        let path = std::env::temp_dir().join(format!(
-            "shortcut-test-{}{}",
-            uuid::Uuid::new_v4(),
-            if cfg!(windows) { ".exe" } else { "" }
-        ));
+        let path = crate::core::test_kits::unique_temp_dir("shortcut-test")
+            .join(if cfg!(windows) { "app.exe" } else { "app" });
         fs::write(&path, []).unwrap();
         #[cfg(unix)]
         {
@@ -2096,7 +2197,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let mut draft = AddShortcutDialog::default();
-        draft.select_path(path.clone());
+        draft.select_path(&path);
         assert_eq!(draft.name, app_name(&path));
         draft.name = "  My Custom App  ".to_owned();
         let shortcut = draft.shortcut().unwrap();
@@ -2109,6 +2210,62 @@ mod tests {
         assert!(draft.shortcut().is_err());
     }
 
+    #[test]
+    fn a_typed_path_is_validated_once_per_distinct_text_not_once_per_frame() {
+        let dir = crate::core::test_kits::unique_temp_dir("shortcut-path-check");
+        let path = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+        fs::write(&path, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut draft = AddShortcutDialog {
+            path: dir.display().to_string(),
+            ..Default::default()
+        };
+        let before = crate::core::app_shortcut::validation_probes();
+        // A folder prefix on the way to the app names no app, however often
+        // it is asked about.
+        assert!(!draft.typed_path_is_valid());
+        assert!(!draft.typed_path_is_valid());
+        assert_eq!(crate::core::app_shortcut::validation_probes() - before, 1);
+        draft.path = format!("\"{}\"", path.display());
+        assert!(draft.typed_path_is_valid());
+        assert!(draft.typed_path_is_valid());
+        assert_eq!(crate::core::app_shortcut::validation_probes() - before, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shortcut_answers_to_its_own_key_only() {
+        let app = AppShortcut {
+            id: "abc".to_owned(),
+            kit: None,
+            name: "App".to_owned(),
+            path: PathBuf::from("app"),
+        };
+        assert!(app.has_key(&app.key()));
+        assert!(!app.has_key("abc"));
+        assert!(!app.has_key("app:abcd"));
+        assert!(!app.has_key("builtin:abc"));
+    }
+
+    #[test]
+    fn mask_transparent_icon_pixels_lose_their_colour_and_others_turn_opaque() {
+        // BGRA as GetDIBits returns it: one masked-out pixel with stray colour,
+        // one visible pixel.
+        let mut pixels = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        let mask = vec![255, 255, 255, 0, 0, 0, 0, 0];
+        icon_bits_to_rgba(&mut pixels, Some(&mask));
+        assert_eq!(pixels, vec![0, 0, 0, 0, 60, 50, 40, 255]);
+
+        // An icon with its own alpha keeps it, straight.
+        let mut pixels = vec![10, 20, 30, 128];
+        icon_bits_to_rgba(&mut pixels, None);
+        assert_eq!(pixels, vec![30, 20, 10, 128]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_shortcut_reads_executable_icon_and_product_name() {
@@ -2119,5 +2276,18 @@ mod tests {
         let icon = app_icon(&ctx, &executable).expect("Windows executable icon");
         assert_eq!(icon.id(), app_icon(&ctx, &executable).unwrap().id());
         assert!(icon.size()[0] > 0);
+    }
+
+    /// Every built-in round-trips through the key the prefs store, and a key
+    /// that only looks like one is not taken for any of them.
+    #[test]
+    fn a_builtin_is_found_by_its_own_key_and_no_other() {
+        for builtin in Builtin::ALL {
+            assert_eq!(Builtin::from_key(builtin.key()), Some(builtin));
+        }
+        assert_eq!(Builtin::from_key("builtin:abc"), None);
+        assert_eq!(Builtin::from_key("app:builtin:sapien"), None);
+        assert!(!editable_builtin("builtin:git_review"));
+        assert!(editable_builtin("builtin:tag_test") && editable_builtin("builtin:sapien"));
     }
 }

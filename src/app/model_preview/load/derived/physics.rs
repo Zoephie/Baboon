@@ -1,13 +1,15 @@
 //! Physics models as preview geometry: each shape tessellated and placed by its parent bone.
 
-use super::super::super::{
-    BatchOutline, MAX_PREVIEW_BONES, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewMaterial, RenderModelPreviewVertex, TagFile, physics_jms_for_game,
+use crate::app::model_preview::common::math::{cross, length, minus};
+use crate::app::{
+    model_preview::{data::{BatchOutline, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex}, renderer::MAX_PREVIEW_BONES},
+    export::physics_jms_for_game,
 };
-use super::super::errors::append_model_errors;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::errors::append_model_errors;
 use super::{
-    JMS_SCALE, Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview,
-    ensure_preview_region, face_normal, finish_preview, point, rotate,
+    Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview, ensure_preview_region,
+    face_normal, finish_preview, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::JmsFile;
@@ -73,12 +75,7 @@ pub(super) fn append_physics_shape(
     });
     for &(mut position, mut normal) in triples {
         if let Some(node) = source_node {
-            let rotated = rotate(&node.rotation, position);
-            position = [
-                rotated[0] + node.translation.x / JMS_SCALE,
-                rotated[1] + node.translation.y / JMS_SCALE,
-                rotated[2] + node.translation.z / JMS_SCALE,
-            ];
+            position = place(&node.rotation, to_world(point(&node.translation)), position);
             normal = rotate(&node.rotation, normal);
         }
         let (node_indices, node_weights) = target_node
@@ -162,10 +159,9 @@ const OUTLINE_SEGMENTS: usize = 32;
 
 /// Line pairs along `points`, a point after point, scaled into world units.
 fn push_polyline(lines: &mut Vec<([f32; 3], [f32; 3])>, points: &[[f32; 3]]) {
-    let scale = |p: [f32; 3]| [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE];
     for pair in points.windows(2) {
-        lines.push((scale(pair[0]), [0.0, 0.0, 1.0]));
-        lines.push((scale(pair[1]), [0.0, 0.0, 1.0]));
+        lines.push((to_world(pair[0]), [0.0, 0.0, 1.0]));
+        lines.push((to_world(pair[1]), [0.0, 0.0, 1.0]));
     }
 }
 
@@ -189,10 +185,7 @@ pub(super) fn push_sphere_outline(
     if !(radius.is_finite() && radius > 0.0) {
         return;
     }
-    let place = |local: [f32; 3]| {
-        let r = rotate(rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-    };
+    let place = |local: [f32; 3]| place(rotation, center, local);
     let (s, c) = (|a: f32| radius * a.sin(), |a: f32| radius * a.cos());
     push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), s(a), 0.0])));
     push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), 0.0, s(a)])));
@@ -213,10 +206,7 @@ pub(super) fn push_capsule_outline(
     let height = capsule.height.max(0.0);
     // Local +Z is the pill's axis, its body from 0 to `height`, as
     // `push_capsule` lays it.
-    let place = |local: [f32; 3]| {
-        let r = rotate(&capsule.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-    };
+    let place = |local: [f32; 3]| place(&capsule.rotation, center, local);
     let (s, c) = (|a: f32| radius * a.sin(), |a: f32| radius * a.cos());
     for z in [0.0, height] {
         push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), s(a), z])));
@@ -239,9 +229,11 @@ pub(super) fn crease_lines(triples: &[([f32; 3], [f32; 3])]) -> Vec<([f32; 3], [
     use std::collections::HashMap;
     // Positions to a micrometre, so shared corners meet as one key.
     let key = |p: [f32; 3]| p.map(|v| (v * 1.0e6).round() as i64);
-    let mut faces: HashMap<([i64; 3], [i64; 3]), Vec<[f32; 3]>> = HashMap::new();
+    // By edge (its two keyed ends), the far corner of each face beside it.
+    type FacesByEdge = HashMap<([i64; 3], [i64; 3]), Vec<[f32; 3]>>;
+    let mut faces: FacesByEdge = HashMap::new();
     let mut order = Vec::new();
-    for triangle in triples.chunks_exact(3) {
+    for triangle in triples.as_chunks::<3>().0.iter() {
         let normal = triangle[0].1;
         for (from, to) in [(0, 1), (1, 2), (2, 0)] {
             let (a, b) = (triangle[from].0, triangle[to].0);
@@ -256,11 +248,15 @@ pub(super) fn crease_lines(triples: &[([f32; 3], [f32; 3])]) -> Vec<([f32; 3], [
     }
     let mut lines = Vec::new();
     for (edge, a, b) in order {
+        // Flat where every face beside the edge faces one way: a convex
+        // hull gives a face of n coplanar corners every triangle across it,
+        // so a chord of a pentagon lies in three, not two.
         let normals = &faces[&edge];
-        let flat = normals.len() == 2 && {
-            let (n, m) = (normals[0], normals[1]);
-            n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.999
-        };
+        let flat = normals.len() >= 2
+            && normals.iter().all(|m| {
+                let n = normals[0];
+                n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.999
+            });
         if !flat {
             lines.push((a, [0.0, 0.0, 1.0]));
             lines.push((b, [0.0, 0.0, 1.0]));
@@ -276,8 +272,7 @@ fn emit_cm_triangle(
     b: [f32; 3],
     c: [f32; 3],
 ) {
-    let scale = |p: [f32; 3]| [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE];
-    let (a, b, c) = (scale(a), scale(b), scale(c));
+    let (a, b, c) = (to_world(a), to_world(b), to_world(c));
     let normal = face_normal(a, b, c);
     triples.push((a, normal));
     triples.push((b, normal));
@@ -305,8 +300,7 @@ pub(super) fn push_sphere(
             radius * theta.sin() * phi.sin(),
             radius * theta.cos(),
         ];
-        let r = rotate(rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(rotation, center, local)
     };
     for ring in 0..SPHERE_RINGS {
         for segment in 0..SPHERE_SEGMENTS {
@@ -334,8 +328,7 @@ pub(super) fn push_box(triples: &mut Vec<([f32; 3], [f32; 3])>, shape: &blam_tag
     let center = point(&shape.translation);
     let corner = |x: f32, y: f32, z: f32| -> [f32; 3] {
         let local = [x * half[0], y * half[1], z * half[2]];
-        let r = rotate(&shape.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(&shape.rotation, center, local)
     };
     // Six faces, two triangles each, wound outward.
     let faces: [[[f32; 3]; 4]; 6] = [
@@ -385,8 +378,7 @@ pub(super) fn push_capsule(
             ring_radius * phi.sin(),
             z + z_offset,
         ];
-        let r = rotate(&capsule.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(&capsule.rotation, center, local)
     };
     let height = capsule.height.max(0.0);
     // Cylinder wall.
@@ -437,10 +429,7 @@ pub(super) fn push_convex(triples: &mut Vec<([f32; 3], [f32; 3])>, convex: &blam
     let points: Vec<[f32; 3]> = convex
         .vertices
         .iter()
-        .map(|vertex| {
-            let r = rotate(&convex.rotation, point(vertex));
-            [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-        })
+        .map(|vertex| place(&convex.rotation, center, point(vertex)))
         .collect();
     if points.iter().flatten().any(|value| !value.is_finite()) {
         return;
@@ -458,16 +447,9 @@ pub(super) fn push_convex(triples: &mut Vec<([f32; 3], [f32; 3])>, convex: &blam
             for k in (j + 1)..count {
                 let normal = {
                     let (a, b, c) = (points[i], points[j], points[k]);
-                    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-                    [
-                        e1[1] * e2[2] - e1[2] * e2[1],
-                        e1[2] * e2[0] - e1[0] * e2[2],
-                        e1[0] * e2[1] - e1[1] * e2[0],
-                    ]
+                    cross(minus(b, a), minus(c, a))
                 };
-                let length =
-                    (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+                let length = length(normal);
                 if length <= f32::EPSILON {
                     continue;
                 }

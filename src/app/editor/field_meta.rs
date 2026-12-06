@@ -8,7 +8,33 @@ pub(in crate::app) fn display_field_name(name: &str) -> String {
     blam_tags::parse_field_name(name).display().into_owned()
 }
 
+/// How many names [`field_display_meta`] keeps before it starts over: more
+/// than a kit's schemas name, so a session's rows are each parsed once.
+const FIELD_META_CACHE_LIMIT: usize = 1 << 16;
+
+/// The display meta for a field named `name`, parsed once per name: it
+/// depends on the name alone, and every visible row asks for it every frame.
+/// A copy is a handful of `Arc` clones.
 pub(in crate::app) fn field_display_meta(name: &str) -> FieldDisplayMeta {
+    thread_local! {
+        static PARSED: std::cell::RefCell<HashMap<Box<str>, FieldDisplayMeta>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    PARSED.with(|parsed| {
+        let mut parsed = parsed.borrow_mut();
+        if let Some(meta) = parsed.get(name) {
+            return meta.clone();
+        }
+        if parsed.len() >= FIELD_META_CACHE_LIMIT {
+            parsed.clear();
+        }
+        let meta = parse_field_display_meta(name);
+        parsed.insert(name.into(), meta.clone());
+        meta
+    })
+}
+
+fn parse_field_display_meta(name: &str) -> FieldDisplayMeta {
     // The engine owns the canonical field-name markup grammar (Foundation's
     // `TagFieldNameInfo`). We map its decomposition onto Baboon's display meta.
     // Note the Foundation marker semantics adopted here: `*` = read-only,
@@ -16,11 +42,14 @@ pub(in crate::app) fn field_display_meta(name: &str) -> FieldDisplayMeta {
     // `blam_tags::field_name`.
     let info = blam_tags::parse_field_name(name);
     FieldDisplayMeta {
-        label: info.display().into_owned(),
-        unit: info.units.map(str::to_owned),
-        range: info.range_text().map(|range| range.into_owned()),
-        help: info.description.map(str::to_owned),
-        tag_reference_allowed: Vec::new(),
+        // The label is derived from the field's own name, so it is the one string
+        // a row has to build; the rest are shared with the definition when an
+        // entry covers the field (see `field_meta_for_entry`).
+        label: std::sync::Arc::from(info.display().as_ref()),
+        unit: info.units.map(std::sync::Arc::from),
+        range: info.range_text().map(|range| std::sync::Arc::from(range.as_ref())),
+        help: info.description.map(std::sync::Arc::from),
+        tag_reference_allowed: std::sync::Arc::from(Vec::new()),
         read_only: info.read_only,
         advanced: info.hidden,
         slider: None,
@@ -32,12 +61,13 @@ pub(in crate::app) fn field_display_meta(name: &str) -> FieldDisplayMeta {
 pub(in crate::app) fn field_suffix(meta: &FieldDisplayMeta, type_name: &str) -> String {
     let base = meta
         .unit
-        .clone()
+        .as_deref()
+        .map(str::to_owned)
         .unwrap_or_else(|| clean_type_name(type_name));
     match &meta.range {
         Some(range) => {
             if base.is_empty() {
-                range.clone()
+                range.to_string()
             } else {
                 format!("{base} {range}")
             }
@@ -75,7 +105,7 @@ mod tests {
         for field in fields.iter().filter(|field| field["type"] == "word_flags") {
             let name = field["name"].as_str().unwrap();
             let meta = field_display_meta(name);
-            assert_eq!(meta.label, name, "literal YES/NO prefix must remain visible");
+            assert_eq!(&*meta.label, name, "literal YES/NO prefix must remain visible");
             assert!(!meta.label.is_empty(), "missing HUD state flag label: {name}");
             assert!(labels.insert(meta.label.clone()), "duplicate HUD state flag label: {name}");
             assert!(meta.range.is_none(), "HUD flag name interpreted as a numeric range: {name}");
@@ -87,8 +117,15 @@ mod tests {
         assert_eq!(labels.len(), 8);
     }
 
-    // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
+    /// A name is parsed once: asking again shares the first answer's text.
+    #[test]
+    fn a_fields_display_meta_is_parsed_once_per_name() {
+        let first = field_display_meta("spread angle:degrees#how far apart");
+        let again = field_display_meta("spread angle:degrees#how far apart");
+        assert!(std::sync::Arc::ptr_eq(&first.label, &again.label));
+        assert!(std::sync::Arc::ptr_eq(&first.tag_reference_allowed, &again.tag_reference_allowed));
+        assert_eq!(&*again.label, &*parse_field_display_meta("spread angle:degrees#how far apart").label);
+    }
 
     #[test]
     fn field_meta_uses_foundation_marker_semantics() {
@@ -108,11 +145,11 @@ mod tests {
         let both = field_display_meta("angle*!");
         assert!(both.read_only, "combined: '*' still read-only");
         assert!(both.advanced, "combined: '!' still hidden");
-        assert_eq!(both.label, "angle");
+        assert_eq!(&*both.label, "angle");
 
         let both_rev = field_display_meta("aabb center!*");
         assert!(both_rev.read_only && both_rev.advanced, "order-independent");
-        assert_eq!(both_rev.label, "aabb center");
+        assert_eq!(&*both_rev.label, "aabb center");
     }
 
     #[test]
@@ -132,7 +169,7 @@ mod tests {
         // Range in the unit slot: unit is empty, range captured; suffix shows
         // the type (no unit) followed by the range.
         let m = field_display_meta("acceleration scale:[0,+inf]#marine 1.0, grunt 1.4");
-        assert_eq!(m.label, "acceleration scale");
+        assert_eq!(&*m.label, "acceleration scale");
         assert_eq!(m.unit, None);
         assert_eq!(m.range.as_deref(), Some("[0,+inf]"));
         assert_eq!(m.help.as_deref(), Some("marine 1.0, grunt 1.4"));
@@ -141,7 +178,7 @@ mod tests {
         // Range bare in the name (no colon): pulled out of the label.
         let m = field_display_meta("max sounds per tag [1,16]#max sounds");
 
-        assert_eq!(m.label, "max sounds per tag");
+        assert_eq!(&*m.label, "max sounds per tag");
         assert_eq!(m.range.as_deref(), Some("[1,16]"));
         assert_eq!(field_suffix(&m, "long_integer"), "long integer [1,16]");
 

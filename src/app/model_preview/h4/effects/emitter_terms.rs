@@ -2,7 +2,7 @@
 
 use blam_tags::TagStruct;
 
-use super::super::super::particles::{
+use crate::app::model_preview::particles::{
     EmitterTerms, EmitterTermsRead, ParticleProperty, ParticleState,
 };
 

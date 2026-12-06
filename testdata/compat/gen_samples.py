@@ -249,7 +249,9 @@ v6 = {"version": 6, "kits": [
     kit_v6("loose_folder", r"C:\Kits\H5EK", FUTURE_GAME, "3f6f1c4e-8d0e-4e7b-9a52-000000000099", []),
 ]}
 write_json("last_session/v6.json", v6)
-write_json("last_session/v99_unknown_version.json", {"version": 99, "kits": []})
+# One well-formed kit, so only the version can be what refuses it.
+write_json("last_session/v99_unknown_version.json",
+           {"version": 99, "kits": [{"source": {"kind": "loose_folder", "path": "/h3"}, "tags": []}]})
 
 # =========================================================================
 # window-state.json (no identifiers; schema_version must equal 1)

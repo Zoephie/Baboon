@@ -32,7 +32,8 @@ pub(in crate::app) struct H2Entry {
     pub(in crate::app) language: String,
     /// The `compression` enum's option name, e.g. `opus`.
     pub(in crate::app) compression: String,
-    pub(in crate::app) codec: InlineCodec,
+    /// The decoder `compression` names; `None` for one Baboon has none for.
+    pub(in crate::app) codec: Option<InlineCodec>,
     pub(in crate::app) sample_bytes: usize,
     mouth_bytes: usize,
     /// The engine's sample count (16-bit PCM bytes, per `sound_definitions.cpp`).
@@ -73,7 +74,7 @@ fn language_permutation_info<'a>(root: &TagStruct<'a>) -> Option<TagBlock<'a>> {
     root.fields().find_map(|field| {
         let block = field.as_block()?;
         (0..block.len())
-            .find_map(|index| find_block_field(&block.element(index)?, "language permutation info"))
+            .find_map(|index| block.element(index)?.block_containing("language permutation info"))
     })
 }
 
@@ -82,66 +83,73 @@ fn language_permutation_info<'a>(root: &TagStruct<'a>) -> Option<TagBlock<'a>> {
 fn entry_struct<'a>(lpi: &TagBlock<'a>, group: usize, raw: Option<usize>) -> Option<TagStruct<'a>> {
     let element = lpi.element(group)?;
     match raw {
-        Some(raw) => find_block_field(&element, "raw info block")?.element(raw),
+        Some(raw) => element.block_containing("raw info block")?.element(raw),
         None => Some(element),
     }
 }
 
-/// The codec a `compression` option name denotes.
-pub(in crate::app) fn h2_codec_for(compression: &str) -> InlineCodec {
-    let compression = compression.to_ascii_lowercase();
-    if compression.contains("opus") {
-        InlineCodec::Opus
-    } else if compression.contains("ogg") {
+/// The codec a `compression` option name denotes, matched by the exact
+/// option name (letter case aside). Halo 2's options are `none (big endian)`,
+/// `xbox adpcm`, `ima adpcm`, `none (little endian)`, `wma`, `opus`; Halo
+/// CE's `none`, `xbox adpcm`, `ima adpcm`, `ogg`. `None` for those Baboon has
+/// no decoder for (`ima adpcm`, `wma`) and any other name: the player reports
+/// it rather than decoding the bytes as something they are not.
+pub(in crate::app) fn h2_codec_for(compression: &str) -> Option<InlineCodec> {
+    let compression = compression.trim().to_ascii_lowercase();
+    match compression.as_str() {
+        "none (big endian)" => Some(InlineCodec::Pcm { big_endian: true }),
+        // CE's plain `none` is little-endian.
+        "none (little endian)" | "none" => Some(InlineCodec::Pcm { big_endian: false }),
+        "xbox adpcm" => Some(InlineCodec::XboxAdpcm),
+        "opus" => Some(InlineCodec::Opus),
         // Halo CE music.
-        InlineCodec::OggVorbis
-    } else if compression.contains("none") {
-        // "none (big endian)" / "none (little endian)"; CE's plain "none" is
-        // little-endian.
-        InlineCodec::Pcm {
-            big_endian: compression.contains("big"),
-        }
-    } else {
-        InlineCodec::XboxAdpcm
+        "ogg" => Some(InlineCodec::OggVorbis),
+        _ => None,
     }
 }
 
-/// Channel count for an `encoding` option name, matched by name because the
-/// option order differs between games (H2: mono, stereo, codec, quad).
-pub(in crate::app) fn h2_channels_for(encoding: &str) -> u16 {
-    let encoding = encoding.to_ascii_lowercase();
-    if encoding.contains("mono") {
-        1
-    } else if encoding.contains("5.1") {
-        6
-    } else if encoding.contains("quad") {
-        4
-    } else {
-        2 // stereo, codec
+/// The decoder for `codec`, or the error the player reports for a
+/// `compression` it has none for.
+pub(in crate::app) fn inline_codec_or_error(
+    codec: Option<InlineCodec>,
+    compression: &str,
+) -> Result<InlineCodec, String> {
+    codec.ok_or_else(|| format!("unsupported compression {compression}"))
+}
+
+/// Channel count for an `encoding` option name, matched by the exact name
+/// because the option order differs between games (H2: mono, stereo, codec,
+/// quad; CE: mono, stereo). `codec` plays as two channels. `None` for any
+/// other name.
+pub(in crate::app) fn h2_channels_for(encoding: &str) -> Option<u16> {
+    match encoding.trim().to_ascii_lowercase().as_str() {
+        "mono" => Some(1),
+        "stereo" | "codec" => Some(2),
+        "quad" => Some(4),
+        _ => None,
     }
 }
 
-/// Hz for a `sample rate` option name (`22kHz`, `44kHz`, `32kHz`, `48kHz`).
-pub(in crate::app) fn h2_rate_for(sample_rate: &str) -> u32 {
-    if sample_rate.contains("22") {
-        22_050
-    } else if sample_rate.contains("32") {
-        32_000
-    } else if sample_rate.contains("44") {
-        44_100
-    } else {
-        48_000
+/// Hz for a `sample rate` option name (`22kHz`, `44kHz`, `32kHz`, `48kHz`),
+/// matched exactly; `None` for any other name.
+pub(in crate::app) fn h2_rate_for(sample_rate: &str) -> Option<u32> {
+    match sample_rate.trim().to_ascii_lowercase().as_str() {
+        "22khz" => Some(22_050),
+        "32khz" => Some(32_000),
+        "44khz" => Some(44_100),
+        "48khz" => Some(48_000),
+        _ => None,
     }
 }
 
 fn read_enum_clean(element: &TagStruct, clean: &str) -> Option<String> {
-    find_full_field_name(element, clean).and_then(|full| element.read_enum_name(full))
+    element.field_ci(clean).map(|f| f.name()).and_then(|full| element.read_enum_name(full))
 }
 
 /// The `language` enum's position in the schema, to order languages the way
 /// the tool lists them.
 fn language_order(element: &TagStruct) -> i64 {
-    find_full_field_name(element, "language")
+    element.field_ci("language").map(|f| f.name())
         .and_then(|full| element.field(full))
         .and_then(|field| field.value())
         .and_then(|value| match value {
@@ -183,7 +191,7 @@ impl H2Sound {
         let lpi = language_permutation_info(&root)?;
         let tag_compression = read_enum_clean(&root, "compression").unwrap_or_default();
         let encoding = read_enum_clean(&root, "encoding").unwrap_or_default();
-        let channels = h2_channels_for(&encoding);
+        let channels = h2_channels_for(&encoding).unwrap_or(2);
         let encoding_factor = match channels {
             1 => 1.0,
             4 => 0.25,
@@ -191,7 +199,7 @@ impl H2Sound {
             _ => 0.5,
         };
         let tag_rate =
-            read_enum_clean(&root, "sample rate").map_or(48_000, |name| h2_rate_for(&name));
+            read_enum_clean(&root, "sample rate").and_then(|name| h2_rate_for(&name)).unwrap_or(48_000);
 
         let mut groups = Vec::with_capacity(lpi.len());
         let mut languages: Vec<(i64, String)> = Vec::new();
@@ -200,7 +208,7 @@ impl H2Sound {
                 groups.push(Vec::new());
                 continue;
             };
-            let raws: Vec<Option<usize>> = match find_block_field(&element, "raw info block") {
+            let raws: Vec<Option<usize>> = match element.block_containing("raw info block") {
                 Some(raw) => (0..raw.len()).map(Some).collect(),
                 None => vec![None],
             };
@@ -322,7 +330,7 @@ impl H2Sound {
         let (rate, _) = self.rate_of(entry);
         match self.frames(entry) {
             Some(frames) => Some(frames / f64::from(rate)),
-            None => fixed_rate_duration(entry.codec, entry.sample_bytes, self.channels, rate),
+            None => fixed_rate_duration(entry.codec?, entry.sample_bytes, self.channels, rate),
         }
     }
 
@@ -377,9 +385,10 @@ impl H2Sound {
         Some((bytes, chunk_offsets_of(&element)))
     }
 
-    /// `(codec, channels, sample rate)` for decoding `entry`.
-    pub(in crate::app) fn decode_params(&self, entry: &H2Entry) -> (InlineCodec, u16, u32) {
-        (entry.codec, self.channels, self.rate_of(entry).0)
+    /// `(codec, channels, sample rate)` for decoding `entry`; the codec is the
+    /// error to report when its compression has no decoder.
+    pub(in crate::app) fn decode_params(&self, entry: &H2Entry) -> (Result<InlineCodec, String>, u16, u32) {
+        (inline_codec_or_error(entry.codec, &entry.compression), self.channels, self.rate_of(entry).0)
     }
 }
 
@@ -394,7 +403,7 @@ pub(in crate::app) fn language_label(language: &str) -> String {
 
 /// `48000` → `48 kHz`, `22050` → `22.05 kHz`.
 pub(in crate::app) fn format_rate(rate: u32) -> String {
-    if rate % 1000 == 0 {
+    if rate.is_multiple_of(1000) {
         format!("{} kHz", rate / 1000)
     } else {
         let khz = format!("{:.2}", f64::from(rate) / 1000.0);
@@ -403,20 +412,47 @@ pub(in crate::app) fn format_rate(rate: u32) -> String {
 }
 
 /// A byte count as `5.1 KB` / `1.2 MB`.
-pub(in crate::app) fn format_bytes(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
+
+    /// Each Halo 2 / Halo CE `compression` option maps by its exact name;
+    /// `ima adpcm` and `wma`, which have no decoder, are unsupported rather
+    /// than decoded as Xbox ADPCM (they used to fall through to it).
+    #[test]
+    fn compression_options_map_by_exact_name() {
+        assert!(matches!(h2_codec_for("none (big endian)"), Some(InlineCodec::Pcm { big_endian: true })));
+        assert!(matches!(h2_codec_for("none (little endian)"), Some(InlineCodec::Pcm { big_endian: false })));
+        assert!(matches!(h2_codec_for("none"), Some(InlineCodec::Pcm { big_endian: false })));
+        assert!(matches!(h2_codec_for("Xbox ADPCM"), Some(InlineCodec::XboxAdpcm)));
+        assert!(matches!(h2_codec_for("opus"), Some(InlineCodec::Opus)));
+        assert!(matches!(h2_codec_for("ogg"), Some(InlineCodec::OggVorbis)));
+        assert!(h2_codec_for("ima adpcm").is_none());
+        assert!(h2_codec_for("wma").is_none());
+        assert!(h2_codec_for("").is_none());
+        assert_eq!(
+            inline_codec_or_error(h2_codec_for("wma"), "wma").unwrap_err(),
+            "unsupported compression wma"
+        );
+    }
+
+    /// `encoding` and `sample rate` match their option names exactly: no
+    /// `5.1` (neither game has one), and an unknown name is unknown.
+    #[test]
+    fn encoding_and_rate_options_map_by_exact_name() {
+        assert_eq!(h2_channels_for("mono"), Some(1));
+        assert_eq!(h2_channels_for("stereo"), Some(2));
+        assert_eq!(h2_channels_for("codec"), Some(2));
+        assert_eq!(h2_channels_for("quad"), Some(4));
+        assert_eq!(h2_channels_for("5.1"), None);
+        assert_eq!(h2_rate_for("22kHz"), Some(22_050));
+        assert_eq!(h2_rate_for("32kHz"), Some(32_000));
+        assert_eq!(h2_rate_for("44kHz"), Some(44_100));
+        assert_eq!(h2_rate_for("48kHz"), Some(48_000));
+        assert_eq!(h2_rate_for("11kHz"), None);
+    }
 
     /// Read a Halo 2 kit sound, or `None` (with a skip message naming the
     /// variable) when `BLAM_TEST_H2EK` isn't set.
@@ -457,6 +493,7 @@ mod tests {
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: None,
                 label: "h2".to_owned(),
@@ -554,7 +591,7 @@ mod tests {
                         let mut sinks = EditSinks::default();
                         let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
                         edit.game = Some(GameId::Halo2);
-                        edit.sound_language = language;
+                        edit.sound.language = language;
                         draw_sound_player(ui, tag, &mut edit);
                     });
                 },
@@ -711,15 +748,16 @@ mod tests {
         };
         let h2 = H2Sound::read(&tag).expect("H2 language entries");
         let (entry, _) = h2.entry_for(0, Some("portuguese")).unwrap();
-        assert!(matches!(entry.codec, InlineCodec::XboxAdpcm));
+        assert!(matches!(entry.codec, Some(InlineCodec::XboxAdpcm)));
         assert_eq!(h2.rate_of(entry), (22_050, H2RateSource::Inferred));
         let (english, _) = h2.entry_for(0, None).unwrap();
         assert_eq!(h2.rate_of(english), (48_000, H2RateSource::Tag));
 
         let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
         let (codec, channels, rate) = h2.decode_params(entry);
-        let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, rate)
-            .expect("portuguese decodes");
+        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate)
+            .expect("portuguese decodes")
+            .pcm;
         assert_eq!(pcm.sample_rate, 22_050);
         let seconds = pcm.frame_count() as f64 / 22_050.0;
         assert!((seconds - h2.duration_secs(entry).unwrap()).abs() < 1e-9);
@@ -755,9 +793,10 @@ mod tests {
                 matches!(
                     row.kind,
                     RowKind::InlinePermutation {
-                        codec: InlineCodec::XboxAdpcm,
+                        codec: Some(InlineCodec::XboxAdpcm),
                         channels: 1,
                         sample_rate: 44_100,
+                        ..
                     }
                 ),
                 "{}",
@@ -811,10 +850,10 @@ mod tests {
                     entries += 1;
                     let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
                     let (codec, channels, rate) = h2.decode_params(entry);
-                    let decoded = match super::audio::decode_inline_chunked(
+                    let decoded = match codec.and_then(|codec| super::audio::decode_inline_chunked(
                         codec, &bytes, &offsets, channels, rate,
-                    ) {
-                        Ok(pcm) => pcm.frame_count() as f64,
+                    )) {
+                        Ok(decode) => decode.pcm.frame_count() as f64,
                         Err(error) => {
                             failures.push(format!("{rel} {} {}: {error}", row.name, entry.language));
                             continue;
@@ -859,7 +898,7 @@ mod tests {
         let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
         assert!(offsets.len() > 1, "the entry is chunked");
         let (codec, channels, rate) = h2.decode_params(entry);
-        let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, rate).unwrap();
+        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate).unwrap().pcm;
 
         let ch = usize::from(pcm.channels);
         let l = |i: usize| f64::from(pcm.samples[i * ch]);

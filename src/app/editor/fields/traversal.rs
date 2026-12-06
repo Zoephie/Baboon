@@ -1,44 +1,12 @@
 //! Field-path traversal and search-filter preparation.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
-pub(in crate::app) fn strip_node_indices(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut skipping = false;
-    for ch in path.chars() {
-        match ch {
-            '/' => {
-                skipping = false;
-                out.push('/');
-            }
-            '#' | '[' => skipping = true,
-            _ if skipping => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Strip only element subscripts (`[N]`) from a field path, preserving field
-/// ordinals (`#N`). Two paths that differ only in which parent block element
-/// was selected normalize to the same string, so the block clipboard can gate
-/// paste on the block's *schema* position rather than the concrete instance
-/// (e.g. `damage sections#3[0]/instant responses#5` and `…[1]/…#5` both become
-/// `damage sections#3/instant responses#5`). Keeping the `#N` ordinal still
-/// distinguishes genuinely different same-named sibling blocks.
-pub(in crate::app) fn strip_element_indices(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut skipping = false;
-    for ch in path.chars() {
-        match ch {
-            '[' => skipping = true,
-            ']' => skipping = false,
-            _ if skipping => {}
-            _ => out.push(ch),
-        }
-    }
-    out
+/// A field path with every `#ordinal` and `[element]` subscript dropped, so
+/// paths that differ only in which element is selected (or in ordinal
+/// spelling) name the same schema node. Borrows when there is nothing to strip.
+pub(in crate::app) fn strip_node_indices(path: &str) -> std::borrow::Cow<'_, str> {
+    blam_tags::field_path::strip_indices(path, false)
 }
 
 /// Whether a tag supports filtering its field tree from Find. Shader/material
@@ -82,7 +50,7 @@ pub(in crate::app) fn captured_find_field_filter(
     let mut visible_paths = std::collections::HashSet::new();
     for (key, path, kind) in cells {
         if key != tag_key || kind.string_row().is_some() { continue; }
-        let mut path = strip_node_indices(path);
+        let mut path = strip_node_indices(path).into_owned();
         while !path.is_empty() {
             visible_paths.insert(path.clone());
             if let Some(slash) = path.rfind('/') { path.truncate(slash); }
@@ -143,24 +111,19 @@ impl FindFilterWalk<'_> {
             }
             self.canon.push_str(&field_plan.clean);
             let is_block = field_plan.is_block;
-            let is_documentation = field_plan.is_documentation;
-            let label_enabled = if is_block || is_documentation {
+            let label_enabled = if is_block {
                 self.look_in.includes_blocks()
             } else {
                 self.look_in.includes_field_names()
             };
             let label_matches = label_enabled && field_plan.label_matches;
-            let documentation_body_matches = is_documentation
-                && self.look_in.includes_blocks()
-                && field_plan.explanation_matches;
             let value_matches = !is_block
-                && !is_documentation
                 && self.look_in.includes_values()
                 && field.value().is_some_and(|value| {
                     self.plans
                         .matches(&format_foundation_scalar_value(self.names, &value))
                 });
-            let node_matches = label_matches || documentation_body_matches || value_matches;
+            let node_matches = label_matches || value_matches;
             let child_under_matched = under_matched_container || (is_block && label_matches);
             let mut child_matches = false;
 
@@ -200,7 +163,7 @@ pub(in crate::app) fn find_filter_block_jump_id(view_scope: &str, tag_key: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::editor::{clean_field_name, strip_element_indices, strip_node_indices};
+    use crate::app::editor::clean_field_name;
 
     fn object_with_one_ai_properties_element() -> TagFile {
         let mut tag = TagFile::new(crate::app::test_definition_path("halo2_mcc/object.json"))
@@ -263,7 +226,7 @@ mod tests {
     fn documentation_body_match_is_visible_with_blocks_enabled() {
         let tag = TagFile::new(crate::app::test_definition_path("halo3_mcc/model.json"))
             .expect("model test definition");
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "model");
+        let docs = build_def_docs(&crate::core::bundled::locate_definitions_root(), GameId::Halo3, "model");
         let filter = compute_find_field_filter(
             &tag,
             &TagNameIndex::default(),
@@ -282,51 +245,6 @@ mod tests {
                 .visible_paths
                 .iter()
                 .any(|path| path.starts_with("@documentation "))
-        );
-    }
-
-    #[test]
-    fn strip_node_indices_drops_element_subscripts() {
-        // Search-fields paths must be element-independent so a match resolves
-        // regardless of which block element happens to be selected.
-        assert_eq!(strip_node_indices("contact points"), "contact points");
-        assert_eq!(
-            strip_node_indices("contact points[0]/markers[12]"),
-            "contact points/markers"
-        );
-        assert_eq!(strip_node_indices("unit/object"), "unit/object");
-        assert_eq!(
-            strip_node_indices("color#10/Mapping#5/Function Type#1"),
-            "color/Mapping/Function Type"
-        );
-        assert_eq!(
-            strip_node_indices("regions#3[0]/permutations#7[2]"),
-            "regions/permutations"
-        );
-    }
-
-    #[test]
-    fn strip_element_indices_keeps_ordinals_drops_subscripts() {
-        // Block-clipboard compatibility must ignore which parent element is
-        // selected (the `[N]` subscript) but keep the field ordinal (`#N`) so a
-        // copied element pastes into the same block under a *different* parent
-        // index, while distinct same-named sibling blocks stay separate.
-        assert_eq!(
-            strip_element_indices("damage sections#3[0]/instant responses#5"),
-            "damage sections#3/instant responses#5"
-        );
-        assert_eq!(
-            strip_element_indices("damage sections#3[1]/instant responses#5"),
-            "damage sections#3/instant responses#5"
-        );
-        // The two paths above — same block, different parent index — match.
-        assert_eq!(
-            strip_element_indices("damage sections#3[0]/instant responses#5"),
-            strip_element_indices("damage sections#3[7]/instant responses#5"),
-        );
-        assert_eq!(
-            strip_element_indices("regions#3[0]/permutations#7[2]"),
-            "regions#3/permutations#7"
         );
     }
 }

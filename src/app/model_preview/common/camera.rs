@@ -3,7 +3,9 @@
 
 use eframe::egui::{self, Vec2};
 
-use super::super::{ModelPreviewData, ModelPreviewState, RenderModelPreview};
+use crate::app::model_preview::{
+    data::{ModelPreviewData, RenderModelPreview}, state::ModelPreviewState,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct ModelGpuCamera {
@@ -112,31 +114,35 @@ pub(in crate::app::model_preview) struct ProjectedPoint {
     pub(in crate::app::model_preview) in_front: bool,
 }
 
-/// The camera's zoom bounds. Wide on purpose: 5× was plenty for a vehicle but
-/// nothing on a structure BSP, where inspecting a doorway on a whole level
-/// needs a couple hundred times the fitted view.
 /// How far the view pulls back: half its shorter side, in world units. The
 /// same for every model, whose own size only sets where zoom 1× is.
 pub(in crate::app::model_preview) const WIDEST_PREVIEW_VIEW: f32 = 10_000.0;
 
+/// The camera's zoom bounds. Wide on purpose: 5× was plenty for a vehicle but
+/// nothing on a structure BSP, where inspecting a doorway on a whole level
+/// needs a couple hundred times the fitted view.
 pub(in crate::app) const MAX_PREVIEW_SCALE: f32 = 500.0;
 
-/// A preview's bounds center and bounding-sphere radius — the fit every
-/// camera computation derives from.
+/// The least zoom: the one that pulls the view back to [`WIDEST_PREVIEW_VIEW`]
+/// around the model, never past 1×.
 pub(in crate::app) fn min_preview_scale(preview: &RenderModelPreview) -> f32 {
     let (_, radius) = preview_center_radius(preview);
     (radius * 1.1 / WIDEST_PREVIEW_VIEW).min(1.0)
 }
 
+/// The middle of a preview's bounds.
+pub(in crate::app::model_preview) fn preview_center(preview: &RenderModelPreview) -> [f32; 3] {
+    let (min, max) = (preview.bounds_min, preview.bounds_max);
+    std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5)
+}
+
+/// A preview's bounds center and bounding-sphere radius — the fit every
+/// camera computation derives from.
 pub(in crate::app::model_preview) fn preview_center_radius(
     preview: &RenderModelPreview,
 ) -> ([f32; 3], f32) {
     let (min, max) = (preview.bounds_min, preview.bounds_max);
-    let center = [
-        (min[0] + max[0]) * 0.5,
-        (min[1] + max[1]) * 0.5,
-        (min[2] + max[2]) * 0.5,
-    ];
+    let center = preview_center(preview);
     let extent = [
         (max[0] - min[0]).abs(),
         (max[1] - min[1]).abs(),
@@ -155,11 +161,46 @@ pub(in crate::app::model_preview) fn rotate_view_vector(
     pitch: f32,
     vector: [f32; 3],
 ) -> [f32; 3] {
-    let (sy, cy) = yaw.sin_cos();
-    let x = vector[0] * cy - vector[1] * sy;
-    let y = vector[0] * sy + vector[1] * cy;
-    let (sp, cp) = pitch.sin_cos();
-    [x, y * cp - vector[2] * sp, y * sp + vector[2] * cp]
+    ViewRotation::new(yaw, pitch).apply(vector)
+}
+
+/// [`rotate_view_vector`] with its sines and cosines taken once, for turning
+/// many vectors by the same view.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct ViewRotation {
+    yaw: (f32, f32),
+    pitch: (f32, f32),
+}
+
+impl ViewRotation {
+    pub(in crate::app::model_preview) fn new(yaw: f32, pitch: f32) -> Self {
+        Self { yaw: yaw.sin_cos(), pitch: pitch.sin_cos() }
+    }
+
+    pub(in crate::app::model_preview) fn apply(&self, vector: [f32; 3]) -> [f32; 3] {
+        let ((sy, cy), (sp, cp)) = (self.yaw, self.pitch);
+        let x = vector[0] * cy - vector[1] * sy;
+        let y = vector[0] * sy + vector[1] * cy;
+        [x, y * cp - vector[2] * sp, y * sp + vector[2] * cp]
+    }
+}
+
+/// [`PreviewCamera::to_view`] with the camera's rotation taken once.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct ViewTransform {
+    center: [f32; 3],
+    scale: f32,
+    rotation: ViewRotation,
+}
+
+impl ViewTransform {
+    pub(in crate::app::model_preview) fn apply(&self, point: [f32; 3]) -> [f32; 3] {
+        self.rotation.apply([
+            (point[0] - self.center[0]) * self.scale,
+            (point[1] - self.center[1]) * self.scale,
+            (point[2] - self.center[2]) * self.scale,
+        ])
+    }
 }
 
 /// View → world: the exact inverse of [`rotate_view_vector`] (un-pitch, then
@@ -243,11 +284,8 @@ impl PreviewCamera {
     /// [`Self::project`], with how deep the point lies (smaller nearer) and
     /// the perspective divide `w` it was drawn with.
     pub(in crate::app::model_preview) fn project_with_depth(&self, point: [f32; 3]) -> (ProjectedPoint, f32, f32) {
-        let x = (point[0] - self.center[0]) * self.scale;
-        let y = (point[1] - self.center[1]) * self.scale;
-        let z = (point[2] - self.center[2]) * self.scale;
-        let rotated = self.rotate_vector([x, y, z]);
-        let fit = self.rect.width().min(self.rect.height()) / (self.radius * 2.2).max(0.001);
+        let rotated = self.to_view(point);
+        let fit = self.screen_fit();
         // The same divide the vertex shader applies, so markers stay glued to
         // their geometry in either projection.
         let w = 1.0 + rotated[1] * self.inverse_eye();
@@ -264,6 +302,41 @@ impl PreviewCamera {
             rotated[1],
             w,
         )
+    }
+
+    /// `point` in view space, before the perspective divide: centred, scaled
+    /// and rotated, x to the right, y into the screen (the depth, smaller
+    /// nearer) and z up.
+    pub(in crate::app::model_preview) fn to_view(&self, point: [f32; 3]) -> [f32; 3] {
+        self.view_transform().apply(point)
+    }
+
+    /// [`Self::to_view`] for many points: the rotation is taken once.
+    pub(in crate::app::model_preview) fn view_transform(&self) -> ViewTransform {
+        ViewTransform {
+            center: self.center,
+            scale: self.scale,
+            rotation: ViewRotation::new(self.yaw, self.pitch),
+        }
+    }
+
+    /// Screen points per view-space unit at depth 0.
+    fn screen_fit(&self) -> f32 {
+        self.rect.width().min(self.rect.height()) / (self.radius * 2.2).max(0.001)
+    }
+
+    /// The view-space line under `pos`: every point `origin + direction * t`
+    /// projects to `pos`, `t` being its depth. Also the nearest depth the GPU
+    /// draws (its near plane): a hit nearer than that is not on screen.
+    pub(in crate::app::model_preview) fn pointer_ray(&self, pos: egui::Pos2) -> ([f32; 3], [f32; 3], f32) {
+        let fit = self.screen_fit();
+        let across = (pos.x - self.rect.center().x) / fit;
+        let up = -(pos.y - self.rect.center().y) / fit;
+        // `project_with_depth` divides by `w = 1 + y·e`, so a point projects to
+        // `pos` when x and z are `pos`'s offsets times that same `w`.
+        let eye = self.inverse_eye();
+        let near = if eye > 0.0 { (PERSPECTIVE_NEAR_FRACTION - 1.0) / eye } else { f32::NEG_INFINITY };
+        ([across, 0.0, up], [across * eye, 1.0, up * eye], near)
     }
 
     /// The point under `pos` on screen at the same depth as `beside`: on
@@ -408,7 +481,7 @@ pub(in crate::app::model_preview) fn sprite_pixels(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::RenderModelPreview;
+    use crate::app::model_preview::data::RenderModelPreview;
     use super::*;
 
     #[test]
@@ -604,12 +677,6 @@ mod tests {
         assert!(camera(scale, false).project(behind).in_front);
     }
 
-    /// The attribute offsets in `RenderCore::new` are hand-written against
-    /// this layout, and nothing else checks them — a reordered or resized field
-    /// would silently feed the shader the wrong bytes and show as a model that
-    /// renders but looks wrong.
-    /// A malformed shader disables the whole preview and reports it only on
-    /// stderr, so these check the structure no GPU is here to check.
     /// The pan and zoom-to-cursor math turns screen deltas back into world
     /// moves through `unrotate_view_vector`; if it drifts from the forward
     /// rotation, panning smears diagonally and zoom-to-cursor orbits away

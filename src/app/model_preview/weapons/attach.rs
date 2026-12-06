@@ -1,12 +1,13 @@
 //! Attaching a held weapon to its marker.
 
-use super::super::super::tag_path;
-use super::super::{RenderModelPreview, TagReader};
-use super::graph::{descendants, string_id_in};
+use crate::app::tag_path;
+use crate::app::model_preview::{data::RenderModelPreview, load::TagReader};
+use super::graph::string_id_in;
+use crate::app::model_preview::animation::ik::solve::descendants;
 use super::unit::UnitWeapons;
 use super::{
     AttachedObject, MarkerFrame, WeaponIk, attach_point, attach_vector, build_render_preview,
-    fold_attached, holder_of, object_variant, weapon_ik,
+    AttachedTags, fold_attached, holder_of, object_variant, weapon_ik,
 };
 use blam_tags::TagFile;
 
@@ -21,12 +22,12 @@ pub(in crate::app::model_preview) fn attach_weapon(
     ik: Option<&UnitWeapons>,
     preview: &mut RenderModelPreview,
 ) -> Option<AttachedObject> {
-    let weapon = reader.load(path, "weapon", b"weap").ok()?;
+    let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let model = holder_of(weapon.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let render = model.root().read_tag_ref_path("render model")?;
-    let render = reader.load(&render, "render_model", b"mode").ok()?;
-    let attached = build_render_preview(&render).ok()?;
+    let render = reader.load(&render, "render_model", *b"mode").ok()?;
+    let attached = build_render_preview(&render, reader.source.game()).ok()?;
     let rules = reader.rules();
     let own_hand = rules
         .weapon_hand_marker
@@ -60,12 +61,12 @@ pub(in crate::app::model_preview) fn attach_weapon(
                 attach_point(&parent, &child, frame.position),
             )
         };
-        let holder = super::super::animation::ik::solve::IkHolder::Weapon(owner);
+        let holder = crate::app::model_preview::animation::ik::solve::IkHolder::Weapon(owner);
         let node = Some(parent.node.max(0) as usize);
         preview
             .gen3
             .ik_markers
-            .extend(super::super::animation::ik::solve::ik_markers(
+            .extend(crate::app::model_preview::animation::ik::solve::ik_markers(
                 &attached, holder, place, node,
             ));
     }
@@ -87,7 +88,7 @@ pub(in crate::app::model_preview) fn attach_weapon(
                 };
                 // `unit_apply_ik_points` solves a node once.
                 if points.iter().all(|other| other.hand() != point.hand()) {
-                    point.carried = descendants(preview, point.hand());
+                    point.carried = descendants(&preview.nodes, point.hand());
                     points.push(point);
                 }
             }
@@ -97,16 +98,11 @@ pub(in crate::app::model_preview) fn attach_weapon(
     let variant = object_variant(&weapon, &model, "")
         .map(|variant| variant.name)
         .unwrap_or_default();
-    fold_attached(
-        reader,
-        &weapon,
-        &model,
-        &variant,
-        attached,
-        parent,
-        child,
-        owner,
-        tag_path::name(path),
-        preview,
-    )
+    let tags = AttachedTags {
+        object: &weapon,
+        model: &model,
+        variant: &variant,
+        name: tag_path::name(path),
+    };
+    fold_attached(reader, tags, attached, parent, child, owner, preview)
 }

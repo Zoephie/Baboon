@@ -1,7 +1,7 @@
 //! Kit tests: real decorator sets read and laid out.
 
-use super::super::harness::kit::{kit_preview, kit_root, kit_source};
-use super::super::load::TagReader;
+use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source, sweep};
+use crate::app::model_preview::load::TagReader;
 use crate::core::game::GameId;
 
 /// With `BLAM_TEST_H3EK`: the Isolation dead grass reads by its option
@@ -17,7 +17,7 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
         GameId::Halo3,
         "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
         "decorator_set",
-        b"dctr",
+        *b"dctr",
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
@@ -58,7 +58,7 @@ fn a_new_layout_lays_the_patch_out_again_in_place() {
         GameId::Halo3,
         "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
         "decorator_set",
-        b"dctr",
+        *b"dctr",
     );
     let (mesh, textures) = (data.mesh_id, data.textures_id);
     super::relayout(&mut data, super::Layout::default());
@@ -102,48 +102,29 @@ fn every_halo_4_set_reads() {
 }
 
 fn every_set_reads(game: GameId) {
-    let Some(source) = kit_source(game) else {
-        return;
-    };
-    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
-        unreachable!()
-    };
-    let mut failures = Vec::new();
-    let mut count = 0;
-    for path in walk(root, "decorator_set") {
-        count += 1;
-        let relative = path.strip_prefix(root).unwrap().with_extension("");
-        let reference = relative.to_string_lossy().replace('/', "\\");
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let reader = TagReader::with_game_shaders(&source, false);
-            let tag = reader
-                .load(&reference, "decorator_set", b"dctr")
-                .map_err(|error| error.to_string())?;
-            let mut notes = Vec::new();
-            super::read_decorator_set(&tag, Some(&reader), &mut notes).map(|set| (set, notes))
-        }));
+    sweep(game, "decorator_set", |source, reference| {
+        let reader = TagReader::with_game_shaders(source, false);
+        let read = reader
+            .load(reference, "decorator_set", *b"dctr")
+            .map_err(|error| error.to_string())
+            .and_then(|tag| {
+                let mut notes = Vec::new();
+                super::read_decorator_set(&tag, Some(&reader), &mut notes).map(|set| (set, notes))
+            });
+        let mut failures = Vec::new();
         match read {
-            Ok(Ok((set, notes))) => {
-                if let Some(problem) = strips_disagree(&source, &reference, &set) {
-                    failures.push(format!("{reference}: {problem}"));
-                }
+            Ok((set, notes)) => {
+                failures.extend(strips_disagree(source, reference, &set));
                 if notes.iter().any(|note| note.contains("render shader")) {
-                    failures.push(format!("{reference}: {notes:?}"));
+                    failures.push(format!("{notes:?}"));
                 } else if !notes.is_empty() {
                     eprintln!("{reference}: {notes:?}");
                 }
             }
-            Ok(Err(error)) => eprintln!("{reference}: {error}"),
-            Err(_) => failures.push(format!("{reference}: panicked")),
+            Err(error) => eprintln!("{reference}: {error}"),
         }
-    }
-    assert!(count > 0);
-    assert!(
-        failures.is_empty(),
-        "{} of {count}:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+        failures
+    });
 }
 
 /// Where `set`'s strips disagree with the engine's own reading of its
@@ -156,7 +137,7 @@ fn strips_disagree(
     set: &super::DecoratorSet,
 ) -> Option<String> {
     let reader = TagReader::with_game_shaders(source, false);
-    let tag = reader.load(reference, "decorator_set", b"dctr").ok()?;
+    let tag = reader.load(reference, "decorator_set", *b"dctr").ok()?;
     let root = tag.root();
     let names = ["render model", "Base", "Lod2", "Lod3", "Lod4"];
     let paths: Vec<String> = names
@@ -169,13 +150,13 @@ fn strips_disagree(
     // A further level draws the nearest's subparts, whatever it names them.
     let mut subparts: Option<Vec<Option<usize>>> = None;
     for path in paths {
-        let Ok(tag) = reader.load(&path, "render_model", b"mode") else {
+        let Ok(tag) = reader.load(&path, "render_model", *b"mode") else {
             continue;
         };
         let Some(geometry) = blam_tags::render_model::extract_decorator_subparts(&tag) else {
             continue;
         };
-        let placements: Vec<String> = super::super::common::fields::elements(tag.root(), "instance placements")
+        let placements: Vec<String> = crate::app::model_preview::common::fields::elements(tag.root(), "instance placements")
             .iter()
             .map(|element| element.read_string_id("name").unwrap_or_default())
             .collect();
@@ -219,7 +200,7 @@ fn reach_levels_read_as_the_postprocess_leaves_them() {
     };
     let reader = TagReader::with_game_shaders(&source, false);
     let tag = reader
-        .load("levels\\shared\\decorators\\grass_arid\\grass_arid", "decorator_set", b"dctr")
+        .load("levels\\shared\\decorators\\grass_arid\\grass_arid", "decorator_set", *b"dctr")
         .unwrap();
     let mut notes = Vec::new();
     let set = super::read_decorator_set(&tag, Some(&reader), &mut notes).unwrap();
@@ -250,7 +231,7 @@ fn halo_4_levels_read_as_the_tag_has_them() {
         .load(
             "levels\\multi\\ca_gore_valley\\decorators\\ca_longbow_juniper_bush\\ca_longbow_juniper_bush",
             "decorator_set",
-            b"dctr",
+            *b"dctr",
         )
         .unwrap();
     let mut notes = Vec::new();
@@ -266,6 +247,44 @@ fn halo_4_levels_read_as_the_tag_has_them() {
     values.sort_unstable();
     values.dedup();
     assert_eq!(values, (0..16).collect::<Vec<u8>>());
+}
+
+/// With `BLAM_TEST_H2AEK`: Halo 2 Anniversary's sets name their models in
+/// `Base` to `Lod4`, as Halo 4's do, so each that names one opens; and its
+/// tools draw the first level alone, with no rule between them.
+#[test]
+fn a_halo_2_anniversary_set_opens_through_its_level_slots() {
+    let Some(source) = kit_source(GameId::Halo2Amp) else {
+        return;
+    };
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!()
+    };
+    let reader = TagReader::with_game_shaders(&source, false);
+    let mut opened = 0;
+    for path in walk(root, "decorator_set").into_iter().take(8) {
+        let relative = path.strip_prefix(root).unwrap().with_extension("");
+        let reference = relative.to_string_lossy().replace('/', "\\");
+        let tag = reader.load(&reference, "decorator_set", *b"dctr").unwrap();
+        let names_a_model = super::read::LEVEL_FIELDS.iter().any(|slot| {
+            tag.root()
+                .read_tag_ref_path(slot)
+                .is_some_and(|path| !path.trim().is_empty())
+        });
+        let mut notes = Vec::new();
+        match super::read_decorator_set(&tag, Some(&reader), &mut notes) {
+            Ok(set) => {
+                assert!(set.detail.is_none() && set.stipple.is_none(), "{reference}");
+                assert!(set.level_count() >= 1, "{reference}");
+                opened += 1;
+            }
+            Err(error) => assert!(
+                !names_a_model || !error.contains("names no render model"),
+                "{reference}: {error}"
+            ),
+        }
+    }
+    assert!(opened > 0, "no Halo 2 Anniversary set opened");
 }
 
 /// Every file under `root` with the extension `extension`.
@@ -296,7 +315,7 @@ fn reach_types_that_align_at_random_tumble() {
     };
     let reader = TagReader::with_game_shaders(&source, false);
     let read = |path: &str| {
-        let tag = reader.load(path, "decorator_set", b"dctr").unwrap();
+        let tag = reader.load(path, "decorator_set", *b"dctr").unwrap();
         let mut set = super::read_decorator_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
         set.placements = super::scatter(&set, super::Layout::default());
         set
@@ -324,4 +343,34 @@ fn reach_types_that_align_at_random_tumble() {
     assert!(grass.types.iter().all(|kind| !kind.align_random));
     let tilt = grass.types.iter().map(|kind| kind.tilt[1]).fold(0.0_f32, f32::max);
     assert!(lowest_up(&grass) >= tilt.to_radians().cos() - 1e-4, "the grass keeps within its tilt");
+}
+
+/// A short start or count past 32,767 reads back negative, and stands for
+/// the unsigned index its bits hold rather than 0.
+#[test]
+fn a_negative_short_start_or_count_reads_as_its_unsigned_bits() {
+    assert_eq!(super::read::unsigned_short(12), 12);
+    assert_eq!(super::read::unsigned_short(-32_768), 32_768);
+    assert_eq!(super::read::unsigned_short(-1), 65_535);
+}
+
+/// A batch's region names its type by index and mesh; one that names a
+/// type of another mesh, or none, is no type's.
+#[test]
+fn a_region_finds_the_type_it_names() {
+    let set = super::DecoratorSet {
+        types: vec![
+            super::DecoratorType {
+                mesh_name: "grass".to_owned(),
+                ..Default::default()
+            },
+            super::DecoratorType::default(),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(set.type_of_region("0: grass"), Some(0));
+    assert_eq!(set.type_of_region("1"), Some(1));
+    assert_eq!(set.type_of_region("0: rock"), None, "another mesh");
+    assert_eq!(set.type_of_region("2: grass"), None, "past the types");
+    assert_eq!(set.type_of_region("grass"), None);
 }

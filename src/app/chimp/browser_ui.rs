@@ -33,6 +33,34 @@ impl ChimpPackageActions {
     }
 }
 
+/// What a package's menu asked for, filled on the click.
+#[derive(Default)]
+struct ChimpPackageRequests {
+    texture: Option<String>,
+    mesh: Option<(String, ChimpMeshFormat)>,
+    level: Option<(String, ChimpLevelFormat)>,
+}
+
+/// The entries a package's context menu offers, as `actions` says. One body
+/// for every list that offers the menu, which opens it only when
+/// [`ChimpPackageActions::any`] says something here will be drawn.
+fn draw_chimp_package_menu(
+    ui: &mut Ui,
+    actions: ChimpPackageActions,
+    package: &str,
+    requests: &mut ChimpPackageRequests,
+) {
+    if actions.texture {
+        chimp_texture_export_menu(ui, package, &mut requests.texture);
+    }
+    if actions.mesh {
+        chimp_mesh_export_menu(ui, package, &mut requests.mesh);
+    }
+    if actions.level {
+        chimp_level_export_menu(ui, package, &mut requests.level);
+    }
+}
+
 /// Draw a kit's Chimp surface: its toolbar, the package browser, and the
 /// open packages or the mount's status.
 pub(in crate::app) fn draw_chimp_workspace(
@@ -44,9 +72,10 @@ pub(in crate::app) fn draw_chimp_workspace(
 ) {
     let kit = cx.model.kits[kit_index].id;
     chimp_workspace_toolbar(ui, |ui| {
-        let packages = cx.model.chimp_dirty_packages(kit_index);
+        // Asked per frame as a yes or no; the sorted list is built on the click.
+        let any_dirty = cx.model.kits[kit_index].chimp.documents.values().any(|document| document.dirty);
         let icon = button_icon_image(ui, ButtonIcon::Garbage, text_dark(), 16.0);
-        let response = ui.add_enabled(!packages.is_empty(), egui::Button::image(icon));
+        let response = ui.add_enabled(any_dirty, egui::Button::image(icon));
         if response
             .on_hover_text(
                 "Discard every modified Chimp package in this workspace and restore the original source data",
@@ -56,7 +85,7 @@ pub(in crate::app) fn draw_chimp_workspace(
         {
             cx.open_dialog(ChimpDiscardPrompt {
                 kit,
-                packages,
+                packages: cx.model.chimp_dirty_packages(kit_index),
                 pending_action: None,
                 error: None,
             });
@@ -95,7 +124,7 @@ pub(in crate::app) fn draw_chimp_workspace(
                     ChimpBrowser::Groups => draw_chimp_tiles(ui, cx, view, kit_index, writing),
                     ChimpBrowser::Packages => draw_chimp_tiles(ui, cx, view, kit_index, writing),
                     ChimpBrowser::Archives => {
-                        crate::app::shell::frame::centered_empty_state(
+                        crate::app::shell::frame::pane_header::centered_empty_state(
                             ui,
                             "Select an archive to browse its folder hierarchy.",
                         );
@@ -273,13 +302,16 @@ fn draw_chimp_browser(ui: &mut Ui, cx: &Ctx, view: &mut ChimpView, kit_index: us
                 }
                 let response =
                     ui.selectable_label(selected.as_deref() == Some(&package.name), label);
+                // Formatted only while the tooltip shows, not per row per frame.
                 let response = if let Some(provider) = active {
-                    response.on_hover_text(format!(
-                        "{}\n{}\n{} provider(s)",
-                        package.name,
-                        world.containers()[provider.container].path.display(),
-                        package.providers.len()
-                    ))
+                    response.on_hover_ui(|ui| {
+                        ui.label(format!(
+                            "{}\n{}\n{} provider(s)",
+                            package.name,
+                            world.containers()[provider.container].path.display(),
+                            package.providers.len()
+                        ));
+                    })
                 } else {
                     response
                 };
@@ -291,15 +323,11 @@ fn draw_chimp_browser(ui: &mut Ui, cx: &Ctx, view: &mut ChimpView, kit_index: us
                 );
                 if actions.any() {
                     context_menu(&response, |ui| {
-                        if actions.texture {
-                            chimp_texture_export_menu(ui, &package.name, &mut extract_texture);
-                        }
-                        if actions.mesh {
-                            chimp_mesh_export_menu(ui, &package.name, &mut extract_mesh);
-                        }
-                        if actions.level {
-                            chimp_level_export_menu(ui, &package.name, &mut export_level);
-                        }
+                        let mut requests = ChimpPackageRequests::default();
+                        draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                        extract_texture = requests.texture.or(extract_texture.take());
+                        extract_mesh = requests.mesh.or(extract_mesh.take());
+                        export_level = requests.level.or(export_level.take());
                     });
                 }
                 if response.clicked() {
@@ -347,43 +375,31 @@ fn draw_chimp_groups(ui: &mut Ui, cx: &Ctx, view: &ChimpView, world: &World, kit
                     .id_salt(("chimp_group", kit.0, &kind))
                     .default_open(false)
                     .show(ui, |ui| {
-                        for &index in indices {
-                            let package = &world.packages()[index];
+                        // A type group can hold thousands of packages: only
+                        // the rows on screen are laid out.
+                        draw_chimp_visible_rows(ui, indices.len(), |ui, row| {
+                            let package = &world.packages()[indices[row]];
                             let label = package.name.rsplit('/').next().unwrap_or(&package.name);
                             let response = ui
                                 .selectable_label(selected.as_deref() == Some(&package.name), label)
-                                .on_hover_text(&package.name);
+                                .on_hover_ui(|ui| {
+                                    ui.label(&package.name);
+                                });
                             let actions =
                                 ChimpPackageActions::of(&package.name, Some(kind.as_str()));
                             if actions.any() {
                                 context_menu(&response, |ui| {
-                                    if actions.texture {
-                                        chimp_texture_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut extract_texture,
-                                        );
-                                    }
-                                    if actions.mesh {
-                                        chimp_mesh_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut extract_mesh,
-                                        );
-                                    }
-                                    if actions.level {
-                                        chimp_level_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut export_level,
-                                        );
-                                    }
+                                    let mut requests = ChimpPackageRequests::default();
+                                    draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                                    extract_texture = requests.texture.or(extract_texture.take());
+                                    extract_mesh = requests.mesh.or(extract_mesh.take());
+                                    export_level = requests.level.or(export_level.take());
                                 });
                             }
                             if response.clicked() {
                                 open_package = Some(package.name.clone());
                             }
-                        }
+                        });
                     });
             }
         });
@@ -494,13 +510,19 @@ fn draw_chimp_folders(
     kit_index: usize,
 ) {
     let kit = cx.model.kits[kit_index].id;
-    let selected_archive = view.selected_archive;
-    if let Some(archive) = selected_archive {
+    // An index into the mounted lists, which a remount can shorten or
+    // reorder: one that no longer names a container falls back to every
+    // archive rather than indexing past the end.
+    let selected_path = view.selected_archive.and_then(|archive| match archive {
+        ChimpArchive::IoStore(index) => world.containers().get(index).map(|container| &container.path),
+        ChimpArchive::Pak(index) => world.pak_containers().get(index).map(|container| &container.path),
+    });
+    if view.selected_archive.is_some() && selected_path.is_none() {
+        view.selected_archive = None;
+        view.reset_filter();
+    }
+    if let Some(path) = selected_path {
         ui.horizontal(|ui| {
-            let path = match archive {
-                ChimpArchive::IoStore(index) => &world.containers()[index].path,
-                ChimpArchive::Pak(index) => &world.pak_containers()[index].path,
-            };
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -564,23 +586,25 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
             for row in range {
                 let file = &world.pak_files()[indices[row]];
                 let active = file.active_provider();
-                let mut label = file.path.clone();
+                let mut label = file.name.clone();
                 if file.providers.len() > 1 {
                     label.push_str("  ⧉");
                 }
-                let response = ui.selectable_label(selected.as_deref() == Some(&file.path), label);
+                let response = ui.selectable_label(selected.as_deref() == Some(&file.name), label);
                 let response = if let Some(provider) = active {
-                    response.on_hover_text(format!(
-                        "{}\n{}\n{} provider(s)",
-                        file.path,
-                        world.pak_containers()[provider.container].path.display(),
-                        file.providers.len()
-                    ))
+                    response.on_hover_ui(|ui| {
+                        ui.label(format!(
+                            "{}\n{}\n{} provider(s)",
+                            file.name,
+                            world.pak_containers()[provider.container].path.display(),
+                            file.providers.len()
+                        ));
+                    })
                 } else {
                     response
                 };
                 if response.clicked() {
-                    view.selected_file = Some(file.path.clone());
+                    view.selected_file = Some(file.name.clone());
                 }
             }
         });
@@ -589,7 +613,7 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
 fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
     let kit = cx.model.kits[kit_index].id;
     let Some(path) = view.selected_file.clone() else {
-        crate::app::shell::frame::centered_empty_state(
+        crate::app::shell::frame::pane_header::centered_empty_state(
             ui,
             "Select a file from a legacy .pak container.",
         );
@@ -605,7 +629,7 @@ fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
         return;
     };
     let container = &world.pak_containers()[provider.container];
-    ui.heading(&file.path);
+    ui.heading(&file.name);
     ui.label(
         RichText::new(format!(
             "{} • {} provider(s)",
@@ -625,7 +649,7 @@ fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
     if ui.button("Extract file…").clicked() {
         cx.send(ChimpCommand::ExtractPakFile {
             kit,
-            path: file.path.clone(),
+            path: file.name.clone(),
         });
     }
 }
@@ -650,14 +674,14 @@ pub(super) fn send_chimp_extractions(
 
 impl Baboon {
     /// Write a legacy-pak file to where the user picks.
-    pub(super) fn extract_chimp_pak_file(&mut self, kit_index: usize, path: &str) {
+    pub(super) fn extract_chimp_pak_file(&mut self, kit_index: usize, path: &str, ctx: &egui::Context) {
         let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
             return;
         };
         let world = Arc::clone(world);
-        let Some(provider) = world.pak_file(path).and_then(|file| file.active_provider()) else {
+        if world.pak_file(path).and_then(|file| file.active_provider()).is_none() {
             return;
-        };
+        }
         let suggested = std::path::Path::new(path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -669,15 +693,20 @@ impl Baboon {
         else {
             return;
         };
-        match world
-            .read_pak_provider(provider)
-            .and_then(|bytes| fs::write(&output, bytes).map_err(anyhow::Error::from))
-        {
-            Ok(()) => self.model.status = format!("Extracted {}", output.display()),
-            Err(error) => {
-                self.model.status = format!("Could not extract {}: {error:#}", output.display())
-            }
-        }
+        // Read and written on a worker: a Wwise bank can be very large.
+        let path = path.to_owned();
+        self.model.info(format!("Extracting {}…", output.display()));
+        let kit = self.model.kits[kit_index].id;
+        self.spawn_chimp_world_export(kit, ctx, move || {
+            world
+                .pak_file(&path)
+                .and_then(|file| file.active_provider())
+                .ok_or_else(|| anyhow::anyhow!("{path} is no longer mounted"))
+                .and_then(|provider| world.read_pak_provider(provider))
+                .and_then(|bytes| fs::write(&output, bytes).map_err(anyhow::Error::from))
+                .map(|()| format!("Extracted {}", output.display()))
+                .map_err(|error| format!("Could not extract {}: {error:#}", output.display()))
+        });
     }
 }
 
@@ -717,7 +746,10 @@ fn draw_chimp_folder_node(
             clicked = child_clicked;
         }
     }
-    for leaf in &node.packages {
+    // A generated folder can hold thousands of packages: only the rows on
+    // screen are laid out, and a row's hover text is built when it shows.
+    draw_chimp_visible_rows(ui, node.packages.len(), |ui, row| {
+        let leaf = &node.packages[row];
         let package = &world.packages()[leaf.package];
         let mut label = leaf.name.clone();
         if package.providers.len() > 1 {
@@ -725,12 +757,14 @@ fn draw_chimp_folder_node(
         }
         let response = ui.selectable_label(selected_package == Some(package.name.as_str()), label);
         let response = if let Some(provider) = package.active_provider() {
-            response.on_hover_text(format!(
-                "{}\n{}\n{} provider(s)",
-                package.name,
-                world.containers()[provider.container].path.display(),
-                package.providers.len()
-            ))
+            response.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}\n{}\n{} provider(s)",
+                    package.name,
+                    world.containers()[provider.container].path.display(),
+                    package.providers.len()
+                ));
+            })
         } else {
             response
         };
@@ -738,55 +772,91 @@ fn draw_chimp_folder_node(
         let actions = ChimpPackageActions::of(&package.name, package_type);
         if actions.any() {
             context_menu(&response, |ui| {
-                if actions.texture {
-                    let mut request = None;
-                    chimp_texture_export_menu(ui, &package.name, &mut request);
-                    if let Some(name) = request {
-                        clicked = Some(ChimpTreeClick::ExtractTexture(name));
-                    }
+                let mut requests = ChimpPackageRequests::default();
+                draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                if let Some(name) = requests.texture {
+                    clicked = Some(ChimpTreeClick::ExtractTexture(name));
                 }
-                if actions.mesh {
-                    let mut requested = None;
-                    chimp_mesh_export_menu(ui, &package.name, &mut requested);
-                    if let Some((package, format)) = requested {
-                        clicked = Some(ChimpTreeClick::ExtractMesh(package, format));
-                    }
+                if let Some((package, format)) = requests.mesh {
+                    clicked = Some(ChimpTreeClick::ExtractMesh(package, format));
                 }
-                if actions.level {
-                    let mut requested = None;
-                    chimp_level_export_menu(ui, &package.name, &mut requested);
-                    if let Some((package, format)) = requested {
-                        clicked = Some(ChimpTreeClick::ExportLevel(package, format));
-                    }
+                if let Some((package, format)) = requests.level {
+                    clicked = Some(ChimpTreeClick::ExportLevel(package, format));
                 }
             });
         }
         if response.clicked() {
             clicked = Some(ChimpTreeClick::Package(package.name.clone()));
         }
-    }
-    for leaf in &node.files {
+    });
+    draw_chimp_visible_rows(ui, node.files.len(), |ui, row| {
+        let leaf = &node.files[row];
         let file = &world.pak_files()[leaf.file];
         let mut label = leaf.name.clone();
         if file.providers.len() > 1 {
             label.push_str("  ⧉");
         }
-        let response = ui.selectable_label(selected_file == Some(file.path.as_str()), label);
+        let response = ui.selectable_label(selected_file == Some(file.name.as_str()), label);
         let response = if let Some(provider) = file.active_provider() {
-            response.on_hover_text(format!(
-                "{}\n{}\n{} provider(s)",
-                file.path,
-                world.pak_containers()[provider.container].path.display(),
-                file.providers.len()
-            ))
+            response.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}\n{}\n{} provider(s)",
+                    file.name,
+                    world.pak_containers()[provider.container].path.display(),
+                    file.providers.len()
+                ));
+            })
         } else {
             response
         };
         if response.clicked() {
-            clicked = Some(ChimpTreeClick::File(file.path.clone()));
+            clicked = Some(ChimpTreeClick::File(file.name.clone()));
         }
-    }
+    });
     clicked
+}
+
+/// Draw `count` rows of one fixed height, laying out only those inside the
+/// clip rect and reserving the space of the rest, so a long list inside a
+/// scrolled tree costs what is on screen. Every row is exactly
+/// `interact_size.y` tall, which is what makes the skipped space exact.
+fn draw_chimp_visible_rows(ui: &mut Ui, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    if count == 0 {
+        return;
+    }
+    let (first, last, stride) = chimp_visible_row_range(ui, count);
+    let height = ui.spacing().interact_size.y;
+    let spacing = ui.spacing().item_spacing.y;
+    let width = ui.available_width();
+    if first > 0 {
+        ui.allocate_space(egui::vec2(width, first as f32 * stride - spacing));
+    }
+    for index in first..last {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_height(height);
+                row(ui, index);
+            },
+        );
+    }
+    if last < count {
+        ui.allocate_space(egui::vec2(width, (count - last) as f32 * stride - spacing));
+    }
+}
+
+/// Which of `count` rows starting at the cursor fall inside the clip rect,
+/// as `first..last`, and the distance from one row to the next.
+fn chimp_visible_row_range(ui: &Ui, count: usize) -> (usize, usize, f32) {
+    let stride = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let first = (((clip.top() - top) / stride).floor().max(0.0) as usize).min(count);
+    let last = ((((clip.bottom() - top) / stride).ceil().max(0.0) as usize) + 1)
+        .min(count)
+        .max(first);
+    (first, last, stride)
 }
 
 fn chimp_workspace_toolbar<R>(
@@ -804,6 +874,37 @@ fn chimp_workspace_toolbar<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of thousands of packages lays out only the rows on screen,
+    /// and still takes the height of all of them, so the scroll bar and the
+    /// rows below it stay where they were.
+    #[test]
+    fn a_long_list_lays_out_only_the_rows_on_screen() {
+        let ctx = egui::Context::default();
+        let count = 2_334;
+        let mut drawn = 0;
+        let mut height = 0.0;
+        let mut stride = 0.0;
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::app::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    let top = ui.cursor().top();
+                    stride = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                    draw_chimp_visible_rows(ui, count, |ui, index| {
+                        drawn += 1;
+                        ui.label(format!("row {index}"));
+                    });
+                    height = ui.cursor().top() - top;
+                });
+            });
+        });
+        assert!(drawn > 0 && drawn < 40, "{drawn} rows laid out");
+        assert!(
+            (height - count as f32 * stride).abs() < 1.0,
+            "{height} tall, not {}",
+            count as f32 * stride
+        );
+    }
 
     #[test]
     fn chimp_workspace_toolbar_does_not_consume_the_editor_viewport() {
@@ -851,7 +952,7 @@ mod tests {
     #[test]
     fn anything_the_menu_would_offer_opens_it() {
         // The invariant that keeps the guard and the contents from drifting:
-        // `any()` is true exactly when at least one entry would be drawn.
+        // `any()` is true exactly when the menu body draws an entry.
         for (package, kind) in [
             ("/Game/Levels/Halo1/Solo/C10/C10", Some("World")),
             ("/Game/Meshes/SM_Rock", Some("StaticMesh")),
@@ -865,10 +966,20 @@ mod tests {
             ("/Game/Misc/Thing", None),
         ] {
             let actions = ChimpPackageActions::of(package, kind);
+            let ctx = egui::Context::default();
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_chimp_package_menu(ui, actions, package, &mut ChimpPackageRequests::default());
+                });
+            });
+            let drew = output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(_)));
             assert_eq!(
                 actions.any(),
-                actions.texture || actions.mesh || actions.level,
-                "{package} would draw entries into a menu that does not open"
+                drew,
+                "{package}: the menu opens exactly when its body has an entry to draw"
             );
         }
     }
@@ -1002,6 +1113,19 @@ mod tests {
         assert!(!frames.shows("Game  ·  2"), "the pak holds no packages");
     }
 
+    /// A selected archive whose index the mounted lists no longer have (a
+    /// remount shortened them) shows every archive instead of panicking.
+    #[test]
+    fn an_archive_selection_past_the_mounted_lists_falls_back_to_all() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        let kit = app.model.kits[0].id;
+        app.views[kit].chimp.selected_archive = Some(ChimpArchive::IoStore(99));
+        let mut frames = Frames::new();
+        frames.frame(Vec::new(), &mut draw_workspace(&mut app));
+        assert_eq!(app.views[kit].chimp.selected_archive, None);
+    }
+
     /// Packages group by their indexed type; a group opens onto its packages.
     #[test]
     fn the_group_list_opens_a_package_by_type() {
@@ -1057,8 +1181,9 @@ mod tests {
     fn the_toolbar_discard_prompts_for_modified_packages() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING]);
-        // The toolbar is right-aligned on the first row.
-        let button = egui::pos2(VALUE_X - 4.0, 8.0 + 12.0);
+        // The toolbar is right-aligned on the first row, so its last button
+        // sits just inside the panel's right edge, whatever the screen width.
+        let button = egui::pos2(VALUE_X - 4.0, PANEL_MARGIN + 12.0);
         let mut frames = Frames::new();
         frames.frame(Vec::new(), &mut draw_workspace(&mut app));
         frames.click_at(button, &mut draw_workspace(&mut app));
@@ -1078,9 +1203,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_file_types_filter_and_texture_preview() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let index = index_chimp_package_types(&world);
         assert_eq!(index.package_types.len(), world.packages().len());
@@ -1149,7 +1274,7 @@ mod tests {
             assert!(
                 decoded
                     .rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .any(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2]),
                 "target virtual texture should contain decoded colour data"
             );

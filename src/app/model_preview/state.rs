@@ -1,7 +1,7 @@
 //! preview application state.
 //! It owns state types only; drawing them and acting on them belong to the feature's other modules.
 
-use super::{ModelPreviewData, PreviewAnimationPlayback};
+use crate::app::model_preview::{data::ModelPreviewData, animation::PreviewAnimationPlayback};
 use std::collections::HashMap;
 
 /// The Model Setup sidebar's width, in points, before it is dragged.
@@ -18,7 +18,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// Identifies the base geometry/variant build currently running. A newer
     /// request replaces it; late worker replies are ignored by id.
     pub(in crate::app) preview_load_id: Option<u64>,
-    pub(in crate::app) render_model_path: Option<String>,
     pub(in crate::app) data: Option<Result<ModelPreviewData, String>>,
     /// The model as it was before a settings change (Game Shaders, a weapon)
     /// began loading it again: the page keeps drawing from it, and only the
@@ -55,9 +54,9 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) show_errors: bool,
     /// Include reports carrying the import tool's non-critical flag.
     pub(in crate::app) show_non_critical_errors: bool,
-    /// Draw the model skeleton over the preview, with hoverable bone names.
     /// The hand pose: joints dragged in the viewport (`pose`).
     pub(in crate::app) pose: super::pose::PoseEdit,
+    /// Draw the model skeleton over the preview, with hoverable bone names.
     pub(in crate::app) show_armature: bool,
     /// Draw the object's bounding sphere, for a tag that has one.
     pub(in crate::app) show_bounding_sphere: bool,
@@ -72,18 +71,14 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) campaign_evolved: super::campaign_evolved::CampaignEvolvedState,
     /// Bipeds: the weapon held, by path. They start with none.
     pub(in crate::app) weapon: Option<String>,
-    /// The `weapon` the cached `data` was built with.
-    pub(in crate::app) loaded_weapon: Option<String>,
     /// Halo 2 and later bipeds: what the left hand holds.
     pub(in crate::app) secondary_weapon: Option<String>,
-    pub(in crate::app) loaded_secondary_weapon: Option<String>,
-    /// The `game_shaders` the cached `data` was read for: turned on or off,
-    /// the preview reads again (`TagReader::game_shaders`).
-    pub(in crate::app) loaded_game_shaders: bool,
+    /// The settings the cached `data` was built with: any changed, the
+    /// preview reads again.
+    pub(in crate::app) loaded: LoadSettings,
     /// Halo CE's and Halo 2's level of detail picked, lowest first; `None`
     /// for the highest. A view setting: never written to the tag.
     pub(in crate::app) detail_level: Option<usize>,
-    pub(in crate::app) loaded_detail_level: Option<usize>,
     /// The weapon picker opened before the unit's weapons were listed: the
     /// pane lists them on a worker (`maybe_request_unit_weapons`).
     pub(in crate::app) list_weapons: bool,
@@ -104,8 +99,10 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) show_collision: bool,
     /// `.model` tags only: draw the physics overlay. Same contract.
     pub(in crate::app) show_physics: bool,
-    /// A worker is building this model's collision/physics overlays.
-    pub(in crate::app) overlays_pending: bool,
+    /// A worker is building collision/physics overlays for the geometry with
+    /// this id. Kept as the id, not a flag, so a reply for geometry a reload
+    /// replaced cannot clear the request the reload's own load made.
+    pub(in crate::app) overlays_pending: Option<u64>,
     /// The overlays are merged into `data` (or were found absent), so no
     /// further request is needed for this load.
     pub(in crate::app) overlays_loaded: bool,
@@ -113,8 +110,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// loaded into the composite preview. Empty until the user picks some —
     /// loading every BSP of a campaign scenario unasked would stall the pane.
     pub(in crate::app) scenario_bsp_selection: std::collections::BTreeSet<usize>,
-    /// The selection the cached `data` was built for.
-    pub(in crate::app) loaded_scenario_selection: std::collections::BTreeSet<usize>,
     /// Decorator sets only: the patch their placements fill. Changing it lays
     /// the patch out again in place, with no load.
     pub(in crate::app) decorator_layout: super::decorators::Layout,
@@ -190,7 +185,7 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) snapshot_source: Option<super::snapshot::SnapshotSource>,
     pub(in crate::app) snapshot: super::snapshot::SnapshotPhase,
     /// What a snapshot has to say, for the status bar.
-    pub(in crate::app) snapshot_message: Option<String>,
+    pub(in crate::app) snapshot_message: Option<crate::app::status::Status>,
     /// The shading the preferences keep has been taken, once, as the
     /// preview was made.
     pub(in crate::app) shading_from_prefs: bool,
@@ -205,7 +200,7 @@ pub(in crate::app) struct ModelPreviewState {
 /// model loads again with new settings.
 pub(in crate::app) struct ReloadingPreview {
     pub(in crate::app) data: ModelPreviewData,
-    pub(in crate::app) animation: super::PreviewAnimationPlayback,
+    pub(in crate::app) animation: crate::app::model_preview::animation::PreviewAnimationPlayback,
 }
 
 /// A reload's page before it, held until the new model's page is complete.
@@ -231,7 +226,6 @@ impl Default for ModelPreviewState {
             edits_seen: None,
             edits_checked: None,
             settling: None,
-            render_model_path: None,
             data: None,
             active_tab: ModelTagPanelTab::Fields,
             new_variant_name: String::new(),
@@ -247,12 +241,9 @@ impl Default for ModelPreviewState {
             marker_filter: String::new(),
             campaign_evolved: Default::default(),
             weapon: None,
-            loaded_weapon: None,
             secondary_weapon: None,
-            loaded_secondary_weapon: None,
-            loaded_game_shaders: false,
+            loaded: LoadSettings::default(),
             detail_level: None,
-            loaded_detail_level: None,
             list_weapons: false,
             weapons_pending: false,
             reload_carry: None,
@@ -260,10 +251,9 @@ impl Default for ModelPreviewState {
             variant_after_load: None,
             show_collision: false,
             show_physics: false,
-            overlays_pending: false,
+            overlays_pending: None,
             overlays_loaded: false,
             scenario_bsp_selection: std::collections::BTreeSet::new(),
-            loaded_scenario_selection: std::collections::BTreeSet::new(),
             decorator_layout: Default::default(),
             render_mode: ModelRenderMode::Textured,
             show_backfaces: false,
@@ -286,8 +276,8 @@ impl Default for ModelPreviewState {
             background: ModelPreviewBackground::Theme,
             help_requested: false,
             scale: 1.0,
-            yaw: -0.45,
-            pitch: 0.25,
+            yaw: DEFAULT_YAW,
+            pitch: DEFAULT_PITCH,
             focus: [0.0; 3],
             material_editor: None,
             material_editor_closed: None,
@@ -304,7 +294,21 @@ impl Default for ModelPreviewState {
     }
 }
 
+/// The camera's yaw a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_YAW: f32 = -0.45;
+/// The camera's pitch a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_PITCH: f32 = 0.25;
+
 impl ModelPreviewState {
+    /// The camera back where a fresh preview starts: its default angle,
+    /// focused on the origin, at scale 1.
+    pub(in crate::app::model_preview) fn reset_view(&mut self) {
+        self.yaw = DEFAULT_YAW;
+        self.pitch = DEFAULT_PITCH;
+        self.focus = [0.0; 3];
+        self.scale = 1.0;
+    }
+
     /// Forget the loaded preview and any load in flight, so the next frame
     /// rebuilds from the document as it is now. Dropping the pending load
     /// matters after an edit: its worker is parsing the bytes from before it.
@@ -315,6 +319,18 @@ impl ModelPreviewState {
         self.reloading = None;
         self.settling = None;
         self.preview_load_id = None;
+        // The last frame drawn belongs to the model being replaced: a
+        // snapshot must not copy it, and it holds that model's geometry.
+        self.snapshot_source = None;
+    }
+
+    /// Drop the function inputs of every object but those `live` names (the
+    /// loaded geometry, and the settling page's while it still draws): an
+    /// earlier load's geometry id is never drawn again, so what was set for
+    /// it is read by nothing.
+    pub(in crate::app::model_preview) fn forget_function_inputs_except(&mut self, live: &[u64]) {
+        self.function_inputs.retain_objects(live);
+        self.ce.function_inputs.retain(|(geometry_id, _), _| live.contains(geometry_id));
     }
 
     /// Whether the new model's page, `data`, has what the old one showed:
@@ -331,7 +347,7 @@ impl ModelPreviewState {
             return true;
         }
         let had_overlays = settling.page.data.preview.batches.iter().any(|batch| {
-            matches!(batch.layer, super::ModelPreviewLayer::Collision | super::ModelPreviewLayer::Physics)
+            matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Collision | crate::app::model_preview::data::ModelPreviewLayer::Physics)
         });
         let materials = !self.render_mode.uses_textures()
             || data.preview.materials.is_empty()
@@ -380,11 +396,7 @@ impl ModelPreviewState {
         self.loaded_key.as_deref() == Some(entry_key)
             && !self.reads_changed
             && self.campaign_evolved.loaded_as_set()
-            && self.loaded_weapon == self.weapon
-            && self.loaded_secondary_weapon == self.secondary_weapon
-            && self.loaded_game_shaders == self.game_shaders
-            && self.loaded_detail_level == self.detail_level
-            && self.loaded_scenario_selection == self.scenario_bsp_selection
+            && self.loaded.is_requested_by(self)
             && self.ce_marker_picks_match()
     }
 
@@ -400,20 +412,43 @@ impl ModelPreviewState {
     }
 }
 
+/// What a load is read with, of the settings the panel changes: the held
+/// weapons, Game Shaders (`TagReader::game_shaders`), the level of detail and
+/// a scenario's BSPs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(in crate::app) struct LoadSettings {
+    pub(in crate::app) weapon: Option<String>,
+    pub(in crate::app) secondary_weapon: Option<String>,
+    pub(in crate::app) game_shaders: bool,
+    pub(in crate::app) detail_level: Option<usize>,
+    pub(in crate::app) scenario_selection: std::collections::BTreeSet<usize>,
+}
+
+impl LoadSettings {
+    /// Whether these are what `state` asks for now.
+    pub(in crate::app) fn is_requested_by(&self, state: &ModelPreviewState) -> bool {
+        self.weapon == state.weapon
+            && self.secondary_weapon == state.secondary_weapon
+            && self.game_shaders == state.game_shaders
+            && self.detail_level == state.detail_level
+            && self.scenario_selection == state.scenario_bsp_selection
+    }
+}
+
 #[cfg(test)]
 impl ModelPreviewState {
     /// A state showing an empty preview of `entry_key` as loaded, for a test
     /// that draws the panel around it.
     pub(in crate::app) fn loaded_empty_for_test(entry_key: &str) -> Self {
         // One region, so the sidebar has its Permutations card.
-        let preview = super::RenderModelPreview {
-            regions: vec![super::RenderModelPreviewRegion {
+        let preview = crate::app::model_preview::data::RenderModelPreview {
+            regions: vec![crate::app::model_preview::data::RenderModelPreviewRegion {
                 name: "body".into(),
                 permutations: vec!["base".into()],
             }],
             ..Default::default()
         };
-        let data = super::model_preview_data(
+        let data = crate::app::model_preview::data::model_preview_data(
             entry_key.to_owned(),
             entry_key.to_owned(),
             preview,
@@ -429,12 +464,8 @@ impl ModelPreviewState {
         state
     }
 
-    /// [`Self::loaded_empty_for_test`], drawing a part with each of
-    /// `shaders`, `(group, path)`, under its own region.
-    #[cfg(test)]
     /// The Material Editor open on the first material the preview lists, as
     /// picking it from the dropdown leaves it.
-    #[cfg(test)]
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
         let first = match &self.data {
             Some(Ok(data)) => super::material_editor::editor_materials(&data.preview).first().map(|material| material.key.clone()),
@@ -443,17 +474,19 @@ impl ModelPreviewState {
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
     }
 
+    /// [`Self::loaded_empty_for_test`], drawing a part with each of
+    /// `shaders`, `(group, path)`, under its own region.
     pub(in crate::app) fn loaded_with_shaders_for_test(entry_key: &str, shaders: &[(&[u8; 4], &str)]) -> Self {
         let mut state = Self::loaded_empty_for_test(entry_key);
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
         let mut preview = (*data.preview).clone();
         for (index, (group, path)) in shaders.iter().enumerate() {
-            preview.materials.push(super::RenderModelPreviewMaterial {
+            preview.materials.push(crate::app::model_preview::data::RenderModelPreviewMaterial {
                 shader_path: (*path).to_owned(),
                 shader_group: u32::from_be_bytes(**group),
                 ..Default::default()
             });
-            preview.batches.push(super::RenderModelPreviewBatch {
+            preview.batches.push(crate::app::model_preview::data::RenderModelPreviewBatch {
                 region_name: "body".to_owned(),
                 permutation_name: "base".to_owned(),
                 material_index: index as u16,
@@ -465,6 +498,62 @@ impl ModelPreviewState {
     }
 }
 
+/// A menu's choices from one list: `ALL` in menu order and each one's
+/// `label`, and, where each also names what the preferences keep it by,
+/// `as_str` and `from_str` (the choice `as_str` names, if any).
+macro_rules! choices {
+    ($ty:ident { $($variant:ident => $label:literal),* $(,)? }) => {
+        impl $ty {
+            pub(in crate::app) const ALL: [Self; [$(stringify!($variant)),*].len()] =
+                [$(Self::$variant),*];
+
+            pub(in crate::app) fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)*
+                }
+            }
+        }
+    };
+    ($ty:ident { $($variant:ident => ($label:literal, $name:literal)),* $(,)? }) => {
+        choices!($ty { $($variant => $label),* });
+
+        impl $ty {
+            /// The name the preferences keep it by.
+            pub(in crate::app) fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|choice| choice.as_str() == name)
+            }
+        }
+    };
+}
+
+choices!(ModelRenderMode {
+    Solid => "Solid",
+    Wireframe => "Wireframe",
+    SolidWireframe => "Solid + Wireframe",
+    Textured => "Textured",
+    TexturedWireframe => "Textured + Wireframe",
+});
+
+choices!(ModelShading {
+    Wireframe => ("Wireframe", "wireframe"),
+    Solid => ("Solid", "solid"),
+    Textured => ("Textured", "textured"),
+    GameShaders => ("Game Shaders", "game_shaders"),
+});
+
+choices!(ModelPreviewBackground {
+    Theme => ("Theme", "theme"),
+    White => ("White", "white"),
+    Black => ("Black", "black"),
+    GreenScreen => ("Green Screen", "green_screen"),
+});
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum ModelRenderMode {
     Solid,
@@ -475,24 +564,6 @@ pub(in crate::app) enum ModelRenderMode {
 }
 
 impl ModelRenderMode {
-    pub(in crate::app) const ALL: [Self; 5] = [
-        Self::Solid,
-        Self::Wireframe,
-        Self::SolidWireframe,
-        Self::Textured,
-        Self::TexturedWireframe,
-    ];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Solid => "Solid",
-            Self::Wireframe => "Wireframe",
-            Self::SolidWireframe => "Solid + Wireframe",
-            Self::Textured => "Textured",
-            Self::TexturedWireframe => "Textured + Wireframe",
-        }
-    }
-
     pub(in crate::app) fn draws_shading(self) -> bool {
         !matches!(self, Self::Wireframe)
     }
@@ -529,34 +600,8 @@ pub(in crate::app) enum ModelShading {
 }
 
 impl ModelShading {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Wireframe, Self::Solid, Self::Textured, Self::GameShaders];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Wireframe => "Wireframe",
-            Self::Solid => "Solid",
-            Self::Textured => "Textured",
-            Self::GameShaders => "Game Shaders",
-        }
-    }
-
     pub(in crate::app) fn uses_textures(self) -> bool {
         matches!(self, Self::Textured | Self::GameShaders)
-    }
-
-    /// The name the preferences keep it by.
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Wireframe => "wireframe",
-            Self::Solid => "solid",
-            Self::Textured => "textured",
-            Self::GameShaders => "game_shaders",
-        }
-    }
-
-    pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shading| shading.as_str() == name)
     }
 }
 
@@ -571,18 +616,6 @@ pub(in crate::app) enum ModelPreviewBackground {
 }
 
 impl ModelPreviewBackground {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Theme, Self::White, Self::Black, Self::GreenScreen];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Theme => "Theme",
-            Self::White => "White",
-            Self::Black => "Black",
-            Self::GreenScreen => "Green Screen",
-        }
-    }
-
     /// The clear colour, `theme` being the page's own.
     pub(in crate::app) fn color(self, theme: [f32; 3]) -> [f32; 3] {
         match self {
@@ -592,21 +625,6 @@ impl ModelPreviewBackground {
             // Chroma-key green, #00B140.
             Self::GreenScreen => [0.0, 177.0 / 255.0, 64.0 / 255.0],
         }
-    }
-
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Theme => "theme",
-            Self::White => "white",
-            Self::Black => "black",
-            Self::GreenScreen => "green_screen",
-        }
-    }
-
-    pub(in crate::app) fn from_str(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|background| background.as_str() == value)
     }
 }
 
@@ -667,6 +685,18 @@ impl ModelPreviewState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ModelTagPanelTab {
+    Fields,
+    ModelPreview,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) struct ModelRegionSelection {
+    pub(in crate::app) enabled: bool,
+    pub(in crate::app) permutation: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,6 +726,31 @@ mod tests {
             .region_selections
             .insert("body".into(), pick("damaged"));
         assert!(!state.load_settings_match("x.vehicle"));
+    }
+
+    /// A snapshot source is the frame of the geometry it was drawn from: a
+    /// reload's frame is not it, and a reload drops it.
+    #[test]
+    fn a_reload_retires_the_snapshot_source_of_the_model_it_replaces() {
+        let frame_of = |state: &ModelPreviewState| {
+            let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+            let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
+            crate::app::model_preview::frame::build_frame(data, state, rect, 0.0, [0.0; 3], &[])
+        };
+        let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
+        let old = frame_of(&state);
+        let source = crate::app::model_preview::snapshot::SnapshotSource {
+            frame: std::sync::Arc::new(old.clone()),
+            points: eframe::egui::vec2(64.0, 64.0),
+            pixels_per_point: 1.0,
+            helpers: Vec::new(),
+        };
+        assert!(source.shows(old.geometry_id, old.textures_id));
+        let reloaded = frame_of(&ModelPreviewState::loaded_empty_for_test("x.vehicle"));
+        assert!(!source.shows(reloaded.geometry_id, reloaded.textures_id));
+        state.snapshot_source = Some(source);
+        state.invalidate_load();
+        assert!(state.snapshot_source.is_none());
     }
 
     #[test]
@@ -731,6 +786,8 @@ mod tests {
 
     #[test]
     fn model_render_modes_select_expected_passes() {
+        // Non-critical import errors are opt-in.
+        assert!(!ModelPreviewState::default().show_non_critical_errors);
         assert!(ModelRenderMode::Solid.draws_shading());
         assert!(!ModelRenderMode::Solid.draws_wireframe());
         assert!(!ModelRenderMode::Solid.uses_textures());
@@ -767,24 +824,4 @@ mod tests {
             ModelRenderMode::Wireframe
         );
     }
-
-    #[test]
-    fn non_critical_errors_are_opt_in() {
-        let mut state = ModelPreviewState::default();
-        assert!(!state.show_non_critical_errors);
-        state.show_non_critical_errors = true;
-        assert!(state.show_non_critical_errors);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum ModelTagPanelTab {
-    Fields,
-    ModelPreview,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::app) struct ModelRegionSelection {
-    pub(in crate::app) enabled: bool,
-    pub(in crate::app) permutation: String,
 }

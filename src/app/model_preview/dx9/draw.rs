@@ -1,51 +1,94 @@
 //! The DX9 pass machinery on the shared core: preparing the programs, binding a pass's
 //! uniforms, drawing each material's passes in order, the texaccum fill and the frame copy.
 
-use super::super::common::streams::VertexStreamKind;
-use super::super::dx9::passes::Dx9Clock;
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::streams::VertexStreamKind;
+use crate::app::model_preview::dx9::passes::{Dx9Clock, Dx9TextureSource};
+use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9DrawPass,
     Dx9Layer, Dx9Light, PASS_GLSL_VERSION, normalization_face,
 };
-use super::super::dx9::stage::Dx9VertexStage;
-use super::super::gl::buffer::model_draw_range;
-use super::super::gl::pass_state::PassState;
-use super::super::gl::program::Linked;
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::SceneTarget;
-use super::super::load::has_vertex_stream;
-use super::super::{
-    DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreview, TextureSlot, eye_position,
-    link_pass_program, rotate_view_vector, unrotate_view_vector,
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::gl::buffer::model_draw_range;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
+use crate::app::model_preview::gl::program::{Linked, LocationTable};
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::SceneTarget;
+use crate::app::model_preview::load::has_vertex_stream;
+use crate::app::model_preview::{
+    common::camera::{DEPTH_UNITS, eye_position, rotate_view_vector, unrotate_view_vector},
+    frame::ModelGpuFrame, renderer::{RenderCore, link_pass_program}, data::RenderModelPreview,
+    materials::TextureSlot,
 };
 use super::binds::Dx9Binds;
 use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, shadow_matrix};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// The batches a dx9 layer draws: the frame, the slot whose materials they
+/// are, and the batches in the order they draw.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct Dx9Batches<'a> {
+    pub(in crate::app::model_preview) frame: &'a ModelGpuFrame,
+    pub(in crate::app::model_preview) slot: usize,
+    pub(in crate::app::model_preview) order: &'a [usize],
+}
+
+/// What every pass of one dx9 layer draw binds alike: the frame, the eye
+/// the camera sits at, the light the layer draws under, and the slot's own
+/// binds.
+#[derive(Clone, Copy)]
+struct Dx9LayerDraw<'a> {
+    frame: &'a ModelGpuFrame,
+    eye: [f32; 3],
+    light: Option<&'a Dx9Light>,
+    own: &'a dyn Dx9Binds,
+}
 
 /// The DX9 pipeline's GL state on the shared core: the linked pass programs,
 /// the pass targets, the frame copy, the gel, bloom and the self shadow. The
 /// core owns it, not a `Dx9Pipeline`, because Halo 3's shadow draws through it.
 pub(in crate::app::model_preview) struct Dx9Gl {
-    /// Linked pass programs. An error records a failure, so it is not
-    /// retried every frame and the material keeps drawing as it did, and the
-    /// panel can say why.
+    /// Linked pass programs, by vertex stage and the source of a stage
+    /// translated from its tag, then by the fragment's key, each with the
+    /// source it was linked from to settle a collision (two sources of one
+    /// key are both kept). An error records a failure,
+    /// so it is not retried every frame and the material keeps drawing as it
+    /// did, and the panel can say why. Keyed in two levels, by the hash the
+    /// pass made of its fragment once, so a lookup neither copies nor hashes
+    /// several kilobytes of GLSL, as it runs per pass per batch per layer
+    /// every frame. The vertex source is in the key because two decorator
+    /// shaders can share a stage and a fragment but not their source.
     pub(in crate::app::model_preview) pass_programs:
-        HashMap<(Dx9VertexStage, String), Result<Rc<Linked>, String>>,
+        HashMap<PassProgramKey, HashMap<u64, Vec<LinkedFragment>>>,
     pub(in crate::app::model_preview) normalization_cube: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) texaccum_target: Option<SceneTarget>,
     pub(in crate::app::model_preview) frame_copy: Option<SceneTarget>,
+    /// The size and texels each of those last failed to be made at, so it is
+    /// tried again only when they change, not every frame.
+    pub(in crate::app::model_preview) target_failures: TargetFailures,
     /// The gel and `H2GelRows` of the frustum light drawing now.
     pub(in crate::app::model_preview) gel_now: Option<(Option<glow::NativeTexture>, [[f32; 4]; 4])>,
-    /// Made on first use; `Some(None)` once making it failed, so a driver
-    /// that cannot is not asked again (and nothing leaks) every frame.
-    pub(in crate::app::model_preview) shadow_map:
-        Option<Option<(glow::NativeFramebuffer, glow::NativeTexture)>>,
+    /// Made on first use; `Failed` once making it failed, so a driver that
+    /// cannot is not asked again (and nothing leaks) every frame.
+    pub(in crate::app::model_preview) shadow_map: Tried<(glow::NativeFramebuffer, glow::NativeTexture)>,
     /// The style of the self shadow drawn last, which its passes and a later
     /// apply bind the light from.
     pub(in crate::app::model_preview) shadow: Option<ShadowStyle>,
+}
+
+/// A fragment's program as linking left it, and the source it was linked
+/// from.
+pub(in crate::app::model_preview) type LinkedFragment =
+    (std::sync::Arc<str>, Result<Rc<Linked>, String>);
+
+/// Where a pass target last failed to be made: its size and texels.
+#[derive(Debug, Default)]
+pub(in crate::app::model_preview) struct TargetFailures {
+    texaccum: Option<([i32; 2], crate::app::model_preview::gl::target::Texels)>,
+    frame_copy: Option<([i32; 2], crate::app::model_preview::gl::target::Texels)>,
 }
 
 impl Dx9Gl {
@@ -55,8 +98,9 @@ impl Dx9Gl {
             normalization_cube: unsafe { upload_normalization_cube(gl) },
             texaccum_target: None,
             frame_copy: None,
+            target_failures: TargetFailures::default(),
             gel_now: None,
-            shadow_map: None,
+            shadow_map: Tried::Untried,
             shadow: None,
         }
     }
@@ -175,13 +219,18 @@ pub(in crate::app::model_preview) fn dx9_passes_done_state(
         .depth_func(glow::LESS)
         .depth_mask(true)
         .color_mask([true; 4])
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
-/// Where a batch sorts from. The game keys a part by the depth of its rigid
-/// node, and a skinned part by node 0, so skinned parts keep their order among
-/// themselves: they all share one point here, and the sort is stable.
-pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -> Vec<[f32; 3]> {
+/// Where a batch sorts from, in the rest pose, and the node that carries it:
+/// a rigid part (every vertex on one node, unblended) from its vertices'
+/// centre, carried by that node as the model animates; a skinned part from
+/// the whole model's centre, carried by none, so skinned parts all share one
+/// point and keep their order among themselves (the sort is stable).
+/// [`draw_order`] poses each by the frame's bones.
+pub(in crate::app::model_preview) fn sort_points(
+    preview: &RenderModelPreview,
+) -> Vec<([f32; 3], Option<usize>)> {
     let center = preview.vertices.iter().fold([0.0f32; 3], |sum, vertex| {
         std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
     });
@@ -202,7 +251,7 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 })
             });
             if !rigid || indices.is_empty() {
-                return center;
+                return (center, None);
             }
             let sum = indices
                 .iter()
@@ -210,19 +259,39 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 .fold([0.0f32; 3], |sum, vertex| {
                     std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
                 });
-            sum.map(|sum| sum / indices.len() as f32)
+            let node = indices
+                .first()
+                .and_then(vertex)
+                .map(|first| first.node_indices[0].max(0.0) as usize);
+            (sum.map(|sum| sum / indices.len() as f32), node)
         })
         .collect()
+}
+
+/// A [`sort_points`] point where `bones` pose it: a rigid part's moved with
+/// its node, as the CE sort poses its own (`ce::draw::transparents`); a
+/// skinned part's, or any without bones, as it rests.
+pub(in crate::app::model_preview) fn posed_sort_point(
+    (point, node): ([f32; 3], Option<usize>),
+    bones: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    match node {
+        Some(node) => crate::app::model_preview::common::view::posed_on(node, point, [0.0; 3], bones).0,
+        None => point,
+    }
 }
 
 /// Visible batches farthest first; the eye looks along +Y in view space.
 pub(in crate::app::model_preview) fn draw_order(
     frame: &ModelGpuFrame,
-    points: &[[f32; 3]],
+    points: &[([f32; 3], Option<usize>)],
 ) -> Vec<usize> {
     let camera = &frame.camera;
+    let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
     let depth = |index: usize| {
-        let point = points.get(index).copied().unwrap_or(camera.center);
+        let point = points
+            .get(index)
+            .map_or(camera.center, |&point| posed_sort_point(point, bones));
         let offset = std::array::from_fn(|axis| point[axis] - camera.center[axis]);
         rotate_view_vector(camera.yaw, camera.pitch, offset)[1]
     };
@@ -267,6 +336,29 @@ pub(in crate::app::model_preview) unsafe fn upload_normalization_cube(
     }
 }
 
+impl Dx9Gl {
+    /// `pass`'s program as linking left it, if it has been linked.
+    pub(in crate::app::model_preview) fn pass_program(
+        &self,
+        pass: &Dx9DrawPass,
+    ) -> Option<&Result<Rc<Linked>, String>> {
+        self.pass_programs
+            .get(&pass_program_key(pass))?
+            .get(&pass.fragment.key())?
+            .iter()
+            .find(|(source, _)| pass.fragment.same_source(source))
+            .map(|(_, linked)| linked)
+    }
+}
+
+/// What a pass's program is linked by, besides its fragment.
+pub(in crate::app::model_preview) type PassProgramKey =
+    (Dx9VertexStage, Option<std::sync::Arc<str>>);
+
+fn pass_program_key(pass: &Dx9DrawPass) -> PassProgramKey {
+    (pass.stage, pass.vertex_source.clone())
+}
+
 impl RenderCore {
     fn dx9_passes_of(frame: &ModelGpuFrame, material: usize, layer: Dx9Layer) -> &[Dx9DrawPass] {
         frame
@@ -285,14 +377,15 @@ impl RenderCore {
                 .any(|material| self.dx9_material_ready(frame, material, Dx9Layer::ActiveCamo))
     }
 
-    /// Whether a material's passes stand in for the slots: with game shaders
-    /// on alone, as the passes are the game's shaders. Transparent ones then
-    /// do, and a template with a lightmap layer needs that layer to have
-    /// prepared.
-    pub(in crate::app::model_preview) fn dx9_replaces_slots(
+
+    /// Whether this material's dx9 passes replace the preview's slots, with whether the model is camouflaged worked out
+    /// once by the caller: that walks every material, so a draw that asks
+    /// for each batch takes it once a frame.
+    pub(in crate::app::model_preview) fn dx9_replaces_slots_when(
         &self,
         frame: &ModelGpuFrame,
         material: usize,
+        camouflaged: bool,
     ) -> bool {
         if !frame.game_shaders {
             return false;
@@ -300,7 +393,7 @@ impl RenderCore {
         if self.dx9_material_ready(frame, material, Dx9Layer::Transparent) {
             return true;
         }
-        if self.dx9_camo_on(frame) {
+        if camouflaged {
             return self.dx9_material_ready(frame, material, Dx9Layer::ActiveCamo);
         }
         let lightmap = frame.dx9_lightmap_layer();
@@ -324,12 +417,9 @@ impl RenderCore {
             && !passes.is_empty()
             && (layer != Dx9Layer::Prt
                 || (frame.prt && has_vertex_stream(&frame.preview, VertexStreamKind::Dx9Prt)))
-            && passes.iter().all(|pass| {
-                self.dx9
-                    .pass_programs
-                    .get(&(pass.stage, pass.fragment.clone()))
-                    .is_some_and(Result::is_ok)
-            })
+            && passes
+                .iter()
+                .all(|pass| self.dx9.pass_program(pass).is_some_and(Result::is_ok))
     }
 
     /// Link the dx9 pass programs the frame's materials name: Halo 2's and
@@ -349,8 +439,7 @@ impl RenderCore {
             .iter()
             .flat_map(|material| material.dx9_layers.iter().flatten());
         for pass in passes {
-            let key = (pass.stage, pass.fragment.clone());
-            if !self.dx9.pass_programs.contains_key(&key) {
+            if self.dx9.pass_program(pass).is_none() {
                 // A stage translated from its tag's source carries it whole.
                 let vertex = match &pass.vertex_source {
                     Some(source) => source.to_string(),
@@ -361,9 +450,15 @@ impl RenderCore {
                 let program = linked
                     .map(|program| Rc::new(Linked::new(program)))
                     .inspect_err(|error| eprintln!("model preview: {error}"));
-                self.dx9.pass_programs.insert(key.clone(), program);
+                self.dx9
+                    .pass_programs
+                    .entry(pass_program_key(pass))
+                    .or_default()
+                    .entry(pass.fragment.key())
+                    .or_default()
+                    .push((std::sync::Arc::clone(pass.fragment.glsl()), program));
             }
-            if let Some(Err(error)) = self.dx9.pass_programs.get(&key) {
+            if let Some(Err(error)) = self.dx9.pass_program(pass) {
                 let note = format!("a pass did not link: {error}");
                 self.note(note);
             }
@@ -391,22 +486,26 @@ impl RenderCore {
             return;
         }
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
+            let wanted = (size, self.frame_texels);
             if self
                 .dx9
                 .texaccum_target
                 .as_ref()
                 .is_none_or(|target| target.size != size || target.texels != self.frame_texels)
+                && self.dx9.target_failures.texaccum != Some(wanted)
             {
                 if let Some(old) = self.dx9.texaccum_target.take() {
                     old.delete(gl);
                 }
-                self.dx9.texaccum_target = SceneTarget::new(gl, size[0], size[1], self.frame_texels)
+                self.dx9.texaccum_target = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size[0], size[1], self.frame_texels)
                     .map_err(|error| {
                         self.note(format!("the texaccum target was not made: {error}"))
                     })
                     .ok();
+                self.dx9.target_failures.texaccum =
+                    self.dx9.texaccum_target.is_none().then_some(wanted);
             }
             if let Some(target) = &self.dx9.texaccum_target {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
@@ -429,10 +528,10 @@ impl RenderCore {
                 } else {
                     glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT
                 });
-                self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::Texaccum, None, own);
-                self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::LightAlbedo, None, own);
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Texaccum, None, own);
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::LightAlbedo, None, own);
             }
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 
@@ -444,14 +543,24 @@ impl RenderCore {
         frame: &ModelGpuFrame,
         order: &[usize],
     ) {
+        // Only the layers this frame draws: every CE model shader carries a
+        // camo pass reading the copy, which draws only with Active Camo on.
+        let camo = self.dx9_camo_on(frame);
         let needed = order.iter().any(|&index| {
             frame.preview.batches.get(index).is_some_and(|batch| {
                 let material = batch.material_index as usize;
-                Dx9Layer::ALL.iter().any(|layer| {
-                    Self::dx9_passes_of(frame, material, *layer)
-                        .iter()
-                        .any(|pass| pass.textures.iter().any(|texture| texture.frame_copy))
-                })
+                Dx9Layer::ALL
+                    .iter()
+                    .filter(|layer| camo || **layer != Dx9Layer::ActiveCamo)
+                    .any(|layer| {
+                        Self::dx9_passes_of(frame, material, *layer)
+                            .iter()
+                            .any(|pass| {
+                                pass.textures
+                                    .iter()
+                                    .any(|texture| matches!(texture.source, Dx9TextureSource::FrameCopy))
+                            })
+                    })
             })
         });
         let Some(scene) = self.scene.as_ref().filter(|_| needed) else {
@@ -464,13 +573,19 @@ impl RenderCore {
                 .frame_copy
                 .as_ref()
                 .is_none_or(|copy| copy.size != [width, height] || copy.texels != scene_texels)
+                && self.dx9.target_failures.frame_copy != Some(([width, height], scene_texels))
             {
                 if let Some(old) = self.dx9.frame_copy.take() {
                     old.delete(gl);
                 }
-                self.dx9.frame_copy = SceneTarget::new(gl, width, height, scene_texels)
+                self.dx9.frame_copy = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), width, height, scene_texels)
                     .map_err(|error| self.note(format!("the frame copy was not made: {error}")))
                     .ok();
+                self.dx9.target_failures.frame_copy = self
+                    .dx9
+                    .frame_copy
+                    .is_none()
+                    .then_some(([width, height], scene_texels));
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             }
             if let Some(copy) = &self.dx9.frame_copy {
@@ -493,19 +608,18 @@ impl RenderCore {
         }
     }
 
-    /// Draw Halo 2 materials through their passes, in `order`. Leaves the GL
+    /// Draw the dx9 passes of `layer` (Halo 2's and Halo CE's materials, and
+    /// the shadow passes Halo 3 and ODST borrow), in `order`. Leaves the GL
     /// state the wireframe pass and the UI expect.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn draw_dx9_layer(
         &mut self,
         gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
-        order: &[usize],
+        batches: Dx9Batches<'_>,
         layer: Dx9Layer,
         light: Option<&Dx9Light>,
         own: &dyn Dx9Binds,
     ) {
+        let Dx9Batches { frame, slot, order } = batches;
         let eye = eye_position(&frame.camera);
         let mut drew = false;
         let camouflaged = self.dx9_camo_on(frame);
@@ -515,7 +629,8 @@ impl RenderCore {
             };
             let material = batch.material_index as usize;
             if !self.dx9_material_ready(frame, material, layer)
-                || (layer != Dx9Layer::Transparent && !self.passes_replace_slots(frame, material))
+                || (layer != Dx9Layer::Transparent
+                    && !self.passes_replace_slots_when(frame, material, camouflaged))
             {
                 continue;
             }
@@ -540,14 +655,19 @@ impl RenderCore {
                 {
                     continue;
                 }
-                let key = (pass.stage, pass.fragment.clone());
-                let Some(Ok(program)) = self.dx9.pass_programs.get(&key).cloned() else {
+                let Some(Ok(program)) = self.dx9.pass_program(pass).cloned() else {
                     continue;
                 };
                 drew = true;
                 unsafe {
                     PassState::new().use_program(program.program).apply(gl);
-                    self.bind_dx9_uniforms(gl, frame, material, &program, pass, eye, light, own);
+                    self.bind_dx9_uniforms(
+                        gl,
+                        Dx9LayerDraw { frame, eye, light, own },
+                        material,
+                        &program,
+                        pass,
+                    );
                     let textures = self.slots[slot]
                         .materials
                         .get(material)
@@ -559,40 +679,40 @@ impl RenderCore {
                                 let target =
                                     self.dx9.texaccum_target.as_ref().map(|target| target.color);
                                 let gel = self.dx9.gel_now.and_then(|(texture, _)| texture);
-                                let bound = if texture.gel {
-                                    gel.or(self.placeholder)
-                                } else if texture.texaccum {
-                                    target.or(self.placeholder)
-                                } else if texture.frame_copy {
-                                    let copy = self.dx9.frame_copy.as_ref();
-                                    copy.map(|copy| copy.color).or(self.placeholder)
-                                } else {
-                                    uploaded.or(self.placeholder)
+                                let bound = match texture.source {
+                                    Dx9TextureSource::Gel => gel.or(self.placeholder),
+                                    Dx9TextureSource::Texaccum => target.or(self.placeholder),
+                                    Dx9TextureSource::FrameCopy => {
+                                        let copy = self.dx9.frame_copy.as_ref();
+                                        copy.map(|copy| copy.color).or(self.placeholder)
+                                    }
+                                    _ => uploaded.or(self.placeholder),
                                 };
                                 (glow::TEXTURE_2D, bound)
                             }
                             SamplerKind::Cube => (
                                 glow::TEXTURE_CUBE_MAP,
-                                if texture.normalization {
-                                    self.dx9.normalization_cube
-                                } else {
-                                    uploaded.or(self.black_cube)
+                                match texture.source {
+                                    Dx9TextureSource::Normalization => self.dx9.normalization_cube,
+                                    _ => uploaded.or(self.black_cube),
                                 },
                             ),
                             SamplerKind::Volume => {
-                                let fallback = if texture.falloff {
-                                    self.white_volume
-                                } else {
-                                    self.black_volume
+                                let fallback = match texture.source {
+                                    Dx9TextureSource::Falloff => self.white_volume,
+                                    _ => self.black_volume,
                                 };
                                 (glow::TEXTURE_3D, uploaded.or(fallback))
                             }
                         };
                         let state = PassState::new()
-                            .active_texture(glow::TEXTURE0 + texture.slot)
+                            .active_texture(TextureUnit(texture.slot))
                             .bind_texture(target, bound);
                         // A sampler the program compiled away keeps its unit unset.
-                        let location = program.location(gl, &format!("s{}", texture.slot));
+                        let slot = texture.slot;
+                        let location = program.indexed_location(gl, LocationTable::Sampler, slot as usize, |gl, program| {
+                            gl.get_uniform_location(program, &format!("s{slot}"))
+                        });
                         match location {
                             Some(location) => {
                                 state.uniform_1_i32(Some(location), texture.slot as i32)
@@ -601,23 +721,7 @@ impl RenderCore {
                         }
                         .apply(gl);
                     }
-                    // A Halo 2 decorator's fade, with the Distance card's on:
-                    // `SCALE = clamp(3 − distance · k, 0, 1)` (`c53`).
-                    if let Some(rate) = frame.preview.h2.decorator_fade.get(&batch_index)
-                        && matches!(pass.stage, Dx9VertexStage::Decorator(_))
-                        && frame.preview.decorators.as_ref().is_some_and(|set| set.layout.fade)
-                    {
-                        let location = program.location(gl, "c[53]");
-                        gl.uniform_4_f32(location.as_ref(), *rate, 3.0, 0.0, 1.0);
-                    }
-                    // A Halo 2 decorator model's placement: its own constants.
-                    if let Some(rigid) = frame.preview.h2.decorator_rigid.get(&batch_index)
-                        && matches!(pass.stage, Dx9VertexStage::Decorator(_))
-                    {
-                        let at = crate::app::model_preview::decorators::HALO_2_RIGID_CONSTANTS;
-                        let location = program.location(gl, &format!("c[{at}]"));
-                        gl.uniform_4_f32_slice(location.as_ref(), rigid.as_flattened());
-                    }
+                    own.bind_own_batch(gl, frame, batch_index, &program, pass);
                     dx9_pass_state(pass).apply(gl);
                     gl.draw_elements(
                         glow::TRIANGLES,
@@ -637,29 +741,15 @@ impl RenderCore {
     unsafe fn bind_dx9_uniforms(
         &self,
         gl: &glow::Context,
-        frame: &ModelGpuFrame,
+        layer: Dx9LayerDraw<'_>,
         material: usize,
         program: &Linked,
         pass: &Dx9DrawPass,
-        eye: [f32; 3],
-        light: Option<&Dx9Light>,
-        own: &dyn Dx9Binds,
     ) {
+        let Dx9LayerDraw { frame, eye, light, own } = layer;
         unsafe {
             own.bind_own_lights(gl, frame, material, program, pass);
-            if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-                let constants = crate::app::model_preview::decorators::halo_2_vertex_constants(frame);
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
-            if let (Dx9VertexStage::DetailObject(_), Some(set)) = (pass.stage, frame.preview.decorators.as_ref())
-                && let Some(collection) = &set.halo_ce
-            {
-                let constants =
-                    crate::app::model_preview::decorators::halo_ce_vertex_constants(frame, collection, set.layout.fade);
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
+            own.bind_own_stage(gl, frame, program, pass);
             if matches!(
                 pass.stage,
                 Dx9VertexStage::ShadowCaster | Dx9VertexStage::ShadowMask
@@ -673,18 +763,18 @@ impl RenderCore {
                 // A caster draws into the map: bound then, it would be read
                 // and written at once.
                 if pass.stage == Dx9VertexStage::ShadowMask
-                    && let Some(Some((_, map))) = self.dx9.shadow_map
+                    && let Some(&(_, map)) = self.dx9.shadow_map.made()
                 {
                     let location = program.location(gl, "u_shadow_map");
                     PassState::new()
-                        .sampler(SHADOW_MAP_UNIT, glow::TEXTURE_2D, Some(map), location)
+                        .sampler(TextureUnit(SHADOW_MAP_UNIT), glow::TEXTURE_2D, Some(map), location)
                         .apply(gl);
                 }
                 if let Some(normal) = style.normal {
                     let location = program.location(gl, "u_normal_target");
                     PassState::new()
                         .sampler(
-                            normal.unit,
+                            TextureUnit(normal.unit),
                             glow::TEXTURE_2D,
                             Some(normal.texture),
                             location,
@@ -800,9 +890,11 @@ impl RenderCore {
                         }
                     }
                 }
-                let location = program.location(gl, &format!("c{register}"));
-                let location =
-                    location.or_else(|| program.location(gl, &format!("ce_registers[{register}]")));
+                // Named once per program and register, not every frame.
+                let location = program.indexed_location(gl, LocationTable::Constant, *register as usize, |gl, program| {
+                    gl.get_uniform_location(program, &format!("c{register}"))
+                        .or_else(|| own.own_register_location(gl, program, *register))
+                });
                 gl.uniform_4_f32_slice(location.as_ref(), &value);
             }
             if let Some(light) = light {
@@ -822,7 +914,7 @@ impl RenderCore {
             ) {
                 PassState::new()
                     .sampler(
-                        GEL_UNIT,
+                        TextureUnit(GEL_UNIT),
                         glow::TEXTURE_2D,
                         gel.or(self.placeholder),
                         Some(location),
@@ -837,10 +929,45 @@ impl RenderCore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::DEPTH_UNITS;
-    use super::super::super::dx9::passes::{Dx9Blend, Dx9Depth};
-    use super::super::super::gl::pass_state::StateCall;
+    use crate::app::model_preview::common::camera::DEPTH_UNITS;
+    use crate::app::model_preview::dx9::passes::{Dx9Blend, Dx9Depth};
+    use crate::app::model_preview::gl::pass_state::StateCall;
     use super::*;
+
+    /// A pass finds the program linked for its own stage and fragment, and
+    /// not one linked for the same fragment on another stage.
+    #[test]
+    fn a_pass_finds_the_program_of_its_stage_and_fragment() {
+        let depth = Dx9Depth {
+            compare: Some(Dx9Compare::LessOrEqual),
+            write: false,
+        };
+        let mut dx9 = Dx9Gl {
+            pass_programs: HashMap::new(),
+            normalization_cube: None,
+            texaccum_target: None,
+            frame_copy: None,
+            target_failures: TargetFailures::default(),
+            gel_now: None,
+            shadow_map: Tried::Untried,
+            shadow: None,
+        };
+        let pass = Dx9DrawPass::new(Dx9VertexStage::CeMeter, "void main() {}".to_owned(), depth);
+        assert!(dx9.pass_program(&pass).is_none(), "nothing is linked yet");
+        dx9.pass_programs.entry(pass_program_key(&pass)).or_default().insert(
+            pass.fragment.key(),
+            vec![(std::sync::Arc::clone(pass.fragment.glsl()), Err("did not link".to_owned()))],
+        );
+        assert!(matches!(dx9.pass_program(&pass), Some(Err(error)) if error == "did not link"));
+        // A stage translated from another source is another program.
+        let mut translated = pass.clone();
+        translated.vertex_source = Some(std::sync::Arc::from("void main() { /* other */ }"));
+        assert!(dx9.pass_program(&translated).is_none());
+        let other_stage = Dx9DrawPass::new(Dx9VertexStage::Default, pass.fragment, depth);
+        assert!(dx9.pass_program(&other_stage).is_none());
+        let other_fragment = Dx9DrawPass::new(Dx9VertexStage::CeMeter, String::new(), depth);
+        assert!(dx9.pass_program(&other_fragment).is_none());
+    }
 
     /// A blended, biased, front-culled pass sets its state in the order the
     /// game's does, with the blend constant's ARGB read as RGBA; a pass that

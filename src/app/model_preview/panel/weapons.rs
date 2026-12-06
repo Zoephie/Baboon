@@ -1,12 +1,10 @@
 //! The weapon pickers: what a unit holds, in either hand.
 
-use super::super::super::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::variants::{draw_region_rows, weapon_region};
-use super::super::{
-    ModelPreviewData, ModelPreviewState, picker_button, picker_popup_width, picker_results,
-    picker_search_field,
-};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState};
+use crate::app::ui_kit::picker::{PickerButton, PickerSearch, picker_searchable_when};
 use eframe::egui;
 use eframe::egui::{RichText, Ui};
 
@@ -15,7 +13,7 @@ pub(in crate::app::model_preview) const WEAPON_PICKER_HEIGHT: f32 = 300.0;
 /// Whether the weapon list overflows its popup: `None`, a heading per class,
 /// and a row per weapon.
 pub(in crate::app::model_preview) fn weapon_picker_scrolls(
-    weapons: &[super::super::weapons::WeaponOption],
+    weapons: &[&crate::app::model_preview::weapons::WeaponOption],
     row_height: f32,
 ) -> bool {
     let classes = weapons.chunk_by(|a, b| a.class == b.class).count();
@@ -24,35 +22,52 @@ pub(in crate::app::model_preview) fn weapon_picker_scrolls(
 
 /// A weapon's row survives a search by its own name or its class's.
 pub(in crate::app::model_preview) fn weapon_matches(
-    weapon: &super::super::weapons::WeaponOption,
+    weapon: &crate::app::model_preview::weapons::WeaponOption,
     query: &str,
 ) -> bool {
     weapon.name.to_lowercase().contains(query) || weapon.class.to_lowercase().contains(query)
 }
 
+/// A hand's pick in a weapon dropdown: empty, or the weapon at a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum HandPick {
+    Empty,
+    Weapon(String),
+}
+
+impl HandPick {
+    /// The weapon's path, as the state's held weapons keep it: `None` for
+    /// empty hands.
+    pub(in crate::app::model_preview) fn into_path(self) -> Option<String> {
+        match self {
+            Self::Empty => None,
+            Self::Weapon(path) => Some(path),
+        }
+    }
+}
+
 /// What a weapon dropdown did this frame.
 pub(in crate::app::model_preview) struct WeaponPick {
-    /// What was picked, `None` being empty hands.
-    pub(in crate::app::model_preview) chosen: Option<Option<String>>,
+    /// What was picked, if anything was.
+    pub(in crate::app::model_preview) chosen: Option<HandPick>,
     /// Whether it opened, which is when its weapons are first listed.
     pub(in crate::app::model_preview) opened: bool,
 }
 
 /// A row of `label` and a dropdown of `weapons`, or of none yet, while
 /// `None`: they are listed once it first opens. `held` is the held weapon's
-/// path, shown by its tag's name until the list has its own.
-#[allow(clippy::too_many_arguments)]
+/// path, shown by its tag's name until the list has its own. The search
+/// shows only for a list that scrolls.
 pub(in crate::app::model_preview) fn weapon_dropdown(
     ui: &mut Ui,
     rows: &mut CardRows,
     label: &str,
     label_width: f32,
     salt: (&str, &str),
-    weapons: Option<&[super::super::weapons::WeaponOption]>,
+    weapons: Option<&[&crate::app::model_preview::weapons::WeaponOption]>,
     held: Option<&str>,
 ) -> WeaponPick {
-    let mut chosen = None;
-    let mut opened = false;
+    let mut pick = WeaponPick { chosen: None, opened: false };
     let held_name = held.map_or("None", |path| {
         weapons
             .into_iter()
@@ -65,77 +80,64 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
         let popup_id = ui.make_persistent_id(salt);
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let width = ui.available_width().max(60.0);
-        let response = picker_button(
+        let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let searchable = weapons.is_some_and(|weapons| weapon_picker_scrolls(weapons, row_height));
+        let picked = picker_searchable_when(
             ui,
-            popup_id,
-            held_name,
-            weapons.map(<[_]>::len),
-            width,
-            text_dark(),
-            true,
-        );
-        let just_opened = response.clicked() && !open;
-        opened = just_opened;
-        if response.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), popup_id);
-        }
-        // Open while its id is open in memory, as the button above toggles it;
-        // left alone, a popup built from a response is always open.
-        egui::Popup::from_response(&response)
-            .id(popup_id)
-            .open_memory(None)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                picker_popup_width(ui, &response);
+            PickerButton {
+                popup_id,
+                label: held_name,
+                count: weapons.map(<[_]>::len),
+                width,
+                foreground: text_dark(),
+                enabled: true,
+            },
+            PickerSearch {
+                salt: "entry_search",
+                hint: "search weapons…",
+                max_height: WEAPON_PICKER_HEIGHT,
+                empty: "No weapons match.",
+                clear_on_open: false,
+            },
+            searchable,
+            |ui, search| {
                 let Some(weapons) = weapons else {
                     ui.label(RichText::new("Listing weapons…").color(subtle_dark()));
-                    return;
+                    return (None, 1);
                 };
-                let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-                let mut query = String::new();
-                let mut changed = false;
-                if weapon_picker_scrolls(weapons, row_height) {
-                    let filter_id = popup_id.with("entry_search");
-                    let mut filter = ui
-                        .data(|data| data.get_temp::<String>(filter_id))
-                        .unwrap_or_default();
-                    changed = picker_search_field(ui, &mut filter, "search weapons…", just_opened);
-                    ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                    ui.separator();
-                    query = filter.trim().to_lowercase();
+                let mut choice = None;
+                let mut shown = 0;
+                if search.matches_lower("none") {
+                    shown += 1;
+                    // At the top, so it never needs scrolling to.
+                    let row = ui.selectable_label(held.is_none(), "None");
+                    if search.pick(ui, &row, false) {
+                        choice = Some(HandPick::Empty);
+                    }
                 }
-                picker_results(ui, WEAPON_PICKER_HEIGHT, changed, |ui| {
-                    let mut shown = 0;
-                    if query.is_empty() || "none".contains(&query) {
-                        shown += 1;
-                        if ui.selectable_label(held.is_none(), "None").clicked() {
-                            chosen = Some(None);
-                            egui::Popup::close_id(ui.ctx(), popup_id);
-                        }
+                let mut class = None;
+                for &weapon in weapons {
+                    if !weapon_matches(weapon, &search.query) {
+                        continue;
                     }
-                    let mut class = None;
-                    for weapon in weapons {
-                        if !weapon_matches(weapon, &query) {
-                            continue;
-                        }
-                        shown += 1;
-                        if class != Some(&weapon.class) {
-                            class = Some(&weapon.class);
-                            ui.label(RichText::new(&weapon.class).color(subtle_dark()));
-                        }
-                        let is_held = held == Some(weapon.path.as_str());
-                        if ui.selectable_label(is_held, &weapon.name).clicked() {
-                            chosen = Some(Some(weapon.path.clone()));
-                            egui::Popup::close_id(ui.ctx(), popup_id);
-                        }
+                    shown += 1;
+                    if class != Some(&weapon.class) {
+                        class = Some(&weapon.class);
+                        ui.label(RichText::new(&weapon.class).color(subtle_dark()));
                     }
-                    if shown == 0 {
-                        ui.label(RichText::new("No weapons match.").color(subtle_dark()));
+                    let is_held = held == Some(weapon.path.as_str());
+                    let row = ui.selectable_label(is_held, &weapon.name);
+                    if search.pick(ui, &row, is_held) {
+                        choice = Some(HandPick::Weapon(weapon.path.clone()));
                     }
-                });
-            });
+                }
+                (choice, shown)
+            },
+        );
+        pick.opened = picked.response.clicked() && !open;
+        pick.chosen = picked.choice;
     });
-    WeaponPick { chosen, opened }
+    pick
 }
 
 /// Note what should outlive the reload a weapon change or the Game Shaders
@@ -176,7 +178,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
     if pick.opened && primaries.is_none() {
         state.list_weapons = true;
     }
-    if let Some(choice) = pick.chosen.filter(|choice| *choice != state.weapon) {
+    if let Some(choice) = pick.chosen.map(HandPick::into_path).filter(|choice| *choice != state.weapon) {
         carry_through_reload(data, state);
         let pairs = weapons.secondaries(choice.as_deref());
         if !pairs
@@ -187,7 +189,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         }
         state.weapon = choice;
     }
-    let primary = state.loaded_weapon.clone();
+    let primary = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, primary.as_deref());
     let secondaries = weapons.secondaries(state.weapon.as_deref());
     if secondaries.is_empty() {
@@ -205,12 +207,13 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         held.as_deref(),
     )
     .chosen
+    .map(HandPick::into_path)
     .filter(|choice| *choice != state.secondary_weapon)
     {
         carry_through_reload(data, state);
         state.secondary_weapon = choice;
     }
-    let secondary = state.loaded_secondary_weapon.clone();
+    let secondary = state.loaded.secondary_weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, secondary.as_deref());
 }
 

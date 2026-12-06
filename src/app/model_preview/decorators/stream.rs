@@ -10,9 +10,9 @@
 //! hold the corners baked for Solid and Textured; the shaders' `POSITION0`
 //! reads the placement from here instead.
 
-use super::super::RenderModelPreview;
-use super::super::common::streams::{VertexStream, VertexStreamKind};
-use super::super::gl::buffer::slice_bytes;
+use crate::app::model_preview::data::RenderModelPreview;
+use crate::app::model_preview::common::streams::{VertexStream, VertexStreamKind};
+use crate::app::model_preview::gl::buffer::slice_bytes;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
@@ -32,6 +32,11 @@ pub(crate) struct DecoratorStreamVertex {
     /// Halo 2's `TEXCOORD5`: an axis-rotating quad's axis.
     pub axis: [f32; 3],
 }
+
+// SAFETY: `repr(C)`, thirteen `f32`s at their natural alignment, nothing
+// between or after them (the size is checked below).
+unsafe impl crate::app::model_preview::gl::buffer::GpuBytes for DecoratorStreamVertex {}
+const _: () = assert!(std::mem::size_of::<DecoratorStreamVertex>() == 13 * 4);
 
 /// Where the stream's inputs arrive: the four the slot's vertex array has
 /// free past the preview's own seven, short of the PRT streams' 11 to 15.

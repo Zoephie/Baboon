@@ -152,6 +152,18 @@ impl RunningContrail {
         if self.accumulator >= 1.0 {
             let each = total / self.accumulator;
             while self.accumulator >= 1.0 {
+                // Full, `create` refuses every profile after, so the rest of
+                // the count changes nothing. Halo 3 leaves the rate uncapped,
+                // and a long step can owe more than an `f32` can count down
+                // by ones.
+                let full = self.profiles.len() >= MOST_PROFILES
+                    && !self.profiles.last().is_some_and(|profile| profile.temporary);
+                if full {
+                    let skipped = self.accumulator.floor();
+                    remaining -= each * skipped;
+                    self.accumulator -= skipped;
+                    break;
+                }
                 self.extend(contrail, look, state, false, direction, each);
                 remaining -= each;
                 self.accumulator -= 1.0;

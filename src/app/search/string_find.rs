@@ -3,8 +3,33 @@
 use super::*;
 use blam_tags::string_list::{self as strings, StringList, TextSyntax};
 
-pub(in crate::app) fn string_find_context_id(kit: KitId, key: &str) -> egui::Id {
+/// Where a Strings Editor pane publishes its string context for Find. Only
+/// [`string_find_context`] and [`publish_string_find_context`] use it, so the
+/// one type stored there is the one every reader asks for: a reader asking for
+/// another would find nothing, and say nothing.
+fn string_find_context_id(kit: KitId, key: &str) -> egui::Id {
     egui::Id::unique(("string find context", kit, key))
+}
+
+/// The string context the Strings Editor last published for `key` in `kit`,
+/// shared: Find reads it every frame, and a copy of its selection and
+/// language names each time cost a set and a list.
+pub(in crate::app) fn string_find_context(
+    ctx: &egui::Context,
+    kit: KitId,
+    key: &str,
+) -> Option<std::sync::Arc<StringFindContext>> {
+    ctx.data(|data| data.get_temp::<std::sync::Arc<StringFindContext>>(string_find_context_id(kit, key)))
+}
+
+/// Publish `context` as the string context for `key` in its kit.
+pub(in crate::app) fn publish_string_find_context(
+    ctx: &egui::Context,
+    key: &str,
+    context: impl Into<std::sync::Arc<StringFindContext>>,
+) {
+    let context = context.into();
+    ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, key), context));
 }
 
 pub(in crate::app) fn string_find_jump_id(scope: &str, key: &str) -> egui::Id {
@@ -20,27 +45,48 @@ pub(in crate::app) fn string_find_ranges(
     match_case: bool,
     whole_word: bool,
 ) -> Vec<std::ops::Range<usize>> {
-    let mut named = String::new();
-    let mut numeric = String::new();
-    for c in query.chars() {
-        let raw = c.to_string();
-        let formatted = strings::format_shown(&raw, syntax);
-        if !c.is_ascii() && formatted.starts_with('&') {
-            named.push_str(&formatted);
-            let _ =
-                std::fmt::Write::write_fmt(&mut numeric, format_args!("&U+{:04X}", u32::from(c)));
-        } else {
-            named.push(c);
-            numeric.push(c);
+    StringFindQuery::new(query, syntax).ranges(text, match_case, whole_word)
+}
+
+/// A Find query spelt as displayed string text: its named spelling and its
+/// numeric fallback. Built once per search rather than once per text, since
+/// it formats every query character.
+pub(in crate::app) struct StringFindQuery {
+    named: String,
+    numeric: String,
+}
+
+impl StringFindQuery {
+    pub(in crate::app) fn new(query: &str, syntax: &TextSyntax) -> Self {
+        let mut named = String::new();
+        let mut numeric = String::new();
+        let mut raw = String::new();
+        for c in query.chars() {
+            raw.clear();
+            raw.push(c);
+            let formatted = strings::format_shown(&raw, syntax);
+            if !c.is_ascii() && formatted.starts_with('&') {
+                named.push_str(&formatted);
+                let _ =
+                    std::fmt::Write::write_fmt(&mut numeric, format_args!("&U+{:04X}", u32::from(c)));
+            } else {
+                named.push(c);
+                numeric.push(c);
+            }
         }
+        Self { named, numeric }
     }
-    let mut ranges = find_text_ranges(text, &named, match_case, whole_word);
-    if numeric != named {
-        ranges.extend(find_text_ranges(text, &numeric, match_case, whole_word));
-        ranges.sort_by_key(|range| (range.start, range.end));
-        ranges.dedup();
+
+    /// Where the query matches `text`, by either spelling.
+    pub(in crate::app) fn ranges(&self, text: &str, match_case: bool, whole_word: bool) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = find_text_ranges(text, &self.named, match_case, whole_word);
+        if self.numeric != self.named {
+            ranges.extend(find_text_ranges(text, &self.numeric, match_case, whole_word));
+            ranges.sort_by_key(|range| (range.start, range.end));
+            ranges.dedup();
+        }
+        ranges
     }
-    ranges
 }
 
 pub(in crate::app) fn collect_string_find_occurrences(
@@ -53,6 +99,7 @@ pub(in crate::app) fn collect_string_find_occurrences(
     syntax: &TextSyntax,
 ) -> Vec<FindOccurrence> {
     let mut hits = Vec::new();
+    let text_query = StringFindQuery::new(query, syntax);
     for (index, entry) in list.entries.iter().enumerate() {
         if options.selected_rows && !context.selected.contains(&index) { continue; }
         if options.ids
@@ -84,7 +131,7 @@ pub(in crate::app) fn collect_string_find_occurrences(
                 continue;
             };
             let shown = strings::format_shown(text, syntax);
-            for range in string_find_ranges(&shown, query, syntax, match_case, whole_word) {
+            for range in text_query.ranges(&shown, match_case, whole_word) {
                 hits.push(FindOccurrence {
                     tag_key: context.tag_key.clone(),
                     field_path: String::new(),
@@ -166,17 +213,17 @@ impl Baboon {
     pub(in crate::app) fn run_selected_string_find(&mut self, ctx: &egui::Context) {
         // Include selected rows hidden by the current results filter.
         if let Some(context) = &self.search.find.string_context
-            && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+            && let Some(latest) = string_find_context(ctx, context.kit, &context.tag_key) {
             self.search.find.string_context = Some(latest);
         }
         let find = &self.search.find;
-        let selected_rows = find.strings.as_ref().is_some_and(|options| options.selected_rows);
+        let selected_rows = find.query.strings.as_ref().is_some_and(|options| options.selected_rows);
         if !selected_rows && !find.replace_mode { return; }
         let Some(context) = find.string_context.clone().filter(|context| (!selected_rows || !context.selected.is_empty()) && context.kit == self.model.active_kit_id()) else { return; };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key) else { return; };
-        let Some(list) = strings::read_string_list(&doc.tag) else { return; };
+        let Some(list) = strings::read_string_list(doc.tag()) else { return; };
         self.search.find.selection_run = Some(StringSelectionRun {
-            query: find.query(), context, document_stamp: format!("{:?}", doc.content_stamp()),
+            query: find.query(), context, document_stamp: doc.content_stamp(),
             document_id: doc.id, rows: list.entries, changed: false,
         });
         self.refresh_string_find();
@@ -193,13 +240,16 @@ impl Baboon {
         let Some(run) = self.search.find.selection_run.as_ref().filter(|run| run.context.kit == kit && run.context.tag_key == key) else { return; };
         let Some(index) = self.model.kit_index(kit) else { return; };
         let Some(doc) = self.model.kits[index].parsed_tags.get(key) else { return; };
-        if doc.id != run.document_id || format!("{:?}", doc.content_stamp()) == run.document_stamp { return; }
-        let Some(list) = strings::read_string_list(&doc.tag) else { return; };
+        if doc.id != run.document_id || doc.content_stamp() == run.document_stamp { return; }
+        let Some(list) = strings::read_string_list(doc.tag()) else { return; };
         let mapping = edited_row_mapping(&run.rows, &list.entries, ops);
-        self.rebase_selected_string_find(list.entries, mapping, format!("{:?}", doc.content_stamp()));
+        let hud_messages = list.storage == strings::Storage::HudMessages;
+        self.rebase_selected_string_find(list.entries, hud_messages, mapping, doc.content_stamp());
     }
 
-    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, mapping: Option<Vec<Option<usize>>>, stamp: String) {
+    /// `hud_messages` is the list's own storage, which decides its glyph
+    /// syntax as it does for Find; the tag key's spelling does not.
+    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, hud_messages: bool, mapping: Option<Vec<Option<usize>>>, stamp: crate::core::document::ContentStamp) {
         let find = &mut self.search.find;
         let Some(run) = &mut find.selection_run else { return; };
         let mapping = mapping.unwrap_or_else(|| surviving_row_mapping(&run.rows, &rows));
@@ -208,15 +258,22 @@ impl Baboon {
                 let index = mapping.get(kind.string_row()?).copied().flatten()?;
                 let kind = match kind {
                     FindTargetKind::StringId(_) => FindTargetKind::StringId(index),
-                    FindTargetKind::StringText { language, .. } => FindTargetKind::StringText { index, language: *language },
+                    FindTargetKind::StringText { language, .. } => FindTargetKind::StringText { index, language },
                     _ => return None,
                 };
-                Some((key.clone(), path.clone(), kind))
+                Some((key.to_owned(), path.to_owned(), kind))
             }).collect());
             if let Some(filter) = &mut find.filter_run { filter.cells = capture.matching_cells.clone(); }
         }
-        let syntax = crate::app::editor::string_list::tag_text_syntax(run.context.definitions_root.as_deref(), run.context.game, &run.context.tag_key);
+        let syntax = crate::app::strings_syntax::text_syntax(run.context.definitions_root.as_deref(), run.context.game)
+            .with_hud_messages(hud_messages);
+        // The active hit follows its row like the others, so an edit at match
+        // 5 of 10 stays at 5 rather than jumping back to the first.
+        let old_active = find.active;
+        let (mut position, mut kept, mut active) = (0usize, 0usize, None);
         find.occurrences.retain_mut(|hit| {
+            let current = position;
+            position += 1;
             let Some(index) = hit.kind.string_row().and_then(|old| mapping.get(old).copied().flatten()) else { return false; };
             let Some(row) = rows.get(index) else { return false; };
             let text = match hit.kind {
@@ -235,17 +292,20 @@ impl Baboon {
                 hit.text = text.into();
                 hit.range = 0..0;
             }
+            if old_active == Some(current) {
+                active = Some(kept);
+            }
+            kept += 1;
             true
         });
-        run.context.selected = run.context.selected.iter().filter_map(|&old| mapping.get(old).copied().flatten()).collect();
+        std::sync::Arc::make_mut(&mut run.context).selected = run.context.selected.iter().filter_map(|&old| mapping.get(old).copied().flatten()).collect();
         run.rows = rows;
         run.document_stamp = stamp;
         run.changed = true;
-        find.active = (!find.occurrences.is_empty()).then_some(0);
+        find.active = active.or_else(|| (!find.occurrences.is_empty()).then_some(0));
         find.matching_cells = std::sync::Arc::new(find.occurrences.iter().map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind)).collect());
-        if find.replace_run.is_none() {
-            if let Some(filter) = &mut find.filter_run { filter.cells = find.matching_cells.clone(); }
-        }
+        if find.replace_run.is_none()
+            && let Some(filter) = &mut find.filter_run { filter.cells = find.matching_cells.clone(); }
     }
 
     pub(super) fn refresh_string_find(&mut self) {
@@ -263,23 +323,23 @@ impl Baboon {
             self.search.find.occurrences.clear();
             return;
         };
-        let Some(list) = strings::read_string_list(&doc.tag) else {
+        let Some(list) = strings::read_string_list(doc.tag()) else {
             self.search.find.occurrences.clear();
             return;
         };
-        let syntax = crate::app::editor::string_list::text_syntax(
+        let syntax = crate::app::strings_syntax::text_syntax(
             context.definitions_root.as_deref(),
             context.game,
         ).with_hud_messages(list.storage == strings::Storage::HudMessages);
-        self.search.find.occurrences = collect_string_find_occurrences(
+        self.search.find.occurrences.set(Some(context.kit), collect_string_find_occurrences(
             &list,
             context,
-            self.search.find.strings.as_ref().expect("string Find mode"),
-            &self.search.find.query,
-            self.search.find.match_case,
-            self.search.find.whole_word,
+            self.search.find.query.strings.as_ref().expect("string Find mode"),
+            &self.search.find.query.text,
+            self.search.find.query.match_case,
+            self.search.find.query.whole_word,
             &syntax,
-        );
+        ));
     }
 }
 
@@ -289,6 +349,19 @@ mod tests {
     use crate::app::loose_fixture::{LooseKit, PromptDriver};
     use crate::core::bundled::locate_definitions_root;
     use blam_tags::string_list::{StringEntry, StringListEdit};
+
+    /// A published string context is read back shared, not copied, and
+    /// only under its own kit and tag.
+    #[test]
+    fn a_published_string_context_is_read_back_shared() {
+        let ctx = egui::Context::default();
+        let published = std::sync::Arc::new(context("strings", KitId(1)));
+        publish_string_find_context(&ctx, "strings", published.clone());
+        let read = string_find_context(&ctx, KitId(1), "strings").expect("the published context");
+        assert!(std::sync::Arc::ptr_eq(&read, &published));
+        assert!(string_find_context(&ctx, KitId(2), "strings").is_none());
+        assert!(string_find_context(&ctx, KitId(1), "other").is_none());
+    }
 
     fn context(key: &str, kit: KitId) -> StringFindContext {
         StringFindContext {
@@ -336,7 +409,7 @@ mod tests {
     fn decoded_string_find_counts_occurrences_and_limits_targets_and_languages() {
         let list = strings::read_string_list(&fixture_tag()).unwrap();
         let mut cx = context("strings", KitId(1));
-        let syntax = crate::app::editor::string_list::text_syntax(None, cx.game);
+        let syntax = crate::app::strings_syntax::text_syntax(None, cx.game);
         let mut options = StringFindOptions::default();
         let find = |options: &StringFindOptions, cx: &StringFindContext| {
             collect_string_find_occurrences(&list, cx, options, "find", false, false, &syntax)
@@ -368,7 +441,7 @@ mod tests {
 
     #[test]
     fn literal_glyph_queries_match_named_and_numeric_notation_and_keep_utf8_ranges() {
-        let syntax = crate::app::editor::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let text = "日本語 &a_button and &U+E100\\r\\n";
         let ranges = string_find_ranges(text, "\u{E100}", &syntax, false, false);
         assert_eq!(
@@ -407,12 +480,12 @@ mod tests {
         let key = fixture.open(&mut app, "ui/strings.multilingual_unicode_string_list");
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "Find".to_owned();
+        publish_string_find_context(&ctx, &key, cx.clone());
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
-        assert_eq!(app.search.find.within, FindWithin::CurrentTag);
-        assert!(app.search.find.strings.is_some());
+        assert_eq!(app.search.find.query.within, FindWithin::CurrentTag);
+        assert!(app.search.find.query.strings.is_some());
         app.refresh_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 3);
         app.step_find(&ctx, 1);
@@ -420,9 +493,9 @@ mod tests {
             ctx.data(|data| data.get_temp::<FindOccurrence>(string_find_jump_id("test", &key)))
                 .is_some()
         );
-        app.search.find.strings.as_mut().unwrap().ids = false;
+        app.search.find.query.strings.as_mut().unwrap().ids = false;
         cx.language = 1;
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
+        publish_string_find_context(&ctx, &key, cx.clone());
         app.refresh_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 1);
         assert_eq!(
@@ -457,10 +530,10 @@ mod tests {
             "document edits invalidate results"
         );
         cx.editor_active = false;
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
+        publish_string_find_context(&ctx, &key, cx);
         app.open_find_in_context(&ctx);
         assert!(
-            app.search.find.strings.is_none(),
+            app.search.find.query.strings.is_none(),
             "Tag Fields uses ordinary Find"
         );
         app.refresh_find(&ctx);
@@ -485,10 +558,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
-        app.search.find.query = "Find".to_owned();
+        publish_string_find_context(&ctx, &key, cx);
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         app.run_selected_string_find(&ctx);
         app.search.find.filter_results = true;
         let apply = |app: &mut Baboon, edits: Vec<StringListEdit>, blocks: Vec<BlockOp>| {
@@ -507,7 +580,7 @@ mod tests {
         app.undo_current_tag();
         app.refresh_find(&ctx);
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row() == Some(0)), "undo retains the same ID");
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         let mut inserted = list.new_entry();
         inserted.id = Some("find_new".to_owned());
         inserted.texts[0] = Some("Find new".to_owned());
@@ -520,6 +593,38 @@ mod tests {
         apply(&mut app, vec![StringListEdit::Remove { indices: vec![0] }], Vec::new());
         assert!(app.search.find.occurrences.is_empty(), "deleted rows cannot navigate to a different row");
         assert!(app.search.find.filter_results);
+    }
+
+    /// Editing a captured row keeps the active match where it was.
+    #[test]
+    fn an_edit_to_the_captured_rows_keeps_the_active_match() {
+        use crate::core::document::apply::{DeferredOps, UndoStep};
+        use crate::core::document::ops::StringListOp;
+        let fixture = LooseKit::new("captured-string-find-active", "halo3_mcc");
+        fixture.write_mcc("ui/strings", "multilingual_unicode_string_list", |tag| *tag = fixture_tag());
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "ui/strings.multilingual_unicode_string_list");
+        let ctx = egui::Context::default();
+        let mut cx = context(&key, app.model.active_kit_id());
+        cx.selected.insert(0);
+        publish_string_find_context(&ctx, &key, cx);
+        app.search.find.query.text = "Find".to_owned();
+        app.open_find_in_context(&ctx);
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
+        app.run_selected_string_find(&ctx);
+        assert_eq!(app.search.find.occurrences.len(), 3);
+        app.search.find.active = Some(2);
+        app.apply_doc_ops(0, &key, "Test string edit", DeferredOps {
+            string_list_ops: vec![StringListOp {
+                game: Some(GameId::Halo3),
+                edit: StringListEdit::SetText { index: 0, language: 0, text: "No match anymore".to_owned() },
+            }],
+            ..Default::default()
+        }, UndoStep::Own).unwrap();
+        app.refresh_find(&ctx);
+        assert_eq!(app.search.find.occurrences.len(), 3, "capture membership stays fixed");
+        assert_eq!(app.search.find.active, Some(2), "the active match stays where it was");
     }
 
     #[test]
@@ -548,9 +653,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
-        let publish = |cx: &StringFindContext| ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
+        let publish = |cx: &StringFindContext| publish_string_find_context(&ctx, &key, cx.clone());
         publish(&cx);
-        app.search.find.query = "Find".to_owned();
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
         let mut query = app.search.find.query();
         query.strings.as_mut().unwrap().selected_rows = true;
@@ -565,7 +670,7 @@ mod tests {
         cx.selected = [1].into_iter().collect();
         publish(&cx);
         app.refresh_find(&ctx);
-        assert_eq!(app.search.find.occurrences, original);
+        assert_eq!(*app.search.find.occurrences, original);
         assert!(app.search.find.selection_needs_refresh());
         app.step_find(&ctx, 1);
         assert_eq!(app.search.find.selection_run.as_ref().unwrap().context.selected, [0].into_iter().collect());
@@ -583,7 +688,7 @@ mod tests {
         publish(&cx);
         let previous = app.search.find.occurrences.clone();
         app.run_selected_string_find(&ctx);
-        assert_eq!(app.search.find.occurrences, previous, "empty selection cannot execute a new search");
+        assert_eq!(*app.search.find.occurrences, previous, "empty selection cannot execute a new search");
         let mut query = app.search.find.query();
         query.strings.as_mut().unwrap().selected_rows = false;
         query.text = "Find".to_owned();
@@ -594,8 +699,8 @@ mod tests {
     #[test]
     fn familiar_find_window_exposes_only_string_options_in_string_mode() {
         let mut app = Baboon::for_test();
-        app.search.find.strings = Some(StringFindOptions::default());
-        app.search.find.string_context = Some(context("strings", app.model.active_kit_id()));
+        app.search.find.query.strings = Some(StringFindOptions::default());
+        app.search.find.string_context = Some(context("strings", app.model.active_kit_id()).into());
         app.open_find();
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());
@@ -617,14 +722,24 @@ mod tests {
         assert!(targets.iter().any(|(text, _)| text == "String IDs"));
         assert!(targets.iter().any(|(text, _)| text == "String Text"));
         driver.click(&mut app, "String IDs");
-        assert!(!app.search.find.strings.as_ref().unwrap().ids);
-        assert!(app.search.find.strings.as_ref().unwrap().text);
-        driver.click(&mut app, "String Text");
+        assert!(!app.search.find.query.strings.as_ref().unwrap().ids);
+        assert!(app.search.find.query.strings.as_ref().unwrap().text);
+        // A tick leaves the dropdown open, so both boxes change in one
+        // opening. The IDs go back on first: while only the text is ticked,
+        // the closed box also reads "String Text".
         driver.click(&mut app, "String IDs");
-        assert!(app.search.find.strings.as_ref().unwrap().ids);
+        assert!(app.search.find.query.strings.as_ref().unwrap().ids);
+        driver.click(&mut app, "String Text");
+        assert!(!app.search.find.query.strings.as_ref().unwrap().text);
+        driver.click(&mut app, "String Text");
+        assert!(app.search.find.query.strings.as_ref().unwrap().text);
+        driver.frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None,
+            pressed: true, repeat: false, modifiers: Default::default() }]);
+        let closed = driver.frame(&mut app, Vec::new());
+        assert!(!closed.iter().any(|(text, _)| text == "String IDs"), "Escape closes the dropdown");
         driver.click(&mut app, "Filter Results");
         assert!(app.search.find.filter_results);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         driver.frame(&mut app, Vec::new());
         let labels = driver.frame(&mut app, Vec::new());
         assert!(labels.iter().any(|(text, _)| text == "Selected Rows"));

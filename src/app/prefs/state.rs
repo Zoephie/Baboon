@@ -3,55 +3,6 @@
 
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::app) enum FirstRunPage {
-    Storage,
-    Interface,
-    EditingKits,
-}
-
-pub(in crate::app) struct FirstRunWizardState {
-    pub(in crate::app) page: FirstRunPage,
-    pub(in crate::app) selected_storage: Option<crate::core::storage::StorageMode>,
-    pub(in crate::app) committed_storage: Option<crate::core::storage::StorageMode>,
-    pub(in crate::app) editing_kit_detection_ran: bool,
-    pub(in crate::app) validation_error: Option<String>,
-    /// The UI scale while its slider is dragged, applied on release.
-    pub(in crate::app) pending_ui_scale: f32,
-}
-
-impl FirstRunWizardState {
-    /// Setup from the start, or from the interface page when a storage mode
-    /// was already chosen; its inputs start from `prefs`.
-    pub(in crate::app) fn new(
-        existing_mode: Option<crate::core::storage::StorageMode>,
-        prefs: &GuiPrefs,
-    ) -> Self {
-        Self {
-            page: if existing_mode.is_some() {
-                FirstRunPage::Interface
-            } else {
-                FirstRunPage::Storage
-            },
-            selected_storage: existing_mode,
-            committed_storage: existing_mode,
-            editing_kit_detection_ran: false,
-            validation_error: None,
-            pending_ui_scale: prefs.ui_scale,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum HelpPanelTab {
-    About,
-    Doc,
-    Tutorials,
-    ScriptDoc,
-    TagCompat,
-    MapNames,
-}
-
 /// How nested containers in the tag editor start out.
 ///
 /// `Schema` keeps each container's own judgement — top-level groups and
@@ -103,13 +54,6 @@ impl NestedDefault {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum SettingsTab {
-    General,
-    Interface,
-    EditingKits,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct EditingKitFavorites {
     pub(in crate::app) tags_root: PathBuf,
@@ -135,9 +79,17 @@ pub(in crate::app) struct BrowserSectionState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) struct EditingKitShortcut {
-    pub(in crate::app) label: &'static str,
     pub(in crate::app) game: GameId,
     pub(in crate::app) fallback: &'static str,
+}
+
+impl EditingKitShortcut {
+    /// The kit's name: its folder name for the games that have a standalone
+    /// kit, and the game's own name for Campaign Evolved.
+    pub(in crate::app) fn label(&self) -> &'static str {
+        use crate::core::game::GameFacts as _;
+        self.game.kit_name().unwrap_or("Campaign Evolved")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,7 +99,9 @@ pub(in crate::app) struct CustomEditingKitProfile {
     pub(in crate::app) git_tracked: bool,
     pub(in crate::app) id: String,
     pub(in crate::app) name: String,
-    pub(in crate::app) game: String,
+    /// Saved as its id ([`GameId::as_str`]); a profile naming a game this
+    /// build does not know is kept aside unread (`unusable_kit_entries`).
+    pub(in crate::app) game: GameId,
     pub(in crate::app) root: PathBuf,
     /// Relative to the active data directory, with legacy executable-relative lookup.
     /// `None` uses the bundled engine artwork.
@@ -167,25 +121,20 @@ pub(in crate::app) struct CustomEditingKitProfile {
 /// in and accept no option to change it (checked in IDA for the Halo 3 and
 /// Reach `tool.exe`), so a kit editing another folder would have its tools
 /// working on a different one.
-pub(in crate::app) fn kit_folders_are_choosable(game: &str) -> bool {
-    GameId::from_id(game).is_some_and(GameFacts::tools_take_folder_arguments)
+pub(in crate::app) fn kit_folders_are_choosable(game: GameId) -> bool {
+    game.tools_take_folder_arguments()
 }
 
 impl CustomEditingKitProfile {
-    /// The profile's game, or `None` for a game id this build does not know.
-    pub(in crate::app) fn game_id(&self) -> Option<GameId> {
-        GameId::from_id(&self.game)
-    }
-
     /// Whether the profile is for Campaign Evolved, whose installs are never
     /// read-only or Git-tracked in Baboon's sense.
     pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
-        self.game_id().is_some_and(GameId::is_campaign_evolved)
+        self.game.is_campaign_evolved()
     }
 
     /// Whether this profile names a tags or data folder of its own.
     pub(in crate::app) fn has_chosen_folders(&self) -> bool {
-        kit_folders_are_choosable(&self.game)
+        kit_folders_are_choosable(self.game)
             && (self.tags_folder.is_some() || self.data_folder.is_some())
     }
 }
@@ -213,9 +162,8 @@ impl CustomEditingKitProfile {
     /// it read-only too. Worked out without touching the disk, since the
     /// banner asks every frame; a default tags folder is taken to be `tags`.
     fn read_only_scope(&self) -> PathBuf {
-        if kit_folders_are_choosable(&self.game) {
-            self.root
-                .join(self.tags_folder.as_deref().unwrap_or(Path::new("tags")))
+        if kit_folders_are_choosable(self.game) {
+            crate::app::kits::editing_kits::profile_tags_folder_unchecked(self)
         } else {
             self.root.clone()
         }
@@ -228,163 +176,36 @@ pub(in crate::app) struct EditingKitProfileIdentity {
     pub(in crate::app) name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) enum CustomEditingKitIconDraft {
-    Default,
-    Existing(PathBuf),
-    Selected(PathBuf),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) enum CustomEditingKitInput {
-    Name,
-    Root,
-    Tags,
-    Data,
-    Recovery,
-    Icon,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::app) enum EditingKitFormTab {
-    General,
-    Advanced,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct CustomEditingKitDraft {
-    pub(in crate::app) tab: EditingKitFormTab,
-    pub(in crate::app) recovery: crate::core::recovery::RecoveryLocation,
-    pub(in crate::app) recovery_input: String,
-    pub(in crate::app) original_recovery_folder: Option<PathBuf>,
-    pub(in crate::app) read_only: bool,
-    pub(in crate::app) git_tracked: bool,
-    pub(in crate::app) editing_id: Option<String>,
-    pub(in crate::app) name: String,
-    pub(in crate::app) game: String,
-    pub(in crate::app) root_input: String,
-    /// The tags and data folder inputs, shown only for engines that can use
-    /// them. Empty is the root's own folder.
-    pub(in crate::app) tags_folder_input: String,
-    pub(in crate::app) data_folder_input: String,
-    /// Whether each folder input still holds what choosing the root filled in.
-    /// Changing the root refills only these, never a folder the user picked.
-    pub(in crate::app) tags_folder_auto: bool,
-    pub(in crate::app) data_folder_auto: bool,
-    pub(in crate::app) icon: CustomEditingKitIconDraft,
-    pub(in crate::app) error: Option<String>,
-    pub(in crate::app) error_input: Option<CustomEditingKitInput>,
-    pub(in crate::app) icon_warning: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct CustomEditingKitRemoval {
-    pub(in crate::app) id: String,
-    pub(in crate::app) name: String,
-}
-
-impl CustomEditingKitDraft {
-    /// Whether the draft's chosen game is Campaign Evolved.
-    pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
-        GameId::from_id(&self.game).is_some_and(GameId::is_campaign_evolved)
-    }
-
-    pub(in crate::app) fn new() -> Self {
-        Self {
-            tab: EditingKitFormTab::General,
-            recovery: Default::default(),
-            recovery_input: String::new(),
-            original_recovery_folder: None,
-            read_only: false,
-            git_tracked: false,
-            editing_id: None,
-            name: String::new(),
-            game: GameId::Halo2.as_str().to_owned(),
-            root_input: String::new(),
-            tags_folder_input: String::new(),
-            data_folder_input: String::new(),
-            tags_folder_auto: true,
-            data_folder_auto: true,
-            icon: CustomEditingKitIconDraft::Default,
-            error: None,
-            error_input: None,
-            icon_warning: None,
-        }
-    }
-
-    pub(in crate::app) fn from_profile(profile: &CustomEditingKitProfile) -> Self {
-        Self {
-            tab: EditingKitFormTab::General,
-            recovery: profile.recovery.clone(),
-            recovery_input: profile.recovery.folder.as_ref().map(|folder| folder.display().to_string())
-                .unwrap_or_default(),
-            original_recovery_folder: Some(crate::app::kits::recovery::profile_recovery_folder(profile)),
-            read_only: profile.read_only,
-            git_tracked: profile.git_tracked,
-            editing_id: Some(profile.id.clone()),
-            name: profile.name.clone(),
-            game: profile.game.clone(),
-            root_input: profile.root.display().to_string(),
-            tags_folder_input: folder_input(profile.tags_folder.as_deref()),
-            data_folder_input: folder_input(profile.data_folder.as_deref()),
-            tags_folder_auto: profile.tags_folder.is_none(),
-            data_folder_auto: profile.data_folder.is_none(),
-            icon: profile
-                .icon
-                .clone()
-                .map(CustomEditingKitIconDraft::Existing)
-                .unwrap_or(CustomEditingKitIconDraft::Default),
-            error: None,
-            error_input: None,
-            icon_warning: None,
-        }
-    }
-}
-
-fn folder_input(folder: Option<&Path>) -> String {
-    folder
-        .map(|folder| folder.display().to_string())
-        .unwrap_or_default()
-}
-
 pub(in crate::app) const EDITING_KIT_SHORTCUTS: [EditingKitShortcut; 8] = [
     EditingKitShortcut {
-        label: "HCEEK",
         game: GameId::HaloCe,
         fallback: "CE",
     },
     EditingKitShortcut {
-        label: "H2EK",
         game: GameId::Halo2,
         fallback: "H2",
     },
     EditingKitShortcut {
-        label: "H3EK",
         game: GameId::Halo3,
         fallback: "H3",
     },
     EditingKitShortcut {
-        label: "H3ODSTEK",
         game: GameId::Halo3Odst,
         fallback: "ODST",
     },
     EditingKitShortcut {
-        label: "HREK",
         game: GameId::HaloReach,
         fallback: "R",
     },
     EditingKitShortcut {
-        label: "H4EK",
         game: GameId::Halo4,
         fallback: "H4",
     },
     EditingKitShortcut {
-        label: "H2AMPEK",
         game: GameId::Halo2Amp,
         fallback: "H2A",
     },
     EditingKitShortcut {
-        label: "Campaign Evolved",
         game: GameId::CampaignEvolved,
         fallback: "HCE",
     },
@@ -473,20 +294,9 @@ impl UpdateChannel {
     }
 }
 
-/// Memoized search results for the tag browser.
-///
-/// Filtering the full tag set (100k+ entries) and lowercasing each name is far
-/// too expensive to redo every frame while the user types or scrolls. This
-/// caches a *pruned* tree containing only the matching tags (in folder- or
-/// group-hierarchy form) and only rebuilds it when the query, the source
-/// generation, the entry universe (`all_entries` vs `entries`), or the browser
-/// mode actually changes — see [`FilterCache::refresh`].
-///
-/// The pruned tree is rendered with folders collapsed, so the user drills down
-/// the same way as the unfiltered tree; collapsed headers don't build their
-/// children, which keeps per-frame cost bounded to what's actually expanded.
-
-#[derive(Clone, PartialEq)]
+/// The user's preferences, as `prefs.json` stores them.
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq)]
 pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) kit_shortcut_layouts: HashMap<String, crate::app::shell::shortcuts::ShortcutLayout>,
     pub(in crate::app) shortcut_order: Vec<String>,
@@ -564,7 +374,6 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) model_preview_unsaved_edits: bool,
     pub(in crate::app) bitmap_preview_view: BitmapPreviewViewSettings,
     pub(in crate::app) blender_path: Option<PathBuf>,
-    pub(in crate::app) editing_kit_paths: HashMap<String, PathBuf>,
     pub(in crate::app) ek_folder_aliases: Vec<EkFolderAlias>,
     pub(in crate::app) custom_editing_kit_profiles: Vec<CustomEditingKitProfile>,
     pub(in crate::app) tool_commands_window_pos: Option<egui::Pos2>,
@@ -578,10 +387,102 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) recents_handled_session: Option<String>,
     pub(in crate::app) custom_color_swatches: Vec<Option<ColorPaletteSwatch>>,
     pub(in crate::app) palette_last_dir: Option<PathBuf>,
+    /// The games whose kits open with the terminal showing. Ordered, so it
+    /// is written in the same order every time. Ids this build does not know
+    /// are kept in [`UnusableKitEntries::terminal_games`].
+    pub(in crate::app) terminal_open_games: std::collections::BTreeSet<GameId>,
     /// Editing-kit profiles and folder aliases naming a game this build does
     /// not support (a newer Baboon's, or none at all), kept as they were read
     /// so saving preferences writes them back. They are never offered as kits.
     pub(in crate::app) unusable_kit_entries: UnusableKitEntries,
+    /// What the stored file held that this build doesn't read, written back
+    /// as it was so running an older build after a newer one loses nothing.
+    pub(in crate::app) unknown: UnknownPrefs,
+}
+
+// Copying the whole preferences -- every shortcut layout, recent folder, favourite, colour
+// swatch, editing-kit profile and JSON blob beside them -- is what Settings' draft used to do
+// on every frame the window was open, and what the shell throttles elsewhere to once a second.
+// Under `cfg(test)` that copy is counted, so a multi-frame test can assert the frame copies
+// none of it (the audit's WP02c-01). Production builds keep the derive; the impl below is the
+// derive's own field-by-field clone, and the compiler is what keeps it complete.
+#[cfg(test)]
+thread_local! {
+    static PREFS_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn prefs_clones() -> usize {
+    PREFS_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+impl Clone for GuiPrefs {
+    fn clone(&self) -> Self {
+        PREFS_CLONES.with(|clones| clones.set(clones.get() + 1));
+        Self {
+            kit_shortcut_layouts: self.kit_shortcut_layouts.clone(),
+            shortcut_order: self.shortcut_order.clone(),
+            shortcut_overrides: self.shortcut_overrides.clone(),
+            hidden_shortcuts: self.hidden_shortcuts.clone(),
+            blender_shortcut_migrated: self.blender_shortcut_migrated,
+            app_shortcuts: self.app_shortcuts.clone(),
+            browser_mode: self.browser_mode,
+            browser_sort: self.browser_sort,
+            browser_search_scope: self.browser_search_scope,
+            nested_default: self.nested_default,
+            show_browser_prefixes: self.show_browser_prefixes,
+            folders_before_tags: self.folders_before_tags,
+            double_click_to_open_tags: self.double_click_to_open_tags,
+            reveal_active_tab_in_browser: self.reveal_active_tab_in_browser,
+            session_restore: self.session_restore,
+            update_channel: self.update_channel,
+            check_updates_on_startup: self.check_updates_on_startup,
+            show_block_sizes: self.show_block_sizes,
+            string_list_checkboxes: self.string_list_checkboxes,
+            string_list_wrap_text: self.string_list_wrap_text,
+            shader_grid_classic: self.shader_grid_classic,
+            angles_in_degrees: self.angles_in_degrees,
+            scroll_to_cycle_dropdowns: self.scroll_to_cycle_dropdowns,
+            confirm_container_overwrite: self.confirm_container_overwrite,
+            confirm_runtime_poke: self.confirm_runtime_poke,
+            enable_chimp: self.enable_chimp,
+            chimp_output_dir: self.chimp_output_dir.clone(),
+            chimp_usmap_path: self.chimp_usmap_path.clone(),
+            expert_mode: self.expert_mode,
+            dark_mode: self.dark_mode,
+            follow_system_theme: self.follow_system_theme,
+            light_theme: self.light_theme.clone(),
+            dark_theme: self.dark_theme.clone(),
+            ui_scale: self.ui_scale,
+            scroll_speed: self.scroll_speed,
+            zoom_speed: self.zoom_speed,
+            model_setup_width: self.model_setup_width,
+            model_preview_perspective: self.model_preview_perspective,
+            model_preview_background: self.model_preview_background,
+            model_preview_snapshot_scale: self.model_preview_snapshot_scale,
+            model_preview_shading: self.model_preview_shading,
+            model_preview_unsaved_edits: self.model_preview_unsaved_edits,
+            bitmap_preview_view: self.bitmap_preview_view,
+            blender_path: self.blender_path.clone(),
+            ek_folder_aliases: self.ek_folder_aliases.clone(),
+            custom_editing_kit_profiles: self.custom_editing_kit_profiles.clone(),
+            tool_commands_window_pos: self.tool_commands_window_pos,
+            tool_commands_window_size: self.tool_commands_window_size,
+            tool_commands_left_width: self.tool_commands_left_width,
+            tool_commands_collapsed_categories: self.tool_commands_collapsed_categories.clone(),
+            recent_folders: self.recent_folders.clone(),
+            editing_kit_favorites: self.editing_kit_favorites.clone(),
+            editing_kit_recents: self.editing_kit_recents.clone(),
+            browser_section_states: self.browser_section_states.clone(),
+            recents_handled_session: self.recents_handled_session.clone(),
+            custom_color_swatches: self.custom_color_swatches.clone(),
+            palette_last_dir: self.palette_last_dir.clone(),
+            terminal_open_games: self.terminal_open_games.clone(),
+            unusable_kit_entries: self.unusable_kit_entries.clone(),
+            unknown: self.unknown.clone(),
+        }
+    }
 }
 
 /// See [`GuiPrefs::unusable_kit_entries`].
@@ -589,6 +490,18 @@ pub(in crate::app) struct GuiPrefs {
 pub(in crate::app) struct UnusableKitEntries {
     pub(in crate::app) profiles: Vec<serde_json::Value>,
     pub(in crate::app) aliases: Vec<serde_json::Value>,
+    /// `terminal_open_games` ids this build does not know, as read, written
+    /// back after the known ones.
+    pub(in crate::app) terminal_games: Vec<String>,
+}
+
+/// See [`GuiPrefs::unknown`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct UnknownPrefs {
+    /// Top-level keys, such as a preference a newer build added.
+    pub(in crate::app) keys: serde_json::Map<String, serde_json::Value>,
+    /// Fields of each supported kit's profile, by profile id.
+    pub(in crate::app) profile_fields: HashMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl GuiPrefs {
@@ -661,7 +574,6 @@ impl Default for GuiPrefs {
             model_preview_shading: crate::app::model_preview::ModelShading::Textured,
             bitmap_preview_view: BitmapPreviewViewSettings::default(),
             blender_path: None,
-            editing_kit_paths: HashMap::new(),
             session_restore: SessionRestore::Ask,
             update_channel: UpdateChannel::default(),
             check_updates_on_startup: true,
@@ -678,7 +590,9 @@ impl Default for GuiPrefs {
             recents_handled_session: None,
             custom_color_swatches: default_color_swatches(),
             palette_last_dir: None,
+            terminal_open_games: std::collections::BTreeSet::new(),
             unusable_kit_entries: UnusableKitEntries::default(),
+            unknown: UnknownPrefs::default(),
         }
     }
 }
@@ -695,6 +609,48 @@ pub(in crate::app) const DEFAULT_ZOOM_SPEED: f32 = 1.0;
 pub(in crate::app) const MIN_ZOOM_SPEED: f32 = 0.25;
 pub(in crate::app) const MAX_ZOOM_SPEED: f32 = 4.0;
 
+pub(in crate::app) const DEFAULT_TOOL_COMMANDS_WINDOW_SIZE: Vec2 = Vec2::new(800.0, 600.0);
+pub(in crate::app) const MIN_TOOL_COMMANDS_WINDOW_SIZE: Vec2 = Vec2::new(600.0, 400.0);
+pub(in crate::app) const DEFAULT_TOOL_COMMANDS_LEFT_WIDTH: f32 = 280.0;
+pub(in crate::app) const MIN_TOOL_COMMANDS_LEFT_WIDTH: f32 = 200.0;
+pub(in crate::app) const MAX_RECENT_FOLDERS: usize = 10;
+/// How many recently closed tags each kit remembers.
+pub(in crate::app) const MAX_RECENT_CLOSED_TAGS: usize = 5;
+pub(in crate::app) const CUSTOM_COLOR_SWATCH_COUNT: usize = 64;
+pub(in crate::app) const LEGACY_CUSTOM_COLOR_SWATCH_COUNT: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct ColorPaletteSwatch {
+    pub(in crate::app) rgba: [u8; 4],
+    pub(in crate::app) name: Option<String>,
+}
+
+impl ColorPaletteSwatch {
+    pub(in crate::app) fn unnamed(rgba: [u8; 4]) -> Self {
+        Self { rgba, name: None }
+    }
+
+    /// A colour written `#RRGGBBAA`, as prefs.json and Baboon palette files
+    /// store swatches; the `#` is optional and surrounding spaces are ignored.
+    pub(in crate::app) fn parse_rgba_hex(text: &str) -> Option<[u8; 4]> {
+        crate::app::editor::parse_hex_channels(text)
+    }
+
+    /// This swatch's colour as `#RRGGBBAA`, the form [`Self::parse_rgba_hex`] reads.
+    pub(in crate::app) fn rgba_hex(&self) -> String {
+        let [r, g, b, a] = self.rgba;
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    }
+
+    pub(in crate::app) fn named(rgba: [u8; 4], name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            rgba,
+            name: (!name.trim().is_empty()).then(|| name.trim().to_owned()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,7 +659,7 @@ mod tests {
     fn editing_kit_shortcuts_include_expected_profiles() {
         let pairs: Vec<(&str, &str)> = EDITING_KIT_SHORTCUTS
             .iter()
-            .map(|shortcut| (shortcut.label, shortcut.game.as_str()))
+            .map(|shortcut| (shortcut.label(), shortcut.game.as_str()))
             .collect();
 
         assert_eq!(
@@ -728,33 +684,5 @@ mod tests {
         }
         assert_eq!(UpdateChannel::from_str("nightly"), None);
         assert_eq!(UpdateChannel::default(), UpdateChannel::Stable);
-    }
-}
-
-pub(in crate::app) const DEFAULT_TOOL_COMMANDS_WINDOW_SIZE: Vec2 = Vec2::new(800.0, 600.0);
-pub(in crate::app) const MIN_TOOL_COMMANDS_WINDOW_SIZE: Vec2 = Vec2::new(600.0, 400.0);
-pub(in crate::app) const DEFAULT_TOOL_COMMANDS_LEFT_WIDTH: f32 = 280.0;
-pub(in crate::app) const MIN_TOOL_COMMANDS_LEFT_WIDTH: f32 = 200.0;
-pub(in crate::app) const MAX_RECENT_FOLDERS: usize = 10;
-pub(in crate::app) const CUSTOM_COLOR_SWATCH_COUNT: usize = 64;
-pub(in crate::app) const LEGACY_CUSTOM_COLOR_SWATCH_COUNT: usize = 16;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct ColorPaletteSwatch {
-    pub(in crate::app) rgba: [u8; 4],
-    pub(in crate::app) name: Option<String>,
-}
-
-impl ColorPaletteSwatch {
-    pub(in crate::app) fn unnamed(rgba: [u8; 4]) -> Self {
-        Self { rgba, name: None }
-    }
-
-    pub(in crate::app) fn named(rgba: [u8; 4], name: impl Into<String>) -> Self {
-        let name = name.into();
-        Self {
-            rgba,
-            name: (!name.trim().is_empty()).then(|| name.trim().to_owned()),
-        }
     }
 }

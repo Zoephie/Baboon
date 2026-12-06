@@ -18,6 +18,13 @@ pub(in crate::app) fn is_object_family_group(group_tag: u32, game: Option<GameId
 /// Where a child group's opening parent struct leaves the object's fields.
 const OBJECT_PARENTS: [&str; 4] = ["unit/object", "item/object", "device/object", "object"];
 
+/// An object tag's `object` struct, wherever its group's opening parent
+/// struct leaves it ([`OBJECT_PARENTS`]); none for a tag that is no object.
+pub(in crate::app) fn object_struct(tag: &TagFile) -> Option<blam_tags::TagStruct<'_>> {
+    let root = tag.root();
+    OBJECT_PARENTS.iter().find_map(|parent| root.descend(parent))
+}
+
 /// An object tag's own reference (Halo CE's `model`, `animation graph`,
 /// `collision model`, …; a `.model` after that). A child group opens with its parent's struct, so
 /// the object fields sit under `unit/object`, `item/object`, `device/object`
@@ -164,32 +171,32 @@ pub(in crate::app) fn draw_tag_metadata(
 mod object_family_tests {
     use super::*;
 
-    fn group(code: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*code)
+    fn group(code: [u8; 4]) -> u32 {
+        u32::from_be_bytes(code)
     }
 
     #[test]
     fn a_group_is_an_object_by_its_games_ancestry() {
         let game = Some(GameId::Halo3);
         for code in [b"bipd", b"vehi", b"scen", b"bloc", b"proj", b"efsc", b"crea", b"term", b"obje"] {
-            assert!(is_object_family_group(group(code), game), "{code:?}");
+            assert!(is_object_family_group(group(*code), game), "{code:?}");
         }
         for code in [b"hlmt", b"mode", b"effe", b"scnr", b"bitm"] {
-            assert!(!is_object_family_group(group(code), game), "{code:?}");
+            assert!(!is_object_family_group(group(*code), game), "{code:?}");
         }
     }
 
     #[test]
     fn a_group_only_another_game_has_is_not_an_object_here() {
-        assert!(is_object_family_group(group(b"argd"), Some(GameId::Halo3Odst)));
-        assert!(!is_object_family_group(group(b"argd"), Some(GameId::Halo3)));
-        assert!(!is_object_family_group(group(b"efsc"), Some(GameId::HaloCe)));
+        assert!(is_object_family_group(group(*b"argd"), Some(GameId::Halo3Odst)));
+        assert!(!is_object_family_group(group(*b"argd"), Some(GameId::Halo3)));
+        assert!(!is_object_family_group(group(*b"efsc"), Some(GameId::HaloCe)));
     }
 
     #[test]
     fn with_no_game_any_games_word_will_do() {
-        assert!(is_object_family_group(group(b"argd"), None));
-        assert!(is_object_family_group(group(b"bipd"), None));
-        assert!(!is_object_family_group(group(b"bitm"), None));
+        assert!(is_object_family_group(group(*b"argd"), None));
+        assert!(is_object_family_group(group(*b"bipd"), None));
+        assert!(!is_object_family_group(group(*b"bitm"), None));
     }
 }

@@ -1,5 +1,4 @@
 //! Baboon colors, typography, spacing, and reusable egui style helpers.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
 
@@ -122,29 +121,94 @@ pub(in crate::app) fn popup_footer<R>(
     footer
 }
 
-pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
-    let tile = ALPHA_CHECKER_TILE_SIZE as f32;
-    painter.rect_filled(rect, 0.0, editor_bg());
-    let clipped = painter.with_clip_rect(rect);
-    let columns = (rect.width() / tile).ceil() as usize;
-    let rows = (rect.height() / tile).ceil() as usize;
-    for row in 0..rows {
-        for column in 0..columns {
-            let rgba = if (column + row) % 2 == 0 {
-                ALPHA_CHECKER_LIGHT_RGBA
+/// The side margins of a window laid out flush to its header and footer
+/// bands: padded at the sides, none above or below. Both the window's frame
+/// and its `window_margin` take it, so [`window_footer_band`] reaches the
+/// frame's edges.
+pub(in crate::app) const WINDOW_SIDE_MARGIN: egui::Margin =
+    egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
+
+/// A [`WINDOW_SIDE_MARGIN`] window's frame.
+pub(in crate::app) fn side_margin_window_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.global_style()).inner_margin(WINDOW_SIDE_MARGIN)
+}
+
+/// A side-margined window's closing action row: `height` tall, laid out right
+/// to left, on a band filled out through the window's side margins to its
+/// frame, its bottom corners rounded as the window's.
+///
+/// Unlike [`popup_footer`], the row is the band: its controls sit centred in
+/// `height` with the window's side margins as their padding.
+pub(in crate::app) fn window_footer_band<R>(
+    ui: &mut Ui,
+    height: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let margin = ui.spacing().window_margin;
+            let mut background = ui.max_rect();
+            background.min.x -= f32::from(margin.left);
+            background.max.x += f32::from(margin.right);
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(background.intersect(ui.ctx().content_rect()));
+            let mut rounding = ui.visuals().window_corner_radius;
+            rounding.nw = 0;
+            rounding.ne = 0;
+            painter.rect_filled(background, rounding, foundation_block_bar());
+            contents(ui)
+        },
+    )
+}
+
+/// The alpha checker's two-by-two tile texture, uploaded once per context
+/// and drawn repeating: one textured rect where a swatch used to paint one
+/// rect per 4-point tile.
+fn alpha_checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("alpha_checker_texture");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let size = ALPHA_CHECKER_TILE_SIZE * 2;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let light = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE).is_multiple_of(2);
+            rgba.extend_from_slice(if light {
+                &ALPHA_CHECKER_LIGHT_RGBA
             } else {
-                ALPHA_CHECKER_DARK_RGBA
-            };
-            clipped.rect_filled(
-                egui::Rect::from_min_size(
-                    rect.min + Vec2::new(column as f32 * tile, row as f32 * tile),
-                    Vec2::splat(tile),
-                ),
-                0.0,
-                Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
-            );
+                &ALPHA_CHECKER_DARK_RGBA
+            });
         }
     }
+    let texture = ctx.load_texture(
+        "alpha_checker",
+        egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba),
+        egui::TextureOptions::NEAREST_REPEAT,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
+}
+
+/// The alpha checker over `rect`, its tiles counted from `anchor`: a swatch
+/// anchors them at its own corner, the bitmap canvas at the screen's origin
+/// so they never zoom or pan with the image.
+pub(in crate::app) fn paint_alpha_checker_tiles(painter: &egui::Painter, rect: egui::Rect, anchor: egui::Pos2) {
+    let period = (ALPHA_CHECKER_TILE_SIZE * 2) as f32;
+    let uv = egui::Rect::from_min_max(
+        ((rect.min - anchor) / period).to_pos2(),
+        ((rect.max - anchor) / period).to_pos2(),
+    );
+    painter.image(alpha_checker_texture(painter.ctx()).id(), rect, uv, Color32::WHITE);
+}
+
+/// A swatch's alpha checker: the editor background with the checker's tiles
+/// over it, counted from the swatch's corner.
+pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 0.0, editor_bg());
+    paint_alpha_checker_tiles(painter, rect, rect.min);
 }
 
 /// egui's visuals for the installed theme, built once per theme change.
@@ -311,6 +375,14 @@ fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
 }
 
 pub(in crate::app) fn foundation_fonts() -> FontDefinitions {
+    // Read from disk once: the glyph fallback alone is some 22 MB on macOS,
+    // and the test suite asks for the fonts about a hundred times. The face
+    // data are shared `Arc`s, so a clone copies only the tables.
+    static FONTS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+    FONTS.get_or_init(read_foundation_fonts).clone()
+}
+
+fn read_foundation_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for path in [
         r"C:\Windows\Fonts\micross.ttf",
@@ -521,6 +593,11 @@ pub(in crate::app) fn is_dark_mode() -> bool {
 /// changed. Gives back a status line to show, when the theme could not be
 /// applied or reloaded.
 pub(in crate::app) fn apply_theme(id: &str, slot: themes::BuiltIn) -> Option<String> {
+    // App tests run frames on many threads, and each thread's first apply
+    // installs into the global theme; the theme tests that read it back
+    // would see it change under them.
+    #[cfg(test)]
+    let _lock = themes::install_lock();
     themes::state::with_state(|state| {
         state.apply(id, slot, std::time::Instant::now());
         state.take_status()
@@ -538,13 +615,31 @@ pub(in crate::app) fn with_built_in<R>(built_in: themes::BuiltIn, f: impl FnOnce
 /// it: the darkest of [`icon_backdrops`], so an icon reads on all of them.
 /// `None` in dark mode, which leaves icons as drawn.
 pub(in crate::app) fn icon_backdrop() -> Option<Color32> {
+    #[cfg(test)]
+    if themes::has_test_colors() {
+        return build_icon_backdrop();
+    }
+    // Asked for by every icon drawn, every frame, and it changes only with
+    // the theme: kept per theme change, as egui's visuals are.
+    std::thread_local! {
+        static BUILT: std::cell::Cell<Option<(u64, Option<Color32>)>> = const { std::cell::Cell::new(None) };
+    }
+    let generation = themes::generation();
+    BUILT.with(|built| match built.get() {
+        Some((at, backdrop)) if at == generation => backdrop,
+        _ => {
+            let backdrop = build_icon_backdrop();
+            built.set(Some((generation, backdrop)));
+            backdrop
+        }
+    })
+}
+
+fn build_icon_backdrop() -> Option<Color32> {
     if is_dark_mode() {
         return None;
     }
-    let luminance = |colour: Color32| {
-        let linear = egui::Rgba::from(colour);
-        0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
-    };
+    let luminance = themes::color_math::relative_luminance;
     icon_backdrops()
         .into_iter()
         .min_by(|one, other| luminance(*one).total_cmp(&luminance(*other)))
@@ -563,129 +658,316 @@ pub(in crate::app) fn icon_backdrops() -> [Color32; 5] {
     ]
 }
 
-pub(in crate::app) fn menu_bar() -> Color32 {
-    themes::color(themes::Token::MenuBarBackground)
+/// Writes each one-token colour accessor and [`COLOR_ACCESSORS`], the table
+/// of their names and tokens the Theme Editor searches, from one list, so a
+/// new or renamed accessor is one line.
+macro_rules! color_accessors {
+    ($($(#[$attr:meta])* $name:ident => $token:ident,)*) => {
+        $(
+            $(#[$attr])*
+            pub(in crate::app) fn $name() -> Color32 {
+                themes::color(themes::Token::$token)
+            }
+        )*
+
+        /// Each colour accessor's name and the token it returns, by name:
+        /// what the Theme Editor lists under a token as "Used as".
+        pub(in crate::app) const COLOR_ACCESSORS: &[(&str, themes::Token)] =
+            &[$((stringify!($name), themes::Token::$token),)*];
+    };
 }
 
-pub(in crate::app) fn status_bar() -> Color32 {
-    themes::color(themes::Token::StatusBarBackground)
-}
-
-pub(in crate::app) fn status_bar_text() -> Color32 {
-    themes::color(themes::Token::StatusBarText)
-}
-
-pub(in crate::app) fn tag_tab_active() -> Color32 {
-    themes::color(themes::Token::TagTabActiveBackground)
-}
-
-pub(in crate::app) fn kit_tab_active() -> Color32 {
-    themes::color(themes::Token::KitTabActiveBackground)
-}
-
-pub(in crate::app) fn active_tab_text() -> Color32 {
-    themes::color(themes::Token::TabActiveText)
-}
-
-/// Fill for the selected tab in every tiled tab rack. In dark mode this must
-/// sit visibly above the surrounding 31-55 gray fills; the old menu-bar gray
-/// was actually darker than document tabs, which hid the active selection.
-/// The lines between the window's frame and the workspace: under the menu
-/// bar and over the status bar. Light mode draws them in the focused
-/// tab's border colour; dark mode keeps its divider.
-pub(in crate::app) fn chrome_edge() -> Color32 {
-    themes::color(themes::Token::ChromeBorder)
-}
-
-/// The window's frame: the menu bar and the workspace tab bar. Light mode
-/// shares the status bar's peach, so the top and bottom read as one frame
-/// around the warmer workspace.
-pub(in crate::app) fn chrome_bar() -> Color32 {
-    themes::color(themes::Token::ChromeBackground)
-}
-
-pub(in crate::app) fn active_tab() -> Color32 {
-    themes::color(themes::Token::TabActiveBackground)
-}
-
-pub(in crate::app) fn foundation_blue() -> Color32 {
-    themes::color(themes::Token::AccentText)
-}
-
-pub(in crate::app) fn left_panel() -> Color32 {
-    themes::color(themes::Token::PanelBackground)
-}
-
-pub(in crate::app) fn editor_bg() -> Color32 {
-    themes::color(themes::Token::Background)
-}
-
-pub(in crate::app) fn row_type() -> Color32 {
-    themes::color(themes::Token::RowBackground)
-}
-
-pub(in crate::app) fn grid_line() -> Color32 {
-    themes::color(themes::Token::Border)
-}
-
-/// Neutral emphasis for the tab owning the currently focused pane.
-pub(in crate::app) fn focused_tab_border() -> Color32 {
-    themes::color(themes::Token::FocusBorder)
-}
-
-pub(in crate::app) fn foundation_group_bg() -> Color32 {
-    themes::color(themes::Token::GroupBackground)
-}
-
-pub(in crate::app) fn foundation_documentation_bg() -> Color32 {
-    themes::color(themes::Token::CardBackground)
-}
-
-pub(in crate::app) fn foundation_group_edge() -> Color32 {
-    themes::color(themes::Token::GroupBorder)
-}
-
-pub(in crate::app) fn foundation_section_bar() -> Color32 {
-    themes::color(themes::Token::SectionHeaderBackground)
-}
-
-pub(in crate::app) fn foundation_section_bar_green() -> Color32 {
-    themes::color(themes::Token::SectionHeaderGreen)
-}
-
-pub(in crate::app) fn foundation_section_bar_blue() -> Color32 {
-    themes::color(themes::Token::SectionHeaderBlue)
-}
-
-pub(in crate::app) fn foundation_block_bar() -> Color32 {
-    themes::color(themes::Token::BlockHeaderBackground)
-}
-
-pub(in crate::app) fn foundation_block_text() -> Color32 {
-    themes::color(themes::Token::BlockHeaderText)
-}
-
-/// A sound player's playhead: the theme's highlight, blue in dark mode and
-/// Baboon Orange in light, as the waveform's played part is.
-pub(in crate::app) fn playhead() -> Color32 {
-    themes::color(themes::Token::AccentText)
-}
-
-/// High-visibility navigation accent used by the filtered block jump. Block
-/// headers are mid-gray in both themes, so one bright cyan works cleanly on
-/// each without colliding with the green structural-edit controls.
-pub(in crate::app) fn foundation_jump_cyan() -> Color32 {
-    themes::color(themes::Token::BlockJumpIcon)
-}
-
-
-pub(in crate::app) fn foundation_input() -> Color32 {
-    themes::color(themes::Token::InputBackground)
-}
-
-/// Read-only inputs share the palette and fade as a whole in read_only_input_scope.
-pub(in crate::app) fn foundation_input_read_only() -> Color32 {
-    themes::color(themes::Token::InputBackground)
+// The accessors named for where a token's colour is used
+// (`save_error_text` is `status.error`), by name.
+color_accessors! {
+    /// A drop target that will take what is dragged over it, and a search's
+    /// result count.
+    accept_text => StatusSuccess,
+    active_tab => TabActiveBackground,
+    active_tab_text => TabActiveText,
+    /// The Add icon on a shortcut row.
+    add_icon => StatusSuccess,
+    /// Colour for a tag that this workspace created, with no counterpart in the
+    /// game. Paired with a `+` marker wherever it is used, so the meaning does not
+    /// rest on colour alone.
+    added_text => DiffAdded,
+    added_wash => DiffAddedBackground,
+    /// A bitmap that could not be shown.
+    bitmap_error_text => StatusError,
+    browser_search_bg => BrowserSearchBackground,
+    browser_toolbar_active => BrowserToolbarActiveBackground,
+    browser_toolbar_bg => BrowserToolbarBackground,
+    /// A destructive button's accent: the red of the Garbage and Close Tab icons.
+    button_destructive_accent => ButtonDestructive,
+    chimp_archive_text => ChimpArchiveText,
+    /// Errors and archive names in Chimp's browser.
+    chimp_browser_error_text => StatusError,
+    /// Errors in Chimp's property editor and save dialog.
+    chimp_error_text => StatusError,
+    /// Untyped bytes Chimp keeps read-only.
+    chimp_raw_value_text => StatusWarning,
+    /// The window's frame: the menu bar and the workspace tab bar. Light mode
+    /// shares the status bar's peach, so the top and bottom read as one frame
+    /// around the warmer workspace.
+    chrome_bar => ChromeBackground,
+    /// The lines between the window's frame and the workspace: under the menu
+    /// bar and over the status bar. Light mode draws them in the focused
+    /// tab's border colour; dark mode keeps its divider.
+    chrome_edge => ChromeBorder,
+    clipboard_copy_mark => ClipboardCopyBorder,
+    /// Marks string rows waiting to be pasted: cut rows, then copied rows.
+    clipboard_cut_mark => ClipboardCutBorder,
+    context_menu_hover => MenuHover,
+    /// The well inside a checked checkbox or radio button.
+    control_well => ControlWell,
+    /// Icons for actions that remove something: Clear, Delete, Remove.
+    destructive_icon => ActionDestructive,
+    /// The goldenrod a Chimp document tab is tinted toward while it has unsaved
+    /// edits.
+    dirty_tab_tint => TabModifiedTint,
+    disclosure_triangle_blue => TreeFolderClosedIcon,
+    disclosure_triangle_green => TreeFolderOpenIcon,
+    /// The changed-on-disk banner's border.
+    disk_banner_edge => BannerWarningBorder,
+    /// The banner across a tag whose file changed on disk while it had unsaved
+    /// edits: an amber wash behind the pane's own text colour.
+    disk_banner_fill => BannerWarningBackground,
+    /// The changed-on-disk banner's warning icon.
+    disk_banner_icon => BannerWarningIcon,
+    /// The deleted-file banner's border.
+    disk_missing_edge => BannerErrorBorder,
+    /// The banner across a tag whose file was deleted: a red wash behind the
+    /// pane's own text colour.
+    disk_missing_fill => BannerErrorBackground,
+    /// The deleted-file banner's warning icon, and the dot on its tag's tab.
+    disk_missing_icon => BannerErrorIcon,
+    editor_bg => Background,
+    /// An error message in a window.
+    error_text => StatusError,
+    /// Expert mode's note in the reference picker.
+    expert_mode_text => StatusWarning,
+    /// A favourite's filled star.
+    favourite_star => FavouriteIcon,
+    field_label => FieldLabelText,
+    /// A browser filter that cannot match as typed.
+    filter_warning_text => StatusWarning,
+    /// Errors in the first-run window.
+    first_run_error_text => StatusError,
+    flag_panel => FlagsBackground,
+    flag_panel_edge => FlagsBorder,
+    flag_text => FlagsText,
+    /// Neutral emphasis for the tab owning the currently focused pane.
+    focused_tab_border => FocusBorder,
+    foundation_block_bar => BlockHeaderBackground,
+    foundation_block_edge => BlockBorder,
+    foundation_block_text => BlockHeaderText,
+    foundation_blue => AccentText,
+    foundation_documentation_bg => CardBackground,
+    foundation_flag_hover => FlagsHover,
+    foundation_group_bg => GroupBackground,
+    foundation_group_edge => GroupBorder,
+    foundation_input => InputBackground,
+    foundation_input_edge => InputBorder,
+    /// Read-only inputs share the palette and fade as a whole in read_only_input_scope.
+    foundation_input_read_only => InputBackground,
+    /// High-visibility navigation accent used by the filtered block jump. Block
+    /// headers are mid-gray in both themes, so one bright cyan works cleanly on
+    /// each without colliding with the green structural-edit controls.
+    foundation_jump_cyan => BlockJumpIcon,
+    foundation_section_bar => SectionHeaderBackground,
+    foundation_section_bar_blue => SectionHeaderBlue,
+    foundation_section_bar_green => SectionHeaderGreen,
+    function_grid_line => GraphGrid,
+    function_plot_bg => GraphBackground,
+    /// A game's placeholder badge in Port Tags, until each game has its own
+    /// engine icon.
+    game_badge_fill => BadgeGameBackground,
+    /// Green for good news worth noticing in passing — an available update sitting
+    /// in the status bar. Darkened for the light theme so it stays legible against
+    /// a pale background.
+    good_news => StatusSuccess,
+    graph_band_edge => GraphBandBorder,
+    /// The band a function's exclusion range covers, and its edges.
+    graph_band_fill => GraphBandBackground,
+    /// The box a function graph sits in.
+    graph_container_fill => GraphContainerBackground,
+    /// A property's Output panel, a neutral partner to the curve fills its
+    /// Input and Range panels use.
+    graph_output_fill => GraphOutputFill,
+    grid_line => Border,
+    group_badge_edge => BadgeBorder,
+    /// The four-character group badge beside a tag in the tree.
+    group_badge_fill => BadgeBackground,
+    group_badge_text => BadgeText,
+    /// Read-only and missing notes in Chimp's headers and the New Tag window.
+    header_notice_text => StatusWarning,
+    /// Behind a block of script in the help window.
+    help_code_bg => CodeBackground,
+    /// The blue "?" beside a field name with documentation.
+    help_cue => FieldHelpText,
+    /// The filled Import button on the Blam! surface: dark green with white text
+    /// in both themes.
+    import_button_fill => ButtonPrimaryBackground,
+    /// Warnings in the import, compatibility and cache windows.
+    import_warning_text => StatusWarning,
+    /// Saving over the installed game's containers.
+    installed_overwrite_text => StatusError,
+    /// Shared error fill for inputs: a subtle red tint in either theme.
+    invalid_value_fill => StatusErrorBackground,
+    /// Text marking the part of a value that is wrong, legible on
+    /// [`invalid_value_fill`] and on an ordinary value box.
+    invalid_value_text => StatusError,
+    /// The glow behind a block a reference jump landed on.
+    jump_glow => BlockJumpHighlight,
+    kit_tab_active => KitTabActiveBackground,
+    left_panel => PanelBackground,
+    /// The loading animation's faint lines.
+    loading_lines => LoadingLines,
+    /// The loading animation's brightest strokes.
+    loading_primary => LoadingPrimary,
+    /// The loading animation's middle strokes.
+    loading_secondary => LoadingSecondary,
+    /// Formatting tags in string list text: `<color …>`, `<br/>`.
+    markup_tag_text => SyntaxMarkupTag,
+    /// The underline under markup the game won't read the way it looks.
+    markup_warning_text => SyntaxMarkupWarning,
+    /// A tick for two things that match: an identical tag, a finished step.
+    match_tick => StatusSuccess,
+    #[cfg(test)]
+    material_data_row => ShaderRowDataBackground,
+    /// A value box at its default in the material editor.
+    #[cfg(test)]
+    material_editor_box => MaterialBoxBackground,
+    /// A data row in the material editor, which is light in every theme, as Guerilla's is.
+    #[cfg(test)]
+    material_editor_data_row => MaterialRowDataBackground,
+    /// A function row in the material editor.
+    #[cfg(test)]
+    material_editor_function_row => MaterialRowFunctionBackground,
+    /// The material editor's grid lines.
+    #[cfg(test)]
+    material_editor_grid => MaterialGrid,
+    /// Outline of an input in the material editor and colour picker.
+    material_editor_input_edge => MaterialInputBorder,
+    /// Secondary text in the material editor.
+    #[cfg(test)]
+    material_editor_muted_text => MaterialTextMuted,
+    /// Text in the material editor.
+    #[cfg(test)]
+    material_editor_text => MaterialText,
+    material_function_row => ShaderRowFunctionBackground,
+    material_grid_light => ShaderGrid,
+    material_input_edge => ShaderInputBorder,
+    material_muted_text => ShaderTextMuted,
+    #[cfg(test)]
+    material_numeric_row => ShaderRowNumericBackground,
+    /// The material/shader pane's backing fill. A near-white one bled through
+    /// every 1-2px gap between the dark grid's rows and cells in dark mode,
+    /// outlining the whole editor; dark mode gets a soft grey in the same family
+    /// as the grid lines instead.
+    material_panel => ShaderPanelBackground,
+    material_panel_edge => ShaderPanelBorder,
+    material_ref_row => ShaderRowReferenceBackground,
+    material_text => ShaderText,
+    menu_bar => MenuBarBackground,
+    /// Hover wash behind a row of a custom menu.
+    menu_row_hover => MenuBarItemHover,
+    /// Dims the window behind a modal panel.
+    modal_scrim => ModalBackdrop,
+    /// Colour for a tag or folder holding edits that are not written into the game.
+    /// The same goldenrod the workspace tab is tinted with.
+    modified_text => DiffModified,
+    /// An open folder's icon in the tag tree.
+    open_folder_icon => TreeFolderOpenIcon,
+    /// Errors in Chimp's document view and the Model Preview's panels.
+    panel_error_text => StatusError,
+    /// A sound player's playhead: the theme's highlight, blue in dark mode and
+    /// Baboon Orange in light, as the waveform's played part is.
+    playhead => AccentText,
+    /// The good-news banner's border.
+    port_good_edge => BannerSuccessBorder,
+    /// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
+    /// the window's own text colour.
+    port_good_fill => BannerSuccessBackground,
+    progress_fill => ProgressBar,
+    /// A progress bar's track and its fill.
+    progress_track => ProgressBackground,
+    /// A tag saved with a different layout than its definitions (the triangle,
+    /// and the "!" painted on it), and the header note on a tag whose edits have
+    /// nowhere to be written. Warning-coloured rather than error-coloured: nothing
+    /// is wrong, and the tag is fully editable.
+    read_only_badge => BadgeReadOnlyBackground,
+    read_only_badge_mark => BadgeReadOnlyIcon,
+    /// A reference to a tag that is not in the kit.
+    reference_missing_text => StatusError,
+    /// Colour for a value or element that is going away. Paired with a `-` marker,
+    /// so red and green never carry the meaning by themselves.
+    removed_text => DiffRemoved,
+    /// Background wash behind the shipped side of a diff, and behind the edited
+    /// side. Kept dark: the editor draws its own widgets on top, and a strong fill
+    /// would fight them rather than frame them.
+    removed_wash => DiffRemovedBackground,
+    /// Notes that an action will replace or lose something: mods, Chimp,
+    /// closing documents, container dumps.
+    replace_warning_text => StatusError,
+    /// Errors in the git review window.
+    review_error_text => StatusError,
+    row_type => RowBackground,
+    /// A save or close that failed, and a missing source folder.
+    save_error_text => StatusError,
+    search_active_match_bg => SearchMatchActiveBackground,
+    /// Background behind text matching a find, and behind the match the find
+    /// is on. Text over either is [`search_match_text`].
+    search_match_bg => SearchMatchBackground,
+    search_match_text => SearchMatchText,
+    /// A settings card, and one holding a setting that does not work.
+    settings_card_fill => SettingsCardBackground,
+    settings_card_invalid_fill => SettingsCardErrorBackground,
+    /// Settings that need attention.
+    settings_warning_text => StatusWarning,
+    /// Accent on a shader parameter edited away from its template's value.
+    shader_modified_accent => ShaderRowModifiedMarker,
+    /// The "T" and padlock of a shader row its template locks.
+    shader_template_locked => ActionDestructive,
+    /// The "T" beside a shader row its template supplies.
+    shader_template_supplied => StatusSuccess,
+    /// The outline of a slider's rail; none in dark themes.
+    slider_rail_edge => SliderRailBorder,
+    /// A dark-mode slider's rail: a see-through shade, so it sinks into
+    /// whatever it is drawn on, a card's header bar or its body.
+    slider_rail_fill => SliderRailBackground,
+    status_bar => StatusBarBackground,
+    /// A failure on the status line.
+    status_bar_error_text => StatusError,
+    status_bar_text => StatusBarText,
+    /// A caution on the status line.
+    status_bar_warning_text => StatusWarning,
+    subtle_dark => TextMuted,
+    tag_tab_active => TagTabActiveBackground,
+    /// The terminal pane's background, dark in both themes.
+    terminal_bg => TerminalBackground,
+    terminal_error_text => TerminalError,
+    terminal_success_text => TerminalSuccess,
+    /// Terminal text: ordinary lines, then warnings, errors and successes.
+    terminal_text => TerminalText,
+    terminal_warning_text => TerminalWarning,
+    text_dark => Text,
+    /// The strongest text colour: white on dark, black on light. For a hovered
+    /// splitter grip and the clear button's cross.
+    text_strong => TextStrong,
+    /// A rejected draft is visible for correction but is not part of the document.
+    unapplied_value_fill => StatusWarningBackground,
+    unapplied_value_text => StatusWarning,
+    /// A mod-export row with nothing to write.
+    unchanged_text => DiffUnchanged,
+    /// A shader parameter the template no longer uses.
+    unused_value_text => ActionDestructive,
+    /// A value lower than the other side's in a tag comparison.
+    value_decreased => ActionDestructive,
+    /// The welcome screen's left column, over the page. Dark mode shades it;
+    /// light mode lays a pale tint over it instead, so it stays light: sand in
+    /// the warm theme, the same lightness in grey in the classic one.
+    welcome_side_panel => WelcomePanelBackground,
 }
 
 /// Keep page content equally inset from its side and bottom borders.
@@ -693,206 +975,10 @@ pub(in crate::app) fn pane_content_margin() -> egui::Margin {
     egui::Margin { left: 10, right: 10, top: 8, bottom: 10 }
 }
 
-pub(in crate::app) fn foundation_input_edge() -> Color32 {
-    themes::color(themes::Token::InputBorder)
-}
-
-pub(in crate::app) fn text_dark() -> Color32 {
-    themes::color(themes::Token::Text)
-}
-
-pub(in crate::app) fn subtle_dark() -> Color32 {
-    themes::color(themes::Token::TextMuted)
-}
-
-/// Green for good news worth noticing in passing — an available update sitting
-/// in the status bar. Darkened for the light theme so it stays legible against
-/// a pale background.
-pub(in crate::app) fn good_news() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// Shared error fill for inputs: a subtle red tint in either theme.
-pub(in crate::app) fn invalid_value_fill() -> Color32 {
-    themes::color(themes::Token::StatusErrorBackground)
-}
-
-
-/// Text marking the part of a value that is wrong, legible on
-/// [`invalid_value_fill`] and on an ordinary value box.
-pub(in crate::app) fn invalid_value_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
 /// Keep an erroneous input's border red even when the input has focus.
 pub(in crate::app) fn invalid_value_stroke() -> Stroke {
     Stroke::new(1.0_f32, themes::color(themes::Token::StatusErrorBorder))
 }
-
-/// A rejected draft is visible for correction but is not part of the document.
-pub(in crate::app) fn unapplied_value_fill() -> Color32 {
-    themes::color(themes::Token::StatusWarningBackground)
-}
-
-pub(in crate::app) fn unapplied_value_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Formatting tags in string list text: `<color …>`, `<br/>`.
-pub(in crate::app) fn markup_tag_text() -> Color32 {
-    themes::color(themes::Token::SyntaxMarkupTag)
-}
-
-/// The underline under markup the game won't read the way it looks.
-pub(in crate::app) fn markup_warning_text() -> Color32 {
-    themes::color(themes::Token::SyntaxMarkupWarning)
-}
-
-pub(in crate::app) fn function_plot_bg() -> Color32 {
-    themes::color(themes::Token::GraphBackground)
-}
-
-pub(in crate::app) fn function_grid_line() -> Color32 {
-    themes::color(themes::Token::GraphGrid)
-}
-
-pub(in crate::app) fn field_label() -> Color32 {
-    themes::color(themes::Token::FieldLabelText)
-}
-
-pub(in crate::app) fn flag_panel() -> Color32 {
-    themes::color(themes::Token::FlagsBackground)
-}
-
-pub(in crate::app) fn flag_panel_edge() -> Color32 {
-    themes::color(themes::Token::FlagsBorder)
-}
-
-pub(in crate::app) fn flag_text() -> Color32 {
-    themes::color(themes::Token::FlagsText)
-}
-
-pub(in crate::app) fn foundation_flag_hover() -> Color32 {
-    themes::color(themes::Token::FlagsHover)
-}
-
-/// The material/shader pane's backing fill. A near-white one bled through
-/// every 1-2px gap between the dark grid's rows and cells in dark mode,
-/// outlining the whole editor; dark mode gets a soft grey in the same family
-/// as the grid lines instead.
-pub(in crate::app) fn material_panel() -> Color32 {
-    themes::color(themes::Token::ShaderPanelBackground)
-}
-
-pub(in crate::app) fn material_panel_edge() -> Color32 {
-    themes::color(themes::Token::ShaderPanelBorder)
-}
-/// A data row in the material editor, which is light in every theme, as Guerilla's is.
-pub(in crate::app) fn material_editor_data_row() -> Color32 {
-    themes::color(themes::Token::MaterialRowDataBackground)
-}
-
-/// A function row in the material editor.
-pub(in crate::app) fn material_editor_function_row() -> Color32 {
-    themes::color(themes::Token::MaterialRowFunctionBackground)
-}
-
-/// A value box at its default in the material editor.
-pub(in crate::app) fn material_editor_box() -> Color32 {
-    themes::color(themes::Token::MaterialBoxBackground)
-}
-
-/// The material editor's grid lines.
-pub(in crate::app) fn material_editor_grid() -> Color32 {
-    themes::color(themes::Token::MaterialGrid)
-}
-
-/// Outline of an input in the material editor and colour picker.
-pub(in crate::app) fn material_editor_input_edge() -> Color32 {
-    themes::color(themes::Token::MaterialInputBorder)
-}
-
-/// Text in the material editor.
-pub(in crate::app) fn material_editor_text() -> Color32 {
-    themes::color(themes::Token::MaterialText)
-}
-
-/// Secondary text in the material editor.
-pub(in crate::app) fn material_editor_muted_text() -> Color32 {
-    themes::color(themes::Token::MaterialTextMuted)
-}
-
-
-pub(in crate::app) fn disclosure_triangle_green() -> Color32 {
-    themes::color(themes::Token::TreeFolderOpenIcon)
-}
-
-pub(in crate::app) fn foundation_block_edge() -> Color32 {
-    themes::color(themes::Token::BlockBorder)
-}
-
-pub(in crate::app) fn browser_search_bg() -> Color32 {
-    themes::color(themes::Token::BrowserSearchBackground)
-}
-
-pub(in crate::app) fn browser_toolbar_bg() -> Color32 {
-    themes::color(themes::Token::BrowserToolbarBackground)
-}
-
-pub(in crate::app) fn browser_toolbar_active() -> Color32 {
-    themes::color(themes::Token::BrowserToolbarActiveBackground)
-}
-
-pub(in crate::app) fn context_menu_hover() -> Color32 {
-    themes::color(themes::Token::MenuHover)
-}
-
-pub(in crate::app) fn disclosure_triangle_blue() -> Color32 {
-    themes::color(themes::Token::TreeFolderClosedIcon)
-}
-
-pub(in crate::app) fn material_ref_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowReferenceBackground)
-}
-
-pub(in crate::app) fn material_numeric_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowNumericBackground)
-}
-
-pub(in crate::app) fn material_data_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowDataBackground)
-}
-
-pub(in crate::app) fn material_grid_light() -> Color32 {
-    themes::color(themes::Token::ShaderGrid)
-}
-
-pub(in crate::app) fn material_input_edge() -> Color32 {
-    themes::color(themes::Token::ShaderInputBorder)
-}
-
-pub(in crate::app) fn material_text() -> Color32 {
-    themes::color(themes::Token::ShaderText)
-}
-
-#[cfg(test)]
-pub(in crate::app) fn material_text_for_bg(bg: Color32) -> Color32 {
-    let luminance = 0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32;
-    if luminance < 128.0 {
-        Color32::from_gray(232)
-    } else {
-        Color32::from_gray(20)
-    }
-}
-
-pub(in crate::app) fn material_muted_text() -> Color32 {
-    themes::color(themes::Token::ShaderTextMuted)
-}
-
-pub(in crate::app) fn material_function_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowFunctionBackground)
-}
-
 
 /// Shared framed color preview for shader parameters and ordinary tag fields.
 pub(in crate::app) fn paint_color_preview(ui: &Ui, rect: egui::Rect, color: Color32) {
@@ -927,6 +1013,9 @@ pub(in crate::app) fn color_preview_button(ui: &mut Ui, size: Vec2, color: Color
 }
 
 pub(in crate::app) fn material_color_swatch_edge(color: Color32) -> Color32 {
+    // fixed: weighted in gamma space on purpose; the 80 and 188 thresholds
+    // were tuned against these sums, so a linear luminance would change which
+    // swatches get the light or dark edge.
     let luminance =
         0.2126 * color.r() as f32 + 0.7152 * color.g() as f32 + 0.0722 * color.b() as f32;
     if luminance < 80.0 {
@@ -938,155 +1027,20 @@ pub(in crate::app) fn material_color_swatch_edge(color: Color32) -> Color32 {
     }
 }
 
-pub(in crate::app) const MATERIAL_PARAMETER_SECTIONS: &[&str] = &[
-    "ALBEDO",
-    "BUMP_MAPPING",
-    "MATERIAL_MODEL",
-    "ENVIRONMENT_MAPPING",
-    "SELF_ILLUMINATION",
-    "ATMOSPHERE PROPERTIES",
-    "MISC",
-];
-
 // ---------------------------------------------------------------------------
 // Named colours that used to be written inline where they were drawn. Each
 // returns exactly what its call sites painted before; the names say what the
 // colour is for, so a later change to one role does not drag another along.
 // ---------------------------------------------------------------------------
 
-/// The strongest text colour: white on dark, black on light. For a hovered
-/// splitter grip and the clear button's cross.
-pub(in crate::app) fn text_strong() -> Color32 {
-    themes::color(themes::Token::TextStrong)
-}
-
-/// Hover wash behind a row of a custom menu.
-pub(in crate::app) fn menu_row_hover() -> Color32 {
-    themes::color(themes::Token::MenuBarItemHover)
-}
-
-/// Dims the window behind a modal panel.
-pub(in crate::app) fn modal_scrim() -> Color32 {
-    themes::color(themes::Token::ModalBackdrop)
-}
-
-
 /// The egui theme matching the app's.
 pub(in crate::app) fn egui_theme() -> egui::Theme {
     if is_dark_mode() { egui::Theme::Dark } else { egui::Theme::Light }
 }
 
-/// [`focused_tab_border`] for the visuals `ui` paints with.
-pub(in crate::app) fn focused_tab_border_in(_ui: &Ui) -> Color32 {
-    focused_tab_border()
-}
-
 // Diffs and edited tags.
 
-/// Colour for a tag that this workspace created, with no counterpart in the
-/// game. Paired with a `+` marker wherever it is used, so the meaning does not
-/// rest on colour alone.
-pub(in crate::app) fn added_text() -> Color32 {
-    themes::color(themes::Token::DiffAdded)
-}
-
-/// Background wash behind the shipped side of a diff, and behind the edited
-/// side. Kept dark: the editor draws its own widgets on top, and a strong fill
-/// would fight them rather than frame them.
-pub(in crate::app) fn removed_wash() -> Color32 {
-    themes::color(themes::Token::DiffRemovedBackground)
-}
-
-pub(in crate::app) fn added_wash() -> Color32 {
-    themes::color(themes::Token::DiffAddedBackground)
-}
-
-/// Colour for a value or element that is going away. Paired with a `-` marker,
-/// so red and green never carry the meaning by themselves.
-pub(in crate::app) fn removed_text() -> Color32 {
-    themes::color(themes::Token::DiffRemoved)
-}
-
-/// Colour for a tag or folder holding edits that are not written into the game.
-/// The same goldenrod the workspace tab is tinted with.
-pub(in crate::app) fn modified_text() -> Color32 {
-    themes::color(themes::Token::DiffModified)
-}
-
-/// A mod-export row with nothing to write.
-pub(in crate::app) fn unchanged_text() -> Color32 {
-    themes::color(themes::Token::DiffUnchanged)
-}
-
-/// The goldenrod a Chimp document tab is tinted toward while it has unsaved
-/// edits.
-pub(in crate::app) fn dirty_tab_tint() -> Color32 {
-    themes::color(themes::Token::TabModifiedTint)
-}
-
-/// Accent on a shader parameter edited away from its template's value.
-pub(in crate::app) fn shader_modified_accent() -> Color32 {
-    themes::color(themes::Token::ShaderRowModifiedMarker)
-}
-
-/// A value lower than the other side's in a tag comparison.
-pub(in crate::app) fn value_decreased() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// A tick for two things that match: an identical tag, a finished step.
-pub(in crate::app) fn match_tick() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// An open folder's icon in the tag tree.
-pub(in crate::app) fn open_folder_icon() -> Color32 {
-    themes::color(themes::Token::TreeFolderOpenIcon)
-}
-
-/// Icons for actions that remove something: Clear, Delete, Remove.
-pub(in crate::app) fn destructive_icon() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// The "T" beside a shader row its template supplies.
-pub(in crate::app) fn shader_template_supplied() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// The "T" and padlock of a shader row its template locks.
-pub(in crate::app) fn shader_template_locked() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// A shader parameter the template no longer uses.
-pub(in crate::app) fn unused_value_text() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
 // Badges, highlights and markers.
-
-/// The four-character group badge beside a tag in the tree.
-// A tag group's badge in Groups view: slate in dark mode, a pale slate in
-// light mode.
-pub(in crate::app) fn group_badge_fill() -> Color32 {
-    themes::color(themes::Token::BadgeBackground)
-}
-
-pub(in crate::app) fn group_badge_edge() -> Color32 {
-    themes::color(themes::Token::BadgeBorder)
-}
-
-pub(in crate::app) fn group_badge_text() -> Color32 {
-    themes::color(themes::Token::BadgeText)
-}
-
-/// The welcome screen's left column, over the page. Dark mode shades it;
-/// light mode lays a pale tint over it instead, so it stays light: sand in
-/// the warm theme, the same lightness in grey in the classic one.
-pub(in crate::app) fn welcome_side_panel() -> Color32 {
-    themes::color(themes::Token::WelcomePanelBackground)
-}
 
 /// A navigation section's title (Favorites, Shortcuts, Recents) beside its
 /// `accent` icon. Light mode writes it in the text colour, since a pale
@@ -1096,66 +1050,10 @@ pub(in crate::app) fn navigation_title_text(accent: Color32) -> Color32 {
     if is_dark_mode() { accent } else { text_dark() }
 }
 
-/// A favourite's filled star.
-pub(in crate::app) fn favourite_star() -> Color32 {
-    themes::color(themes::Token::FavouriteIcon)
-}
-
-/// Marks string rows waiting to be pasted: cut rows, then copied rows.
-pub(in crate::app) fn clipboard_cut_mark() -> Color32 {
-    themes::color(themes::Token::ClipboardCutBorder)
-}
-
-pub(in crate::app) fn clipboard_copy_mark() -> Color32 {
-    themes::color(themes::Token::ClipboardCopyBorder)
-}
-
 /// Text naming copied or cut rows, in their mark's hue: halfway to the text
 /// colour, so a bright yellow or blue still reads on a footer.
 pub(in crate::app) fn clipboard_mark_text(mark: Color32) -> Color32 {
     mark.lerp_to_gamma(text_dark(), 0.5)
-}
-
-/// Background behind text matching a find, and behind the match the find
-/// is on. Text over either is [`search_match_text`].
-pub(in crate::app) fn search_match_bg() -> Color32 {
-    themes::color(themes::Token::SearchMatchBackground)
-}
-
-pub(in crate::app) fn search_active_match_bg() -> Color32 {
-    themes::color(themes::Token::SearchMatchActiveBackground)
-}
-
-pub(in crate::app) fn search_match_text() -> Color32 {
-    themes::color(themes::Token::SearchMatchText)
-}
-
-/// The glow behind a block a reference jump landed on.
-pub(in crate::app) fn jump_glow() -> Color32 {
-    themes::color(themes::Token::BlockJumpHighlight)
-}
-
-/// The blue "?" beside a field name with documentation.
-pub(in crate::app) fn help_cue() -> Color32 {
-    themes::color(themes::Token::FieldHelpText)
-}
-
-/// A tag saved with a different layout than its definitions (the triangle,
-/// and the "!" painted on it), and the header note on a tag whose edits have
-/// nowhere to be written. Warning-coloured rather than error-coloured: nothing
-/// is wrong, and the tag is fully editable.
-pub(in crate::app) fn read_only_badge() -> Color32 {
-    themes::color(themes::Token::BadgeReadOnlyBackground)
-}
-
-pub(in crate::app) fn read_only_badge_mark() -> Color32 {
-    themes::color(themes::Token::BadgeReadOnlyIcon)
-}
-
-/// The filled Import button on the Blam! surface: dark green with white text
-/// in both themes.
-pub(in crate::app) fn import_button_fill() -> Color32 {
-    themes::color(themes::Token::ButtonPrimaryBackground)
 }
 
 // Function graphs.
@@ -1178,110 +1076,9 @@ pub(in crate::app) fn graph_curve_fill(graph: usize) -> Color32 {
     })
 }
 
-/// A property's Output panel, a neutral partner to the curve fills its
-/// Input and Range panels use.
-pub(in crate::app) fn graph_output_fill() -> Color32 {
-    themes::color(themes::Token::GraphOutputFill)
-}
-
-/// The box a function graph sits in.
-pub(in crate::app) fn graph_container_fill() -> Color32 {
-    themes::color(themes::Token::GraphContainerBackground)
-}
-
-/// The band a function's exclusion range covers, and its edges.
-pub(in crate::app) fn graph_band_fill() -> Color32 {
-    themes::color(themes::Token::GraphBandBackground)
-}
-
-pub(in crate::app) fn graph_band_edge() -> Color32 {
-    themes::color(themes::Token::GraphBandBorder)
-}
-
 // Terminal, progress and help.
 
-/// The terminal pane's background, dark in both themes.
-pub(in crate::app) fn terminal_bg() -> Color32 {
-    themes::color(themes::Token::TerminalBackground)
-}
-
-/// Terminal text: ordinary lines, then warnings, errors and successes.
-pub(in crate::app) fn terminal_text() -> Color32 {
-    themes::color(themes::Token::TerminalText)
-}
-
-pub(in crate::app) fn terminal_warning_text() -> Color32 {
-    themes::color(themes::Token::TerminalWarning)
-}
-
-pub(in crate::app) fn terminal_error_text() -> Color32 {
-    themes::color(themes::Token::TerminalError)
-}
-
-pub(in crate::app) fn terminal_success_text() -> Color32 {
-    themes::color(themes::Token::TerminalSuccess)
-}
-
-/// A dark-mode slider's rail: a see-through shade, so it sinks into
-/// whatever it is drawn on, a card's header bar or its body.
-pub(in crate::app) fn slider_rail_fill() -> Color32 {
-    themes::color(themes::Token::SliderRailBackground)
-}
-
-/// The outline of a slider's rail; none in dark themes.
-pub(in crate::app) fn slider_rail_edge() -> Color32 {
-    themes::color(themes::Token::SliderRailBorder)
-}
-
-/// The loading animation's brightest strokes.
-pub(in crate::app) fn loading_primary() -> Color32 {
-    themes::color(themes::Token::LoadingPrimary)
-}
-
-/// The loading animation's middle strokes.
-pub(in crate::app) fn loading_secondary() -> Color32 {
-    themes::color(themes::Token::LoadingSecondary)
-}
-
-/// The loading animation's faint lines.
-pub(in crate::app) fn loading_lines() -> Color32 {
-    themes::color(themes::Token::LoadingLines)
-}
-
-/// The well inside a checked checkbox or radio button.
-pub(in crate::app) fn control_well() -> Color32 {
-    themes::color(themes::Token::ControlWell)
-}
-
-/// A destructive button's accent: the red of the Garbage and Close Tab icons.
-pub(in crate::app) fn button_destructive_accent() -> Color32 {
-    themes::color(themes::Token::ButtonDestructive)
-}
-
-/// A progress bar's track and its fill.
-pub(in crate::app) fn progress_track() -> Color32 {
-    themes::color(themes::Token::ProgressBackground)
-}
-
-pub(in crate::app) fn progress_fill() -> Color32 {
-    themes::color(themes::Token::ProgressBar)
-}
-
-/// Behind a block of script in the help window.
-pub(in crate::app) fn help_code_bg() -> Color32 {
-    themes::color(themes::Token::CodeBackground)
-}
-
 // Settings cards.
-
-/// A settings card, and one holding a setting that does not work.
-pub(in crate::app) fn settings_card_fill() -> Color32 {
-    themes::color(themes::Token::SettingsCardBackground)
-}
-
-pub(in crate::app) fn settings_card_invalid_fill() -> Color32 {
-    themes::color(themes::Token::SettingsCardErrorBackground)
-}
 
 /// Widgets inside a light settings card get opaque fills over the card's
 /// tint, so they read as they do elsewhere; dark cards keep the default.
@@ -1320,34 +1117,22 @@ pub(in crate::app) fn json_syntax_colors() -> JsonSyntaxColors {
 
 // Bitmap channel buttons.
 
-/// A bitmap channel toggle when on: its 40% fill and its icon colour. The
-/// premultiplied values are deliberate: `from_rgba_unmultiplied` converts
-/// saturated colours through linear space, which looks much brighter than a
-/// restrained UI fill.
+/// A bitmap channel toggle when on: its 40% fill and its outline, from the
+/// `bitmap.channel.*` tokens. The built-in fills are written premultiplied
+/// at 40% (`#FF000066` is `(102, 0, 0, 102)`): `from_rgba_unmultiplied`
+/// converts saturated colours through linear space, which looks much
+/// brighter than a restrained UI fill. Any icon but the four channels gets
+/// nothing.
 pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color32) {
-    match icon {
-        ButtonIcon::ChannelRed => (
-            Color32::from_rgba_premultiplied(102, 0, 0, 102),
-            Color32::from_rgb(255, 0, 0),
-        ),
-        ButtonIcon::ChannelGreen => (
-            Color32::from_rgba_premultiplied(0, 102, 0, 102),
-            Color32::from_rgb(0, 255, 0),
-        ),
-        ButtonIcon::ChannelBlue => (
-            Color32::from_rgba_premultiplied(0, 0, 102, 102),
-            Color32::from_rgb(0, 0, 255),
-        ),
-        ButtonIcon::ChannelAlpha if is_dark_mode() => (
-            Color32::from_rgba_premultiplied(102, 102, 102, 102),
-            Color32::WHITE,
-        ),
-        ButtonIcon::ChannelAlpha => (
-            Color32::from_rgba_premultiplied(0, 0, 0, 102),
-            Color32::BLACK,
-        ),
-        _ => (Color32::TRANSPARENT, Color32::TRANSPARENT),
-    }
+    use themes::Token as T;
+    let (fill, border) = match icon {
+        ButtonIcon::ChannelRed => (T::BitmapChannelRedBackground, T::BitmapChannelRedBorder),
+        ButtonIcon::ChannelGreen => (T::BitmapChannelGreenBackground, T::BitmapChannelGreenBorder),
+        ButtonIcon::ChannelBlue => (T::BitmapChannelBlueBackground, T::BitmapChannelBlueBorder),
+        ButtonIcon::ChannelAlpha => (T::BitmapChannelAlphaBackground, T::BitmapChannelAlphaBorder),
+        _ => return (Color32::TRANSPARENT, Color32::TRANSPARENT),
+    };
+    (themes::color(fill), themes::color(border))
 }
 
 // Statuses. Every error, warning and success message shares one of three
@@ -1356,159 +1141,9 @@ pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color
 // Warnings that something will be lost or overwritten were red before the
 // colours were shared, so they keep the error red rather than amber.
 
-/// Warnings in the import, compatibility and cache windows.
-pub(in crate::app) fn import_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Notes that an action will replace or lose something: mods, Chimp,
-/// closing documents, container dumps.
-pub(in crate::app) fn replace_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in Chimp's property editor and save dialog.
-pub(in crate::app) fn chimp_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A save or close that failed, and a missing source folder.
-pub(in crate::app) fn save_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Saving over the installed game's containers.
-pub(in crate::app) fn installed_overwrite_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in Chimp's document view and the Model Preview's panels.
-pub(in crate::app) fn panel_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A bitmap that could not be shown.
-pub(in crate::app) fn bitmap_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A game's placeholder badge in Port Tags, until each game has its own
-/// engine icon.
-pub(in crate::app) fn game_badge_fill() -> Color32 {
-    themes::color(themes::Token::BadgeGameBackground)
-}
-
 /// The placeholder badge's label.
 pub(in crate::app) fn game_badge_text() -> Color32 {
     Color32::WHITE // fixed: white reads on the badge's blue in both themes
-}
-
-/// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
-/// the window's own text colour.
-pub(in crate::app) fn port_good_fill() -> Color32 {
-    themes::color(themes::Token::BannerSuccessBackground)
-}
-
-/// The good-news banner's border.
-pub(in crate::app) fn port_good_edge() -> Color32 {
-    themes::color(themes::Token::BannerSuccessBorder)
-}
-
-/// The banner across a tag whose file changed on disk while it had unsaved
-/// edits: an amber wash behind the pane's own text colour.
-pub(in crate::app) fn disk_banner_fill() -> Color32 {
-    themes::color(themes::Token::BannerWarningBackground)
-}
-
-/// The changed-on-disk banner's border.
-pub(in crate::app) fn disk_banner_edge() -> Color32 {
-    themes::color(themes::Token::BannerWarningBorder)
-}
-
-/// The changed-on-disk banner's warning icon.
-pub(in crate::app) fn disk_banner_icon() -> Color32 {
-    themes::color(themes::Token::BannerWarningIcon)
-}
-
-/// The banner across a tag whose file was deleted: a red wash behind the
-/// pane's own text colour.
-pub(in crate::app) fn disk_missing_fill() -> Color32 {
-    themes::color(themes::Token::BannerErrorBackground)
-}
-
-/// The deleted-file banner's border.
-pub(in crate::app) fn disk_missing_edge() -> Color32 {
-    themes::color(themes::Token::BannerErrorBorder)
-}
-
-/// The deleted-file banner's warning icon, and the dot on its tag's tab.
-pub(in crate::app) fn disk_missing_icon() -> Color32 {
-    themes::color(themes::Token::BannerErrorIcon)
-}
-
-/// Read-only and missing notes in Chimp's headers and the New Tag window.
-pub(in crate::app) fn header_notice_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// A browser filter that cannot match as typed.
-pub(in crate::app) fn filter_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Settings that need attention.
-pub(in crate::app) fn settings_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Expert mode's note in the reference picker.
-pub(in crate::app) fn expert_mode_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// A drop target that will take what is dragged over it, and a search's
-/// result count.
-pub(in crate::app) fn accept_text() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// The Add icon on a shortcut row.
-pub(in crate::app) fn add_icon() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// Errors and archive names in Chimp's browser.
-pub(in crate::app) fn chimp_browser_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-pub(in crate::app) fn chimp_archive_text() -> Color32 {
-    themes::color(themes::Token::ChimpArchiveText)
-}
-
-/// Untyped bytes Chimp keeps read-only.
-pub(in crate::app) fn chimp_raw_value_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Errors in the git review window.
-pub(in crate::app) fn review_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in the first-run window.
-pub(in crate::app) fn first_run_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A reference to a tag that is not in the kit.
-pub(in crate::app) fn reference_missing_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// An error message in a window.
-pub(in crate::app) fn error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
 }
 
 /// How long a status message stays on the status line before it clears.
@@ -1518,9 +1153,90 @@ pub(in crate::app) const STATUS_LINGER_SECS: f64 = 5.0;
 
 pub(in crate::app) const FOUNDATION_LABEL_WIDTH: f32 = 280.0;
 
+/// A keyword pill's colours, from its Manage Keywords colour.
+pub(in crate::app) struct KeywordPillColours {
+    pub(in crate::app) fill: Color32,
+    pub(in crate::app) border: Color32,
+    pub(in crate::app) dot: Color32,
+    pub(in crate::app) text: Color32,
+}
+
+/// A keyword pill's colours: its colour's `keyword.*` token tints the fill
+/// and border and colours the dot (the built-in dark theme's hues are darker
+/// than the light ones'). No colour is grey, so every pill has the same dot
+/// and border.
+pub(in crate::app) fn keyword_pill_colours(
+    colour: Option<crate::core::keyword_catalog::KeywordColour>,
+) -> KeywordPillColours {
+    use crate::core::keyword_catalog::KeywordColour as K;
+    let mix = |base: Color32, over: Color32, amount: f32| {
+        let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+        Color32::from_rgb(
+            channel(base.r(), over.r()),
+            channel(base.g(), over.g()),
+            channel(base.b(), over.b()),
+        )
+    };
+    let background = editor_bg();
+    let colour = colour.unwrap_or(K::Grey);
+    let dark = is_dark_mode();
+    let hue = themes::color(match colour {
+        K::Red => themes::Token::KeywordRed,
+        K::Orange => themes::Token::KeywordOrange,
+        K::Yellow => themes::Token::KeywordYellow,
+        K::Green => themes::Token::KeywordGreen,
+        K::Teal => themes::Token::KeywordTeal,
+        K::Blue => themes::Token::KeywordBlue,
+        K::Purple => themes::Token::KeywordPurple,
+        K::Pink => themes::Token::KeywordPink,
+        K::Grey => themes::Token::KeywordGrey,
+    });
+    if dark {
+        KeywordPillColours {
+            fill: mix(background, hue, 0.32),
+            border: mix(background, hue, 0.58),
+            dot: hue,
+            text: mix(Color32::from_rgb(240, 240, 240), hue, 0.18),
+        }
+    } else {
+        KeywordPillColours {
+            fill: mix(background, hue, 0.38),
+            border: mix(hue, Color32::from_rgb(96, 88, 84), 0.45),
+            dot: hue,
+            text: mix(Color32::from_rgb(44, 40, 38), hue, 0.22),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swatch's checker is the background and one repeating textured
+    /// rect, however large the swatch, with its tiles counted from the
+    /// swatch's corner; the texture is uploaded once.
+    #[test]
+    fn the_alpha_checker_is_one_textured_rect_over_the_background() {
+        let ctx = egui::Context::default();
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(84.0, 268.0));
+            paint_alpha_checkerboard(ui.painter(), rect);
+            paint_alpha_checkerboard(ui.painter(), rect);
+        });
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 2, "one textured rect per swatch");
+        assert_eq!(meshes[0].texture_id, meshes[1].texture_id, "one texture, uploaded once");
+        let uvs: Vec<_> = meshes[0].vertices.iter().map(|vertex| vertex.uv).collect();
+        assert!(uvs.contains(&egui::pos2(0.0, 0.0)), "tiles start at the swatch's corner: {uvs:?}");
+        assert!(uvs.contains(&egui::pos2(84.0 / 8.0, 268.0 / 8.0)), "{uvs:?}");
+    }
 
     /// Rename and Import pass a right-aligned row directly to the footer;
     /// its height must follow the buttons, even in a tall popup.
@@ -1663,15 +1379,7 @@ mod tests {
 
     /// WCAG contrast ratio between two opaque colors.
     fn contrast(a: Color32, b: Color32) -> f32 {
-        let luminance = |c: Color32| {
-            let channel = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-        };
-        let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
-        x.max(y) / x.min(y)
+        themes::color_math::srgb_contrast([a.r(), a.g(), a.b()], [b.r(), b.g(), b.b()])
     }
 
     const THEMES: [themes::BuiltIn; 3] = themes::BuiltIn::ALL;
@@ -1785,21 +1493,6 @@ mod tests {
             assert_eq!(selection.bg_fill, Color32::from_rgb(146, 192, 226));
             assert_eq!(selection.stroke.color, Color32::from_rgb(38, 63, 78));
         });
-    }
-
-    // Unit tests for shared visual-style helpers.
-    // It owns test-only characterization and does not participate in runtime application behavior.
-
-    #[test]
-    fn material_text_for_bg_chooses_contrasting_foreground() {
-        assert_eq!(
-            material_text_for_bg(Color32::from_rgb(42, 43, 41)),
-            Color32::from_gray(232)
-        );
-        assert_eq!(
-            material_text_for_bg(Color32::from_rgb(232, 191, 171)),
-            Color32::from_gray(20)
-        );
     }
 
     #[test]
@@ -2022,67 +1715,46 @@ mod tests {
         assert_eq!(visuals.widgets.active.expansion, 1.0);
         assert!(matches!(visuals.handle_shape, egui::style::HandleShape::Circle));
     }
-}
 
-/// A keyword pill's colours, from its Manage Keywords colour.
-pub(in crate::app) struct KeywordPillColours {
-    pub(in crate::app) fill: Color32,
-    pub(in crate::app) border: Option<Color32>,
-    pub(in crate::app) dot: Option<Color32>,
-    pub(in crate::app) text: Color32,
-}
-
-/// A keyword pill's colours: its colour tints the fill and border and
-/// colours the dot, a darker version of each colour for dark mode. No colour
-/// is grey, so every pill has the same dot and border.
-pub(in crate::app) fn keyword_pill_colours(
-    colour: Option<crate::core::keyword_catalog::KeywordColour>,
-) -> KeywordPillColours {
-    use crate::core::keyword_catalog::KeywordColour as K;
-    let mix = |base: Color32, over: Color32, amount: f32| {
-        let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-        Color32::from_rgb(
-            channel(base.r(), over.r()),
-            channel(base.g(), over.g()),
-            channel(base.b(), over.b()),
-        )
-    };
-    let background = editor_bg();
-    let colour = colour.unwrap_or(K::Grey);
-    let dark = is_dark_mode();
-    let hue = match (colour, dark) {
-        (K::Red, false) => Color32::from_rgb(238, 120, 120),
-        (K::Orange, false) => Color32::from_rgb(238, 170, 112),
-        (K::Yellow, false) => Color32::from_rgb(230, 208, 104),
-        (K::Green, false) => Color32::from_rgb(112, 212, 112),
-        (K::Teal, false) => Color32::from_rgb(104, 214, 186),
-        (K::Blue, false) => Color32::from_rgb(120, 170, 238),
-        (K::Purple, false) => Color32::from_rgb(170, 136, 238),
-        (K::Pink, false) => Color32::from_rgb(236, 128, 200),
-        (K::Grey, false) => Color32::from_rgb(172, 172, 172),
-        (K::Red, true) => Color32::from_rgb(204, 72, 72),
-        (K::Orange, true) => Color32::from_rgb(204, 128, 64),
-        (K::Yellow, true) => Color32::from_rgb(192, 170, 64),
-        (K::Green, true) => Color32::from_rgb(72, 172, 72),
-        (K::Teal, true) => Color32::from_rgb(64, 172, 140),
-        (K::Blue, true) => Color32::from_rgb(72, 132, 204),
-        (K::Purple, true) => Color32::from_rgb(132, 98, 204),
-        (K::Pink, true) => Color32::from_rgb(192, 72, 142),
-        (K::Grey, true) => Color32::from_rgb(128, 128, 128),
-    };
-    if dark {
-        KeywordPillColours {
-            fill: mix(background, hue, 0.32),
-            border: Some(mix(background, hue, 0.58)),
-            dot: Some(hue),
-            text: mix(Color32::from_rgb(240, 240, 240), hue, 0.18),
-        }
-    } else {
-        KeywordPillColours {
-            fill: mix(background, hue, 0.38),
-            border: Some(mix(hue, Color32::from_rgb(96, 88, 84), 0.45)),
-            dot: Some(hue),
-            text: mix(Color32::from_rgb(44, 40, 38), hue, 0.22),
-        }
+    /// A footer band fills from the window frame's left edge to its right,
+    /// through the side margins, and its controls stay inside the margins.
+    /// A band painted over the row alone (the disagreeing case) would start
+    /// at the content's left edge, `WINDOW_SIDE_MARGIN.left` further in.
+    #[test]
+    fn a_window_footer_band_reaches_the_frame_through_the_side_margins() {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        let (mut content, mut button) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        // A window lays itself out unseen on its first pass and paints from
+        // its second, without fading in, so the band shows in its own colour.
+        let mut pass = || {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::Window::new("Footer")
+                    .title_bar(false)
+                    .fade_in(false)
+                    .frame(side_margin_window_frame(ui.ctx()))
+                    .default_width(300.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
+                        content = ui.max_rect();
+                        button = window_footer_band(ui, 40.0, |ui| ui.button("Cancel").rect).inner;
+                    });
+            })
+        };
+        pass();
+        let output = pass();
+        let band = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == foundation_block_bar() => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the footer band is painted");
+        let side = f32::from(WINDOW_SIDE_MARGIN.left);
+        assert_eq!(band.left(), content.left() - side);
+        assert_eq!(band.right(), content.right() + side);
+        assert_eq!(band.height(), 40.0);
+        assert!(button.right() <= content.right(), "the band's controls left the margins");
     }
 }

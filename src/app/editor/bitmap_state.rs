@@ -151,8 +151,13 @@ pub(in crate::app) struct BitmapPreviewState {
     pub(in crate::app) decoded_for: Option<(usize, usize)>,
     /// The image and mip `decoding` is of.
     pub(in crate::app) decoding_for: Option<(usize, usize)>,
+    /// The document id and revision `decoded` was read from. An edit (an
+    /// image deleted or added, its format or size changed, pixels pasted)
+    /// moves the revision, and the selected image is decoded again.
+    pub(in crate::app) decoded_stamp: Option<(u64, u64)>,
+    /// The document id and revision `decoding` was read from.
+    pub(in crate::app) decoding_stamp: Option<(u64, u64)>,
     pub(in crate::app) texture: Option<egui::TextureHandle>,
-    pub(in crate::app) checker_texture: Option<egui::TextureHandle>,
     pub(in crate::app) texture_dirty: bool,
     pub(in crate::app) zoom: f32,
     /// Pan offset of the image center relative to the canvas center, in
@@ -208,6 +213,17 @@ pub(in crate::app) struct SpriteSelection {
     pub(in crate::app) frame: Option<usize>,
 }
 
+/// What one draw picked in the Sequences sidebar or on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SpritePick {
+    /// Nothing: the selection stays as it is.
+    Keep,
+    /// A sequence card's Reset: nothing is selected.
+    Clear,
+    /// A sequence, or one frame of it.
+    Select(SpriteSelection),
+}
+
 /// A sequence playing from `frame` at `started`, in seconds of UI time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct SpritePlayback {
@@ -229,8 +245,9 @@ impl Default for BitmapPreviewState {
             decoding: None,
             decoded_for: None,
             decoding_for: None,
+            decoded_stamp: None,
+            decoding_stamp: None,
             texture: None,
-            checker_texture: None,
             texture_dirty: true,
             zoom: 1.0,
             pan: Vec2::ZERO,

@@ -1,7 +1,8 @@
 //! Resolving a render method: Reach's references and version update, embedded methods and their maps.
 
-use super::super::super::{ResolveCaches, TagReader, TagStruct};
-use super::bitmap::{Gen3Bitmap, gen3_image, read_gen3_bitmap};
+use crate::app::model_preview::load::TagReader;
+use blam_tags::TagStruct;
+use super::bitmap::{Gen3Bitmap, read_gen3_bitmap};
 use super::{Gen3Material, Gen3Pass, Gen3Texture, Sampler, SamplerKind};
 use blam_tags::render_method::{
     BitmapAddressMode, BitmapFilterMode, ParameterSource, RenderMethod, RenderMethodDefinition,
@@ -41,7 +42,7 @@ pub(in crate::app::model_preview) fn reference_shader(
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| {
             let extension = blam_tags::paths::group_tag_to_extension(*group)?;
-            let tag = reader.load(path, extension, &group.to_be_bytes()).ok()?;
+            let tag = reader.load(path, extension, group.to_be_bytes()).ok()?;
             let mut reference = RenderMethod::from_tag(&tag).ok()?;
             shader_version_update(&mut reference, definition);
             Some(Arc::new(reference))
@@ -57,7 +58,11 @@ pub(in crate::app::model_preview) fn resolve_embedded_method(
     let mut method = RenderMethod::from_struct(&shader).ok()?;
     let definition = reader.render_method_definition(&method.definition_path)?;
     if reader.rules().gen3.reference_shaders {
-        let reference = reference_shader(reader, &method, "", &definition, &mut HashMap::new());
+        // The same definition brings a reference shader up the same way, so
+        // the load keeps what each definition's methods read.
+        let mut cache = reader.embedded_reference_shaders(&method.definition_path);
+        let reference = reference_shader(reader, &method, "", &definition, &mut cache);
+        drop(cache);
         method.apply_reference_shader(&definition, reference.as_deref());
     }
     let resolved = ResolvedRenderMethod::resolve(&method, &definition, |option_path| {
@@ -99,7 +104,6 @@ pub(super) fn default_environment_maps(
     reader: &TagReader,
     pass: &Gen3Pass,
     material: &mut Gen3Material,
-    caches: &mut ResolveCaches,
 ) {
     const DEFAULT_CUBE: &str = "shaders\\default_bitmaps\\bitmaps\\default_dynamic_cube_map";
     for (uniform, _) in &pass.textures {
@@ -116,7 +120,7 @@ pub(super) fn default_environment_maps(
             continue;
         }
         let Some((image, texels, mips)) =
-            gen3_image(reader, DEFAULT_CUBE, 0, SamplerKind::Cube, caches)
+            read_gen3_bitmap(reader, DEFAULT_CUBE, 0, SamplerKind::Cube)
         else {
             continue;
         };
@@ -124,13 +128,6 @@ pub(super) fn default_environment_maps(
             address: [BitmapAddressMode::Clamp; 2],
             filter: BitmapFilterMode::Trilinear,
         };
-        material.textures.push(Gen3Texture {
-            uniform: uniform.clone(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames: Vec::new(),
-        });
+        material.textures.push(Gen3Texture::sampled(uniform.clone(), image, texels, mips, Some(sampler)));
     }
 }

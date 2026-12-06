@@ -13,6 +13,7 @@ pub(super) mod flags;
 pub(in crate::app::model_preview) mod frame;
 pub(super) mod functions;
 pub(super) mod lights;
+pub(super) mod options;
 pub(in crate::app::model_preview) mod markers;
 pub(in crate::app::model_preview) mod object;
 pub(in crate::app::model_preview) mod overlays;
@@ -40,7 +41,7 @@ pub(crate) struct CeMaterialLook {
     pub permutation: usize,
 }
 
-impl super::RenderModelPreviewMaterial {
+impl crate::app::model_preview::data::RenderModelPreviewMaterial {
     /// Whether it is drawn over the whole of its object from no batch of its
     /// own: Halo CE's `modifier shader`.
     pub(in crate::app::model_preview) fn overlays_object(&self) -> bool {

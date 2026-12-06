@@ -92,8 +92,8 @@ pub(in crate::app) struct Waveform {
 }
 
 impl Waveform {
-    /// Summarise `pcm`. One pass over the samples; run it off the UI thread
-    /// for anything long.
+    /// Summarise `pcm`: one strided pass over the samples per channel, then
+    /// one over the fine blocks. Run it off the UI thread for anything long.
     pub(in crate::app) fn new(pcm: Arc<DecodedPcm>) -> Self {
         let channels = pcm.channels as usize;
         let frames = pcm.frame_count();
@@ -186,9 +186,10 @@ impl Waveform {
 }
 
 /// The usual label for each channel of a `channels`-channel layout, in WAVE
-/// order (which FMOD, Wwise and the Halo encoders all keep).
-pub(in crate::app) fn channel_labels(channels: u16) -> Vec<String> {
-    let named: &[&str] = match channels {
+/// order (which FMOD, Wwise and the Halo encoders all keep). Borrowed where
+/// the layout names them, as it is drawn with every waveform frame.
+pub(in crate::app) fn channel_labels(channels: u16) -> Vec<std::borrow::Cow<'static, str>> {
+    let named: &[&'static str] = match channels {
         1 => &["M"],
         2 => &["L", "R"],
         3 => &["L", "R", "C"],
@@ -199,9 +200,11 @@ pub(in crate::app) fn channel_labels(channels: u16) -> Vec<String> {
         _ => &[],
     };
     if named.len() == channels as usize {
-        named.iter().map(|label| (*label).to_owned()).collect()
+        named.iter().map(|label| std::borrow::Cow::Borrowed(*label)).collect()
     } else {
-        (1..=channels).map(|channel| channel.to_string()).collect()
+        (1..=channels)
+            .map(|channel| std::borrow::Cow::Owned(channel.to_string()))
+            .collect()
     }
 }
 

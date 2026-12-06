@@ -15,6 +15,7 @@ pub(in crate::app::model_preview) unsafe fn link(
     stages: &[(u32, &str)],
     attributes: &[(u32, &str)],
 ) -> Result<glow::NativeProgram, String> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::with_capacity(stages.len());
@@ -81,13 +82,29 @@ mod gl_tests {
     /// with every name they made deleted.
     #[test]
     fn link_cleans_up_after_a_failed_stage_and_a_failed_link() {
-        const VERTEX: &str = "#version 410\nin vec2 a;\nout vec2 v;\nvoid main() { v = a; gl_Position = vec4(a, 0.0, 1.0); }\n";
-        const FRAGMENT: &str = "#version 410\nin vec2 v;\nout vec4 colour;\nvoid main() { colour = vec4(v, 0.0, 1.0); }\n";
-        const UNMATCHED: &str = "#version 410\nin vec3 elsewhere;\nout vec4 colour;\nvoid main() { colour = vec4(elsewhere, 1.0); }\n";
+        const VERTEX: &str = concat!(
+            "#version 410\n",
+            "in vec2 a;\n",
+            "out vec2 v;\n",
+            "void main() { v = a; gl_Position = vec4(a, 0.0, 1.0); }\n",
+        );
+        const FRAGMENT: &str = concat!(
+            "#version 410\n",
+            "in vec2 v;\n",
+            "out vec4 colour;\n",
+            "void main() { colour = vec4(v, 0.0, 1.0); }\n",
+        );
+        const UNMATCHED: &str = concat!(
+            "#version 410\n",
+            "in vec3 elsewhere;\n",
+            "out vec4 colour;\n",
+            "void main() { colour = vec4(elsewhere, 1.0); }\n",
+        );
         let gl = headless_gl();
         // Shaders and programs share one run of names, from 1.
         let held = |gl: &glow::Context| -> Vec<u32> {
             (1..=32u32)
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 .filter(|name| unsafe {
                     let name = std::num::NonZeroU32::new(*name).unwrap();
                     gl.is_shader(glow::NativeShader(name))
@@ -95,6 +112,7 @@ mod gl_tests {
                 })
                 .collect()
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let program = link(
                 &gl,

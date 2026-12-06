@@ -1,27 +1,8 @@
 //! Source selection and results for comparing a tag with another tag.
 
 use super::*;
+use crate::app::ui_kit::text_fit::{truncate_end, truncate_start};
 use std::path::{Path, PathBuf};
-
-/// `text`, cut from the start with an ellipsis until `measure` says it fits.
-pub(in crate::app) fn truncate_start(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= max_width {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut low = 0;
-    let mut high = chars.len();
-    while low < high {
-        let mid = (low + high + 1) / 2;
-        let suffix: String = chars[chars.len() - mid..].iter().collect();
-        if measure(&format!("…{suffix}")) <= max_width {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    format!("…{}", chars[chars.len() - low..].iter().collect::<String>())
-}
 
 /// Paint a path with a muted parent and a full-opacity name, preserving the name when space is tight.
 pub(in crate::app) fn paint_path_label(ui: &Ui, display_path: &str, text_rect: egui::Rect) -> bool {
@@ -96,34 +77,14 @@ fn truncate_path_start_to_width(
     })
 }
 
-/// `text`, cut from the end with an ellipsis until `measure` says it fits.
-pub(in crate::app) fn truncate_end(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= max_width {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut low = 0;
-    let mut high = chars.len();
-    while low < high {
-        let mid = (low + high + 1) / 2;
-        let prefix: String = chars[..mid].iter().collect();
-        if measure(&format!("{prefix}…")) <= max_width {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    format!("{}…", chars[..low].iter().collect::<String>())
-}
-
-fn commit_text(commit: &GitHistoryCommit) -> String {
+fn commit_text(commit: &GitCommit) -> String {
     format!(
         "{} · {} · {} · {}",
         commit.short_hash, commit.date, commit.author, commit.subject
     )
 }
 
-fn path_text(ui: &Ui, path: &str, width: f32, font: egui::FontId) -> String {
+fn path_text(ui: &Ui, path: &str, width: f32, font: &egui::FontId) -> String {
     truncate_start(path, width, |text| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), text_dark())
@@ -134,7 +95,7 @@ fn path_text(ui: &Ui, path: &str, width: f32, font: egui::FontId) -> String {
 
 fn path_label(ui: &mut Ui, full: &str, width: f32) {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let short = path_text(ui, &full, width - 4.0, font.clone());
+    let short = path_text(ui, full, width - 4.0, &font);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), egui::Sense::hover());
     ui.painter().text(
@@ -147,9 +108,28 @@ fn path_label(ui: &mut Ui, full: &str, width: f32) {
     response.on_hover_text(full);
 }
 
-struct ComparisonKit {
+pub(in crate::app) struct ComparisonKit {
     name: String,
     tags: PathBuf,
+}
+
+/// What [`comparison_kits`] depends on: the kits' validation, the profiles
+/// listed, the game and the current kit's tags root. Hashed by reference.
+fn comparison_kits_key(
+    model: &Model,
+    validation: &EditingKitValidationCache,
+    game: GameId,
+    current_root: &Path,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    validation.generation().hash(&mut hasher);
+    game.as_str().hash(&mut hasher);
+    current_root.hash(&mut hasher);
+    for profile in &model.prefs.custom_editing_kit_profiles {
+        (&profile.id, &profile.name, &profile.game).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 struct OpenTagGroup {
@@ -165,142 +145,36 @@ fn matching_tag_path(current_key: &str, current_root: &Path, other_root: &Path) 
     Some(other_root.join(relative))
 }
 
-fn git_relative_tag_path(kit_root: &Path, tag_path: &Path) -> Result<String, String> {
-    let root_output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|error| crate::app::compare::git_review::explain_git_launch_error(&error))?;
-    if !root_output.status.success() {
-        return Err(crate::app::compare::git_review::explain_git_error(
-            String::from_utf8_lossy(&root_output.stderr).trim(),
-        ));
-    }
-    let repo_root = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
-    let repo_root = repo_root
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve Git repository path: {error}"))?;
-    let tag_path = tag_path
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve current tag path: {error}"))?;
-    let relative = tag_path
-        .strip_prefix(&repo_root)
-        .map_err(|_| "The current tag is outside this editing kit's Git repository.".to_owned())?;
-    let relative = relative
-        .components()
-        .map(|component| component.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()
-        .ok_or("Git cannot address a tag path containing invalid Unicode.")?
-        .join("/");
-    Ok(relative)
-}
-
-fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec<u8>, String> {
-    if revision != "HEAD"
-        && (revision.len() < 40
-            || revision.len() > 64
-            || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
-        return Err("Invalid Git commit selection.".to_owned());
-    }
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .arg("show")
-        .arg(format!("{revision}:{relative}"))
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not read this tag from Git {revision}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
-}
-
-fn git_commit_parent(kit_root: &Path, revision: &str) -> Result<Option<String>, String> {
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["rev-list", "--parents", "-n", "1", revision])
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not read the selected commit's parent: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .nth(1)
-        .map(str::to_owned))
-}
-
-fn git_tag_bytes_if_present(
-    kit_root: &Path,
-    tag_path: &Path,
-    revision: &str,
-) -> Result<Option<Vec<u8>>, String> {
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let object = format!("{revision}:{relative}");
-    let exists = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["cat-file", "-e", &object])
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !exists.status.success() {
-        return Ok(None);
-    }
-    git_tag_bytes(kit_root, tag_path, revision).map(Some)
-}
-
 const GIT_HISTORY_PAGE: usize = 10;
 
 fn git_tag_history(
     kit_root: &Path,
     tag_path: &Path,
     skip: usize,
-) -> Result<(Vec<GitHistoryCommit>, bool), String> {
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .arg("log")
-        .arg(format!("--max-count={}", GIT_HISTORY_PAGE + 1))
-        .arg(format!("--skip={skip}"))
-        .arg("--format=%H%x09%h%x09%cs%x09%an%x09%s")
-        .arg("HEAD")
-        .arg("--")
-        .arg(format!(":(top,literal){relative}"))
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not load Git history: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let mut commits: Vec<GitHistoryCommit> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(5, '\t');
-            Some(GitHistoryCommit {
-                hash: fields.next()?.to_owned(),
-                short_hash: fields.next()?.to_owned(),
-                date: fields.next()?.to_owned(),
-                author: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-            })
-        })
-        .collect();
+) -> Result<(Vec<GitCommit>, bool), String> {
+    let repo = Repo::discover(kit_root)?;
+    let relative = repo.relative(tag_path)?;
+    let mut commits = repo
+        .log(&[
+            &format!("--max-count={}", GIT_HISTORY_PAGE + 1),
+            &format!("--skip={skip}"),
+            "HEAD",
+            "--",
+            &format!(":(top,literal){relative}"),
+        ])
+        .map_err(|error| format!("Could not load Git history: {error}"))?;
     let has_more = commits.len() > GIT_HISTORY_PAGE;
     commits.truncate(GIT_HISTORY_PAGE);
     Ok((commits, has_more))
+}
+
+/// A tag's bytes at `revision`, which must have it.
+fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec<u8>, String> {
+    let repo = Repo::discover(kit_root)?;
+    let relative = repo.relative(tag_path)?;
+    repo.blob(revision, &relative)
+        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))?
+        .ok_or_else(|| format!("Could not read this tag from Git {revision}: it isn't in that commit."))
 }
 
 /// The diff between a commit's copy of a tag and its parent's. Either side
@@ -314,8 +188,11 @@ fn git_revision_comparison(
     group: u32,
     names: &TagNameIndex,
 ) -> Result<TagDiffResults, String> {
-    let load_tag = |revision: &str| -> Result<Option<TagFile>, String> {
-        git_tag_bytes_if_present(tags_root, path, revision)?
+    // Resolved once for both sides: each resolve runs Git and canonicalizes.
+    let repo = Repo::discover(tags_root)?;
+    let relative = repo.relative(path)?;
+    let parse_tag = |bytes: Option<Vec<u8>>, revision: &str| -> Result<Option<TagFile>, String> {
+        bytes
             .map(|bytes| {
                 let tag = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
                     .map_err(|error| {
@@ -330,9 +207,24 @@ fn git_revision_comparison(
             })
             .transpose()
     };
-    let parent = git_commit_parent(tags_root, revision)?;
-    let before = parent.as_deref().map(&load_tag).transpose()?.flatten();
-    let after = load_tag(revision)?;
+    let parent = repo
+        .parent(revision)
+        .map_err(|error| format!("Could not read the selected commit's parent: {error}"))?;
+    // Both sides in one read.
+    let mut objects = vec![(revision, relative.as_str())];
+    if let Some(parent) = parent.as_deref() {
+        objects.push((parent, relative.as_str()));
+    }
+    let mut blobs = repo
+        .blobs(&objects)
+        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))?
+        .into_iter();
+    let after_bytes = blobs.next().flatten();
+    let before = match parent.as_deref() {
+        Some(parent) => parse_tag(blobs.next().flatten(), parent)?,
+        None => None,
+    };
+    let after = parse_tag(after_bytes, revision)?;
     Ok(comparison_results_with_missing(
         before.as_ref(),
         after.as_ref(),
@@ -345,27 +237,41 @@ pub(in crate::app) enum TagCompareGitUpdate {
     /// A page of the tag's history; `append` for "Load older commits".
     History {
         append: bool,
-        result: Result<(Vec<GitHistoryCommit>, bool), String>,
+        result: Result<(Vec<GitCommit>, bool), String>,
     },
     /// The tag as committed at HEAD, to diff against the open document —
     /// which stays on the UI thread, so the diff is done there.
-    Head(Result<TagFile, String>),
+    Head(Result<Box<TagFile>, String>),
     /// A commit against its parent, diffed already.
     Revision(Result<TagDiffResults, String>),
 }
 
+/// Which of a Compare window's two Git reads a job is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagCompareGitSlot {
+    /// A page of the tag's history.
+    History,
+    /// A comparison: HEAD, or a commit against its parent.
+    Compare,
+}
+
 /// Run a Compare window Git read on a worker. A new job supersedes the one
-/// before it, whose result is then dropped when it lands.
+/// before it in its slot, whose result is then dropped when it lands; a
+/// history page and a comparison do not supersede each other.
 fn run_tag_compare_git(
     cx: &Ctx,
     state: &mut TagDiffState,
+    slot: TagCompareGitSlot,
     job: impl FnOnce() -> TagCompareGitUpdate + Send + 'static,
 ) {
     // Numbered across windows, so a window closed and reopened on another
     // tag cannot take the previous one's result.
     static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let request = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    state.git_pending = Some(request);
+    match slot {
+        TagCompareGitSlot::History => state.git_history.pending = Some(request),
+        TagCompareGitSlot::Compare => state.git_pending = Some(request),
+    }
     cx.spawn(
         move || WorkerMessage::TagCompareGit {
             request,
@@ -384,19 +290,22 @@ impl Baboon {
         &mut self,
         request: u64,
         update: Result<TagCompareGitUpdate, String>,
-    ) -> bool {
+    ) {
         let Some(state) = self.dialogs.get_mut::<TagDiffState>() else {
-            return false;
+            return;
         };
-        if state.git_pending != Some(request) {
-            return false;
+        if state.git_history.pending == Some(request) {
+            state.git_history.pending = None;
+        } else if state.git_pending == Some(request) {
+            state.git_pending = None;
+        } else {
+            return;
         }
-        state.git_pending = None;
         let update = match update {
             Ok(update) => update,
             Err(error) => {
                 state.error = Some(error);
-                return false;
+                return;
             }
         };
         match update {
@@ -413,18 +322,20 @@ impl Baboon {
                 Err(error) => state.git_history.error = Some(error),
             },
             TagCompareGitUpdate::Head(result) => {
-                let kit = self.model.kits.iter().find(|kit| kit.id == state.kit);
-                let current = kit.and_then(|kit| kit.parsed_tags.get(&state.a_key));
+                // The kit with the open tag: its names are borrowed, not
+                // copied out of an `Option` that is `Some` whenever the tag is.
+                let current = self
+                    .model
+                    .kits
+                    .iter()
+                    .find(|kit| kit.id == state.kit)
+                    .and_then(|kit| Some((kit, kit.parsed_tags.get(&state.a_key)?)));
                 match (result, current) {
                     (_, None) => {
                         state.error = Some("The tag is no longer open.".to_owned());
                     }
-                    (Ok(head), Some(current)) if head.group().tag == current.tag.group().tag => {
-                        state.results = Some(comparison_results(
-                            &head,
-                            &current.tag,
-                            &kit.map(|kit| kit.names.clone()).unwrap_or_default(),
-                        ));
+                    (Ok(head), Some((kit, current))) if head.group().tag == current.tag().group().tag => {
+                        state.results = Some(comparison_results(&head, current.tag(), &kit.names));
                         state.error = None;
                     }
                     (Ok(_), Some(_)) => {
@@ -442,7 +353,6 @@ impl Baboon {
                 Err(error) => state.error = Some(error),
             },
         }
-        false
     }
 }
 
@@ -457,7 +367,7 @@ fn selected_open_tag<'a>(
         .find(|candidate| candidate.id == kit)?
         .parsed_tags
         .get(key)
-        .map(|document| &document.tag)
+        .map(|document| document.tag())
 }
 
 /// Compare `before` with `after`. `names` are the kit's tag types, which
@@ -490,7 +400,7 @@ pub(in crate::app) fn comparison_tree_with_missing(
 }
 
 /// The editing kits of `game` other than the one at `current_root` that a tag
-/// can be compared against: custom profiles first, then the built-in kits.
+/// can be compared against: each profile of that game.
 fn comparison_kits(
     model: &Model,
     validation: &EditingKitValidationCache,
@@ -499,11 +409,11 @@ fn comparison_kits(
 ) -> Vec<ComparisonKit> {
     let mut kits = Vec::new();
     for profile in &model.prefs.custom_editing_kit_profiles {
-        if profile.game != game.as_str() {
+        if profile.game != game {
             continue;
         }
-        if let Ok(layout) = validation.custom(&profile.id) {
-            if !same_recent_path(&layout.tags, current_root)
+        if let Ok(layout) = validation.custom(&profile.id)
+            && !same_recent_path(&layout.tags, current_root)
                 && !kits
                     .iter()
                     .any(|kit: &ComparisonKit| same_recent_path(&kit.tags, &layout.tags))
@@ -513,24 +423,6 @@ fn comparison_kits(
                     tags: layout.tags,
                 });
             }
-        }
-    }
-    for shortcut in EDITING_KIT_SHORTCUTS {
-        if shortcut.game != game {
-            continue;
-        }
-        if let Some(layout) = validation.builtin(shortcut).layout() {
-            if !same_recent_path(&layout.tags, current_root)
-                && !kits
-                    .iter()
-                    .any(|kit| same_recent_path(&kit.tags, &layout.tags))
-            {
-                kits.push(ComparisonKit {
-                    name: game.display_name().to_owned(),
-                    tags: layout.tags.clone(),
-                });
-            }
-        }
     }
     kits
 }
@@ -546,7 +438,7 @@ impl Dialog for TagDiffState {
             return false;
         };
         let current = cx.model.kits[diff_kit].parsed_tags.get(&state.a_key);
-        let group = current.map(|doc| doc.tag.group().tag);
+        let group = current.map(|doc| doc.tag().group().tag);
         let source = cx.model.kits[diff_kit].source.as_ref();
         let game = source.and_then(|source| source.game);
         let (tags_root, definitions_root) = source
@@ -559,17 +451,10 @@ impl Dialog for TagDiffState {
                 _ => None,
             })
             .unwrap_or((Path::new(""), None));
-        let git_tracked = cx.model.kits[diff_kit]
-            .profile
-            .as_ref()
-            .and_then(|identity| {
-                cx.model
-                    .prefs
-                    .custom_editing_kit_profiles
-                    .iter()
-                    .find(|profile| profile.id == identity.id)
-            })
-            .is_some_and(|profile| profile.git_tracked);
+        let git_tracked = super::git_review::profile_has_git_tracking(
+            cx.model.kits[diff_kit].profile.as_ref(),
+            &cx.model.prefs.custom_editing_kit_profiles,
+        );
         let current_path = file_key_path(&state.a_key).map(Path::to_path_buf);
         let git_available =
             git_tracked && current_path.is_some() && !tags_root.as_os_str().is_empty();
@@ -580,23 +465,28 @@ impl Dialog for TagDiffState {
             state.git_history.loaded = true;
             if let Some(path) = current_path.clone() {
                 let tags_root = tags_root.to_path_buf();
-                run_tag_compare_git(cx, state, move || TagCompareGitUpdate::History {
+                run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
                     append: false,
                     result: git_tag_history(&tags_root, &path, 0),
                 });
             }
         }
-        let kits = game
-            .filter(|_| !tags_root.as_os_str().is_empty())
-            .map(|game| {
-                comparison_kits(
-                    cx.model,
-                    &app.kit_tools.editing_kit_validation,
-                    game,
-                    tags_root,
-                )
-            })
-            .unwrap_or_default();
+        let kits: std::sync::Arc<[ComparisonKit]> = match game.filter(|_| !tags_root.as_os_str().is_empty()) {
+            Some(game) => {
+                let validation = &app.kit_tools.editing_kit_validation;
+                let key = comparison_kits_key(cx.model, validation, game, tags_root);
+                match &state.comparison_kits {
+                    Some((known, kits)) if *known == key => kits.clone(),
+                    _ => {
+                        let kits: std::sync::Arc<[ComparisonKit]> =
+                            comparison_kits(cx.model, validation, game, tags_root).into();
+                        state.comparison_kits = Some((key, kits.clone()));
+                        kits
+                    }
+                }
+            }
+            None => std::sync::Arc::from(Vec::new()),
+        };
         if state
             .comparison_kit_root
             .as_ref()
@@ -605,8 +495,14 @@ impl Dialog for TagDiffState {
             state.comparison_kit_root = None;
             state.results = None;
         }
-        let current_game = current.map(|doc| blam_tags::game::Game::of(&doc.tag));
-        let open_tags: Vec<OpenTagGroup> = cx
+        let current_game = current.map(|doc| blam_tags::game::Game::of(doc.tag()));
+        // Only the Open Tag source lists other kits' open tabs. Walking every
+        // kit's tabs, labels and locations each frame for the other sources
+        // built a list nothing read.
+        let open_tags: Vec<OpenTagGroup> = if state.source != TagCompareSource::OpenTag {
+            Vec::new()
+        } else {
+            cx
             .model
             .kits
             .iter()
@@ -623,8 +519,8 @@ impl Dialog for TagDiffState {
                             return None;
                         }
                         let doc = kit.parsed_tags.get(key)?;
-                        if Some(doc.tag.group().tag) != group
-                            || Some(blam_tags::game::Game::of(&doc.tag)) != current_game
+                        if Some(doc.tag().group().tag) != group
+                            || Some(blam_tags::game::Game::of(doc.tag())) != current_game
                         {
                             return None;
                         }
@@ -659,7 +555,8 @@ impl Dialog for TagDiffState {
                     tags,
                 })
             })
-            .collect();
+            .collect()
+        };
 
         let matched = state
             .comparison_kit_root
@@ -683,9 +580,8 @@ impl Dialog for TagDiffState {
                         })
                     })
             }
-            TagCompareSource::File => selected_path.as_ref().is_some_and(|path| path.is_file()),
-            TagCompareSource::EditingKit => {
-                selected_path.as_ref().is_some_and(|path| path.is_file())
+            TagCompareSource::File | TagCompareSource::EditingKit => {
+                selected_path.as_ref().is_some_and(|path| state.selected_file_exists(path))
             }
             TagCompareSource::GitHead => git_available,
             TagCompareSource::GitHistory => {
@@ -733,22 +629,15 @@ impl Dialog for TagDiffState {
         let had_results = state.results.is_some();
         let mut older_commits: Option<(usize, PathBuf)> = None;
         let mut selection_changed = false;
-        let mut help = false;
-        egui::Window::new("Compare Tags")
+        let help = WindowHeader::new("Compare Tags").icon(ButtonIcon::Compare).close(&mut open)
+            .help("About Comparing Tags", egui::Id::unique("tag_diff_help")).no_gap()
+            .show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_diff_window"))
-            .title_bar(false)
             .collapsible(false)
             .default_width(window_width(ctx, 620.0))
-            .resizable(true)
-            .show(ctx, |ui| {
-                help = crate::app::search::draw_icon_window_header_with_help(
-                    ui,
-                    "Compare Tags",
-                    ButtonIcon::Compare,
-                    &mut open,
-                    ("About Comparing Tags", egui::Id::unique("tag_diff_help")),
-                );
+            .resizable(true),
+            |ui| {
                 // The tag being compared, on the band the Content Explorer
                 // shows its tag on: its path in the kit, or the file's.
                 let current = match file_key_path(&state.a_key) {
@@ -761,9 +650,9 @@ impl Dialog for TagDiffState {
                     None => key_label(&state.a_key).to_owned(),
                 };
                 if let Some(group) = group {
-                    crate::app::browser::bulk_rename::draw_tag_band(ui, group, game, &current);
+                    crate::app::ui_kit::review_rows::draw_tag_band(ui, group, game, &current);
                 } else {
-                    crate::app::browser::bulk_rename::draw_folder_band(ui, &current);
+                    crate::app::ui_kit::review_rows::draw_folder_band(ui, &current);
                 }
                 ui.add_space(10.0);
                 let label_width = ui
@@ -859,6 +748,10 @@ impl Dialog for TagDiffState {
                                     if changed {
                                         state.results = None;
                                         state.error = None;
+                                        // A comparison still reading was asked
+                                        // for under the old source; landing
+                                        // now it would show under the new one.
+                                        state.git_pending = None;
                                     }
                                 }
                             });
@@ -890,7 +783,7 @@ impl Dialog for TagDiffState {
                                                             label,
                                                             (field_width - 40.0 - prefix_width)
                                                                 .max(20.0),
-                                                            font,
+                                                            &font,
                                                         );
                                                         format!("{prefix}{path}")
                                                     },
@@ -915,7 +808,7 @@ impl Dialog for TagDiffState {
                                                 ui,
                                                 &group.location,
                                                 menu_path_width,
-                                                egui::TextStyle::Small.resolve(ui.style()),
+                                                &egui::TextStyle::Small.resolve(ui.style()),
                                             );
                                             ui.label(
                                                 RichText::new(location)
@@ -930,7 +823,7 @@ impl Dialog for TagDiffState {
                                                     ui,
                                                     label,
                                                     menu_path_width,
-                                                    egui::TextStyle::Body.resolve(ui.style()),
+                                                    &egui::TextStyle::Body.resolve(ui.style()),
                                                 );
                                                 if ui
                                                     .selectable_label_with_search(selected, shown, label)
@@ -980,7 +873,7 @@ impl Dialog for TagDiffState {
                                     .width(field_width)
                                     .truncate()
                                     .show_ui(ui, |ui| {
-                                        for kit in &kits {
+                                        for kit in kits.iter() {
                                             let selected =
                                                 state.comparison_kit_root.as_ref().is_some_and(
                                                     |root| same_recent_path(root, &kit.tags),
@@ -1101,14 +994,13 @@ impl Dialog for TagDiffState {
                             RichText::new("No other configured editing kit uses this engine.")
                                 .color(subtle_dark()),
                         );
-                    } else if let Some(path) = &matched {
-                        if !path.is_file() {
+                    } else if let Some(path) = &matched
+                        && !path.is_file() {
                             ui.label(
                                 RichText::new("No matching tag at this path and tag type.")
                                     .color(subtle_dark()),
                             );
                         }
-                    }
                 }
                 if matches!(
                     state.source,
@@ -1128,7 +1020,7 @@ impl Dialog for TagDiffState {
                     if let Some(error) = &state.git_history.error {
                         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
                     } else if state.git_history.loaded
-                        && state.git_pending.is_none()
+                        && state.git_history.pending.is_none()
                         && state.git_history.commits.is_empty()
                     {
                         ui.label(
@@ -1137,7 +1029,7 @@ impl Dialog for TagDiffState {
                         );
                     }
                 }
-                if state.git_pending.is_some() {
+                if state.git_pending.is_some() || state.git_history.pending.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new("Reading Git…").color(subtle_dark()));
@@ -1176,18 +1068,24 @@ impl Dialog for TagDiffState {
                         ui,
                         results,
                         &mut state.view,
-                        before_label,
-                        after_label,
+                        DiffLabels { before: before_label, after: after_label },
                         game,
                         "tag_diff_table",
                         Some(460.0),
                     );
                 }
-            });
+            }).help;
 
-        if browse {
-            if let Some(group) = group {
-                let ext = group_tag_to_extension(group).unwrap_or("");
+        if browse
+            && let Some(group) = group {
+                // The kit's own name for the group first: the merged table
+                // names some groups as another game does (Halo 4's `ldsc`),
+                // and the dialog's one filter would hide the real files.
+                let ext = cx.model.kits[diff_kit]
+                    .names
+                    .name_for(group)
+                    .or_else(|| group_tag_to_extension(group))
+                    .unwrap_or("");
                 let mut dialog = rfd::FileDialog::new().set_title("Select tag to compare");
                 if !ext.is_empty() {
                     dialog = dialog.add_filter(ext, &[ext]);
@@ -1202,15 +1100,19 @@ impl Dialog for TagDiffState {
                     selection_changed = true;
                 }
             }
-        }
         if let Some((skip, path)) = older_commits {
             let tags_root = tags_root.to_path_buf();
-            run_tag_compare_git(cx, state, move || TagCompareGitUpdate::History {
+            run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
                 append: true,
                 result: git_tag_history(&tags_root, &path, skip),
             });
         }
         compare |= had_results && selection_changed;
+        // A comparison asked for under the old selection would land under
+        // the new one's labels.
+        if selection_changed {
+            state.git_pending = None;
+        }
         if compare {
             state.results = None;
             // A comparison asked for afresh starts with its entries closed.
@@ -1231,13 +1133,13 @@ impl Dialog for TagDiffState {
                 _ => None,
             };
             if let (Some(a), Some(b)) = (a, b) {
-                state.results = Some(comparison_results(b, &a.tag, &cx.model.kits[diff_kit].names));
+                state.results = Some(comparison_results(b, a.tag(), &cx.model.kits[diff_kit].names));
                 state.error = None;
             } else if state.source == TagCompareSource::GitHead {
-                if let (Some(_), Some(path), Some(group)) = (a, current_path.clone(), group) {
+                if let (Some(_), Some(path), Some(group)) = (a, current_path, group) {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
-                    run_tag_compare_git(cx, state, move || {
+                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
                         TagCompareGitUpdate::Head(
                             git_tag_bytes(&tags_root, &path, "HEAD").and_then(|bytes| {
                                 crate::core::source::read_tag_from_bytes(
@@ -1246,6 +1148,7 @@ impl Dialog for TagDiffState {
                                     definitions_root.as_deref(),
                                     group,
                                 )
+                                .map(Box::new)
                                 .map_err(|error| {
                                     format!("Could not load tag from Git HEAD: {error}")
                                 })
@@ -1255,14 +1158,14 @@ impl Dialog for TagDiffState {
                 }
             } else if state.source == TagCompareSource::GitHistory {
                 if let (Some(path), Some(group), Some(revision)) = (
-                    current_path.clone(),
+                    current_path,
                     group,
                     state.git_history.selected.clone(),
                 ) {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
                     let names = cx.model.kits[diff_kit].names.clone();
-                    run_tag_compare_git(cx, state, move || {
+                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
                         TagCompareGitUpdate::Revision(git_revision_comparison(
                             &tags_root,
                             &path,
@@ -1277,7 +1180,7 @@ impl Dialog for TagDiffState {
             } else if let (Some(a), Some(group), Some(path)) = (a, group, selected_path) {
                 match crate::core::source::read_tag_at_path(&path, game, definitions_root, group) {
                     Ok(b) if b.group().tag == group => {
-                        state.results = Some(comparison_results(&b, &a.tag, &cx.model.kits[diff_kit].names));
+                        state.results = Some(comparison_results(&b, a.tag(), &cx.model.kits[diff_kit].names));
                         state.error = None;
                     }
                     Ok(_) => {
@@ -1303,105 +1206,85 @@ impl Dialog for TagDiffState {
 mod tests {
     use super::*;
 
+    /// The selected file is checked when the selection changes, not every
+    /// frame: the answer holds for its path until another path is chosen.
+    #[test]
+    fn the_selected_comparison_file_is_checked_once_per_path() {
+        let dir = crate::core::test_kits::unique_temp_dir("compare-selected-file");
+        let file = dir.join("a.weapon");
+        std::fs::write(&file, b"tag").unwrap();
+        let mut state = TagDiffState::new(KitId(1), "file:a.weapon".to_owned(), TagCompareSource::File);
+        assert!(state.selected_file_exists(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(state.selected_file_exists(&file), "kept for the same path");
+        assert!(!state.selected_file_exists(&dir.join("b.weapon")), "checked again for another");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other kits are listed again when their validation moves, and
+    /// kept while it does not.
+    #[test]
+    fn the_comparison_kit_list_is_keyed_on_the_kits_validation() {
+        let app = Baboon::for_test();
+        let mut validation = EditingKitValidationCache::default();
+        let root = Path::new("C:/kit/tags");
+        let before = comparison_kits_key(&app.model, &validation, GameId::Halo3, root);
+        assert_eq!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
+        validation.refresh(&[]);
+        assert_ne!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
+    }
+
     #[test]
     fn git_head_reads_committed_tag_instead_of_working_copy() {
-        let root = std::env::temp_dir().join(format!("baboon-git-head-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_dir("git-head");
         let kit = root.join("kit");
         let tag = kit.join("tags").join("objects").join("example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
         std::fs::write(&tag, b"committed tag").unwrap();
-        git(&["add", "kit/tags/objects/example.model"]);
-        git(&[
-            "-c",
-            "user.name=Baboon Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "test tag",
-        ]);
+        crate::app::compare::git_review::test_git_repo(&root);
         std::fs::write(&tag, b"edited tag").unwrap();
         assert_eq!(
             git_tag_bytes(&kit.join("tags"), &tag, "HEAD").unwrap(),
             b"committed tag"
         );
+        // Deleted on disk, the tag still has its committed copy.
+        std::fs::remove_file(&tag).unwrap();
+        let deleted = git_tag_bytes(&kit.join("tags"), &tag, "HEAD");
         std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(deleted.unwrap(), b"committed tag", "a missing file is read from Git");
     }
 
     #[test]
     fn git_history_pages_only_commits_that_changed_the_tag() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-git-history-{}", uuid::Uuid::new_v4()));
+        use crate::app::compare::git_review::{run_test_git, test_git_commit};
+        let root = crate::core::test_kits::unique_temp_dir("git-history");
         let tag = root.join("kit/tags/objects/example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
+        run_test_git(&root, &["init", "-q"]);
         for index in 0..12 {
             std::fs::write(&tag, format!("version {index}")).unwrap();
-            git(&["add", "kit/tags/objects/example.model"]);
-            git(&[
-                "-c",
-                "user.name=Baboon Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                &format!("Tag revision {index}"),
-            ]);
+            test_git_commit(&root, &format!("Tag revision {index}"));
         }
         std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
-        git(&["add", "unrelated.txt"]);
-        git(&[
-            "-c",
-            "user.name=Baboon Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "Unrelated change",
-        ]);
+        test_git_commit(&root, "Unrelated change");
         let tags_root = root.join("kit/tags");
         std::fs::write(&tag, b"uncommitted local version").unwrap();
         let (first, has_more) = git_tag_history(&tags_root, &tag, 0).unwrap();
+        let repo = Repo::discover(&tags_root).unwrap();
+        let relative = repo.relative(&tag).unwrap();
         assert_eq!(first.len(), 10);
         assert!(has_more);
         assert_eq!(first[0].subject, "Tag revision 11");
         assert_eq!(first[0].author, "Baboon Test");
-        let latest_parent = git_commit_parent(&tags_root, &first[0].hash)
+        let latest_parent = repo.parent(&first[0].hash)
             .unwrap()
             .unwrap();
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &latest_parent).unwrap(),
+            repo.blob(&latest_parent, &relative).unwrap(),
             Some(b"version 10".to_vec())
         );
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &first[0].hash).unwrap(),
+            repo.blob(&first[0].hash, &relative).unwrap(),
             Some(b"version 11".to_vec())
         );
         assert_eq!(first[9].subject, "Tag revision 2");
@@ -1414,16 +1297,16 @@ mod tests {
             git_tag_bytes(&tags_root, &tag, &older[0].hash).unwrap(),
             b"version 1"
         );
-        let parent = git_commit_parent(&tags_root, &older[0].hash)
+        let parent = repo.parent(&older[0].hash)
             .unwrap()
             .unwrap();
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &parent).unwrap(),
+            repo.blob(&parent, &relative).unwrap(),
             Some(b"version 0".to_vec())
         );
-        assert_eq!(git_commit_parent(&tags_root, &older[1].hash).unwrap(), None);
+        assert_eq!(repo.parent(&older[1].hash).unwrap(), None);
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &older[1].hash).unwrap(),
+            repo.blob(&older[1].hash, &relative).unwrap(),
             Some(b"version 0".to_vec())
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -1431,24 +1314,17 @@ mod tests {
 
     #[test]
     fn missing_tag_is_shown_as_added_or_removed() {
-        let tag = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         let names = TagNameIndex::default();
         let added = comparison_results_with_missing(None, Some(&tag), &names);
-        assert_eq!(added.shown(false).whole_tag, Some(DiffSide::After));
-        assert_eq!(added.shown(true).whole_tag, Some(DiffSide::Before));
+        assert_eq!(added.tree.whole_tag_shown(false), Some(DiffSide::After));
+        // Swapped, the one tree is read the other way round: no second
+        // copy of it is made, and a clone shares it.
+        let copy = added.clone();
+        assert_eq!(added.tree.whole_tag_shown(true), Some(DiffSide::Before));
+        assert!(std::sync::Arc::ptr_eq(&added.tree, &copy.tree));
         let removed = comparison_results_with_missing(Some(&tag), None, &names);
-        assert_eq!(removed.shown(false).whole_tag, Some(DiffSide::Before));
-    }
-
-    #[test]
-    fn displayed_paths_use_the_platform_separator_without_changing_keys() {
-        let path = r"C:\kit/tags\objects/example.model";
-        let shown = native_display_path(path);
-        assert_eq!(
-            shown,
-            path.replace(['\\', '/'], &std::path::MAIN_SEPARATOR.to_string())
-        );
-        assert_eq!(path, r"C:\kit/tags\objects/example.model");
+        assert_eq!(removed.tree.whole_tag_shown(false), Some(DiffSide::Before));
     }
 
     #[test]
@@ -1494,23 +1370,13 @@ mod tests {
     fn a_superseded_compare_git_read_is_dropped() {
         let mut app = Baboon::for_test();
         app.dialogs.open(TagDiffState {
-            kit: app.model.kits[0].id,
-            a_key: "file:a.weapon".to_owned(),
-            source: TagCompareSource::GitHistory,
-            b_kit: None,
-            b_key: None,
-            b_path: None,
-            comparison_kit_root: None,
-            git_history: GitHistoryState::default(),
-            error: None,
-            view: DiffViewState::default(),
-            results: None,
             git_pending: Some(2),
+            ..TagDiffState::new(app.model.kits[0].id, "file:a.weapon".to_owned(), TagCompareSource::GitHistory)
         });
         let page = |subject: &str| TagCompareGitUpdate::History {
             append: false,
             result: Ok((
-                vec![GitHistoryCommit {
+                vec![GitCommit {
                     hash: subject.to_owned(),
                     short_hash: subject.to_owned(),
                     date: String::new(),
@@ -1532,6 +1398,36 @@ mod tests {
         assert_eq!(state.git_pending, None);
     }
 
+    /// A history page and a comparison wait in slots of their own: a page
+    /// that lands while a comparison is reading is still shown, and the
+    /// comparison is still awaited.
+    #[test]
+    fn a_history_page_and_a_comparison_do_not_supersede_each_other() {
+        let mut app = Baboon::for_test();
+        app.dialogs.open(TagDiffState {
+            git_history: GitHistoryState { pending: Some(3), ..GitHistoryState::default() },
+            git_pending: Some(4),
+            ..TagDiffState::new(app.model.kits[0].id, "file:a.weapon".to_owned(), TagCompareSource::GitHistory)
+        });
+        app.handle_tag_compare_git(3, Ok(TagCompareGitUpdate::History {
+            append: true,
+            result: Ok((
+                vec![GitCommit {
+                    hash: "older".to_owned(),
+                    short_hash: "older".to_owned(),
+                    date: String::new(),
+                    author: String::new(),
+                    subject: "older".to_owned(),
+                }],
+                false,
+            )),
+        }));
+        let state = app.dialogs.get::<TagDiffState>().unwrap();
+        assert_eq!(state.git_history.commits.len(), 1, "the page was not dropped");
+        assert_eq!(state.git_history.pending, None);
+        assert_eq!(state.git_pending, Some(4), "the comparison is still awaited");
+    }
+
     #[test]
     fn open_tag_selection_uses_its_owning_kit() {
         let key = "same-key".to_owned();
@@ -1539,15 +1435,15 @@ mod tests {
         let mut second = Kit::empty(KitId(2), Default::default());
         first.parsed_tags.insert(
             key.clone(),
-            TagDocument::clean(TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap()),
+            TagDocument::clean(TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap()),
         );
         second.parsed_tags.insert(
             key.clone(),
-            TagDocument::clean(TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap()),
+            TagDocument::clean(TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap()),
         );
         let kits = [first, second];
         let selected = selected_open_tag(&kits, Some(KitId(2)), Some(&key)).unwrap();
-        assert!(std::ptr::eq(selected, &kits[1].parsed_tags[&key].tag));
+        assert!(std::ptr::eq(selected, kits[1].parsed_tags[&key].tag()));
         assert!(selected_open_tag(&kits, Some(KitId(3)), Some(&key)).is_none());
     }
 
@@ -1569,20 +1465,20 @@ mod tests {
     /// entry reads as removed.
     #[test]
     fn swap_shows_an_added_entry_as_removed() {
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
         let results = comparison_results(&a, &b, &TagNameIndex::default());
-        let side = |tree: &DiffTree| {
+        let side = |tree: &DiffTree, swapped: bool| {
             let DiffNode::Group(group) = &tree.nodes[0] else {
                 panic!("a block heading first");
             };
             let DiffNode::Entry(entry) = &group.children[0] else {
                 panic!("an entry under it");
             };
-            entry.only_side()
+            entry.only_side_shown(swapped)
         };
-        assert_eq!(side(results.shown(false)), Some(DiffSide::After));
-        assert_eq!(side(results.shown(true)), Some(DiffSide::Before));
+        assert_eq!(side(&results.tree, false), Some(DiffSide::After));
+        assert_eq!(side(&results.tree, true), Some(DiffSide::Before));
     }
 }

@@ -1,6 +1,6 @@
 //! Tag source loading and source-aware tag reads.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::core::document::disk::DiskStamp;
 
@@ -13,7 +13,7 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
     // The source keeps this index, so a Halo 5 tag's own names go first.
     let halo5_first = tag.is_halo5().then(|| names.halo5_first());
     let names = halo5_first.as_ref().unwrap_or(names);
-    let group_name = names.name_for(group_tag).map(str::to_owned);
+    let group_name = crate::core::source::indexed_group_name(names, group_tag);
     let file_name = path
         .file_name()
         .map(PathBuf::from)
@@ -35,13 +35,14 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
         game: None,
         tree: build_tree(&entries),
         group_tree: build_group_tree(&entries),
-        all_entries: Vec::new(),
+        all_entries: Vec::new().into(),
         reverse_dependencies: None,
-        entries,
+        entries: entries.into(),
         initial_tag: Some((key, tag)),
         key_hints: Default::default(),
         complete_scan: false,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
@@ -49,12 +50,12 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
 /// A saved full index may populate `all_entries`, but `entries` remains lazy and
 /// is filled only as browser folders are expanded.
 pub fn load_folder(
-    selected_root: PathBuf,
+    selected_root: &Path,
     fallback_names: &TagNameIndex,
     definitions_root: &Path,
     aliases: &[EkFolderAlias],
 ) -> Result<LoadedSourceData> {
-    let info = resolve_folder_root(&selected_root, aliases)?;
+    let info = resolve_folder_root(selected_root, aliases)?;
     load_resolved_folder(
         info.scan_root,
         info.label,
@@ -90,8 +91,21 @@ fn load_resolved_folder(
     fallback_names: &TagNameIndex,
     definitions_root: &Path,
 ) -> Result<LoadedSourceData> {
+    let notices = SourceNotices::default();
     let names = game
-        .and_then(|g| TagNameIndex::load_game(definitions_root, g).ok())
+        .and_then(|g| match TagNameIndex::load_game(definitions_root, g) {
+            Ok(names) => Some(names),
+            // A known game falls back to every game's names, which can give
+            // its tags another game's extensions: say so.
+            Err(error) => {
+                notices.push(format!(
+                    "Could not read the {} group names from {} ({error:#}); tags show the names every game shares.",
+                    g.as_str(),
+                    definitions_root.display()
+                ));
+                None
+            }
+        })
         .unwrap_or_else(|| {
             if game.is_none() && super::tree::folder_holds_halo5_tags(&scan_root) {
                 fallback_names.halo5_first()
@@ -118,17 +132,18 @@ fn load_resolved_folder(
         },
         names,
         game,
-        entries,
+        entries: entries.into(),
         tree,
         group_tree,
         // A saved index is a complete scan; an empty one is not saved, so an
         // empty folder still gets its first scan.
         complete_scan: !all_entries.is_empty(),
-        all_entries,
-        reverse_dependencies,
+        all_entries: all_entries.into(),
+        reverse_dependencies: reverse_dependencies.map(Arc::new),
         initial_tag: None,
         key_hints: Default::default(),
         chosen_kit_layout: None,
+        notices,
     })
 }
 
@@ -136,10 +151,10 @@ fn load_resolved_folder(
 /// The returned cache is shared through [`TagSource::MonolithicCache`] so later
 /// reads do not reopen or duplicate the cache.
 pub fn load_monolithic_blob_index(
-    blob_index: PathBuf,
+    blob_index: &Path,
     names: &TagNameIndex,
 ) -> Result<LoadedSourceData> {
-    let root = normalize_blob_index_path(&blob_index)?;
+    let root = normalize_blob_index_path(blob_index)?;
     let cache = Arc::new(
         MonolithicCache::open(&root)
             .with_context(|| format!("failed to open monolithic cache {}", root.display()))?,
@@ -149,7 +164,7 @@ pub fn load_monolithic_blob_index(
         if entry.name.is_empty() {
             continue;
         }
-        let group_name = names.name_for(entry.group_tag).map(str::to_owned);
+        let group_name = crate::core::source::indexed_group_name(names, entry.group_tag);
         let display_path =
             display_str_with_friendly_extension(&entry.name, entry.group_tag, names);
         entries.push(TagEntry {
@@ -163,7 +178,7 @@ pub fn load_monolithic_blob_index(
             },
         });
     }
-    entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     let label = root
         .file_name()
         .and_then(|s| s.to_str())
@@ -176,8 +191,8 @@ pub fn load_monolithic_blob_index(
         source: TagSource::MonolithicCache { root, cache },
         names: names.clone(),
         game: None,
-        all_entries: Vec::new(),
-        entries,
+        all_entries: Vec::new().into(),
+        entries: entries.into(),
         tree,
         group_tree,
         initial_tag: None,
@@ -185,6 +200,7 @@ pub fn load_monolithic_blob_index(
         complete_scan: false,
         reverse_dependencies: None,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
@@ -348,8 +364,9 @@ pub fn reopen_container_archive(
 /// index; and its entries land in sorted position rather than at the end, which
 /// is the order the browser draws.
 ///
-/// Returns the number of tags it contributed. Mounting a container that carries
-/// none is not an error — it just is not kept.
+/// Returns the number of tags it contributed. A container that carries no tags
+/// is kept when it carries cooked packages, as the full mount keeps it, and
+/// otherwise is not kept; neither is an error.
 pub fn mount_additional_container(
     source: &mut LoadedSourceData,
     utoc: &Path,
@@ -378,6 +395,15 @@ pub fn mount_additional_container(
             containers.len(),
         )
     };
+    // Whether the container already mounted at an index sorts after this one
+    // in the mount order, and so keeps what both carry: the game, and the
+    // next launch's full mount, read the tag from it, so a Save must too.
+    let mount_paths = mounted_paths.clone();
+    let outranks = |existing: usize| {
+        mount_paths
+            .get(existing)
+            .is_some_and(|path| blam_tags::iostore::world::compare_mount_paths(path, utoc) == std::cmp::Ordering::Greater)
+    };
     let mut archive = IoStoreArchive::open(utoc)?;
     // Decided before recovery fills in the missing names, exactly as the mount
     // does: shipping no directory index at all is the strongest signal there
@@ -397,37 +423,20 @@ pub fn mount_additional_container(
             .collect();
         archive.recover_entries(&bases, None);
     }
-    let chunk_label = container_chunk_label(&utoc);
-    let mut fresh: Vec<TagEntry> = Vec::new();
-    let mut pending_packages: Vec<(String, String)> = Vec::new();
-    let mut pending_index: Vec<(String, String)> = Vec::new();
-    for entry in archive.entries() {
-        if let Some(package) = container_package_name(&entry.path) {
-            pending_packages.push((package, entry.path.clone()));
-        }
+    let chunk_label = container_chunk_label(utoc);
+    let ArchiveContents { packages: pending_packages, tags } =
+        index_archive(&archive, &chunk_label, container_index, &names);
+    let mut fresh: Vec<TagEntry> = Vec::with_capacity(tags.len());
+    let mut pending_index: Vec<(String, String)> = Vec::with_capacity(tags.len());
+    for tag in tags {
+        pending_index.push((tag.layer_key, tag.rel_path));
+        fresh.push(tag.entry);
     }
-    for e in archive.ublock_entries() {
-        let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
-            continue;
-        };
-        let Some(group_tag) = names.group_tag_for(group_longname) else {
-            continue;
-        };
-        let logical = container_tag_path(&e.path, tag_name);
-        let display_path = display_str_with_friendly_extension(&logical, group_tag, &names);
-        pending_index.push((format!("{group_tag:08x}:{logical}"), e.path.clone()));
-        fresh.push(TagEntry {
-            key: container_entry_key(&chunk_label, &e.path),
-            display_path,
-            group_tag,
-            group_name: names.name_for(group_tag).map(str::to_owned),
-            location: TagEntryLocation::Container {
-                container: container_index,
-                rel_path: e.path.clone(),
-            },
-        });
-    }
-    if fresh.is_empty() {
+    // A container with cooked packages but no tags (audio or other assets, or
+    // a mod overriding only those) is still kept, exactly as the full mount
+    // keeps it: sounds and other imports resolve through its packages, and
+    // `containers[idx]` is how they are read.
+    if fresh.is_empty() && pending_packages.is_empty() {
         return Ok(0);
     }
     {
@@ -441,10 +450,13 @@ pub fn mount_additional_container(
             anyhow::bail!("not a Campaign Evolved container source");
         };
         for (key, rel_path) in pending_index {
-            Arc::make_mut(index).insert(key, container_index, rel_path);
+            let index = Arc::make_mut(index);
+            if !index.container_for(&key).is_some_and(outranks) {
+                index.insert(key, container_index, rel_path);
+            }
         }
         for (package, rel_path) in pending_packages {
-            Arc::make_mut(packages).insert(package, container_index, rel_path);
+            Arc::make_mut(packages).insert_below(package, container_index, rel_path, outranks);
         }
         // Not added to the shipped index: a mod's copy of a tag is never what
         // the game ships, and that distinction is what "what does this mod
@@ -457,6 +469,10 @@ pub fn mount_additional_container(
         });
     }
     let contributed = fresh.len();
+    if contributed == 0 {
+        // Packages only: no entry, folder or group changes to lay out.
+        return Ok(0);
+    }
     for entry in fresh {
         // Last-wins, exactly as the mount layers packs: a mod taking over a tag
         // replaces the entry rather than adding a second one beside it.
@@ -469,42 +485,121 @@ pub fn mount_additional_container(
         // that no longer existed, showing its raw key and "This tag is no longer
         // in the source", with the user's edits stranded behind it. What changed
         // is where the tag is read from, which is `location`, not what it is.
-        layer_entry(&mut source.entries, &entry);
+        //
         // The CE mount leaves `all_entries` empty and works off `entries`; an
         // empty one stays empty rather than becoming a second, partial list.
-        if !source.all_entries.is_empty() {
-            layer_entry(&mut source.all_entries, &entry);
+        // The entry is copied only when both lists keep it.
+        if source.all_entries.is_empty() {
+            layer_entry(&mut source.entries, entry, outranks);
+        } else {
+            layer_entry(&mut source.entries, entry.clone(), outranks);
+            layer_entry(&mut source.all_entries, entry, outranks);
         }
     }
     crate::core::source::rebuild_folder_tree(source, pending_folders);
-    source.group_tree = build_group_tree(if source.all_entries.is_empty() {
-        &source.entries
-    } else {
-        &source.all_entries
-    });
+    source.group_tree = build_group_tree(source.full_entry_set());
     Ok(contributed)
 }
 
-/// Lay one newly mounted entry over an existing list, last-wins.
+/// Point `existing` at where `entry` reads the same tag from, keeping
+/// `existing`'s key (see [`layer_entry`] for why the key stays).
+fn supersede_entry(existing: &mut TagEntry, entry: TagEntry) {
+    existing.location = entry.location;
+    existing.group_name = entry.group_name;
+}
+
+/// Lay one newly mounted entry over an existing list, in mount order: it
+/// replaces the entry for the same tag unless that one is read from a
+/// container `outranks` says sorts after the new one, as a full mount layers
+/// them.
 ///
 /// A superseded entry keeps its own `key`. The key is this application's
 /// identity for a tag — open tabs, parsed documents, the undo journal and every
 /// per-tag cache are filed under it — and it differs between a pak's copy and a
 /// mod's only in the container label baked into it. What a new layer changes is
 /// where the tag is *read from*, which is `location`, not what it is.
-fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry) {
+fn layer_entry(entries: &mut Vec<TagEntry>, entry: TagEntry, outranks: impl Fn(usize) -> bool) {
     let superseded = entries.iter().position(|existing| {
         existing.group_tag == entry.group_tag && existing.display_path == entry.display_path
     });
     match superseded {
         Some(position) => {
-            entries[position].location = entry.location.clone();
-            entries[position].group_name = entry.group_name.clone();
+            let kept = matches!(
+                &entries[position].location,
+                TagEntryLocation::Container { container, .. } if outranks(*container)
+            );
+            if !kept {
+                supersede_entry(&mut entries[position], entry);
+            }
         }
         None => {
-            insert_entry_sorted(entries, entry.clone());
+            insert_entry_sorted(entries, entry);
         }
     }
+}
+
+/// One container's tags and cooked packages, named as the mount names them.
+struct ArchiveContents {
+    /// Each cooked package's name and its path in the container.
+    packages: Vec<(String, String)>,
+    tags: Vec<ArchiveTag>,
+}
+
+/// One tag a container carries.
+struct ArchiveTag {
+    /// `{group:08x}:{logical path}`: the key containers layer the tag by.
+    layer_key: String,
+    /// The payload's path in the container, in its original case.
+    rel_path: String,
+    entry: TagEntry,
+}
+
+/// What `archive`, mounted as container `container_index`, carries. The full
+/// mount and mounting one more container both read a container through
+/// here, so the two always list a container's tags alike.
+fn index_archive(
+    archive: &IoStoreArchive,
+    chunk_label: &str,
+    container_index: usize,
+    names: &TagNameIndex,
+) -> ArchiveContents {
+    let packages = archive
+        .entries()
+        .iter()
+        .filter_map(|e| container_package_name(&e.path).map(|package| (package, e.path.clone())))
+        .collect();
+    let mut tags = Vec::new();
+    for e in archive.ublock_entries() {
+        let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
+            continue;
+        };
+        // A known group long-name yields the FOURCC and also filters out
+        // non-tag `.ubulk` bulk data whose fake "group" isn't a real group.
+        let Some(group_tag) = names.group_tag_for(group_longname) else {
+            continue;
+        };
+        // Strip the `Tags/` root (that folder IS the Halo tags root, so the
+        // remainder is tag-reference-relative), then lowercase folders/name
+        // for consistency with lowercase tag references. `rel_path` keeps
+        // ORIGINAL case for the case-sensitive container read.
+        let logical = container_tag_path(&e.path, tag_name);
+        let display_path = display_str_with_friendly_extension(&logical, group_tag, names);
+        tags.push(ArchiveTag {
+            layer_key: format!("{group_tag:08x}:{logical}"),
+            rel_path: e.path.clone(),
+            entry: TagEntry {
+                key: container_entry_key(chunk_label, &e.path),
+                display_path,
+                group_tag,
+                group_name: crate::core::source::indexed_group_name(names, group_tag),
+                location: TagEntryLocation::Container {
+                    container: container_index,
+                    rel_path: e.path.clone(),
+                },
+            },
+        });
+    }
+    ArchiveContents { packages, tags }
 }
 
 fn build_container_set(
@@ -581,62 +676,30 @@ fn build_container_set(
         let chunk_label = container_chunk_label(&utoc);
         let container_index = containers.len();
         let archive = Arc::new(archive);
-        let mut contributed = false;
         // Packages are only committed once we know the container is kept —
         // `container_index` is provisional until then, because packs that
-        // contribute no tags are dropped and the next pack reuses the slot.
-        let mut pending_packages: Vec<(String, String)> = Vec::new();
-        for e in archive.entries() {
-            if let Some(pkg) = container_package_name(&e.path) {
-                pending_packages.push((pkg, e.path.clone()));
-            }
-        }
+        // contribute neither tags nor packages are dropped and the next pack
+        // reuses the slot.
+        let ArchiveContents { packages: pending_packages, tags } =
+            index_archive(&archive, &chunk_label, container_index, &names);
+        let contributed = !tags.is_empty();
 
-        for e in archive.ublock_entries() {
-            let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
-                continue;
-            };
-            // A known group long-name yields the FOURCC and also filters out
-            // non-tag `.ubulk` bulk data whose fake "group" isn't a real group.
-            let Some(group_tag) = names.group_tag_for(group_longname) else {
-                continue;
-            };
-
-            // Strip the `Tags/` root (that folder IS the Halo tags root, so the
-            // remainder is tag-reference-relative), then lowercase folders/name
-            // for consistency with lowercase tag references. `rel_path` keeps
-            // ORIGINAL case for the case-sensitive container read.
-            let logical = container_tag_path(&e.path, tag_name);
-            let display_path = display_str_with_friendly_extension(&logical, group_tag, &names);
-
-            let entry = TagEntry {
-                key: container_entry_key(&chunk_label, &e.path),
-                display_path,
-                group_tag,
-                group_name: names.name_for(group_tag).map(str::to_owned),
-                location: TagEntryLocation::Container {
-                    container: container_index,
-                    rel_path: e.path.clone(),
-                },
-            };
-            contributed = true;
-
-            let dedup_key = format!("{group_tag:08x}:{logical}");
+        for ArchiveTag { layer_key: dedup_key, rel_path, entry } in tags {
             // Later packs win, matching the `entries[existing] = entry` override.
-            index.insert(dedup_key.clone(), container_index, e.path.clone());
+            index.insert(dedup_key.clone(), container_index, rel_path.clone());
             // The shipped layer records only the game's own packs, so a mod
             // taking over a tag leaves the base copy reachable.
             if !is_mod {
-                shipped.insert(&e.path, container_index);
+                shipped.insert(&rel_path, container_index);
             }
             match seen.get(&dedup_key) {
+                // A later container overriding a tag is what a mod does. The
+                // tag keeps the key it was first mounted under, as it does when
+                // a mod is mounted later (`layer_entry`): otherwise a tab saved
+                // after an export carries the base pak's key, and the next
+                // launch's full mount files the tag under the mod's.
                 Some(&existing) => {
-                    // Overlap should be near-zero; note it rather than hide it.
-                    eprintln!(
-                        "container tag collision on {}: {} overrides earlier pack",
-                        entry.display_path, chunk_label
-                    );
-                    entries[existing] = entry;
+                    supersede_entry(&mut entries[existing], entry);
                 }
                 None => {
                     seen.insert(dedup_key, entries.len());
@@ -645,8 +708,11 @@ fn build_container_set(
             }
         }
 
-        // Only keep packs that actually contributed tags (drops empty stubs).
-        if contributed {
+        // Keep packs that contributed tags or cooked packages (drops empty
+        // stubs). A package-only container (audio or other assets, or a mod
+        // overriding only those) is how tags reach their `AkAudioEvent`s and
+        // other imports: dropped with its packages, those resolved to nothing.
+        if contributed || !pending_packages.is_empty() {
             for (pkg, rel) in pending_packages {
                 packages.insert(pkg, container_index, rel);
             }
@@ -662,8 +728,13 @@ fn build_container_set(
     if !opened_any {
         anyhow::bail!("no readable IoStore containers found in {}", root.display());
     }
+    // Containers that carry no tag (audio-only or Blueprint-only mods, or a
+    // non-Halo container) can leave nothing to browse.
+    if entries.is_empty() {
+        anyhow::bail!("no Halo tags found in {}", root.display());
+    }
 
-    entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     let mods = containers.iter().filter(|c| c.is_mod).count();
     let label = format!(
         "{} ({} packs{})",
@@ -690,8 +761,8 @@ fn build_container_set(
         },
         names,
         game: Some(GameId::CampaignEvolved),
-        all_entries: Vec::new(),
-        entries,
+        all_entries: Vec::new().into(),
+        entries: entries.into(),
         tree,
         group_tree,
         initial_tag: None,
@@ -699,12 +770,10 @@ fn build_container_set(
         complete_scan: false,
         reverse_dependencies: None,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
-/// Locate a UE5 `Paks` directory at or beneath `root` (any folder containing a
-/// `.utoc`), so "Load Folder" can auto-detect a Campaign Evolved install. Checks
-/// the folder itself, the common UE layout, then a shallow walk.
 /// Locate the container directory for a Campaign Evolved install, given the
 /// folder the user picked.
 ///
@@ -742,6 +811,41 @@ pub fn find_paks_dir(root: &Path) -> Option<PathBuf> {
     dir_has_utoc(root).then(|| root.to_path_buf())
 }
 
+/// Walk up from a resolved `Paks` directory to the folder a user would have
+/// picked to open it.
+///
+/// Sessions written before the chosen folder was recorded hold the inner path,
+/// and restoring from it remembers *that* as a recent folder -- so "Paks"
+/// reappeared after every restart however often it was removed. Walking up
+/// while the parent still resolves to the same directory undoes that without
+/// assuming a particular layout.
+pub fn install_root_for_paks(paks_dir: &Path) -> PathBuf {
+    // The two layouts `find_paks_dir` looks for directly, in its own order.
+    // Probing it instead would walk too far: it also *searches* four levels
+    // down, so distant ancestors resolve to this same directory and the walk
+    // would climb out of the install entirely.
+    for suffix in [
+        ["Meteorite", "Content", "Paks"].as_slice(),
+        ["Content", "Paks"].as_slice(),
+    ] {
+        let mut candidate = paks_dir;
+        let matched = suffix.iter().rev().all(|expected| {
+            let hit = candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(expected));
+            if hit && let Some(parent) = candidate.parent() {
+                candidate = parent;
+            }
+            hit
+        });
+        if matched {
+            return candidate.to_path_buf();
+        }
+    }
+    paks_dir.to_path_buf()
+}
+
 fn dir_has_utoc(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .into_iter()
@@ -754,8 +858,6 @@ fn dir_has_utoc(dir: &Path) -> bool {
         })
 }
 
-/// Strip the leading `Tags/` root (optionally under `Meteorite/Content/`),
-/// case-insensitively. The remainder is relative to the Halo tags root.
 /// The tag path of a container's `.ubulk` payload, lowercased like the tag
 /// references that name it: `Meteorite/Content/Tags/Objects/Crate-scenery.ubulk`
 /// holds the tag `objects\crate`. The payload path is Unreal's, separated by
@@ -766,21 +868,18 @@ fn container_tag_path(payload: &str, tag_name: &str) -> String {
     tag_path::join(&tag_path::from_unreal(folder), tag_name).to_ascii_lowercase()
 }
 
+/// Strip the leading `Tags/` root (optionally under `Meteorite/Content/`),
+/// case-insensitively. The remainder is relative to the Halo tags root.
 fn strip_tags_root(path: &str) -> &str {
-    for prefix in ["Meteorite/Content/Tags/", "Tags/"] {
-        if path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            return &path[prefix.len()..];
-        }
-    }
-    let mc = "Meteorite/Content/";
-    if path.len() >= mc.len() && path[..mc.len()].eq_ignore_ascii_case(mc) {
-        return &path[mc.len()..];
-    }
-    path
+    // A mod's own directory index can hold any name, and a multi-byte
+    // character straddling the prefix length must not panic: the helper
+    // answers `None` for it.
+    ["Meteorite/Content/Tags/", "Tags/", "Meteorite/Content/"]
+        .into_iter()
+        .find_map(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(path, prefix))
+        .unwrap_or(path)
 }
 
-/// Parse the chunk id from a `pakchunk<N>-...utoc` filename (u32::MAX if none),
-/// so `pakchunk0` sorts first as the base.
 /// Whether `utoc` looks like one of the game's own containers rather than a mod
 /// installed into the same tree.
 ///
@@ -835,13 +934,6 @@ pub fn paths_are_same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Read a container tag as the **game's own packs** have it, ignoring any mod
-/// mounted over it.
-///
-/// `Ok(None)` for a tag no shipped pack carries: a mod added it, so there is
-/// nothing to compare against rather than nothing changed. Every "what does this
-/// change about the game?" answer has to come from here, because [`read_entry`]
-/// deliberately reads what the *game* would load, mods included.
 /// The shipped payload bytes for `entry`, without parsing them.
 ///
 /// Parsing a 7 MB scenario to answer "is this byte-identical to what ships?" is
@@ -862,44 +954,46 @@ pub fn read_shipped_entry_bytes(source: &TagSource, entry: &TagEntry) -> Result<
     let Some(index) = shipped.container_for(rel_path) else {
         return Ok(None);
     };
-    let mounted = containers
+    containers
         .get(index)
-        .context("shipped container index out of range")?;
-    mounted.archive.read(rel_path).map(Some).map_err(|e| {
-        anyhow!(
-            "failed to read {rel_path} from {}: {e}",
-            mounted.chunk_label
-        )
-    })
+        .context("shipped container index out of range")?
+        .read_bytes(rel_path)
+        .map(Some)
 }
 
+impl MountedContainer {
+    /// The payload at `rel_path` in this pack, its error naming the pack.
+    pub fn read_bytes(&self, rel_path: &str) -> Result<Vec<u8>> {
+        self.archive
+            .read(rel_path)
+            .map_err(|e| anyhow!("failed to read {rel_path} from {}: {e}", self.chunk_label))
+    }
+
+    /// The tag at `rel_path` in this pack: [`Self::read_bytes`], parsed, a
+    /// parse error naming the tag as `label`.
+    pub fn read_tag(&self, rel_path: &str, label: &str) -> Result<TagFile> {
+        parse_container_tag(&self.read_bytes(rel_path)?, label)
+    }
+}
+
+/// Parse a container tag's payload, a byte-complete self-describing tag (no
+/// external layout needed), its error naming the tag as `label`.
+pub(crate) fn parse_container_tag(bytes: &[u8], label: &str) -> Result<TagFile> {
+    TagFile::read_from_bytes(bytes).map_err(|e| anyhow!("failed to parse {label}: {e}"))
+}
+
+/// Read a container tag as the **game's own packs** have it, ignoring any mod
+/// mounted over it.
+///
+/// `Ok(None)` for a tag no shipped pack carries: a mod added it, so there is
+/// nothing to compare against rather than nothing changed. Every "what does this
+/// change about the game?" answer has to come from here, because [`read_entry`]
+/// deliberately reads what the *game* would load, mods included.
 pub fn read_shipped_entry(source: &TagSource, entry: &TagEntry) -> Result<Option<TagFile>> {
-    let (
-        TagEntryLocation::Container { rel_path, .. },
-        TagSource::IoStoreContainerSet {
-            containers,
-            shipped,
-            ..
-        },
-    ) = (&entry.location, source)
-    else {
+    let Some(bytes) = read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    let Some(index) = shipped.container_for(rel_path) else {
-        return Ok(None);
-    };
-    let mounted = containers
-        .get(index)
-        .context("shipped container index out of range")?;
-    let bytes = mounted.archive.read(rel_path).map_err(|e| {
-        anyhow!(
-            "failed to read {rel_path} from {}: {e}",
-            mounted.chunk_label
-        )
-    })?;
-    TagFile::read_from_bytes(&bytes)
-        .map(Some)
-        .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
+    parse_container_tag(&bytes, &entry.display_path).map(Some)
 }
 
 /// The mounted containers an export to `out_utoc` would overwrite.
@@ -920,9 +1014,15 @@ pub fn mounted_containers_at(source: &TagSource, out_utoc: &Path) -> Vec<usize> 
         .collect()
 }
 
+/// Parse the chunk id from a `pakchunk<N>-...utoc` filename (u32::MAX if none),
+/// so `pakchunk0` sorts first as the base.
 fn chunk_number(utoc: &Path) -> u32 {
+    // The engine's mount order reads the stem in lowercase; so does this,
+    // so `PakChunk7` ranks where the game mounts it.
     utoc.file_stem()
         .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
         .and_then(|s| s.strip_prefix("pakchunk"))
         .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|s| s.parse().ok())
@@ -942,14 +1042,26 @@ pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFi
         let metadata = std::fs::metadata(path)?;
         let bytes = std::fs::read(path)?;
         let stamp = DiskStamp::of(&metadata, &bytes);
-        anyhow::Ok((parse_loose_tag(bytes, entry, *game, definitions_root)?, Some(stamp)))
+        anyhow::Ok((parse_loose_tag(&bytes, entry, *game, definitions_root)?, Some(stamp)))
     })()
     .with_context(|| format!("failed to load {}", path.display()))
 }
 
 /// Reads an entry using the storage and parsing rules of its owning source.
 /// Mismatched source/location pairs are rejected rather than guessed.
+///
+/// The caller's own tag, to change as it likes: a loose tag open in the
+/// editor is the document copied. A reader that only looks asks
+/// [`read_entry_shared`] instead.
 pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
+    read_entry_shared(source, entry).map(Arc::unwrap_or_clone)
+}
+
+/// [`read_entry`] for a reader that only looks: a loose tag open in the
+/// editor comes back as the document's own version, shared rather than
+/// copied (a whole copy of a large tag was hundreds of milliseconds). Drop
+/// it once read, so the document's next edit does not pay for a copy.
+pub fn read_entry_shared(source: &TagSource, entry: &TagEntry) -> Result<Arc<TagFile>> {
     match (&entry.location, source) {
         (
             TagEntryLocation::LooseFile(path),
@@ -960,13 +1072,13 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
             },
         ) => read_loose_tag(path, entry, *game, definitions_root)
             .with_context(|| format!("failed to load {}", path.display())),
-        (TagEntryLocation::LooseFile(path), _) => {
-            read_non_classic_tag(path).with_context(|| format!("failed to load {}", path.display()))
-        }
+        (TagEntryLocation::LooseFile(path), _) => read_non_classic_tag(path)
+            .map(Arc::new)
+            .with_context(|| format!("failed to load {}", path.display())),
         (
             TagEntryLocation::Monolithic { name, group_tag },
             TagSource::MonolithicCache { cache, .. },
-        ) => cache.read_tag_by_name(*group_tag, name).with_context(|| {
+        ) => cache.read_tag_by_name(*group_tag, name).map(Arc::new).with_context(|| {
             format!(
                 "failed to load {} from monolithic cache",
                 entry.display_path
@@ -982,17 +1094,11 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
             },
             TagSource::IoStoreContainerSet { containers, .. },
         ) => {
-            let mounted = containers
+            containers
                 .get(*container)
-                .context("container index out of range")?;
-            // The `.ubulk` payload is a byte-complete self-describing Reach MCC
-            // tag — no external layout needed.
-            let bytes = mounted
-                .archive
-                .read(rel_path)
-                .map_err(|e| anyhow!("failed to read {rel_path} from container: {e}"))?;
-            TagFile::read_from_bytes(&bytes)
-                .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
+                .context("container index out of range")?
+                .read_tag(rel_path, &entry.display_path)
+                .map(Arc::new)
         }
         (TagEntryLocation::Container { .. }, _) => {
             anyhow::bail!("container entry selected outside a container source")
@@ -1034,21 +1140,7 @@ pub fn read_tag_at_path(
     definitions_root: Option<&Path>,
     group_tag: u32,
 ) -> Result<TagFile> {
-    let bytes = std::fs::read(path)?;
-    if blam_tags::halo5::looks_like_halo5(&bytes) {
-        return read_halo5_with_layout(&bytes, group_tag);
-    }
-    if ClassicHeader::parse(&bytes).is_some() {
-        let game = game.context("classic tag requires a detected game profile")?;
-        let definitions_root =
-            definitions_root.context("classic tag requires a definitions root")?;
-        let def_path = classic_layout_path(definitions_root, game, group_tag)?;
-        let layout = TagLayout::from_json(&def_path)
-            .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(&bytes, layout)
-            .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
-    }
-    TagFile::read(path).map_err(Into::into)
+    read_tag_from_bytes(&std::fs::read(path)?, game, definitions_root, group_tag)
 }
 
 /// Re-parse in-memory tag bytes, honoring classic (Halo CE / Halo 2) format.
@@ -1064,15 +1156,32 @@ pub fn read_tag_from_bytes(
     definitions_root: Option<&Path>,
     group_tag: u32,
 ) -> Result<TagFile> {
+    read_tag_bytes(bytes, group_tag, || {
+        let game = game.context("classic tag requires a detected game profile")?;
+        let definitions_root =
+            definitions_root.context("classic tag requires a definitions root")?;
+        classic_layout_path(definitions_root, game, group_tag)
+    })
+}
+
+/// Read tag bytes in whichever form they are: Halo 5 against its bundled
+/// layout, classic (Halo CE / Halo 2) against the layout file
+/// `classic_layout` finds, which only a classic tag asks for, and otherwise
+/// as a self-describing tag.
+fn read_tag_bytes(
+    bytes: &[u8],
+    group_tag: u32,
+    classic_layout: impl FnOnce() -> Result<PathBuf>,
+) -> Result<TagFile> {
     if blam_tags::halo5::looks_like_halo5(bytes) {
         return read_halo5_with_layout(bytes, group_tag);
     }
     if ClassicHeader::parse(bytes).is_some() {
-        let game = game.context("classic tag requires a detected game profile")?;
-        let definitions_root =
-            definitions_root.context("classic tag requires a definitions root")?;
-        let def_path = classic_layout_path(definitions_root, game, group_tag)?;
-        let layout = TagLayout::from_json(&def_path)
+        let def_path = classic_layout()?;
+        // Shared, not copied: a classic tag writes no `blay`, so its layout's
+        // guid is never written and every tag of the group can read
+        // through the one cached build.
+        let (layout, _) = TagLayout::from_json_shared(&def_path)
             .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
         return read_classic_tag_file(bytes, layout)
             .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
@@ -1085,25 +1194,21 @@ fn read_loose_tag(
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
-) -> Result<TagFile> {
-    // Work drawing from open tags' unsaved edits reads those instead.
-    let bytes = match super::reads::note_read(path) {
-        Some(edits) => edits,
-        None => std::fs::read(path)?,
-    };
-    parse_loose_tag(bytes, entry, game, definitions_root)
+) -> Result<Arc<TagFile>> {
+    // Work drawing from open tags reads the document instead, shared.
+    match super::reads::note_read(path) {
+        Some(open) => Ok(open),
+        None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root).map(Arc::new),
+    }
 }
 
 fn parse_loose_tag(
-    bytes: Vec<u8>,
+    bytes: &[u8],
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
 ) -> Result<TagFile> {
-    if blam_tags::halo5::looks_like_halo5(&bytes) {
-        return read_halo5_with_layout(&bytes, entry.group_tag);
-    }
-    if ClassicHeader::parse(&bytes).is_some() {
+    read_tag_bytes(bytes, entry.group_tag, || {
         let game = game.context(
             "classic Halo CE / Halo 2 tags require a detected game profile to locate definitions",
         )?;
@@ -1129,12 +1234,8 @@ fn parse_loose_tag(
                 def_path.display()
             );
         }
-        let layout = TagLayout::from_json(&def_path)
-            .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(&bytes, layout)
-            .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
-    }
-    TagFile::read_from_bytes(&bytes).map_err(Into::into)
+        Ok(def_path)
+    })
 }
 
 /// Like classic tags, extracted Halo 5 tags use external JSON definitions. No
@@ -1147,15 +1248,20 @@ fn read_halo5_with_layout(bytes: &[u8], group_tag: u32) -> Result<TagFile> {
     let path = crate::core::bundled::locate_definitions_root()
         .join(crate::core::format::HALO5_DEFINITIONS)
         .join(format!("{name}.json"));
-    let (layout, meta) = TagLayout::from_json_with_meta(path)?;
+    // Shared, not copied: a Halo 5 tag patches its native file and writes
+    // no `blay`.
+    let (layout, meta) = TagLayout::from_json_shared(path)?;
     blam_tags::halo5::read_halo5_tag_file(bytes, layout, meta.tag)
 }
 
 fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
-    let mut header = [0u8; 64];
-    if let Ok(mut file) = File::open(path) {
-        let read = file.read(&mut header)?;
-        if blam_tags::halo5::looks_like_halo5(&header[..read]) {
+    if let Ok(file) = File::open(path) {
+        // Up to 64 bytes however many reads it takes: one `read` may return
+        // fewer, which would let a classic tag past the check below.
+        let mut header = Vec::with_capacity(64);
+        file.take(64).read_to_end(&mut header)?;
+        let read = header.len();
+        if blam_tags::halo5::looks_like_halo5(&header) {
             let group = super::tree::halo5_group_for_path(path)
                 .context("Halo 5 tags are identified by their group extension")?;
             return read_halo5_with_layout(&std::fs::read(path)?, group);
@@ -1189,6 +1295,24 @@ mod tests {
     use blam_tags::TagFieldData;
     use crate::core::bundled::locate_definitions_root;
     use crate::core::document::apply::apply_field_edit;
+
+    #[test]
+    fn a_chunk_number_reads_whatever_the_letter_case() {
+        assert_eq!(chunk_number(Path::new("pakchunk7-Windows.utoc")), 7);
+        assert_eq!(chunk_number(Path::new("PakChunk7-Windows.utoc")), 7);
+        assert_eq!(chunk_number(Path::new("mymod_P.utoc")), u32::MAX);
+    }
+
+    /// A mod's directory index can name anything; a multi-byte character
+    /// across the prefix length is left alone rather than sliced through.
+    #[test]
+    fn a_non_ascii_path_across_the_prefix_length_is_kept_rather_than_panicking() {
+        assert_eq!(strip_tags_root("Tagsé/x"), "Tagsé/x");
+        assert_eq!(strip_tags_root("Meteorite/Content/Tagsé"), "Tagsé");
+        assert_eq!(strip_tags_root("tags/objects/a"), "objects/a");
+        assert_eq!(strip_tags_root("Meteorite/Content/Tags/b"), "b");
+        assert_eq!(strip_tags_root("é"), "é");
+    }
 
     /// Containers mount in Unreal's order, the same one Chimp uses, so the two
     /// agree on which mod's copy of a tag wins. Ordered by chunk number and
@@ -1245,7 +1369,7 @@ mod tests {
     }
 
     static PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     #[test]
     fn container_ref_key_normalizes() {
@@ -1379,6 +1503,28 @@ mod tests {
         );
     }
 
+    /// A known game whose group names cannot be read falls back to the
+    /// shared names and says so; one whose names load says nothing.
+    #[test]
+    fn a_kit_whose_group_names_fail_to_load_reports_a_notice() {
+        let root = temp_dir("group_names_notice").join("tags");
+        std::fs::create_dir_all(&root).unwrap();
+        let fallback = TagNameIndex::default();
+        let missing = root.join("no-definitions-here");
+        let failed = load_editing_kit_layout(root.clone(), "kit".to_owned(), GameId::Halo3, &fallback, &missing)
+            .unwrap()
+            .notices
+            .take();
+        let loaded = load_editing_kit_layout(root.clone(), "kit".to_owned(), GameId::Halo3, &fallback, &locate_definitions_root())
+            .unwrap()
+            .notices
+            .take();
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("halo3"), "{failed:?}");
+        assert!(loaded.is_empty(), "{loaded:?}");
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         crate::core::test_kits::unique_temp_path(&format!("paks-{name}"))
     }
@@ -1434,7 +1580,7 @@ mod tests {
             key: key.to_owned(),
             display_path: display_path.to_owned(),
             group_tag: 0x62697064,
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::Container {
                 container,
                 rel_path: rel_path.to_owned(),
@@ -1460,12 +1606,13 @@ mod tests {
 
         layer_entry(
             &mut entries,
-            &container_entry(
+            container_entry(
                 "ublock:mymod_P:Meteorite/Content/Tags/objects/brute-biped.ubulk",
                 "objects/brute.biped",
                 4,
                 "Meteorite/Content/Tags/objects/brute-biped.ubulk",
             ),
+            |_| false,
         );
 
         assert_eq!(entries.len(), 1, "the mod replaces rather than duplicates");
@@ -1481,6 +1628,55 @@ mod tests {
         ));
     }
 
+    /// A container mounted later that sorts before one already mounted (an
+    /// exported `my_P` under an installed `zz_P`) does not take over the tag
+    /// both carry: the game reads it from `zz_P`, and so must a Save.
+    #[test]
+    fn a_later_mount_that_sorts_first_leaves_the_tag_where_the_game_reads_it() {
+        let mut entries = vec![container_entry("ublock:zz_P:x.ubulk", "objects/x.biped", 3, "x.ubulk")];
+        layer_entry(
+            &mut entries,
+            container_entry("ublock:my_P:x.ubulk", "objects/x.biped", 4, "x.ubulk"),
+            |existing| existing == 3,
+        );
+        assert!(matches!(&entries[0].location, TagEntryLocation::Container { container: 3, .. }));
+
+        let mut packages = ContainerPackageIndex::default();
+        packages.insert("/game/x".to_owned(), 0, "pak.uasset".to_owned());
+        packages.insert("/game/x".to_owned(), 3, "zz.uasset".to_owned());
+        packages.insert_below("/game/x".to_owned(), 4, "my.uasset".to_owned(), |existing| existing == 3);
+        assert_eq!(packages.lookup("/game/x"), Some((3, "zz.uasset")));
+        packages.remove("/game/x", 3);
+        assert_eq!(packages.lookup("/game/x"), Some((4, "my.uasset")), "next in mount order");
+
+        let mut index = ContainerTagIndex::default();
+        index.insert("k".to_owned(), 3, "zz".to_owned());
+        assert_eq!(index.container_for("k"), Some(3));
+    }
+
+    /// A container that opens but carries no tag leaves nothing mounted, which
+    /// is an error rather than an empty source labelled "(0 packs)".
+    #[test]
+    fn a_mount_that_keeps_no_container_is_an_error() {
+        let dir = crate::core::test_kits::unique_temp_dir("ce-tagless-container");
+        let utoc = dir.join("audioonly_P.utoc");
+        let mut writer = blam_tags::iostore::container::writer::OverrideContainerWriter::new();
+        writer.add_chunk(
+            blam_tags::iostore::container::writer::make_chunk_id(7, 0, blam_tags::iostore::container::writer::CHUNK_TYPE_BULK_DATA),
+            vec![3; 64],
+        );
+        writer.write(&utoc).expect("write a tagless container");
+        let definitions = locate_definitions_root();
+        let names = TagNameIndex::load_from_definitions(&definitions);
+        let mounted = load_iostore_container(utoc, None, &names, &definitions);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = match mounted {
+            Ok(source) => panic!("a tagless container mounted as {:?}", source.label),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("no Halo tags"), "{error}");
+    }
+
     #[test]
     fn a_tag_only_the_mod_carries_is_added_in_sorted_position() {
         let mut entries = vec![
@@ -1490,7 +1686,8 @@ mod tests {
 
         layer_entry(
             &mut entries,
-            &container_entry("ublock:mymod_P:m.ubulk", "objects/m.biped", 4, "m.ubulk"),
+            container_entry("ublock:mymod_P:m.ubulk", "objects/m.biped", 4, "m.ubulk"),
+            |_| false,
         );
 
         let order: Vec<&str> = entries
@@ -1564,8 +1761,9 @@ mod tests {
     #[test]
     fn the_real_install_root_resolves_to_its_paks_directory() {
         static ROOT: std::sync::LazyLock<&'static str> =
-            std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_install()));
+            std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_install()));
         if !Path::new(*ROOT).is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE to the Campaign Evolved install");
             return;
         }
         assert_eq!(
@@ -1592,14 +1790,30 @@ mod tests {
     /// loading it: take a real container tag, change a byte, write an override
     /// container, then read the tag back out of that container.
     ///
-    /// Reported as "it creates the pak but ingame nothing happens", and the
-    /// in-game load has never been verified on this machine — so this pins down
-    /// whether the artifact carries the edit at all.
-    #[test]
-    fn exported_mod_container_carries_the_edited_bytes() {
+    /// The mounted install and one of its container tags, longer than a
+    /// header, with its last byte flipped: an edit that keeps the tag's length,
+    /// so an export takes the common same-size path.
+    struct PickedTag {
+        defs: PathBuf,
+        names: TagNameIndex,
+        loaded: LoadedSourceData,
+        container: usize,
+        rel_path: String,
+        original: Vec<u8>,
+        edited: Vec<u8>,
+    }
+
+    /// Mount the install at [`PAKS`] and pick a tag to edit, or say why the
+    /// test is skipped: no install, or `writes` and no permission to write a
+    /// mod into it.
+    fn mount_and_pick_editable_tag(writes: bool) -> Option<PickedTag> {
         if !Path::new(*PAKS).exists() {
             eprintln!("skipping: {} not present", *PAKS);
-            return;
+            return None;
+        }
+        if writes && !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
+            return None;
         }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
         let names = TagNameIndex::load_from_definitions(&defs);
@@ -1608,9 +1822,6 @@ mod tests {
         let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
             panic!("expected a container set");
         };
-
-        // A tag whose bytes we can perturb without changing its length, so the
-        // export takes the common same-size path.
         let (container, rel_path, original) = loaded
             .entries
             .iter()
@@ -1626,16 +1837,29 @@ mod tests {
                 _ => None,
             })
             .expect("a readable container tag");
-
         let mut edited = original.clone();
         let last = edited.len() - 1;
         edited[last] ^= 0xFF;
+        Some(PickedTag { defs, names, loaded, container, rel_path, original, edited })
+    }
+
+    /// Reported as "it creates the pak but ingame nothing happens", and the
+    /// in-game load has never been verified on this machine — so this pins down
+    /// whether the artifact carries the edit at all.
+    #[test]
+    fn exported_mod_container_carries_the_edited_bytes() {
+        let Some(PickedTag { defs: _, names: _, loaded, container, rel_path, original, edited }) = mount_and_pick_editable_tag(false) else {
+            return;
+        };
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let archive = containers[container].archive.clone();
-        let dir = std::env::temp_dir().join(format!("baboon-modexport-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_dir("modexport");
         std::fs::create_dir_all(&dir).expect("temp dir");
         let out = dir.join("mymod-WinGDK_P.utoc");
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(archive.as_ref(), rel_path.as_str(), edited.as_slice())],
             &[],
             &out,
@@ -1698,43 +1922,19 @@ mod tests {
     /// fine while the UI showed an empty tree.
     #[test]
     fn a_mod_container_lists_its_tags_when_opened_on_its_own() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original.clone();
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Write the mod into the game's own Paks folder, which is where mods
         // live and therefore where they get opened from.
         let out =
             PathBuf::from(*PAKS).join(format!("baboon-listing-test-{}_P.utoc", std::process::id()));
         let archive = containers[container].archive.clone();
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(archive.as_ref(), rel_path.as_str(), edited.as_slice())],
             &[],
             &out,
@@ -1742,25 +1942,31 @@ mod tests {
         .expect("write override container");
 
         // No install root known: the container has only the folder it is in.
-        let opened = load_iostore_container(out.clone(), None, &names, &defs);
+        // Caught, so the mod is removed from the install even if mounting it
+        // panics.
+        let opened = std::panic::catch_unwind(|| load_iostore_container(out.clone(), None, &names, &defs));
+        // The mounted source holds the container's files open, and Windows
+        // won't delete an open file: take what the checks need and drop it
+        // before removing the mod.
+        let outcome = opened.map(|result| {
+            result.map(|opened| {
+                let listed = opened.entries.iter().any(|entry| match &entry.location {
+                    TagEntryLocation::Container { rel_path: p, .. } => *p == rel_path,
+                    _ => false,
+                });
+                (opened.entries.len(), listed)
+            })
+        });
         for ext in ["utoc", "ucas", "pak"] {
             let _ = std::fs::remove_file(out.with_extension(ext));
         }
-        let opened = opened.expect("mount the exported mod on its own");
+        let (count, listed) = outcome
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            .expect("mount the exported mod on its own");
 
-        assert!(
-            !opened.entries.is_empty(),
-            "opening a mod container listed no tags at all"
-        );
-        let listed = opened.entries.iter().any(|entry| match &entry.location {
-            TagEntryLocation::Container { rel_path: p, .. } => *p == rel_path,
-            _ => false,
-        });
+        assert!(count > 0, "opening a mod container listed no tags at all");
         assert!(listed, "the overridden tag {rel_path} was not listed");
-        eprintln!(
-            "mod container listed {} tag(s); found {rel_path}",
-            opened.entries.len()
-        );
+        eprintln!("mod container listed {count} tag(s); found {rel_path}");
     }
 
     /// Mods are commonly installed in a folder under `Paks` — `~mods`, `~.mods`
@@ -1772,41 +1978,17 @@ mod tests {
     /// `.utoc` against the install root the app already knows.
     #[test]
     fn a_mod_installed_below_the_paks_folder_is_mounted() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original.clone();
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let mods_dir = PathBuf::from(*PAKS).join("~mods");
         std::fs::create_dir_all(&mods_dir).expect("create the mod folder");
         let out = mods_dir.join(format!("baboon-submod-test-{}_P.utoc", std::process::id()));
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(
                 containers[container].archive.as_ref(),
                 rel_path.as_str(),
@@ -1885,41 +2067,17 @@ mod tests {
     /// `path not found in container`.
     #[test]
     fn a_tag_served_by_an_exported_mod_can_be_saved_into_it_again() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited: exported }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut exported = original.clone();
-        let last = exported.len() - 1;
-        exported[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Export the mod into the game's own Paks folder, where mods live.
         let out =
             PathBuf::from(*PAKS).join(format!("baboon-resave-test-{}_P.utoc", std::process::id()));
-        blam_tags::iostore::writer::write_mod_container_ex(
+        blam_tags::iostore::container::writer::write_mod_container_ex(
             &[(
                 containers[container].archive.as_ref(),
                 rel_path.as_str(),
@@ -1958,7 +2116,7 @@ mod tests {
             let mut resaved = exported.clone();
             resaved[0..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
             let mounted = &containers[index];
-            blam_tags::iostore::writer::overwrite_tag_in_place_with(
+            blam_tags::iostore::container::writer::overwrite_tag_in_place_with(
                 &mounted.archive,
                 &mounted.utoc_path,
                 &rel,
@@ -2042,7 +2200,7 @@ mod tests {
         let layout =
             blam_tags::TagLayout::from_json(definitions.join("halo2_mcc/sound_mix.json")).unwrap();
         let root = layout.block_layouts[layout.header.tag_group_block_index as usize].struct_index;
-        let size = layout.struct_layouts[root as usize].size as usize;
+        let size = layout.struct_layouts[root as usize].size;
         let mut bytes = vec![0u8; 64];
         bytes[36..40].copy_from_slice(b"xmns");
         bytes[60..64].copy_from_slice(b"!MLB");
@@ -2087,15 +2245,311 @@ mod tests {
         assert_eq!(gain(&restored), Some(-3.0), "the edit survives the round trip");
         assert_eq!(restored.write_to_bytes().unwrap(), snapshot);
     }
+
+    /// A session written before the chosen folder was recorded holds the
+    /// resolved `Paks` directory. Restoring from it put that directory back
+    /// into the recents list on every launch, which is how "Paks" kept
+    /// reappearing however often it was removed.
+    #[test]
+    fn a_paks_directory_walks_back_up_to_the_opened_folder() {
+        let root = crate::core::test_kits::unique_temp_path("paks");
+        let paks = root.join("Meteorite").join("Content").join("Paks");
+        std::fs::create_dir_all(&paks).unwrap();
+        // `find_paks_dir` needs a container present to recognise the folder.
+        std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), []).unwrap();
+
+        assert_eq!(super::install_root_for_paks(&paks), root);
+        // Already the opened folder: nothing to strip.
+        assert_eq!(super::install_root_for_paks(&root), root);
+        // The shorter layout the resolver also accepts.
+        assert_eq!(
+            super::install_root_for_paks(&root.join("Content").join("Paks")),
+            root
+        );
+        // An unfamiliar layout is left exactly as it is rather than guessed at.
+        let odd = root.join("somewhere").join("Paks");
+        assert_eq!(super::install_root_for_paks(&odd), odd);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        // Separating the game's own packs from mods installed into the same tree.
+        //
+        // Baboon mounts the pak folder recursively, exactly as the game does, so a mod
+        // in `Paks/~mods` -- or loose in `Paks` -- is mounted and wins every collision.
+        // That is correct for reading, and it silently redefined "as the game ships it"
+        // to mean "as this install currently loads it": every comparison against a
+        // modded tag came back empty, including a mod compared against an earlier export
+        // of itself.
+
+        use super::*;
+        use crate::core::test_kits::{TempDirGuard, ce_paks_present, mount_ce_paks, mounted_ce_mod};
+
+        /// The game's own packs must not be mistaken for mods, or every tag would be
+        /// compared against nothing and the whole shipped layer would be empty.
+        #[test]
+        fn the_games_own_packs_are_not_mods() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                shipped,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let pakchunks = containers
+                .iter()
+                .filter(|container| container.chunk_label.starts_with("pakchunk"))
+                .collect::<Vec<_>>();
+            assert!(!pakchunks.is_empty(), "the install has pakchunk containers");
+            for container in pakchunks {
+                assert!(
+                    !container.is_mod,
+                    "{} is one of the game's own packs",
+                    container.chunk_label
+                );
+            }
+            assert!(
+                !shipped.is_empty(),
+                "the shipped layer holds the game's own payloads"
+            );
+        }
+
+        /// Every tag the browser serves from a mod must still resolve to the game's own
+        /// copy, or "what does this change about the game?" answers itself with
+        /// "nothing" -- which is exactly what a user reported after installing an
+        /// earlier export of their own mod.
+        #[test]
+        fn a_modded_tag_still_resolves_to_the_shipped_copy() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                shipped,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let mods = containers
+                .iter()
+                .enumerate()
+                .filter(|(_, container)| container.is_mod)
+                .map(|(index, container)| (index, container.chunk_label.clone()))
+                .collect::<Vec<_>>();
+            if mods.is_empty() {
+                eprintln!("skipping: no mod is installed in this Paks folder");
+                return;
+            }
+            eprintln!(
+                "{} mod container(s): {}",
+                mods.len(),
+                mods.iter()
+                    .map(|(_, label)| label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let mod_indices = mods.iter().map(|(index, _)| *index).collect::<Vec<_>>();
+            let mut checked = 0usize;
+            for entry in &loaded.entries {
+                let TagEntryLocation::Container {
+                    container,
+                    rel_path,
+                } = &entry.location
+                else {
+                    continue;
+                };
+                if !mod_indices.contains(container) {
+                    continue;
+                }
+                checked += 1;
+                // The mod is what the mount resolved the tag to -- that part is correct,
+                // it is what the game loads.
+                let mounted = crate::core::source::read_entry(&loaded.source, entry)
+                    .unwrap_or_else(|error| panic!("read {} as mounted: {error}", entry.display_path));
+                // ...and the game's own copy has to remain reachable beside it.
+                let base = crate::core::source::read_shipped_entry(&loaded.source, entry)
+                    .unwrap_or_else(|error| panic!("read {} as shipped: {error}", entry.display_path));
+                let Some(base) = base else {
+                    eprintln!(
+                        "{} exists only in the mod, nothing shipped to compare",
+                        entry.display_path
+                    );
+                    continue;
+                };
+                let shipped_container = shipped
+                    .container_for(rel_path)
+                    .expect("a shipped copy was just read");
+                assert!(
+                    !mod_indices.contains(&shipped_container),
+                    "{} resolved its shipped copy to a mod",
+                    entry.display_path
+                );
+                // Whether the mod actually changed anything is up to the mod; what
+                // matters is that both sides are now readable and distinct.
+                let (base_bytes, mounted_bytes) = (
+                    base.write_to_bytes().expect("serialize shipped"),
+                    mounted.write_to_bytes().expect("serialize mounted"),
+                );
+                eprintln!(
+                    "{}: shipped {} bytes from container {shipped_container}, mounted {} bytes from \
+                 container {container} ({})",
+                    entry.display_path,
+                    base_bytes.len(),
+                    mounted_bytes.len(),
+                    if base_bytes == mounted_bytes {
+                        "identical"
+                    } else {
+                        "differs"
+                    }
+                );
+            }
+            assert!(checked > 0, "at least one tag is served from a mod");
+        }
+
+        /// A mod exported under a name nothing was mounted under is folded into the
+        /// mount that is already there, rather than needing a reload — which rebuilds
+        /// the workspace and costs every open tab and the Mod Stash with it.
+        #[test]
+        fn a_freshly_written_mod_can_be_mounted_without_reloading() {
+            let Some(paks) = ce_paks_present() else { return };
+            let Some(mut loaded) = mount_ce_paks() else { return };
+            let before = loaded.entries.len();
+            let containers_before = match &loaded.source {
+                TagSource::IoStoreContainerSet { containers, .. } => containers.len(),
+                _ => panic!("not a container set"),
+            };
+            let Some(donor) = mounted_ce_mod(&loaded)
+            else {
+                eprintln!("skipping: no mod container in this Paks folder to copy");
+                return;
+            };
+            // Inside the real Paks tree, because an index-less container's chunks are
+            // named from the containers it overrides and those are found from the root.
+            let scratch = paks.join(format!(".baboon-mount-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&scratch);
+            std::fs::create_dir_all(&scratch).expect("scratch dir");
+            // Removed however the test ends: the game walks `Paks` recursively,
+            // so a `_P` container left behind by a failed assertion would load
+            // as a live mod.
+            let _cleanup = TempDirGuard::adopt(scratch.clone());
+            let target = scratch.join("freshly_written_P.utoc");
+            for extension in ["utoc", "ucas", "pak"] {
+                let from = donor.with_extension(extension);
+                if from.exists() {
+                    std::fs::copy(&from, target.with_extension(extension)).expect("copy container");
+                }
+            }
+
+            // What every open tab, parsed document and undo stack is filed under.
+            let keys_before: Vec<String> = loaded
+                .entries
+                .iter()
+                .map(|entry| entry.key.clone())
+                .collect();
+
+            let contributed = crate::core::source::mount_additional_container(&mut loaded, &target, &[])
+                .expect("mount the freshly written mod");
+
+            // Mounting a mod over a tag changes where it is read from, never what it
+            // is. Anything else orphans the tabs of the tags that were just exported.
+            for key in &keys_before {
+                assert!(
+                    loaded.entries.iter().any(|entry| entry.key == *key),
+                    "{key} lost its identity when the mod was mounted over it"
+                );
+            }
+
+            let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+                panic!("not a container set");
+            };
+            assert_eq!(
+                containers.len(),
+                containers_before + 1,
+                "the new container joined the set"
+            );
+            let mounted = containers.last().expect("the new container");
+            assert!(
+                mounted.is_mod,
+                "a container outside the game's own packs is a mod"
+            );
+            assert_eq!(mounted.utoc_path, target);
+            // A copy of an already-mounted mod may add nothing the original does
+            // not already serve; the checks below are about its tags, so say when
+            // there were none to check rather than pass quietly.
+            if contributed == 0 {
+                eprintln!(
+                    "skipping the entry checks: the copied mod contributed no tag the original \
+                     does not already serve"
+                );
+            }
+            if contributed > 0 {
+                // Its tags are reachable through the mount, in sorted position, and
+                // readable — which is the whole point of not needing the reload.
+                assert!(loaded.entries.len() >= before);
+                let entry = loaded
+                    .entries
+                    .iter()
+                    .find(|entry| matches!(
+                        &entry.location,
+                        TagEntryLocation::Container { container, .. } if *container == containers.len() - 1
+                    ))
+                    .cloned()
+                    .expect("the new container's tags are in the entry list");
+                crate::core::source::read_entry(&loaded.source, &entry).expect("read through the new mount");
+                assert!(
+                    loaded
+                        .entries
+                        .windows(2)
+                        .all(|pair| crate::core::source::natural_key(&pair[0].display_path)
+                            <= crate::core::source::natural_key(&pair[1].display_path)),
+                    "entries stay in the order the browser draws"
+                );
+            }
+            // Mounting the same file twice is a no-op rather than a second container.
+            assert_eq!(
+                crate::core::source::mount_additional_container(&mut loaded, &target, &[]).expect("idempotent"),
+                0
+            );
+
+        }
+
+        /// The export target has to be recognised as a mounted container before the
+        /// writer runs, since that is what decides whether a mapping must be released.
+        #[test]
+        fn an_export_over_a_mounted_container_is_detected() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+                panic!("not a container set");
+            };
+            let target = containers
+                .first()
+                .expect("the install mounts containers")
+                .utoc_path
+                .clone();
+            assert_eq!(
+                crate::core::source::mounted_containers_at(&loaded.source, &target),
+                vec![0],
+                "exporting over a mounted container is detected"
+            );
+            let free = target.with_file_name("a-name-nothing-has-taken_P.utoc");
+            assert!(
+                crate::core::source::mounted_containers_at(&loaded.source, &free).is_empty(),
+                "an unused name is free to write"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod halo5_tests {
     use super::*;
     #[test]
-    #[ignore = "requires an extracted Halo 5 tag dump; set HALO5_TEST_DUMP"]
+    #[ignore = "requires an extracted Halo 5 tag dump; set BLAM_TEST_H5_DUMP"]
     fn extracted_xbox_tag_uses_standard_source_document_and_snapshot_reads() {
-        let root = std::env::var_os("HALO5_TEST_DUMP").expect("set HALO5_TEST_DUMP");
+        let root = std::env::var_os("BLAM_TEST_H5_DUMP").expect("set BLAM_TEST_H5_DUMP");
         let path =
             PathBuf::from(root).join("tag_dump/objects/characters/grunt_mecha/grunt_mecha.biped");
         let original = std::fs::read(&path).unwrap();
@@ -2114,7 +2568,7 @@ mod halo5_tests {
         let folder = TagSource::LooseFolder {
             root: path.parent().unwrap().to_path_buf(),
             game: None,
-            definitions_root: definitions.clone(),
+            definitions_root: definitions,
         };
         let discovered = super::super::loose_file_entry(path.parent().unwrap(), &path, &names)
             .unwrap()

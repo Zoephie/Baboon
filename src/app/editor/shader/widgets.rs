@@ -1,7 +1,7 @@
 //! Shader grid, category, cell, and thumbnail rendering.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_box_sized, combo_box_with_wheel_step, combo_scroll_next_index};
 
 fn draw_shader_section(
     ui: &mut Ui,
@@ -12,7 +12,7 @@ fn draw_shader_section(
 ) {
     draw_foundation_clipped_shader_header(
         ui,
-        title.to_owned(),
+        title,
         ("shader_section", edit.view_scope, edit.tag_key, key),
         |ui| contents(ui, edit),
     );
@@ -22,6 +22,7 @@ fn draw_shader_section(
 pub(in crate::app) fn draw_shader_scroll_area(
     ui: &mut Ui,
     scope: impl std::hash::Hash + std::fmt::Debug,
+    simplified: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
     let height = ui.available_height().max(0.0);
@@ -32,7 +33,6 @@ pub(in crate::app) fn draw_shader_scroll_area(
         .show(ui, |ui| {
             ui.set_min_width(SHADER_GRID_MIN_WIDTH);
             // The Simplified grid has no column header.
-            let simplified = shader_grid_simplified(ui);
             let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
             let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
             let body = ScrollArea::vertical()
@@ -57,9 +57,9 @@ pub(in crate::app) fn draw_shader_scroll_area(
 pub(in crate::app) fn draw_shader_unscrolled(
     ui: &mut Ui,
     scope: impl std::hash::Hash + std::fmt::Debug,
+    simplified: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
-    let simplified = shader_grid_simplified(ui);
     let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
     let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
     let width = ui.available_width();
@@ -83,97 +83,33 @@ pub(in crate::app) fn draw_shader_editor_model(
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(shader_grid_width(ui));
-    set_shader_grid_template_strip(ui.ctx(), model.has_template_marks());
+    // The grid's cells are not the field rows Find walks (only its flags row
+    // is, and it marks its own): none looks up Find's matches against
+    // whichever row was drawn last, in this pane or another.
+    crate::app::search::clear_find_render_cell(ui);
+    set_shader_grid_template_strip(ui.ctx(), model.has_template_marks);
     for row in &model.top_rows {
         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
     }
     // MATERIAL section only for material-bearing shader types (Guerilla
     // vtable+0x70 gate). Effect-style shaders have no global material type.
-    if model.has_material_row && !model.materials.is_empty() {
+    // The header rows were built with the model (see `shader_header_rows`).
+    let header = &model.header;
+    if model.has_material_row && !header.materials.is_empty() {
         draw_shader_section(ui, "MATERIAL", "material", edit, |ui, edit| {
-            for material in &model.materials {
-                let material_row = ShaderGridRow {
-                    label: material.label.clone(),
-                    default_cell: Some(ShaderGridCell {
-                        text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
-                        value_kind: "default",
-                        color: None,
-                    }),
-                    value_cell: ShaderGridCell {
-                        text: material.value.clone(),
-                        value_kind: "value",
-                        color: None,
-                    },
-                    parameter_type: Some("string id".to_owned()),
-                    is_overridden: true,
-                    function: None,
-                    edit: Some(ShaderRowEdit {
-                        path: material.edit_path.clone(),
-                        current: material.value.clone(),
-                        kind: ShaderRowEditKind::StringId,
-                    }),
-                    context_menu: None,
-                    create_anim_op: None,
-                    constant_function_view: None,
-                    template: material.inherited.is_some().then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
-                };
-                draw_shader_grid_row(ui, &material_row, 0, color_popup, function_popup, edit);
+            for material_row in &header.materials {
+                draw_shader_grid_row(ui, material_row, 0, color_popup, function_popup, edit);
             }
         });
     }
 
-    if !model.definition_path.is_empty() {
-        let definition_row = ShaderGridRow {
-            label: "definition".to_owned(),
-            default_cell: None,
-            value_cell: ShaderGridCell {
-                text: format!("{}.render_method_definition", model.definition_path),
-                value_kind: "value",
-                color: None,
-            },
-            parameter_type: Some("tag reference".to_owned()),
-            is_overridden: true,
-            function: None,
-            edit: structural_reference_edit(
-                expert_mode,
-                &model.definition_edit_path,
-                &model.definition_path,
-                *b"rmdf",
-                "render_method_definition",
-            ),
-            context_menu: None,
-            create_anim_op: None,
-            constant_function_view: None,
-            template: None,
-        };
-        draw_shader_grid_row(ui, &definition_row, 0, color_popup, function_popup, edit);
+    let expert = usize::from(expert_mode);
+    if let Some(definition_row) = &header.definition[expert] {
+        draw_shader_grid_row(ui, definition_row, 0, color_popup, function_popup, edit);
     }
 
-    if let Some(template_path) = model.shader_template_path.as_deref() {
-        let template_row = ShaderGridRow {
-            label: "shader template".to_owned(),
-            default_cell: None,
-            value_cell: ShaderGridCell {
-                text: format!("{template_path}.render_method_template"),
-                value_kind: "value",
-                color: None,
-            },
-            parameter_type: Some("tag reference".to_owned()),
-            is_overridden: true,
-            function: None,
-            edit: structural_reference_edit(
-                expert_mode,
-                &model.shader_template_edit_path,
-                template_path,
-                *b"rmt2",
-                "render_method_template",
-            ),
-            context_menu: None,
-            create_anim_op: None,
-            constant_function_view: None,
-            template: None,
-        };
-        draw_shader_grid_row(ui, &template_row, 0, color_popup, function_popup, edit);
+    if let Some(template_row) = &header.template[expert] {
+        draw_shader_grid_row(ui, template_row, 0, color_popup, function_popup, edit);
     }
 
     if !model.template_rows.is_empty() {
@@ -200,11 +136,15 @@ pub(in crate::app) fn draw_shader_editor_model(
         });
     }
 
+    // Sections are keyed by their category title, not their position: the
+    // set of sections changes as options are picked and unused parameters
+    // come and go, and a position would hand one section's collapse state
+    // and widget ids to its neighbour.
     for (section_index, section) in model.sections.iter().enumerate() {
         draw_shader_section(
             ui,
             &section.title,
-            ("parameters", section_index),
+            ("parameters", section.title.as_str()),
             edit,
             |ui, edit| {
                 // Scoped per section: every row's widget ids key off its label, and
@@ -213,28 +153,14 @@ pub(in crate::app) fn draw_shader_editor_model(
                 // parameter name. Without this scope those rows share egui ids and
                 // their hover/drag state cross-wires (the debug build paints the
                 // "first use of widget ID" clash warning right on the grid).
-                ui.push_id(("shader_section", section_index), |ui| {
-                    if !section.option_name.is_empty() {
-                        let option_row = ShaderGridRow {
-                            label: "selected option".to_owned(),
-                            default_cell: None,
-                            value_cell: ShaderGridCell {
-                                text: section.option_name.clone(),
-                                value_kind: "value",
-                                color: None,
-                            },
-                            parameter_type: Some("option".to_owned()),
-                            is_overridden: true,
-                            function: None,
-                            edit: None,
-                            context_menu: None,
-                            create_anim_op: None,
-                            constant_function_view: None,
-                            template: None,
-                        };
-                        draw_shader_grid_row(ui, &option_row, 0, color_popup, function_popup, edit);
+                ui.push_id(("shader_section", section.title.as_str()), |ui| {
+                    if let Some(Some(option_row)) = header.option_rows.get(section_index) {
+                        draw_shader_grid_row(ui, option_row, 0, color_popup, function_popup, edit);
                     }
                     for row in &section.rows {
+                        if !expert_mode && section.expert_only.contains(&row.label) {
+                            continue;
+                        }
                         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
                     }
                     for (parameter_index, parameter) in model
@@ -337,7 +263,8 @@ pub(in crate::app) fn draw_shader_category_row(
 ) {
     let available = shader_grid_width(ui);
     let label_width = shader_label_width(ui);
-    let default_width = shader_default_width(ui);
+    let simplified = !edit.shader_grid_classic;
+    let default_width = shader_default_width(ui, simplified);
     let value_width = (available - label_width - default_width - 12.0 - SHADER_ROW_RIGHT_PADDING).max(40.0);
     let height = shader_row_height(BUTTON_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
@@ -367,10 +294,9 @@ pub(in crate::app) fn draw_shader_category_row(
         .unwrap_or_else(|| "NONE".to_owned());
     let default_cell = ShaderGridCell {
         text: default_text.clone(),
-        value_kind: "default",
         color: None,
+        value: None,
     };
-    let simplified = shader_grid_simplified(ui);
     let unset = category.can_unset && category.selected == -1;
     if !simplified {
         let mut no_color_popup = None;
@@ -385,7 +311,7 @@ pub(in crate::app) fn draw_shader_category_row(
     // Classic marks the Default cell; Simplified the strip left of the
     // option, while the category takes the template's or it locks it.
     let mark = category.template.as_ref().filter(|mark| !simplified || mark.locked || unset);
-    draw_template_mark(ui, default_rect, mark, ("category", category.index));
+    draw_template_mark(ui, default_rect, mark, category.selected != -1, ("category", category.index));
     draw_lock_toggle(ui, label_rect, category.template.as_ref(), edit, &category.name);
 
     let locked = category.template.as_ref().is_some_and(|template| template.locked);
@@ -397,15 +323,23 @@ pub(in crate::app) fn draw_shader_category_row(
         Vec2::new(combo_width, shader_row_inner_height(height)),
     );
     let selected_index = category.selected_option();
-    let editable = edit.editable && category.edit_path.is_some() && !locked;
+    let editable = edit.editable && category.has_slot() && !locked;
     if simplified && !unset {
-        let hover = if category.template.as_ref().is_some_and(|mark| mark.supplies) {
-            format!("Default (from template): {default_text}")
-        } else {
-            format!("Default: {default_text}")
-        };
-        ui.interact(combo_rect, ui.make_persistent_id(("shader_category_default_hover", category.index)), Sense::hover())
-            .on_hover_text(hover);
+        // The text is built only while hovered: this runs every frame for
+        // every set category.
+        let response = ui.interact(
+            combo_rect,
+            ui.make_persistent_id(("shader_category_default_hover", category.index)),
+            Sense::hover(),
+        );
+        if response.hovered() {
+            let hover = if category.template.as_ref().is_some_and(|mark| mark.supplies) {
+                format!("Default (from template): {default_text}")
+            } else {
+                format!("Default: {default_text}")
+            };
+            response.on_hover_text(hover);
+        }
     }
     // Classic asks for Override Default first; Simplified shows the option
     // it builds with, dimmed, ready to change.
@@ -415,13 +349,8 @@ pub(in crate::app) fn draw_shader_category_row(
                 let response = ui
                     .add(egui::Button::new("Override Default").min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
                     .on_hover_text("Choose an option for this shader, starting from the default");
-                if response.clicked()
-                    && let Some(path) = category.edit_path.as_ref()
-                {
-                    edit.pending.push(PendingFieldEdit {
-                        path: path.clone(),
-                        input: category.default_option.to_string(),
-                    });
+                if response.clicked() {
+                    category.queue_option(edit, category.default_option.to_string());
                 }
             } else {
                 ui.label(RichText::new(&default_text).color(material_muted_text()));
@@ -438,39 +367,40 @@ pub(in crate::app) fn draw_shader_category_row(
                 ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
             }
             ui.add_enabled_ui(editable, |ui| {
-                let (_, wheel_delta) = combo_box_with_scroll(
-                    ui,
-                    crate::app::ui_kit::ValueComboBox::from_id_salt((
-                        edit.view_scope,
-                        edit.tag_key,
-                        "shader_category",
-                        category.index,
-                    ))
-                    .selected_text(selected_text)
-                    .width(combo_width),
-                    |ui| {
+                let combo = crate::app::ui_kit::ValueComboBox::from_id_salt((
+                    edit.view_scope,
+                    edit.tag_key,
+                    "shader_category",
+                    category.index,
+                ))
+                .selected_text(selected_text)
+                .width(combo_width);
+                let options = |ui: &mut crate::app::ui_kit::ValueComboUi<'_>| {
                         for (index, option) in category.options.iter().enumerate() {
                             let selected = index == selected_index;
                             if ui.selectable_label(selected, option).clicked() {
-                                if let Some(path) = category.edit_path.as_ref() {
-                                    edit.pending.push(PendingFieldEdit {
-                                        path: path.clone(),
-                                        input: index.to_string(),
-                                    });
-                                }
+                                category.queue_option(edit, index.to_string());
                             }
                         }
-                    },
-                );
-                if let Some(delta) = wheel_delta
-                    && let Some(next) =
-                        combo_scroll_next_index(selected_index, category.options.len(), delta)
-                    && let Some(path) = category.edit_path.as_ref()
-                {
-                    edit.pending.push(PendingFieldEdit {
-                        path: path.clone(),
-                        input: next.to_string(),
-                    });
+                };
+                // An unset category shows the option it builds with, dimmed:
+                // picking from its list gives the shader its own, but a turn of
+                // the wheel over it -- the page being scrolled past -- must not.
+                // The wheel is claimed only when it can move the option, so
+                // a one-option category, or one at the end the wheel turns
+                // towards, leaves the gesture to the pane.
+                let option_count = category.options.len();
+                let next = if unset {
+                    combo_box_sized(ui, combo, options);
+                    None
+                } else {
+                    combo_box_with_wheel_step(ui, combo, options, |delta| {
+                        combo_scroll_next_index(selected_index, option_count, delta)
+                    })
+                    .1
+                };
+                if let Some(next) = next {
+                    category.queue_option(edit, next.to_string());
                 }
             });
         });
@@ -488,11 +418,11 @@ pub(in crate::app) fn draw_shader_category_row(
             })
             .clicked()
         {
-            edit.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
+            edit.ops.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
         }
     }
 
-    if category.edit_path.is_none() || !edit.editable {
+    if !category.has_slot() || !edit.editable {
         ui.painter().text(
             combo_rect.right_center() + Vec2::new(8.0, 0.0),
             Align2::LEFT_CENTER,
@@ -512,6 +442,7 @@ pub(in crate::app) fn draw_material_template_summary(
     tag: &TagFile,
     names: &TagNameIndex,
     color_popup: &mut Option<MaterialColorPopup>,
+    classic: bool,
 ) {
     let mut references = Vec::new();
     collect_shader_template_references(tag.root(), names, 0, &mut references);
@@ -528,14 +459,14 @@ pub(in crate::app) fn draw_material_template_summary(
         }
         let cell = ShaderGridCell {
             text: value,
-            value_kind: "value",
             color: None,
+            value: None,
         };
         let row = ShaderGridRow {
             label,
             default_cell: None,
             value_cell: cell,
-            parameter_type: Some("tag reference".to_owned()),
+            parameter_type: Some(RowType::reference("tag reference")),
             is_overridden: true,
             function: None,
             edit: None,
@@ -543,8 +474,11 @@ pub(in crate::app) fn draw_material_template_summary(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         };
-        draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
+        draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup, classic);
     }
 }
 
@@ -571,14 +505,140 @@ pub(in crate::app) fn collect_shader_template_references(
         }
         if let Some(nested) = field.as_struct() {
             collect_shader_template_references(nested, names, depth + 1, out);
-        } else if key.contains("postprocess") {
-            if let Some(block) = field.as_block() {
+        } else if key.contains("postprocess")
+            && let Some(block) = field.as_block() {
                 for element in block.iter().take(2) {
                     collect_shader_template_references(element, names, depth + 1, out);
                 }
             }
-        }
     }
+}
+
+/// The grid's fixed rows, built once with the model (which is remembered per
+/// revision) rather than on every frame: the material names, the two
+/// structural references (both as plain text and as their expert-mode edit;
+/// the draw picks one) and each section's "selected option".
+pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows {
+    let materials = model
+        .materials
+        .iter()
+        .map(|material| {
+            // Unset, the value is what builds: the template's material,
+            // or the placeholder the read gave. It used to show the
+            // placeholder even where the template's applies.
+            let value = if material.set {
+                material.value.clone()
+            } else {
+                material.inherited.clone().unwrap_or_else(|| material.value.clone())
+            };
+            ShaderGridRow {
+                label: material.label.clone(),
+                default_cell: Some(ShaderGridCell {
+                    text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
+                    color: None,
+                    value: None,
+                }),
+                value_cell: ShaderGridCell {
+                    text: value.clone(),
+                    color: None,
+                    value: None,
+                },
+                parameter_type: Some(RowType::plain("string id")),
+                // Its own only when the shader names a material; unset,
+                // it shows the default (or the template's) as inherited.
+                is_overridden: material.set,
+                function: None,
+                edit: Some(ShaderRowEdit {
+                    path: Some(material.edit_path.clone()),
+                    current: value,
+                    kind: ShaderRowEditKind::StringId,
+                }),
+                context_menu: None,
+                create_anim_op: None,
+                constant_function_view: None,
+                // The green mark says the template's material applies,
+                // which it does only while the shader names none.
+                template: (material.inherited.is_some() && !material.set)
+                    .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
+                    field_reset: None,
+                    range_control: Default::default(),
+                    part: None,
+            }
+        })
+        .collect();
+    let reference_row = |label: &str, text: String, edit: Option<ShaderRowEdit>| ShaderGridRow {
+        label: label.to_owned(),
+        default_cell: None,
+        value_cell: ShaderGridCell { text, color: None, value: None },
+        parameter_type: Some(RowType::reference("tag reference")),
+        is_overridden: true,
+        function: None,
+        edit,
+        context_menu: None,
+        create_anim_op: None,
+        constant_function_view: None,
+        template: None,
+        field_reset: None,
+        range_control: Default::default(),
+        part: None,
+    };
+    let definition = [false, true].map(|expert_mode| {
+        (!model.definition_path.is_empty()).then(|| {
+            reference_row(
+                "definition",
+                format!("{}.render_method_definition", model.definition_path),
+                structural_reference_edit(
+                    expert_mode,
+                    &model.definition_edit_path,
+                    &model.definition_path,
+                    *b"rmdf",
+                    "render_method_definition",
+                ),
+            )
+        })
+    });
+    let template = [false, true].map(|expert_mode| {
+        model.shader_template_path.as_deref().map(|template_path| {
+            reference_row(
+                "shader template",
+                format!("{template_path}.render_method_template"),
+                structural_reference_edit(
+                    expert_mode,
+                    &model.shader_template_edit_path,
+                    template_path,
+                    *b"rmt2",
+                    "render_method_template",
+                ),
+            )
+        })
+    });
+    let option_rows = model
+        .sections
+        .iter()
+        .map(|section| {
+            (!section.option_name.is_empty()).then(|| ShaderGridRow {
+                label: "selected option".to_owned(),
+                default_cell: None,
+                value_cell: ShaderGridCell {
+                    text: section.option_name.clone(),
+                    color: None,
+                    value: None,
+                },
+                parameter_type: Some(RowType::plain("option")),
+                is_overridden: true,
+                function: None,
+                edit: None,
+                context_menu: None,
+                create_anim_op: None,
+                constant_function_view: None,
+                template: None,
+                field_reset: None,
+                range_control: Default::default(),
+                part: None,
+            })
+        })
+        .collect();
+    ShaderHeaderRows { materials, definition, template, option_rows }
 }
 
 /// The editor for a shader's `definition` / `shader template` reference, or
@@ -606,7 +666,7 @@ fn structural_reference_edit(
         format!("{current_path}.{extension}")
     };
     Some(ShaderRowEdit {
-        path: edit_path.to_owned(),
+        path: Some(edit_path.to_owned()),
         current,
         kind: ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(group_tag),
@@ -628,102 +688,6 @@ pub(in crate::app) fn is_shader_template_reference_key(key: &str) -> bool {
     matches!(key, "material shader" | "shader template" | "definition")
 }
 
-pub(in crate::app) fn draw_material_parameters_block(
-    ui: &mut Ui,
-    block: TagBlock<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-) {
-    egui::CollapsingHeader::new(material_section_text(format!(
-        "material parameters  [{} elements]",
-        block.len()
-    )))
-    .default_open(true)
-    .show(ui, |ui| {
-        let mut rows: Vec<(&'static str, ShaderGridRow)> = Vec::new();
-        for (index, element) in block.iter().enumerate() {
-            let label = material_parameter_name(element, names)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("[{index}] {}", element.name()));
-            let parameter_type = material_parameter_type(element, names);
-            let mut values = material_parameter_values(element, names);
-            values.sort_by_key(|value| value.priority);
-            let function = find_first_function(element);
-            let row = shader_grid_row_from_parameter(&label, parameter_type, values, function);
-            rows.push((material_parameter_section(&label), row));
-        }
-
-        let mut last_section = "";
-        for section in MATERIAL_PARAMETER_SECTIONS {
-            for (_, row) in rows
-                .iter()
-                .filter(|(row_section, _)| row_section == section)
-            {
-                if last_section != *section {
-                    draw_shader_grid_section_header(ui, section);
-                    last_section = section;
-                }
-                draw_shader_grid_row_readonly(ui, row, depth + 1, color_popup, function_popup);
-            }
-        }
-        for (section, row) in rows
-            .iter()
-            .filter(|(row_section, _)| !MATERIAL_PARAMETER_SECTIONS.contains(row_section))
-        {
-            if last_section != *section {
-                draw_shader_grid_section_header(ui, section);
-                last_section = section;
-            }
-            draw_shader_grid_row_readonly(ui, row, depth + 1, color_popup, function_popup);
-        }
-    });
-}
-
-pub(in crate::app) fn shader_grid_row_from_parameter(
-    label: &str,
-    parameter_type: Option<String>,
-    values: Vec<MaterialParameterValue>,
-    function: Option<FunctionView>,
-) -> ShaderGridRow {
-    let mut values = values.into_iter();
-    let first = values.next();
-    let second = values.next();
-
-    let default_cell = first.as_ref().map(shader_cell_from_material_value);
-    let mut value_cell = second
-        .as_ref()
-        .or(first.as_ref())
-        .map(shader_cell_from_material_value)
-        .unwrap_or_else(|| ShaderGridCell {
-            text: "Override Default".to_owned(),
-            value_kind: "default",
-            color: None,
-        });
-
-    if function.is_some() {
-        if let Some(function) = function.as_ref() {
-            value_cell.text = shader_function_grid_text(&function.function);
-        }
-        value_cell.value_kind = "value";
-    }
-
-    ShaderGridRow {
-        label: label.to_owned(),
-        default_cell: default_cell.or_else(|| shader_default_cell(parameter_type.as_deref())),
-        value_cell,
-        parameter_type,
-        is_overridden: true,
-        function,
-        edit: None,
-        context_menu: None,
-        create_anim_op: None,
-        constant_function_view: None,
-        template: None,
-    }
-}
-
 /// Render a shader grid row with no edit capability (used by the read-only
 /// `.material` / `.material_shader` views, which have no edit context).
 pub(in crate::app) fn draw_shader_grid_row_readonly(
@@ -732,61 +696,28 @@ pub(in crate::app) fn draw_shader_grid_row_readonly(
     depth: usize,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
+    classic: bool,
 ) {
     let mut sinks = EditSinks::default();
     // The shader grid draws no collapsible containers of its own.
     let mut ctx = FieldEditContext::read_only(&mut sinks, "readonly", "");
+    ctx.shader_grid_classic = classic;
     draw_shader_grid_row(ui, row, depth, color_popup, function_popup, &mut ctx);
-}
-
-pub(in crate::app) fn shader_cell_from_material_value(
-    value: &MaterialParameterValue,
-) -> ShaderGridCell {
-    ShaderGridCell {
-        text: shader_grid_value_text(value),
-        value_kind: value.value_kind,
-        color: value.color.clone(),
-    }
-}
-
-pub(in crate::app) fn shader_grid_value_text(value: &MaterialParameterValue) -> String {
-    let key = clean_field_key(&value.label);
-    if value.color.is_some() {
-        return "color: RGB".to_owned();
-    }
-    if key == "real" {
-        return format!("value: {}", value.value);
-    }
-    if key == "vector" {
-        return format!("vector: {}", value.value);
-    }
-    if key == "int/bool" {
-        return format!("value: {}", value.value);
-    }
-    value.value.clone()
-}
-
-pub(in crate::app) fn shader_default_cell(parameter_type: Option<&str>) -> Option<ShaderGridCell> {
-    let parameter_type = parameter_type?;
-    Some(ShaderGridCell {
-        text: parameter_type.to_owned(),
-        value_kind: "default",
-        color: None,
-    })
 }
 
 pub(in crate::app) fn draw_shader_grid_section_header(ui: &mut Ui, title: &str) {
     draw_foundation_collapsing_header(
         ui,
-        title.to_owned(),
+        title,
         ("shader_static_section", title),
-        0,
-        false,
-        None,
-        foundation_block_bar(),
-        FindTargetKind::Block,
-        false,
-        None,
+        HeaderStyle {
+            default_open: false,
+            open_override: None,
+            bar_fill: foundation_block_bar(),
+            find_kind: FindTargetKind::Block,
+            collapsible: false,
+            leading_icon: None,
+        },
         |_| {},
     );
 }
@@ -798,7 +729,8 @@ pub(in crate::app) fn draw_shader_flags_row(
 ) {
     let available = shader_grid_width(ui);
     let label_width = shader_label_width(ui);
-    let default_width = shader_default_width(ui);
+    let simplified = !edit.shader_grid_classic;
+    let default_width = shader_default_width(ui, simplified);
     let height = shader_row_height(flag_panel_height(row.options.len(), false));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
     let label_rect = egui::Rect::from_min_size(
@@ -816,7 +748,7 @@ pub(in crate::app) fn draw_shader_flags_row(
         label_rect.right_top() + Vec2::new(2.0, 4.0),
         Vec2::new(default_width, shader_row_inner_height(height)),
     );
-    if !shader_grid_simplified(ui) {
+    if !simplified {
         draw_shader_grid_cell(ui, default_rect, None, "default:flags", &mut None);
     }
     let value_rect = egui::Rect::from_min_max(
@@ -828,22 +760,27 @@ pub(in crate::app) fn draw_shader_flags_row(
     );
     paint_flag_panel(ui, value_rect);
     let enabled = edit.editable && !row.path.is_empty();
+    // The row is the tag's flags field: Find matches each of its options by
+    // bit, with the label the field panel paints, which this row paints too.
+    if !row.find_path.is_empty() {
+        crate::app::search::mark_find_render_cell(ui, edit.tag_key, &row.find_path);
+    }
     let mut next_mask = row.raw;
     for (index, option) in row.options.iter().enumerate() {
         let bit = 1u64.checked_shl(option.bit).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row.path, option.bit));
-        if draw_flag_option(ui, value_rect, index, id, option.label, None,
-            row.raw & bit != 0, enabled).clicked()
-        {
+        let flag = FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled };
+        if draw_findable_flag_option(ui, value_rect, index, id, flag, FindTargetKind::FlagOption(option.bit)).clicked() {
             next_mask ^= bit;
-            edit.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
+            edit.ops.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
         }
     }
+    crate::app::search::clear_find_render_cell(ui);
     shader_row_separator(ui, rect);
 }
 
-/// Accent painted on the left edge of a shader row whose value differs from the
-/// rmop/template default (Phase 4.1 "differs-from-default" indicator).
+/// One read-only shader grid cell (a default, or a value with no edit),
+/// painted at half opacity: its text, or its colour swatch.
 pub(in crate::app) fn draw_shader_grid_cell(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -908,7 +845,7 @@ pub(super) fn draw_shader_grid_cell_with_icon(
         let swatch_response = ui
             .interact(
                 swatch_rect,
-                ui.make_persistent_id(format!("shader_color:{id_source}:{}", cell.text)),
+                ui.make_persistent_id(("shader_color", id_source)),
                 Sense::click(),
             )
             .on_hover_text("Click to show Foundation color values");
@@ -938,157 +875,38 @@ pub(super) fn draw_shader_grid_cell_with_icon(
     );
 }
 
-pub(in crate::app) fn material_parameter_name(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Option<String> {
-    for field in element.fields() {
-        if !clean_field_key(field.name()).starts_with("parameter name") {
-            continue;
-        }
-        let value = field.value()?;
-        return Some(trim_formatted_value(&format_value(names, &value, false)));
-    }
-    None
-}
-
-pub(in crate::app) fn material_parameter_type(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Option<String> {
-    for field in element.fields() {
-        if !clean_field_key(field.name()).starts_with("parameter type") {
-            continue;
-        }
-        let value = field.value()?;
-        let formatted = trim_formatted_value(&format_value(names, &value, false));
-        return enum_display_name(&formatted).or(Some(formatted));
-    }
-    None
-}
-
-pub(in crate::app) fn material_parameter_section(label: &str) -> &'static str {
-    let key = label.to_ascii_lowercase();
-    if key.contains("base")
-        || key.contains("albedo")
-        || key.contains("change_color")
-        || key.contains("change color")
-        || key.contains("detail")
-        || key.contains("color_map")
-        || key.contains("color map")
-    {
-        "ALBEDO"
-    } else if key.contains("bump") || key.contains("normal") {
-        "BUMP_MAPPING"
-    } else if key.contains("env") || key.contains("environment") {
-        "ENVIRONMENT_MAPPING"
-    } else if key.contains("self_illum") || key.contains("self illum") || key.contains("illum") {
-        "SELF_ILLUMINATION"
-    } else if key.contains("atmosphere")
-        || key.contains("fog")
-        || key.contains("soft")
-        || key.contains("distortion")
-        || key.contains("parallax")
-        || key.contains("misc")
-    {
-        "ATMOSPHERE PROPERTIES"
-    } else if key.contains("diffuse")
-        || key.contains("specular")
-        || key.contains("fresnel")
-        || key.contains("roughness")
-        || key.contains("coefficient")
-        || key.contains("material")
-        || key.contains("blend")
-        || key.contains("analytic")
-        || key.contains("area")
-        || key.contains("dynamic")
-        || key.contains("order3")
-    {
-        "MATERIAL_MODEL"
-    } else {
-        "MISC"
-    }
-}
-
-pub(in crate::app) fn material_parameter_values(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Vec<MaterialParameterValue> {
-    let parameter_type = material_parameter_type(element, names)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut values = Vec::new();
-
-    for field in element.fields() {
-        let key = clean_field_key(field.name());
-        if is_material_parameter_metadata(&key) {
-            continue;
-        }
-        let Some(value) = field.value() else {
-            continue;
-        };
-        if !material_parameter_field_matches_type(&key, &parameter_type) {
-            continue;
-        }
-
-        let raw_formatted = format_value(names, &value, false);
-        let mut formatted = trim_formatted_value(&raw_formatted);
-        if formatted.is_empty() || should_skip_material_parameter_value(&key, &formatted) {
-            continue;
-        }
-        let color = color_popup_for_value(
-            material_parameter_color_title(element, names, field.name()).as_str(),
-            &value,
-            &formatted,
-        );
-        if let Some(color) = color.as_ref() {
-            formatted = color.sc_hex.clone();
-        }
-
-        values.push(MaterialParameterValue {
-            label: field.name().to_owned(),
-            value: formatted,
-            value_kind: material_value_kind(&value),
-            color,
-            priority: material_parameter_value_priority(&key),
-        });
-    }
-
-    values
-}
-
-pub(in crate::app) fn find_first_function(tag_struct: TagStruct<'_>) -> Option<FunctionView> {
-    for field in tag_struct.fields() {
-        if let Some(function) = field.as_function() {
-            return Some(FunctionView::from_function(function));
-        }
-        if let Some(nested) = field.as_struct() {
-            if let Some(function) = find_first_function(nested) {
-                return Some(function);
-            }
-        }
-        if let Some(block) = field.as_block() {
-            for element in block.iter() {
-                if let Some(function) = find_first_function(element) {
-                    return Some(function);
-                }
-            }
-        }
-        if let Some(array) = field.as_array() {
-            for element in array.iter() {
-                if let Some(function) = find_first_function(element) {
-                    return Some(function);
-                }
-            }
-        }
-    }
-    None
-}
 
 #[cfg(test)]
 mod shader_section_tests {
     use super::*;
     use crate::app::editor::fields::with_test_edit_context;
+
+    /// A read-only grid row draws the grid it is told to: Classic paints the
+    /// row's default in its own column, Simplified does not (it shows the
+    /// default on hover).
+    #[test]
+    fn a_read_only_row_draws_the_grid_it_is_given() {
+        let mut row = super::super::classic_rows::empty_shader_grid_row();
+        row.label = "tint".to_owned();
+        row.is_overridden = true;
+        row.default_cell = Some(ShaderGridCell { text: "the default".to_owned(), color: None, value: None });
+        row.value_cell = ShaderGridCell { text: "its own".to_owned(), color: None, value: None };
+        let painted = |classic: bool| {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_shader_grid_row_readonly(ui, &row, 0, &mut None, &mut None, classic);
+                });
+            });
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert!(painted(true).iter().any(|text| text == "the default"), "{:?}", painted(true));
+        assert!(!painted(false).iter().any(|text| text == "the default"), "{:?}", painted(false));
+    }
 
     #[test]
     fn shader_section_preserves_last_dropdown_corners() {
@@ -1171,7 +989,7 @@ mod shader_section_tests {
                     ..Default::default()
                 }, |ui| {
                     let available = ui.available_width();
-                    draw_shader_scroll_area(ui, "split_width_test", |ui| {
+                    draw_shader_scroll_area(ui, "split_width_test", false, |ui| {
                         assert!(shader_grid_width(ui) <= available + 0.1,
                             "The real scroll area must fit {available}px without horizontal scrolling; got {}", shader_grid_width(ui));
                         split.set(ui.cursor().min.x + shader_label_width(ui) + 5.0);
@@ -1209,7 +1027,7 @@ mod shader_section_tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_shader_scroll_area(ui, "sticky_test", |ui| {
+                        draw_shader_scroll_area(ui, "sticky_test", false, |ui| {
                             body_y.set(ui.cursor().min.y);
                             for index in 0..40 {
                                 ui.label(format!("row {index}"));
@@ -1302,5 +1120,79 @@ mod shader_section_tests {
         assert!(visible.get());
         frame(Vec::new(), "shader-a");
         assert!(!visible.get());
+    }
+
+    /// An unset category in Simplified is a live dropdown, dimmed, showing the
+    /// option it builds with. A turn of the wheel over it must not give the
+    /// shader an option of its own -- scrolling the page past it after a pause
+    /// did -- while a category the shader sets still cycles as every dropdown
+    /// does.
+    #[test]
+    fn the_wheel_never_sets_an_unset_category() {
+        let wheeled = |selected: i16| -> usize {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            crate::app::ui_kit::wheel::set_combo_scroll_cycle_enabled(&ctx, true);
+            let category = ShaderEditorCategory {
+                index: 0,
+                name: "albedo".to_owned(),
+                options: vec!["default".to_owned(), "detail".to_owned(), "constant".to_owned()],
+                selected,
+                default_option: 1,
+                can_unset: true,
+                edit_path: Some("options[0]/short".to_owned()),
+                grow_path: None,
+                template: None,
+            };
+            let written = std::cell::Cell::new(0usize);
+            let combo = std::cell::Cell::new(egui::Rect::NOTHING);
+            let mut time = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 0.5;
+                let output = crate::app::run_ui_test(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 200.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            with_test_shader_grid(false, |edit| {
+                                draw_shader_category_row(ui, &category, edit);
+                                written.set(written.get() + edit.ops.pending.len());
+                            });
+                        });
+                        crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
+                    },
+                );
+                if let Some(rect) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "detail" => Some(text.visual_bounding_rect()),
+                    _ => None,
+                }) {
+                    combo.set(rect);
+                }
+            };
+            frame(Vec::new());
+            let at = combo.get();
+            assert!(at.is_positive(), "the dropdown showing `detail` was not drawn");
+            // Point first, then turn the wheel: the dropdown's own gesture.
+            frame(vec![egui::Event::PointerMoved(at.center())]);
+            frame(vec![
+                egui::Event::PointerMoved(at.center()),
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    phase: egui::TouchPhase::Move,
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                    modifiers: Default::default(),
+                },
+            ]);
+            written.get()
+        };
+        assert_eq!(wheeled(-1), 0, "the wheel gave an unset category an option of its own");
+        assert_eq!(wheeled(1), 1, "a set category no longer cycles, so the check above proves nothing");
     }
 }

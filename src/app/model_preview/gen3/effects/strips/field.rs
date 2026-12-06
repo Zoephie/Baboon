@@ -2,14 +2,16 @@
 
 use super::contrail::RunningContrail;
 use super::load::{Gen3StripAt, StripKind, StripState};
-use super::{EffectOnsets, FunctionValues, ParticleCorner, ViewFrame, attached, dot, minus};
+use super::{EffectOnsets, FunctionValues, ParticleCorner, attached, dot, minus};
+use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
+use crate::app::model_preview::common::clock::SimClock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// What a slot keeps of its contrails from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Gen3StripField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningContrail>,
     /// Per strip, one for each particle it follows, with when that began.
     /// Ordered by the particle's id, so they draw in the same order every run.
@@ -17,17 +19,18 @@ pub(crate) struct Gen3StripField {
 }
 
 impl Gen3StripField {
-    /// Run contrails up to `time`, with their locations where `bones` has them.
-    pub(crate) fn advance(
+    /// Run contrails up to `to.time`, with their locations where `to.bones`
+    /// has them; no strip reads the eye.
+    pub(crate) fn advance<'v>(
         &mut self,
         strips: &[Arc<Gen3StripAt>],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         tracks: impl Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])>,
-        bones: Option<&[[f32; 4]]>,
-        time: f32,
+        to: SimFrame<'_>,
     ) {
-        if self.running.len() != strips.len() || self.time.is_none_or(|last| time < last) {
+        let SimFrame { bones, time, load, .. } = to;
+        if self.clock.needs_reset(time, load) {
             self.running = (0..strips.len())
                 .map(|at| RunningContrail {
                     random: at as u32 * 977 + 1,
@@ -35,10 +38,9 @@ impl Gen3StripField {
                 })
                 .collect();
             self.carried = vec![BTreeMap::new(); strips.len()];
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let dt = time - self.time.unwrap_or(time);
-        self.time = Some(time);
+        let dt = self.clock.gap(time);
         if dt <= 0.0 {
             return;
         }
@@ -66,10 +68,13 @@ impl Gen3StripField {
                         follower.pulse(contrail, &strip.look, &state, place, dt);
                     }
                 }
+                // A set, so finding which followers lost their particle is
+                // not a scan of the particles per follower.
+                let live: std::collections::HashSet<u64> = live.iter().map(|(id, _)| *id).collect();
                 for (id, (born, follower)) in carried.iter_mut() {
                     let state = strip.state(None, time, *born).unwrap_or_default();
                     follower.update(contrail, &state, dt);
-                    if !live.iter().any(|(known, _)| known == id) {
+                    if !live.contains(id) {
                         follower.location = None;
                     }
                 }
@@ -88,8 +93,8 @@ impl Gen3StripField {
                 dot(moved, moved).sqrt() / dt
             });
             let values = values(strip.object);
-            let onset = onsets.of(strip.object, &strip.scale_by, values.as_ref(), time);
-            let state = strip.state(values.as_ref(), time, onset);
+            let onset = onsets.of(strip.object, &strip.scale_by, values, time);
+            let state = strip.state(values, time, onset);
             if let Some(state) = state {
                 let state = StripState {
                     speed: running.speed,
@@ -110,18 +115,12 @@ impl Gen3StripField {
     }
 
     /// The triangles of a beam or contrail this frame, at the area screen
-    /// effects' exposure `stops`.
+    /// effects' exposure `draw.stops`.
     pub(crate) fn vertices(
         &self,
         index: usize,
         strip: &Gen3StripAt,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
         match &*strip.kind {
             StripKind::Contrail(contrail) if strip.carried => {
@@ -129,19 +128,17 @@ impl Gen3StripField {
                 followers
                     .flat_map(|(_, (born, follower))| {
                         strip.contrail_vertices(
-                            contrail, follower, None, view, lighting, time, *born, stops,
+                            contrail,
+                            follower,
+                            ParticleDraw { values: None, onset: *born, ..draw },
                         )
                     })
                     .collect()
             }
-            StripKind::Beam(beam) => {
-                strip.beam_vertices(beam, values, bones, view, time, onset, stops)
-            }
+            StripKind::Beam(beam) => strip.beam_vertices(beam, draw),
             StripKind::Contrail(contrail) => {
                 self.running.get(index).map_or_else(Vec::new, |running| {
-                    strip.contrail_vertices(
-                        contrail, running, values, view, lighting, time, onset, stops,
-                    )
+                    strip.contrail_vertices(contrail, running, draw)
                 })
             }
         }

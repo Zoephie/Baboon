@@ -1,6 +1,4 @@
 //! Ledger of Campaign Evolved tags this installation created by duplication.
-//! It owns the record of what Baboon authored inside a container; container
-//! mutation, eligibility presentation, and workflow coordination belong elsewhere.
 //!
 //! A duplicated container tag is indistinguishable from a shipped one once it is
 //! in the pak: it mounts as an ordinary `TagEntryLocation::Container`, the
@@ -11,8 +9,8 @@
 //! files, so a game update or a reinstall never launders a shipped tag into a
 //! deletable one.
 
-use std::fs;
-use std::io::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -20,10 +18,9 @@ use serde::{Deserialize, Serialize};
 const LEDGER_FILE: &str = "campaign_duplicates.json";
 const LEDGER_VERSION: u32 = 1;
 /// Suffix of the immutable backup Baboon leaves beside a container it writes to.
-/// Must match the one the `duplicate` module allocates its slots from.
-const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
-/// `-==--==--==--==-`, the IoStore TOC magic.
-const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
+/// [`next_free_backup_slot`] allocates its slots from this same constant, so the
+/// scan here finds exactly what that writes.
+pub(crate) const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
 
 /// Why a container tag is in this ledger — which decides whether deleting it
 /// would destroy something the game shipped.
@@ -88,8 +85,9 @@ impl<'de> Deserialize<'de> for CreatedTagOrigin {
 /// to prove the copy on disk is still the one that was recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CreatedTagRecord {
-    /// The container the copy was written into, as an absolute path.
-    pub(crate) utoc_path: String,
+    /// The container the copy was written into, as an absolute path. Written
+    /// to the ledger file as a string, the same shape as when this was one.
+    pub(crate) utoc_path: PathBuf,
     /// Pack label, e.g. `pakchunk240-WinGDK`. Half of the browser's tag key.
     pub(crate) chunk_label: String,
     pub(crate) package_path: String,
@@ -122,8 +120,11 @@ pub(crate) struct CreatedTagRecord {
 }
 
 impl CreatedTagRecord {
+    /// Both paths compare in any letter case: the container's is a Windows
+    /// path a folder picker or the mount may spell differently.
     fn addresses(&self, utoc_path: &Path, ubulk_path: &str) -> bool {
-        Path::new(&self.utoc_path) == utoc_path && self.ubulk_path.eq_ignore_ascii_case(ubulk_path)
+        crate::core::tag_key::path_identity(&self.utoc_path) == crate::core::tag_key::path_identity(utoc_path)
+            && self.ubulk_path.eq_ignore_ascii_case(ubulk_path)
     }
 }
 
@@ -233,11 +234,7 @@ impl CreatedTagLedger {
             tags,
         })
         .map_err(|error| format!("Could not encode the duplicate ledger: {error}"))?;
-        let mut file = atomic_write_file::AtomicWriteFile::open(path)
-            .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-        file.write_all(&json)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-        file.commit()
+        crate::core::fs_atomic::write_atomic(path, &json)
             .map_err(|error| format!("Could not save {}: {error}", path.display()))
     }
 
@@ -245,9 +242,8 @@ impl CreatedTagLedger {
     /// path. A path can be reused after a delete, and the newer copy is the one
     /// that exists.
     pub(crate) fn record(&mut self, record: CreatedTagRecord) {
-        let utoc = PathBuf::from(&record.utoc_path);
         self.tags
-            .retain(|existing| !existing.addresses(&utoc, &record.ubulk_path));
+            .retain(|existing| !existing.addresses(&record.utoc_path, &record.ubulk_path));
         self.tags.push(record);
     }
 
@@ -266,7 +262,7 @@ impl CreatedTagLedger {
     /// path some earlier copy once used, since any record at the destination is
     /// dropped rather than inherited.
     pub(crate) fn record_rename(&mut self, old_ubulk_path: &str, moved: CreatedTagRecord) {
-        let utoc = PathBuf::from(&moved.utoc_path);
+        let utoc = moved.utoc_path.clone();
         let previous = self
             .tags
             .iter()
@@ -337,39 +333,326 @@ impl CreatedTagLedger {
 /// been deleted: the line only ever moves up, which under-reports what may be
 /// deleted rather than over-reporting it.
 ///
-/// Only the 144-byte TOC header is read, and only after checking the magic, so
-/// this stays cheap enough to run for every mounted container.
+/// A backup only counts while it still describes the container beside it.
+/// Nothing else ties the two together, and extra files survive a game update:
+/// a backup of the pre-update container would otherwise set the line, and every
+/// chunk the update added past it would read as Baboon's to delete. Baboon only
+/// ever appends chunks and retires shipped ones in place, so the container a
+/// backup was taken of keeps the backup's chunk ids, in order, as its prefix
+/// (a retired id still carries the original's bytes). A backup holding more
+/// chunks than the live container, or whose ids the live container no longer
+/// starts with, is from some other container and is ignored.
+///
+/// Only TOC headers and chunk-id arrays are read, and only after checking the
+/// magic, so this stays cheap enough to run for every mounted container.
+#[cfg(test)]
 pub(crate) fn container_original_entry_count(utoc: &Path) -> Option<u32> {
-    let directory = utoc.parent()?;
+    container_original_entry_counts(&[utoc]).pop().flatten()
+}
+
+/// [`container_original_entry_count`] for several containers at once. Mounted
+/// containers share one `Paks` folder, so each folder is listed once rather
+/// than once per container beside it.
+pub(crate) fn container_original_entry_counts(utocs: &[&Path]) -> Vec<Option<u32>> {
+    let mut listings: std::collections::HashMap<PathBuf, Option<Vec<(String, PathBuf)>>> =
+        std::collections::HashMap::new();
+    utocs
+        .iter()
+        .map(|utoc| -> Option<u32> {
+            let directory = utoc.parent()?;
+            let listing = listings
+                .entry(directory.to_path_buf())
+                .or_insert_with(|| {
+                    fs::read_dir(directory).ok().map(|entries| {
+                        entries
+                            .flatten()
+                            .map(|entry| {
+                                (entry.file_name().to_string_lossy().into_owned(), entry.path())
+                            })
+                            .collect()
+                    })
+                });
+            original_entry_count_in(utoc, listing.as_deref()?)
+        })
+        .collect()
+}
+
+/// The line for `utoc`, from `listing`: the names and paths of every file in
+/// its folder.
+fn original_entry_count_in(utoc: &Path, listing: &[(String, PathBuf)]) -> Option<u32> {
     let stem = utoc.file_name()?.to_string_lossy().into_owned();
     let prefix = format!("{stem}{DUPLICATE_BACKUP_SUFFIX}");
+    let mut live: Option<Option<Vec<[u8; 12]>>> = None;
     let mut lowest = None;
-    for entry in fs::read_dir(directory).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(&prefix) || name.ends_with(".manifest.json") {
+    for (name, path) in listing {
+        if !name.starts_with(&prefix) || name.ends_with(DUPLICATE_BACKUP_MANIFEST_TAIL) {
             continue;
         }
-        if let Some(count) = toc_entry_count(&entry.path()) {
-            lowest = Some(lowest.map_or(count, |existing: u32| existing.min(count)));
+        let Ok(count) = blam_tags::iostore::toc_entry_count(path) else {
+            continue;
+        };
+        // The live container's ids, read once and only when there is a backup.
+        let live_ids = live.get_or_insert_with(|| blam_tags::iostore::toc_chunk_ids(utoc).ok());
+        let Some(live_ids) = live_ids.as_deref() else {
+            // The live container cannot be read: no line can be vouched for.
+            return None;
+        };
+        let Ok(backup_ids) = blam_tags::iostore::toc_chunk_ids(path) else {
+            continue;
+        };
+        if !chunk_ids_are_prefix(&backup_ids, live_ids) {
+            continue;
         }
+        lowest = Some(lowest.map_or(count, |existing: u32| existing.min(count)));
     }
     lowest
 }
 
-/// `entry_count` from a `.utoc` header, or `None` if this is not one.
-fn toc_entry_count(path: &Path) -> Option<u32> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut header = [0u8; 28];
-    std::io::Read::read_exact(&mut file, &mut header).ok()?;
-    if &header[..16] != TOC_MAGIC {
-        return None;
+/// `EIoChunkType::Invalid`, the type byte a retired chunk id carries. The
+/// engine retires an id by moving its type into the pad byte (index 10) and
+/// writing this in its place (index 11).
+const RETIRED_CHUNK_TYPE: u8 = 0;
+
+/// Whether the live container starts with every chunk id of the backup, each
+/// either unchanged or retired in place since.
+fn chunk_ids_are_prefix(backup: &[[u8; 12]], live: &[[u8; 12]]) -> bool {
+    if backup.len() > live.len() {
+        return false;
     }
-    Some(u32::from_le_bytes(header[24..28].try_into().ok()?))
+    backup
+        .iter()
+        .zip(live)
+        .all(|(then, now)| {
+            then == now
+                || (now[11] == RETIRED_CHUNK_TYPE
+                    && now[..10] == then[..10]
+                    && now[10] == then[11])
+        })
+}
+
+/// Suffix of the list, beside a container, of the shipped tags renamed inside
+/// it. Deliberately not under [`DUPLICATE_BACKUP_SUFFIX`], so the backup scan
+/// never mistakes it for a TOC.
+const RENAMED_SHIPPED_SUFFIX: &str = ".baboon-renamed-shipped.json";
+
+#[derive(Serialize, Deserialize)]
+struct RenamedShippedFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    ubulk_paths: Vec<String>,
+}
+
+/// Where the renamed-shipped list for `utoc` lives: beside it and its backups.
+pub(crate) fn renamed_shipped_list_path(utoc: &Path) -> Option<PathBuf> {
+    let name = utoc.file_name()?.to_string_lossy().into_owned();
+    Some(utoc.with_file_name(format!("{name}{RENAMED_SHIPPED_SUFFIX}")))
+}
+
+/// The container paths, lowercased, of every shipped tag renamed in place
+/// inside `utoc`.
+///
+/// A renamed shipped tag's chunks sit past the backup line like a copy's, and
+/// the ledger row that tells them apart lives in the installation's data
+/// folder, which can be lost or left behind on another machine. This list
+/// stays with the container, so Delete can still refuse such a tag when the
+/// row is gone. A list that exists but cannot be read is an error, never an
+/// empty list: reading it as empty would make every renamed tag deletable.
+pub(crate) fn renamed_shipped_tags(utoc: &Path) -> Result<std::collections::HashSet<String>, String> {
+    let Some(path) = renamed_shipped_list_path(utoc) else {
+        return Err(format!("{} has no file name", utoc.display()));
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Default::default());
+        }
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let file: RenamedShippedFile = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    Ok(file
+        .ubulk_paths
+        .into_iter()
+        .map(|path| path.to_ascii_lowercase())
+        .collect())
+}
+
+/// Add `ubulk_path` to the renamed-shipped list beside `utoc`, writing the
+/// list atomically. Refuses rather than rewrites a list it cannot read, so a
+/// damaged list never loses the paths in it.
+pub(crate) fn record_renamed_shipped_tag(utoc: &Path, ubulk_path: &str) -> Result<(), String> {
+    let path = renamed_shipped_list_path(utoc)
+        .ok_or_else(|| format!("{} has no file name", utoc.display()))?;
+    let existing = renamed_shipped_tags(utoc)?;
+    if existing.contains(&ubulk_path.to_ascii_lowercase()) {
+        return Ok(());
+    }
+    let mut ubulk_paths: Vec<String> = existing.into_iter().collect();
+    ubulk_paths.push(ubulk_path.to_ascii_lowercase());
+    ubulk_paths.sort();
+    let json = serde_json::to_vec_pretty(&RenamedShippedFile {
+        version: 1,
+        ubulk_paths,
+    })
+    .map_err(|error| format!("Could not encode {}: {error}", path.display()))?;
+    crate::core::fs_atomic::write_atomic(&path, &json)
+        .map_err(|error| format!("Could not save {}: {error}", path.display()))
 }
 
 /// Hash a package path to the identity the runtime uses for it.
 pub(crate) fn package_id_for(package_path: &str) -> u64 {
     blam_tags::iostore::package::ue_types::FPackageId::from_name(package_path).0
+}
+
+const DUPLICATE_BACKUP_MANIFEST_TAIL: &str = ".manifest.json";
+#[cfg(test)]
+const DUPLICATE_BACKUP_MANIFEST_SUFFIX: &str = ".baboon-duplicate-backup.manifest.json";
+const DUPLICATE_BACKUP_VERSION: u32 = 1;
+/// How many immutable backups may pile up beside one container before Baboon
+/// stops writing to it. Enough for ordinary editing; low enough that a runaway
+/// loop cannot quietly fill a drive with copies of a shipped TOC.
+const MAX_BACKUP_SLOTS: u32 = 32;
+
+#[derive(Serialize)]
+struct DuplicateBackupManifest {
+    version: u32,
+    original_utoc_filename: String,
+    original_ucas_length: u64,
+}
+
+pub(crate) fn write_create_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut created = false;
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+        created = true;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not sync {}: {error}", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() && created {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn backup_sibling_path(utoc: &Path, suffix: &str) -> Result<PathBuf, String> {
+    let parent = utoc.parent().ok_or("Target UTOC has no parent directory")?;
+    let filename = utoc
+        .file_name()
+        .ok_or("Target UTOC has no filename")?
+        .to_string_lossy();
+    Ok(parent.join(format!("{filename}{suffix}")))
+}
+
+pub(crate) fn reset_readonly_and_remove(path: &Path) {
+    if let Ok(mut permissions) = fs::metadata(path).map(|metadata| metadata.permissions()) {
+        // Windows refuses to delete a read-only file. The file goes on the next line,
+        // so the wider Unix permissions this also grants never outlive it.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// The first backup slot beside `utoc` that is free.
+///
+/// Backups are immutable once written — an earlier one is the only record of a
+/// state the container can still be walked back to, so it is never overwritten.
+/// A container can be written to more than once (duplicate, delete, duplicate
+/// again), so each write takes the next free slot rather than failing because
+/// the first is taken.
+fn next_free_backup_slot(utoc: &Path) -> Result<(PathBuf, PathBuf), String> {
+    for attempt in 0..MAX_BACKUP_SLOTS {
+        let ordinal = match attempt {
+            0 => String::new(),
+            _ => format!("-{attempt}"),
+        };
+        let backup = backup_sibling_path(utoc, &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}"))?;
+        let manifest = backup_sibling_path(
+            utoc,
+            &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}{DUPLICATE_BACKUP_MANIFEST_TAIL}"),
+        )?;
+        if !backup.exists() && !manifest.exists() {
+            return Ok((backup, manifest));
+        }
+    }
+    Err(format!(
+        "{MAX_BACKUP_SLOTS} backups already exist beside {}; move or delete some before writing \
+         to this container again",
+        utoc.display()
+    ))
+}
+
+/// Create the immutable sibling backup immediately before in-place mutation.
+/// Existing backups are never removed or overwritten.
+pub(crate) fn create_duplicate_backup(utoc: &Path) -> Result<DuplicateBackupPaths, String> {
+    let original_utoc = fs::read(utoc)
+        .map_err(|error| format!("Could not read original UTOC {}: {error}", utoc.display()))?;
+    let ucas = utoc.with_extension("ucas");
+    let original_ucas_length = fs::metadata(&ucas)
+        .map_err(|error| {
+            format!(
+                "Could not inspect original UCAS {}: {error}",
+                ucas.display()
+            )
+        })?
+        .len();
+    let original_utoc_filename = utoc
+        .file_name()
+        .ok_or("Target UTOC has no filename")?
+        .to_string_lossy()
+        .into_owned();
+    let manifest = serde_json::to_vec(&DuplicateBackupManifest {
+        version: DUPLICATE_BACKUP_VERSION,
+        original_utoc_filename,
+        original_ucas_length,
+    })
+    .map_err(|error| format!("Could not encode duplicate backup manifest: {error}"))?;
+    let (backup, manifest_path) = next_free_backup_slot(utoc)?;
+    let mut created = Vec::new();
+    let result = (|| {
+        write_create_new(&backup, &original_utoc)?;
+        created.push(backup.clone());
+        write_create_new(&manifest_path, &manifest)?;
+        created.push(manifest_path.clone());
+        for path in [&backup, &manifest_path] {
+            let mut permissions = fs::metadata(path)
+                .map_err(|error| format!("Could not inspect backup {}: {error}", path.display()))?
+                .permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).map_err(|error| {
+                format!(
+                    "Could not make backup read-only {}: {error}",
+                    path.display()
+                )
+            })?;
+        }
+        Ok(DuplicateBackupPaths {
+            utoc: backup.clone(),
+            manifest: manifest_path.clone(),
+        })
+    })();
+    if result.is_err() {
+        for path in created.into_iter().rev() {
+            reset_readonly_and_remove(&path);
+        }
+    }
+    result
+}
+
+/// Paths of the immutable pre-mutation backup kept beside the target UTOC.
+#[derive(Clone, Debug)]
+pub(crate) struct DuplicateBackupPaths {
+    pub(crate) utoc: PathBuf,
+    pub(crate) manifest: PathBuf,
 }
 
 #[cfg(test)]
@@ -383,7 +666,7 @@ mod tests {
 
     fn record(utoc: &str, ubulk: &str) -> CreatedTagRecord {
         CreatedTagRecord {
-            utoc_path: utoc.to_owned(),
+            utoc_path: PathBuf::from(utoc),
             chunk_label: "pakchunk240-WinGDK".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: package_id_for("/Game/Tags/objects/copy-biped"),
@@ -416,7 +699,16 @@ mod tests {
                     "Meteorite/Content/Tags/objects/COPY-biped.ubulk",
                 )
                 .is_some(),
-            "container paths are matched case-insensitively, as the mount stores them"
+            "package paths are matched case-insensitively, as the mount stores them"
+        );
+        assert!(
+            ledger
+                .find(
+                    Path::new("c:/game/paks/PAKCHUNK240-WinGDK.utoc"),
+                    "Meteorite/Content/Tags/objects/copy-biped.ubulk",
+                )
+                .is_some(),
+            "the container's path is matched in any letter case too"
         );
         assert!(
             ledger
@@ -564,24 +856,71 @@ mod tests {
         assert!(ledger.is_empty());
     }
 
+    /// The few TOC facts the hand-written test TOCs below need; the code
+    /// under test reads TOCs through the engine.
+    const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
+    const TOC_HEADER_SIZE: usize = 144;
+    const TOC_CHUNK_ID_SIZE: usize = 12;
+
+    /// A TOC whose chunk `i` has an id made from `i`, so TOCs of one
+    /// container share their ids as a prefix.
     fn write_test_toc(path: &Path, entry_count: u32) {
-        let mut bytes = vec![0u8; 144];
+        write_test_toc_with(path, entry_count, 0);
+    }
+
+    /// [`write_test_toc`], with `salt` mixed into every id: a different salt
+    /// stands for a container the game replaced.
+    fn write_test_toc_with(path: &Path, entry_count: u32, salt: u32) {
+        let mut bytes = vec![0u8; TOC_HEADER_SIZE];
         bytes[..16].copy_from_slice(TOC_MAGIC);
         bytes[24..28].copy_from_slice(&entry_count.to_le_bytes());
+        for index in 0..entry_count {
+            let mut id = [0u8; TOC_CHUNK_ID_SIZE];
+            id[..4].copy_from_slice(&index.to_le_bytes());
+            id[4..8].copy_from_slice(&salt.to_le_bytes());
+            id[11] = 2;
+            bytes.extend_from_slice(&id);
+        }
         fs::write(path, bytes).unwrap();
+    }
+
+    fn scratch_paks(name: &str) -> PathBuf {
+        crate::core::test_kits::unique_temp_dir(name)
+    }
+
+    /// A game update replaced the container but left the old backup beside
+    /// it. Its count must not become the line, or every chunk the update
+    /// added past it would read as Baboon's.
+    #[test]
+    fn a_backup_of_a_container_the_game_replaced_sets_no_line() {
+        let root = scratch_paks("stale-backup");
+        let utoc = root.join("pakchunk0-Windows.utoc");
+        write_test_toc_with(&root.join("pakchunk0-Windows.utoc.baboon-duplicate-backup"), 100, 0);
+
+        // The update's container: more chunks, different ids.
+        write_test_toc_with(&utoc, 140, 7);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        // An update that shrank the container cannot keep the backup either.
+        write_test_toc_with(&utoc, 50, 0);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        // The container as Baboon left it: the backup's ids, one retired in
+        // place, then appended chunks.
+        write_test_toc_with(&utoc, 120, 0);
+        let mut bytes = fs::read(&utoc).unwrap();
+        let slot = TOC_HEADER_SIZE + 5 * TOC_CHUNK_ID_SIZE;
+        bytes[slot + 10] = bytes[slot + 11];
+        bytes[slot + 11] = RETIRED_CHUNK_TYPE;
+        fs::write(&utoc, bytes).unwrap();
+        assert_eq!(container_original_entry_count(&utoc), Some(100));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn backups_recover_the_chunk_count_a_container_started_with() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-backup-provenance-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir("backup-provenance");
         let utoc = root.join("pakchunk0-Windows.utoc");
         write_test_toc(&utoc, 122_810);
 
@@ -620,6 +959,46 @@ mod tests {
     }
 
     #[test]
+    fn the_renamed_shipped_list_keeps_every_path_and_refuses_when_unreadable() {
+        let root = scratch_paks("renamed-shipped");
+        let utoc = root.join("pakchunk0-Windows.utoc");
+        assert!(renamed_shipped_tags(&utoc).unwrap().is_empty(), "no list is an empty one");
+        record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/a-biped.ubulk").unwrap();
+        record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/b-biped.ubulk").unwrap();
+        let list = renamed_shipped_tags(&utoc).unwrap();
+        assert!(list.contains("meteorite/content/tags/a-biped.ubulk"));
+        assert!(list.contains("meteorite/content/tags/b-biped.ubulk"));
+
+        // The backup scan does not read the list as a backup.
+        write_test_toc(&utoc, 10);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        fs::write(renamed_shipped_list_path(&utoc).unwrap(), b"{ not json").unwrap();
+        assert!(renamed_shipped_tags(&utoc).is_err(), "damaged reads as an error, not empty");
+        assert!(
+            record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/c-biped.ubulk").is_err(),
+            "and is not overwritten"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn counting_several_containers_in_one_folder_matches_counting_each() {
+        let root = scratch_paks("several-counts");
+        let first = root.join("pakchunk0-Windows.utoc");
+        let second = root.join("pakchunk1-Windows.utoc");
+        write_test_toc(&first, 120);
+        write_test_toc(&second, 30);
+        write_test_toc(&root.join("pakchunk0-Windows.utoc.baboon-duplicate-backup"), 100);
+        assert_eq!(
+            container_original_entry_counts(&[first.as_path(), second.as_path()]),
+            vec![container_original_entry_count(&first), container_original_entry_count(&second)]
+        );
+        assert_eq!(container_original_entry_count(&first), Some(100));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn an_unreadable_ledger_reads_as_empty_rather_than_failing_startup() {
         let ledger = CreatedTagLedger::from_bytes(b"{ not json");
         assert!(ledger.is_empty());
@@ -627,13 +1006,7 @@ mod tests {
     }
 
     fn scratch_ledger(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "baboon-ledger-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir.join(LEDGER_FILE)
+        crate::core::test_kits::unique_temp_dir(&format!("ledger-{name}")).join(LEDGER_FILE)
     }
 
     /// A newer build may write an `origin` this one does not know. That used
@@ -751,5 +1124,76 @@ mod tests {
         assert!(empty.save_to(&damaged).is_err());
         assert_eq!(std::fs::read(&damaged).unwrap(), truncated);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn duplicate_backup_is_exact_manifested_and_read_only() {
+        let root = crate::core::test_kits::unique_temp_path("duplicate-backup");
+        fs::create_dir_all(&root).unwrap();
+        let utoc = root.join("pakchunk7-WinGDK.utoc");
+        let ucas = root.join("pakchunk7-WinGDK.ucas");
+        let original = b"exact toc bytes\0\x01".to_vec();
+        fs::write(&utoc, &original).unwrap();
+        fs::write(&ucas, vec![4u8; 37]).unwrap();
+        let backup = create_duplicate_backup(&utoc).unwrap();
+        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
+        assert_eq!(
+            backup.manifest.file_name().unwrap().to_string_lossy(),
+            "pakchunk7-WinGDK.utoc.baboon-duplicate-backup.manifest.json"
+        );
+        assert!(fs::metadata(&backup.utoc).unwrap().permissions().readonly());
+        assert!(
+            fs::metadata(&backup.manifest)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&backup.manifest).unwrap()).unwrap();
+        assert_eq!(manifest["version"], DUPLICATE_BACKUP_VERSION);
+        assert_eq!(manifest["original_ucas_length"], 37);
+
+        // A container can legitimately be written to more than once — duplicate,
+        // delete, duplicate again — so a second backup takes the next slot
+        // instead of failing, and never disturbs the first.
+        fs::write(&utoc, b"second generation").unwrap();
+        let second = create_duplicate_backup(&utoc).unwrap();
+        assert_ne!(second.utoc, backup.utoc);
+        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
+        assert_eq!(fs::read(&second.utoc).unwrap(), b"second generation");
+        reset_readonly_and_remove(&second.manifest);
+        reset_readonly_and_remove(&second.utoc);
+        reset_readonly_and_remove(&backup.manifest);
+        reset_readonly_and_remove(&backup.utoc);
+        let _ = fs::remove_file(utoc);
+        let _ = fs::remove_file(ucas);
+        let _ = fs::remove_dir(&root);
+    }
+
+    #[test]
+    fn duplicate_backup_never_writes_over_an_occupied_slot() {
+        // A backup is the only record of a state the container can still be
+        // walked back to, so an occupied slot is stepped over, never reused —
+        // even when what occupies it is not something Baboon wrote.
+        let root = crate::core::test_kits::unique_temp_path("duplicate-backup-occupied-slot");
+        fs::create_dir_all(&root).unwrap();
+        let utoc = root.join("pakchunk8-WinGDK.utoc");
+        let ucas = root.join("pakchunk8-WinGDK.ucas");
+        fs::write(&utoc, b"original toc").unwrap();
+        fs::write(&ucas, b"ucas").unwrap();
+        let manifest = backup_sibling_path(&utoc, DUPLICATE_BACKUP_MANIFEST_SUFFIX).unwrap();
+        fs::write(&manifest, b"keep").unwrap();
+
+        let backup = create_duplicate_backup(&utoc).unwrap();
+        assert_ne!(backup.manifest, manifest);
+        assert_eq!(fs::read(&manifest).unwrap(), b"keep");
+        assert_eq!(fs::read(&backup.utoc).unwrap(), b"original toc");
+
+        reset_readonly_and_remove(&backup.manifest);
+        reset_readonly_and_remove(&backup.utoc);
+        let _ = fs::remove_file(manifest);
+        let _ = fs::remove_file(utoc);
+        let _ = fs::remove_file(ucas);
+        let _ = fs::remove_dir(&root);
     }
 }

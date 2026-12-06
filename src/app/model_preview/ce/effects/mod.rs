@@ -11,16 +11,16 @@
 //! it in. The preview has no level, and simulates as though the object stood
 //! in one.
 
-use super::super::ce::random::CeRandom;
-use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};
-use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
-use super::super::common::image::Image;
-use super::super::common::point_physics::PointPhysics;
-use super::super::common::view::{ViewFrame, posed_on};
+use super::random::CeRandom;
+use crate::app::model_preview::common::color::{rgb_colors_interpolate, RgbInterpolation};
+use crate::app::model_preview::common::fields::{elements, function_slot_of, has_flag};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::point_physics::PointPhysics;
+use crate::app::model_preview::common::view::{ViewFrame, posed_on};
 use super::lights::{CeEffectLightDef, CeLight, read_effect_light};
 use super::particle_systems::{
-    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, new_unattached, read_pctl_def,
-    unattached_quads, update_unattached,
+    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, UnattachedStart, new_unattached,
+    read_pctl_def, unattached_quads, update_unattached,
 };
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::ce::sprite_sheet::{

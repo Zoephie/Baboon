@@ -127,7 +127,9 @@ impl Gen3Animation {
             Gen3Animated::First => value[0] = output,
             Gen3Animated::Second => value[1] = output,
             Gen3Animated::Third => value[2] = output,
-            _ => value[3] = output,
+            Gen3Animated::Fourth => value[3] = output,
+            // Written above; and a frame picks an image, no constant.
+            Gen3Animated::Color | Gen3Animated::Frame => {}
         }
     }
 
@@ -139,13 +141,164 @@ impl Gen3Animation {
         owner: u8,
         values: Option<&FunctionValues>,
     ) -> usize {
+        // A bitmap with no images has only the first to name.
+        if count == 0 {
+            return 0;
+        }
         let (input, range) = self.sample(time, owner, values);
         let frame = (self.function.evaluate(input, range) % count as f32).floor() as isize;
         frame.clamp(0, count as isize - 1) as usize
     }
 
-    /// Whether this moves with no one touching the object.
+    /// Whether this moves with no one touching the object: as [`Self::sample`]
+    /// reads it, when it runs on the clock, because it names nothing or its
+    /// input is one of the clock's names here. Reach's `unique_id` on a
+    /// function that is not periodic is a fixed phase, which holds still.
     pub(crate) fn moves(&self) -> bool {
-        self.input.is_empty() && self.range.is_empty() && self.function.as_constant().is_none()
+        if self.function.as_constant().is_some() {
+            return false;
+        }
+        // The owner only shifts the phase; whether the input is a clock
+        // does not depend on it.
+        if self.clock.phase(&self.input, 0).is_some() {
+            let periodic = self.function.function_type() == FunctionType::Periodic;
+            return !(self.clock == Gen3Clock::PeriodicIndexShift && self.input == "unique_id" && !periodic);
+        }
+        self.input.is_empty() && self.range.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bitmap with no images names the first rather than clamping into an
+    /// empty range, which panics.
+    #[test]
+    fn a_frame_among_no_images_is_the_first() {
+        use blam_tags::tag_function::{FunctionEncoding, H2Function};
+        let function = H2Function::new(FunctionType::Identity);
+        let animation = Gen3Animation {
+            uniform: String::new(),
+            writes: Gen3Animated::Frame,
+            function: blam_tags::TagFunction::parse_encoded(
+                FunctionEncoding::H2,
+                &function.to_bytes(),
+            )
+            .unwrap(),
+            input: String::new(),
+            range: String::new(),
+            period: 1.0,
+            clock: Gen3Clock::IndexShift,
+        };
+        assert_eq!(animation.frame(0, 0.5, 0, None), 0);
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use crate::app::model_preview::gen3::shaders::*;
+
+    fn animation(input: &str, range: &str) -> Gen3Animation {
+        Gen3Animation {
+            uniform: String::new(),
+            writes: Gen3Animated::First,
+            function: blam_tags::TagFunction::parse(&[0; 32]).unwrap(),
+            input: input.to_owned(),
+            range: range.to_owned(),
+            period: 1.0,
+            clock: Gen3Clock::IndexShift,
+        }
+    }
+
+    #[test]
+    fn an_empty_name_beside_a_named_one_reads_full() {
+        let values = FunctionValues::from([("power".to_owned(), 0.25), ("heat".to_owned(), 0.5)]);
+        let values = Some(&values);
+        assert_eq!(animation("power", "").sample(0.0, 0, values), (0.25, 1.0));
+        assert_eq!(animation("", "heat").sample(0.0, 0, values), (1.0, 0.5));
+        assert_eq!(
+            animation("power", "heat").sample(0.0, 0, values),
+            (0.25, 0.5)
+        );
+        assert_eq!(animation("missing", "").sample(0.0, 0, values), (0.0, 1.0));
+    }
+
+    #[test]
+    fn render_time_is_the_clock_only_in_odst_screen_shaders() {
+        let values = FunctionValues::new();
+        let mut timed = animation("render_time", "");
+        assert_eq!(
+            timed.sample(0.25, 0, Some(&values)),
+            (0.0, 1.0),
+            "an object function, and none is set"
+        );
+        timed.clock = Gen3Clock::ScaledIndexShift;
+        assert_eq!(timed.sample(0.25, 0, Some(&values)), (0.0, 1.0));
+        timed.clock = Gen3Clock::ScaledIndexScreen;
+        assert_eq!(timed.sample(0.25, 0, Some(&values)), (0.25, 0.0));
+    }
+
+    #[test]
+    fn unique_id_runs_each_object_out_of_step() {
+        let mut unique = animation("unique_id", "");
+        unique.period = 4.0;
+        assert_eq!(unique.sample(1.0, 0, None), (0.25, 0.0));
+        assert_eq!(
+            unique.sample(1.0, 2, None),
+            (0.75, 0.0),
+            "Halo 3: time plus the object's index"
+        );
+        unique.clock = Gen3Clock::ScaledIndexShift;
+        assert_eq!(unique.sample(1.0, 2, None).0, (1.0 + 2.0 * 1.37317) / 4.0);
+    }
+
+    #[test]
+    fn reachs_unique_id_holds_still_unless_the_function_is_periodic() {
+        let mut unique = animation("unique_id", "");
+        unique.period = 4.0;
+        unique.clock = Gen3Clock::PeriodicIndexShift;
+        let held = (2.0f32 * 1.37317).rem_euclid(1.0);
+        assert_eq!(unique.sample(1.0, 2, None), (held, 0.0));
+        assert_eq!(unique.sample(3.0, 2, None), (held, 0.0), "no time in it");
+        unique.clock = Gen3Clock::ScaledIndexShift;
+        assert_ne!(
+            unique.sample(1.0, 2, None),
+            unique.sample(3.0, 2, None),
+            "ODST's runs on"
+        );
+    }
+
+    /// Whatever `sample` runs on the clock moves, so the viewport keeps
+    /// repainting it; an object function's input waits on the object.
+    #[test]
+    fn a_parameter_moves_exactly_when_it_runs_on_the_clock() {
+        assert!(animation("", "").moves(), "nothing named");
+        assert!(!animation("power", "").moves(), "an object function");
+        let mut unique = animation("unique_id", "");
+        for (clock, moves) in [
+            (Gen3Clock::IndexShift, true),
+            (Gen3Clock::ScaledIndexShift, true),
+            (Gen3Clock::ScaledIndexScreen, true),
+            (Gen3Clock::PeriodicIndexShift, false),
+        ] {
+            unique.clock = clock;
+            assert_eq!(unique.moves(), moves, "unique_id on {clock:?}");
+        }
+        let mut timed = animation("time", "");
+        for (clock, moves) in [
+            (Gen3Clock::IndexShift, false),
+            (Gen3Clock::ScaledIndexShift, false),
+            (Gen3Clock::ScaledIndexScreen, true),
+            (Gen3Clock::PeriodicIndexShift, false),
+        ] {
+            timed.clock = clock;
+            assert_eq!(timed.moves(), moves, "time on {clock:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_named_runs_on_time() {
+        assert_eq!(animation("", "").sample(0.25, 0, None), (0.25, 0.0));
     }
 }

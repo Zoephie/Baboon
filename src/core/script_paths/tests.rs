@@ -5,7 +5,7 @@ use crate::core::bundled::locate_definitions_root;
 /// a scenario holding a copy of the mission script), and the script itself
 /// in `data\`.
 struct Kit {
-    base: PathBuf,
+    base: crate::core::test_kits::TempDirGuard,
     tags: PathBuf,
     entries: Vec<TagEntry>,
     source: TagSource,
@@ -31,7 +31,7 @@ const SNIPER: &str = "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle.weapon
 
 impl Kit {
     fn new(name: &str) -> Self {
-        let base = crate::core::test_kits::unique_temp_dir(name);
+        let base = crate::core::test_kits::guarded_temp_dir(name);
         let tags = base.join("H2EK").join("tags");
         fs::create_dir_all(&tags).unwrap();
         let definitions = locate_definitions_root();
@@ -58,7 +58,7 @@ impl Kit {
                 key: display.to_ascii_lowercase(),
                 display_path: display.to_owned(),
                 group_tag: u32::from_be_bytes(four),
-                group_name: Some(group.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(group)),
                 location: TagEntryLocation::LooseFile(path),
             });
         };
@@ -107,6 +107,7 @@ impl Kit {
     fn kit(&self) -> ScriptKit<'_> {
         ScriptKit {
             tags_root: &self.tags,
+            data: None,
             game: GameId::Halo2,
             source: &self.source,
             entries: &self.entries,
@@ -132,12 +133,6 @@ impl Kit {
 
     fn check(&self, changes: &ScriptChanges) -> ScriptReport {
         check_scripts(&self.kit(), changes, &|| false).unwrap()
-    }
-}
-
-impl Drop for Kit {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
@@ -370,7 +365,7 @@ fn a_rollback_restores_both_copies() {
     )
     .unwrap();
     assert_ne!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
-    let _ = transaction.rollback("a later step failed".into());
+    let _ = transaction.rollback("a later step failed");
     assert_eq!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
     assert_eq!(kit.saved_copy(), saved);
 }
@@ -395,7 +390,7 @@ fn a_read_only_script_stops_the_fix_before_anything_is_written() {
     )
     .unwrap_err();
     assert!(error.contains("read-only"), "{error}");
-    let _ = transaction.rollback(error);
+    let _ = transaction.rollback(&error);
     assert_eq!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
     // Only so the temporary kit can be removed.
     #[allow(clippy::permissions_set_readonly_false)]
@@ -491,7 +486,7 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
             key: display.to_ascii_lowercase(),
             display_path: display.to_owned(),
             group_tag: 0,
-            group_name: tag_path::split_extension(display).map(|(_, group)| group.to_owned()),
+            group_name: tag_path::split_extension(display).map(|(_, group)| crate::core::source::intern_group_name(group)),
             location: TagEntryLocation::LooseFile(path),
         });
     }
@@ -511,6 +506,7 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
     };
     let kit = ScriptKit {
         tags_root: &tags,
+        data: None,
         game: GameId::HaloCe,
         source: &source,
         entries: &entries,
@@ -553,4 +549,57 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
         "the whole spaced path is rewritten"
     );
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_chosen_data_folder_is_the_one_whose_scripts_are_fixed() {
+    let kit = Kit::new("script-paths-chosen-data");
+    // The same script under a profile's own data folder; the standard
+    // `data\` beside it belongs to another layout sharing the root.
+    let moda = kit.base.join("H2EK").join("data_moda");
+    let moda_script = moda.join(tag_path::to_relative(DATA_SCRIPT));
+    fs::create_dir_all(moda_script.parent().unwrap()).unwrap();
+    fs::write(&moda_script, SCRIPT).unwrap();
+    let changes = moved(
+        &GRUNT,
+        "objects\\characters\\",
+        "objects\\characters\\covenant\\",
+    );
+    let chosen = ScriptKit {
+        data: Some(&moda),
+        ..kit.kit()
+    };
+    let report = check_scripts(&chosen, &changes, &|| false).unwrap();
+    assert!(report.scripts.iter().any(|script| script.data_file));
+
+    let mut transaction = Transaction::new().unwrap();
+    fix_scripts(&chosen, &changes, &|path| path.to_path_buf(), &mut transaction).unwrap();
+    transaction.commit();
+    assert!(
+        fs::read_to_string(&moda_script).unwrap().contains(COVENANT),
+        "the chosen layout's script is rewritten"
+    );
+    assert_eq!(
+        fs::read_to_string(kit.data_script()).unwrap(),
+        SCRIPT,
+        "the other layout's script is left alone"
+    );
+}
+
+/// A scenario that mentions a moved path but can't be read is reported, not
+/// skipped in silence: its saved scripts were never checked.
+#[test]
+fn an_unreadable_scenario_is_reported_rather_than_skipped() {
+    let kit = Kit::new("script-paths-unreadable-scenario");
+    let scenario = kit.tags.join(tag_path::to_relative(SCENARIO));
+    fs::write(&scenario, b"not a tag: objects\\characters\\grunt\\grunt").unwrap();
+    let changes = moved(
+        &GRUNT,
+        "objects\\characters\\",
+        "objects\\characters\\covenant\\",
+    );
+    let report = kit.check(&changes);
+    assert_eq!(report.scripts.len(), 1, "the data file is still checked");
+    assert_eq!(report.unreadable.len(), 1, "{:?}", report.unreadable);
+    assert_eq!(report.unreadable[0].0, scenario);
 }

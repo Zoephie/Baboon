@@ -1,12 +1,15 @@
 //! Reading beams and contrails: their properties, shapes, looks and definitions, and the strips on an object.
 
-use super::super::super::super::{RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
-    high24_over_2_24, lcg_step, part_frame, read_ends, read_part_placement, read_sprite_shader,
-    slerped, tag_function_at,
+    part_frame, read_part_placement, read_sprite_shader,
 };
-use blam_tags::{TagFunction, TagStruct};
+use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
+use crate::app::model_preview::common::random::indexed_seeds;
+use crate::app::model_preview::effects::part_is_made;
+use crate::app::model_preview::common::view::PartFollow;
+use blam_tags::TagStruct;
 use std::sync::Arc;
 
 /// `beams.inl`'s limit, and what a contrail's rows hold.
@@ -41,7 +44,7 @@ pub(super) const PROFILE_SEEDS: usize = 4;
 
 /// The two systems' state inputs, by option name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StripInput {
+pub(super) enum StripInput {
     Position,
     UncappedPosition,
     ProfileAge,
@@ -117,34 +120,25 @@ pub(super) struct StripState {
     pub(super) effect_b: f32,
 }
 
-/// `c_editable_property_base`.
-#[derive(Debug)]
-pub(super) struct StripProperty {
-    input: StripInput,
-    range: StripInput,
-    adds: Option<bool>,
-    modifier: StripInput,
-    function: TagFunction,
-    pub(super) ends: [[f32; 3]; 2],
+impl PropertyInput for StripInput {
+    type State = StripState;
+    const UNSET: Self = Self::Invalid;
+
+    fn named(name: &str) -> Self {
+        Self::named(name)
+    }
+
+    fn of(self, state: &StripState) -> f32 {
+        self.of(state)
+    }
 }
+
+/// A beam's or contrail's property ([`EditableProperty`]).
+pub(super) type StripProperty = EditableProperty<StripInput>;
 
 impl StripProperty {
     fn read(holder: TagStruct<'_>, name: &str) -> Option<Self> {
-        let property = holder.descend(name)?;
-        let input =
-            |field: &str| StripInput::named(&property.read_enum_option(field).unwrap_or_default());
-        Some(Self {
-            input: input("Input Variable"),
-            range: input("Range Variable"),
-            adds: match property.read_enum_option("Output Modifier").as_deref() {
-                Some("Plus") => Some(true),
-                Some("Times") => Some(false),
-                _ => None,
-            },
-            modifier: input("Output Modifier Input"),
-            function: tag_function_at(&property, "Mapping")?,
-            ends: read_ends(property),
-        })
+        Self::unallocated(holder.descend(name)?)
     }
 
     /// `allocate_random_seed`: a virtual random takes the next free correlation.
@@ -164,45 +158,9 @@ impl StripProperty {
         }
     }
 
-    /// `c_editable_property_base::set_to_default`, for what a tag older than
-    /// the property has none of.
-    pub(super) fn fixed(value: f32) -> Option<Self> {
-        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
-        let mut function = H2Function::new(FunctionType::Identity);
-        function.set_clamp_range(value, value).ok()?;
-        Some(Self {
-            input: StripInput::Invalid,
-            range: StripInput::Invalid,
-            adds: None,
-            modifier: StripInput::Invalid,
-            function: TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes())
-                .ok()?,
-            ends: [[0.0; 3]; 2],
-        })
-    }
-
-    pub(super) fn scalar(&self, state: &StripState) -> f32 {
-        let value = self
-            .function
-            .evaluate(self.input.of(state), self.range.of(state));
-        match self.adds {
-            Some(true) => value + self.modifier.of(state),
-            Some(false) => value * self.modifier.of(state),
-            None => value,
-        }
-    }
-
-    pub(super) fn color(&self, state: &StripState) -> [f32; 3] {
-        let color = self
-            .function
-            .evaluate_color(self.input.of(state), self.range.of(state));
-        [color.red, color.green, color.blue]
-    }
-
-    /// `map_to_vector3d_range`: a direction goes around, not across. Opposite
-    /// ends have no way around, and it divides by nothing as the shader does.
+    /// `map_to_vector3d_range`: a direction goes around, not across.
     pub(super) fn vector(&self, state: &StripState) -> [f32; 3] {
-        slerped(self.ends, self.scalar(state))
+        self.around(state)
     }
 }
 
@@ -471,6 +429,9 @@ fn read_contrail(element: TagStruct<'_>) -> Option<ContrailDefinition> {
 }
 
 #[derive(Debug)]
+// Both kinds are thousands of bytes (3,272 and 2,720); boxing one would save little,
+// and one is built per strip definition at load, not per frame.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum StripKind {
     Beam(BeamDefinition),
     Contrail(ContrailDefinition),
@@ -483,8 +444,9 @@ pub(crate) struct Gen3StripAt {
     pub(super) node: usize,
     pub(super) position: [f32; 3],
     pub(super) forward: [f32; 3],
-    /// `use parent position but world orientation`: its forward does not turn.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward still ([`PartFollow`]).
+    pub(super) follow: PartFollow,
     /// Started by a particle: it follows them, not a marker.
     pub(super) carried: bool,
     /// `secondary location (beams)`: where a beam runs to, instead of its length.
@@ -497,14 +459,6 @@ pub(crate) struct Gen3StripAt {
     pub(super) event: usize,
     pub(super) look: Arc<StripLook>,
     pub(super) kind: Arc<StripKind>,
-}
-
-fn seeds_of(index: usize) -> [f32; OWN_SEEDS] {
-    let mut random = (index as u32).wrapping_mul(2654435761) | 1;
-    std::array::from_fn(|_| {
-        random = lcg_step(random);
-        high24_over_2_24(random)
-    })
 }
 
 /// The beams and contrails of an object's attached effects, one at each marker
@@ -533,7 +487,7 @@ pub(in crate::app::model_preview) fn read_h3_strips(
         } else {
             return;
         };
-        let Ok(tag) = reader.load(&part.path, group_name, code) else {
+        let Ok(tag) = reader.load(&part.path, group_name, *code) else {
             return;
         };
         let (offset, yaw, pitch) = read_part_placement(part.part);
@@ -545,13 +499,11 @@ pub(in crate::app::model_preview) fn read_h3_strips(
             let (look, kind) = (Arc::new(look), Arc::new(kind));
             for marker in &part.effect.locations(markers, &part.marker, &frame) {
                 let (place, node) = frame(marker);
-                let (place, node) = part.placed(place, node);
+                let (place, node, follow) = part.placed(place, node);
                 let place = part_frame(&place, offset, yaw, pitch);
                 let end = part.secondary_marker.as_ref().and_then(|name| {
-                    let far = markers
-                        .iter()
-                        .find(|marker| marker.name.eq_ignore_ascii_case(name))?;
-                    let (far, node) = frame(far);
+                    let ends = part.effect.locations(markers, name, &frame);
+                    let (far, node) = frame(beam_end(&ends, marker)?);
                     Some((node, far.position))
                 });
                 strips.push(Gen3StripAt {
@@ -559,13 +511,13 @@ pub(in crate::app::model_preview) fn read_h3_strips(
                     node,
                     position: place.position,
                     forward: place.axes[0],
-                    world_oriented: part.world_oriented,
+                    follow,
                     carried: false,
                     end,
                     only_under: marker.only_under.clone(),
                     scale_by: part.effect.scale_by.clone(),
                     secondary_by: part.effect.secondary_by.clone(),
-                    seeds: seeds_of(strips.len()),
+                    seeds: indexed_seeds(strips.len()),
                     times: Arc::clone(&part.times),
                     event: part.event,
                     look: Arc::clone(&look),
@@ -577,26 +529,50 @@ pub(in crate::app::model_preview) fn read_h3_strips(
     strips
 }
 
+/// Where a beam that starts at `start` runs to, of the markers its
+/// `secondary location (beams)` lands on (`locations`, so `root` and the named
+/// vectors answer as they do for a start): the one under the same region and
+/// permutation as the start, else one under any, else the first. A first
+/// marker by name alone could be under a permutation that is hidden while the
+/// start's shows (WP16-a-S4-04).
+pub(super) fn beam_end<'a>(
+    ends: &'a [RenderModelPreviewMarker],
+    start: &RenderModelPreviewMarker,
+) -> Option<&'a RenderModelPreviewMarker> {
+    let under = |wanted: Option<&(String, String)>| {
+        ends.iter().find(move |end| end.only_under.as_ref() == wanted)
+    };
+    start
+        .only_under
+        .as_ref()
+        .and_then(|start| under(Some(start)))
+        .or_else(|| under(None))
+        .or_else(|| ends.first())
+}
+
 /// The contrails an effect holds, as a particle starts them.
 pub(in crate::app::model_preview) fn read_carried_strips(
     reader: &TagReader,
     path: &str,
 ) -> Vec<Gen3StripAt> {
     let mut strips = Vec::new();
-    let Ok(effect) = reader.load(path, "effect", b"effe") else {
+    let Ok(effect) = reader.load(path, "effect", *b"effe") else {
         return strips;
     };
-    let times = Arc::new(EffectTimes::read(effect.root()));
+    let baked = reader.rules().particles.bakes_event_durations;
+    let times = Arc::new(EffectTimes::read(effect.root(), baked));
     let contrail_group = u32::from_be_bytes(*b"cntl");
     for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
         for part in elements(event, "parts") {
             let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                 continue;
             };
-            if group != contrail_group || path.is_empty() {
+            // Filtered as every other part reader filters: environment,
+            // violence, camera and the debugging drop.
+            if group != contrail_group || path.is_empty() || !part_is_made(part, group) {
                 continue;
             }
-            let Ok(tag) = reader.load(&path, "contrail_system", b"cntl") else {
+            let Ok(tag) = reader.load(&path, "contrail_system", *b"cntl") else {
                 continue;
             };
             for element in elements(tag.root(), "contrails") {
@@ -611,13 +587,13 @@ pub(in crate::app::model_preview) fn read_carried_strips(
                     node: 0,
                     position: [0.0; 3],
                     forward: [1.0, 0.0, 0.0],
-                    world_oriented: false,
+                    follow: PartFollow::Turned,
                     carried: true,
                     end: None,
                     only_under: None,
                     scale_by: String::new(),
                     secondary_by: String::new(),
-                    seeds: seeds_of(strips.len()),
+                    seeds: indexed_seeds(strips.len()),
                     times: Arc::clone(&times),
                     event: at,
                     look: Arc::new(look),

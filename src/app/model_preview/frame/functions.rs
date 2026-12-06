@@ -1,8 +1,11 @@
 //! The function inputs and values a frame reads: the sliders, the attached objects' values and whether anything moves.
 
-use super::super::dx9::passes::Dx9Layer;
-use super::super::load::{own_shield_gates, own_state_moves};
-use super::super::{MaterialTextures, ModelPreviewData, RenderModelPreview, gen3};
+use crate::app::model_preview::common::features::paths;
+use crate::app::model_preview::dx9::passes::Dx9Layer;
+use crate::app::model_preview::load::{own_shield_gates, own_state_moves};
+use crate::app::model_preview::{
+    materials::MaterialTextures, data::{ModelPreviewData, RenderModelPreview}, gen3,
+};
 
 /// Where the names the panel's sliders offer come from, after the Halo 2
 /// passes' own and before the shield's gate, in the order the panel lists them.
@@ -16,34 +19,42 @@ pub(in crate::app::model_preview) enum SliderSource {
 }
 
 pub(in crate::app::model_preview) const SLIDER_SOURCES: [SliderSource; 20] = [
-    SliderSource::Feature("h2.flares"),
+    SliderSource::Feature(paths::H2_FLARES),
     SliderSource::Gen3Materials,
-    SliderSource::Feature("h3.lights"),
-    SliderSource::Feature("reach.lights"),
-    SliderSource::Feature("reach.cheap_lights"),
-    SliderSource::Feature("h4.lights"),
-    SliderSource::Feature("h4.cheap_lights"),
-    SliderSource::Feature("h4.flares"),
-    SliderSource::Feature("gen3.flares"),
-    SliderSource::Feature("gen3.light_volumes"),
-    SliderSource::Feature("h4.tracers"),
-    SliderSource::Feature("particles"),
-    SliderSource::Feature("gen3.strips"),
-    SliderSource::Feature("gen3.cheap_emitters"),
-    SliderSource::Feature("gen3.screen_effects"),
-    SliderSource::Feature("h2.point_lights"),
-    SliderSource::Feature("h2.gel_lights"),
-    SliderSource::Feature("h2.light_volumes"),
-    SliderSource::Feature("h2.contrails"),
-    SliderSource::Feature("h2.liquids"),
+    SliderSource::Feature(paths::H3_LIGHTS),
+    SliderSource::Feature(paths::REACH_LIGHTS),
+    SliderSource::Feature(paths::REACH_CHEAP_LIGHTS),
+    SliderSource::Feature(paths::H4_LIGHTS),
+    SliderSource::Feature(paths::H4_CHEAP_LIGHTS),
+    SliderSource::Feature(paths::H4_FLARES),
+    SliderSource::Feature(paths::GEN3_FLARES),
+    SliderSource::Feature(paths::GEN3_LIGHT_VOLUMES),
+    SliderSource::Feature(paths::H4_TRACERS),
+    SliderSource::Feature(paths::PARTICLES),
+    SliderSource::Feature(paths::GEN3_STRIPS),
+    SliderSource::Feature(paths::GEN3_CHEAP_EMITTERS),
+    SliderSource::Feature(paths::GEN3_SCREEN_EFFECTS),
+    SliderSource::Feature(paths::H2_POINT_LIGHTS),
+    SliderSource::Feature(paths::H2_GEL_LIGHTS),
+    SliderSource::Feature(paths::H2_LIGHT_VOLUMES),
+    SliderSource::Feature(paths::H2_CONTRAILS),
+    SliderSource::Feature(paths::H2_LIQUIDS),
 ];
 
 /// The names the shaders, lights and effects of `object` read, besides what
 /// its functions import: 0 for the opened object, or an attached one's owner.
+/// Found once for the preview and its textures, which they depend on alone:
+/// every paint asks for them, and finding them walks every feature.
 pub(in crate::app::model_preview) fn shader_input_names(
     data: &ModelPreviewData,
     object: u8,
-) -> Vec<String> {
+) -> std::sync::Arc<[String]> {
+    data.shader_inputs
+        .get_or_find(data, object, || find_shader_input_names(data, object).into())
+}
+
+/// [`shader_input_names`], found afresh.
+fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let textures = data.textures.iter().flat_map(|textures| textures.iter());
     let owned: Vec<&MaterialTextures> = data
@@ -100,28 +111,36 @@ pub(in crate::app::model_preview) fn shader_input_names(
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::ShieldDamaged));
     let own_shield = object == 0 && own_shield_gates(data);
     let gate = (shield || gen3_shield || own_shield).then_some("current_shield_damage");
+    // Halo 2 draws its overshield layer only while this is above 0, and no
+    // Halo 2 object's functions name it, so it is offered here or never.
+    let overshield = data
+        .preview
+        .materials
+        .iter()
+        .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
     let gate = gate
         .into_iter()
-        .chain(gen3_shield.then_some(gen3::pipeline::OVERSHIELD));
+        .chain((gen3_shield || overshield).then_some(gen3::pipeline::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
+    let mut seen = std::collections::HashSet::new();
     for name in passes
         .flat_map(|pass| pass.function_inputs())
         .chain(sourced)
         .chain(gate)
     {
-        if !names.iter().any(|known| known == name) {
+        if seen.insert(name) {
             names.push(name.to_owned());
         }
     }
     names
 }
 
-/// Every name an opened Halo 2 object answers to.
+/// Every name an opened object answers to.
 pub(in crate::app::model_preview) fn object_function_values(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
+    set: &crate::app::model_preview::functions::FunctionInputs,
     time: f32,
-) -> super::super::functions::FunctionValues {
+) -> crate::app::model_preview::functions::FunctionValues {
     let inputs = shader_input_names(data, 0);
     data.object_functions
         .as_ref()
@@ -135,11 +154,11 @@ pub(in crate::app::model_preview) fn object_function_values(
 pub(in crate::app::model_preview) fn attached_values(
     data: &ModelPreviewData,
     time: f32,
-) -> Vec<(u8, super::super::functions::FunctionValues)> {
+) -> Vec<(u8, crate::app::model_preview::functions::FunctionValues)> {
     if data.attached.is_empty() {
         return Vec::new();
     }
-    let rest = super::super::functions::FunctionInputs::default();
+    let rest = crate::app::model_preview::functions::FunctionInputs::default();
     let values = data.attached.iter().map(|attached| {
         let inputs = shader_input_names(data, attached.owner);
         (
@@ -163,9 +182,9 @@ pub(in crate::app::model_preview) fn attached_colors(
 
 pub(in crate::app::model_preview) fn function_values_for(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
+    set: &crate::app::model_preview::functions::FunctionInputs,
     time: f32,
-) -> Option<super::super::functions::FunctionValues> {
+) -> Option<crate::app::model_preview::functions::FunctionValues> {
     let features = data.preview.any_feature(|list| list.needs_values());
     let gen3 = data
         .textures
@@ -176,15 +195,16 @@ pub(in crate::app::model_preview) fn function_values_for(
         .then(|| object_function_values(data, set, time))
 }
 
-/// Whether anything on the object changes with time alone.
+/// Whether anything on the object changes with time alone. `functions_move`
+/// is [`object_functions_move`]'s answer, found before any forced value went
+/// into `function_values`.
 pub(in crate::app::model_preview) fn object_moves(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
-    time: f32,
-    function_values: Option<&super::super::functions::FunctionValues>,
+    functions_move: bool,
+    function_values: Option<&crate::app::model_preview::functions::FunctionValues>,
 ) -> bool {
     own_state_moves(data, function_values)
-        || object_functions_move(data, set, time)
+        || functions_move
         || data.preview.any_feature(|list| list.moves())
         || data
             .textures
@@ -200,7 +220,17 @@ pub(in crate::app::model_preview) fn object_moves(
                             .extension()
                             .is_some_and(|extension| extension.moves())
                         || (material.shield.is_some()
-                            && gen3::pipeline::gen3_shield_showing(function_values))
+                            && gen3::pipeline::gen3_shield_showing(
+                                function_values,
+                                // The opened object's own rule, where its game
+                                // gates per object (Halo 3's and ODST's).
+                                (!data.preview.h3.object_shields.is_empty()).then(|| {
+                                    gen3::pipeline::object_shield_of(
+                                        &data.preview.h3.object_shields,
+                                        0,
+                                    )
+                                }),
+                            ))
                         || (material.decorator
                             && data.preview.decorators.as_ref().is_some_and(|set| set.moves()))
                 })
@@ -213,19 +243,22 @@ pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -
     preview.any_feature(|list| !list.is_empty())
 }
 
-fn object_functions_move(
+/// Whether the opened object's functions or a held weapon's run on by
+/// themselves, read from the values the frame already made: `values` from
+/// [`function_values_for`] (always made where the object has functions) and
+/// `held` from [`attached_values`].
+pub(in crate::app::model_preview) fn object_functions_move(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
-    time: f32,
+    values: Option<&crate::app::model_preview::functions::FunctionValues>,
+    held: &[(u8, crate::app::model_preview::functions::FunctionValues)],
 ) -> bool {
-    let held = attached_values(data, time);
     let held_move = data
         .attached
         .iter()
-        .zip(&held)
+        .zip(held)
         .any(|(attached, (_, values))| attached.functions.move_at_rest(values));
     held_move
         || data.object_functions.as_ref().is_some_and(|functions| {
-            functions.move_at_rest(&object_function_values(data, set, time))
+            values.is_some_and(|values| functions.move_at_rest(values))
         })
 }

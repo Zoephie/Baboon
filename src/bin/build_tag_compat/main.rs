@@ -1,6 +1,28 @@
+#[path = "../../core/artifacts.rs"]
+#[allow(dead_code, reason = "each tool writes one artifact and uses only its constants")]
+mod artifacts;
+#[path = "../common/sqlite_artifact.rs"]
+mod sqlite_artifact;
 mod tag_compat_build;
 
 use std::path::PathBuf;
+
+/// What `--suggest-drops` asked for.
+enum SuggestDrops {
+    /// Every group's drops.
+    All,
+    /// One group's.
+    Group(String),
+}
+
+impl SuggestDrops {
+    fn group(&self) -> Option<&str> {
+        match self {
+            Self::All => None,
+            Self::Group(group) => Some(group),
+        }
+    }
+}
 
 fn main() {
     let (mut definitions, mut output, mut csv) = tag_compat_build::default_paths();
@@ -9,7 +31,7 @@ fn main() {
         .iter()
         .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
         .collect();
-    let mut suggest: Option<Option<String>> = None;
+    let mut suggest: Option<SuggestDrops> = None;
 
     // Hand-rolled rather than clap: this is a build helper with six flags and
     // no dependency budget worth spending on it.
@@ -32,11 +54,20 @@ fn main() {
             "--out" => output = PathBuf::from(value()),
             "--csv" => csv = PathBuf::from(value()),
             "--pairs" => {
-                pairs = value()
-                    .split(',')
-                    .filter_map(|pair| pair.split_once(':'))
-                    .map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned()))
-                    .collect();
+                // A malformed item is an error, not silently one pair fewer.
+                let mut parsed = Vec::new();
+                for item in value().split(',') {
+                    match item.split_once(':') {
+                        Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => {
+                            parsed.push((a.trim().to_owned(), b.trim().to_owned()));
+                        }
+                        _ => {
+                            eprintln!("--pairs item {item:?} is not source:target");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                pairs = parsed;
             }
             // The group name is optional, so a reviewer working one group at a
             // time is not handed the whole corpus.
@@ -45,7 +76,7 @@ fn main() {
                 if group.is_some() {
                     index += 1;
                 }
-                suggest = Some(group);
+                suggest = Some(group.map_or(SuggestDrops::All, SuggestDrops::Group));
             }
             "--help" | "-h" => {
                 eprintln!(
@@ -66,6 +97,25 @@ fn main() {
         std::process::exit(2);
     }
 
+    // Suggestions only read the analysis: a draft catalog passed with
+    // `--mappings` must not overwrite the committed database.
+    if let Some(suggest) = suggest {
+        match tag_compat_build::analyze(&definitions, mappings.as_deref(), &pairs) {
+            Ok(reports) => match tag_compat_build::suggest_drops(&reports, suggest.group()) {
+                Ok(suggestion) => print!("{suggestion}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            },
+            Err(error) => {
+                eprintln!("tag compatibility analysis failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let reports = match tag_compat_build::build_database(&definitions, mappings.as_deref(), &pairs, &output) {
         Ok(reports) => reports,
         Err(error) => {
@@ -73,14 +123,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-
-    if let Some(group) = suggest {
-        print!(
-            "{}",
-            tag_compat_build::suggest_drops(&reports, group.as_deref())
-        );
-        return;
-    }
 
     if let Err(error) = tag_compat_build::write_csv(&reports, &csv) {
         eprintln!("csv export failed: {error}");

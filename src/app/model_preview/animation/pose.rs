@@ -1,10 +1,10 @@
 //! An animation pose: node transforms, decoded and preview poses, and the blends between them.
 
 #[cfg(test)]
-use super::super::super::{TagEntry, TagSource};
-use super::super::RenderModelPreviewNode;
+use crate::app::{TagEntry, TagSource};
+use crate::app::model_preview::data::RenderModelPreviewNode;
 #[cfg(test)]
-use super::super::{ModelPreviewData, ModelPreviewState};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState};
 #[cfg(test)]
 use super::decode::decode_held_animation;
 #[cfg(test)]
@@ -13,10 +13,6 @@ use super::graph::list_model_animations;
 use super::skinning::held_layers;
 use blam_tags::math::{RealQuaternion, RealVector3d};
 use blam_tags::{NodeTransform, Skeleton};
-
-/// Halo's animation clock. No tag carries a rate; the engine (and the JMA
-/// header the extractor writes) is a fixed 30 Hz.
-pub(crate) const ANIMATION_FRAME_RATE: f32 = 30.0;
 
 /// One node's transform at one frame, parent-local.
 #[derive(Debug, Clone, Copy)]
@@ -28,14 +24,28 @@ pub(crate) struct PreviewNodeTransform {
 
 impl PreviewNodeTransform {
     pub(super) fn from_node_transform(transform: &NodeTransform) -> Self {
+        // The engine decodes rotations exactly as the game does, and the game
+        // has no zero-to-identity rule: its normalize multiplies by
+        // 1/sqrt(dot(q, q)) unguarded, so a corrupt key can come out NaN. The
+        // preview must still draw, so a non-finite rotation stands as identity
+        // here, where every decoded pose enters the preview.
+        let rotation = transform.rotation.normalized().to_array();
+        let rotation = if rotation.iter().all(|value| value.is_finite()) {
+            rotation
+        } else {
+            RealQuaternion::IDENTITY.to_array()
+        };
         Self {
-            rotation: transform.rotation.normalized().to_array(),
+            rotation,
             translation: [
                 transform.translation.x,
                 transform.translation.y,
                 transform.translation.z,
             ],
-            scale: if transform.scale.is_finite() && transform.scale != 0.0 {
+            // A scale of 0 is real data: a clip hides a node (a magazine, a
+            // grenade) by scaling it to nothing, and the world pose carries
+            // that through its subtree. Only a non-finite scale is junk.
+            scale: if transform.scale.is_finite() {
                 transform.scale
             } else {
                 1.0
@@ -53,7 +63,7 @@ pub(crate) struct DecodedAnimationPose {
     /// The animation's `loop frame index`.
     pub loop_frame: usize,
     /// What the clip solves after its sampled pose, in order.
-    pub solvers: Vec<std::sync::Arc<dyn super::super::animation::ik::solve::PoseSolver>>,
+    pub solvers: Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>>,
 }
 
 impl DecodedAnimationPose {
@@ -99,12 +109,18 @@ pub(crate) struct PreviewAnimationPose {
     /// The frame looping playback continues from after the last; 0 restarts.
     pub loop_frame: usize,
     /// What the clip solves after each sampled pose, in order.
-    pub solvers: Vec<std::sync::Arc<dyn super::super::animation::ik::solve::PoseSolver>>,
+    pub solvers: Vec<std::sync::Arc<dyn crate::app::model_preview::animation::ik::solve::PoseSolver>>,
 }
 
 impl PreviewAnimationPose {
-    pub fn new(animation_index: usize, frames: Vec<Vec<PreviewNodeTransform>>) -> Self {
-        let reach = pose_reach_bound(&frames);
+    /// `frames` in `nodes`' order, whose parents bound how far a frame
+    /// carries a node ([`pose_reach_bound`]).
+    pub fn new(
+        animation_index: usize,
+        frames: Vec<Vec<PreviewNodeTransform>>,
+        nodes: &[RenderModelPreviewNode],
+    ) -> Self {
+        let reach = pose_reach_bound(&frames, nodes);
         Self {
             animation_index,
             frames,
@@ -115,23 +131,35 @@ impl PreviewAnimationPose {
     }
 }
 
-/// How far a decoded pose can carry any node from the model origin, as the
-/// largest per-frame sum of local translation norms (rotations preserve
-/// norms, so a chain can never reach further than its links laid end to end),
-/// stretched by the frame's largest scale. Loose on purpose: it only sizes
-/// the depth window, where slack costs precision and a tight miss costs
-/// geometry.
-fn pose_reach_bound(frames: &[Vec<PreviewNodeTransform>]) -> f32 {
+/// How far a decoded pose can carry any node from the model origin: down
+/// each node's real parent chain, as the world pose compounds it
+/// (`world_pose`: a child's translation scaled by its parent's world scale,
+/// its scale times the parent's), each link's translation norm added to its
+/// parent's reach. Rotations preserve norms, so a node can never be further
+/// out than that; nested scales of 2 and 2 put a grandchild's link 4 times
+/// out, and the bound says so. It sizes the camera's depth window.
+fn pose_reach_bound(frames: &[Vec<PreviewNodeTransform>], nodes: &[RenderModelPreviewNode]) -> f32 {
     let mut reach = 0.0f32;
+    // Each node's reach and world scale this frame, parents first.
+    let mut chain: Vec<(f32, f32)> = Vec::with_capacity(nodes.len());
     for frame in frames {
-        let mut total = 0.0f32;
-        let mut max_scale = 1.0f32;
-        for transform in frame {
+        chain.clear();
+        for (index, transform) in frame.iter().enumerate() {
             let [x, y, z] = transform.translation;
-            total += (x * x + y * y + z * z).sqrt();
-            max_scale = max_scale.max(transform.scale.abs());
+            let link = (x * x + y * y + z * z).sqrt();
+            let parent = nodes
+                .get(index)
+                .and_then(|node| usize::try_from(node.parent).ok())
+                .and_then(|parent| chain.get(parent).copied());
+            let (out, scale) = match parent {
+                Some((parent_reach, parent_scale)) => {
+                    (parent_reach + parent_scale * link, parent_scale * transform.scale.abs())
+                }
+                None => (link, transform.scale.abs()),
+            };
+            reach = reach.max(out);
+            chain.push((out, scale));
         }
-        reach = reach.max(total * max_scale);
     }
     if reach.is_finite() { reach } else { 0.0 }
 }
@@ -187,7 +215,7 @@ pub(in crate::app::model_preview) fn pose_for_shot(
         .collect();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         solvers,
-        ..PreviewAnimationPose::new(index, vec![frame])
+        ..PreviewAnimationPose::new(index, vec![frame], &data.preview.nodes)
     }));
 }
 
@@ -228,5 +256,26 @@ pub(super) fn quat(values: [f32; 4]) -> RealQuaternion {
         j: values[1],
         k: values[2],
         w: values[3],
+    }
+}
+
+#[cfg(test)]
+mod non_finite_rotation_tests {
+    use super::PreviewNodeTransform;
+    use blam_tags::NodeTransform;
+    use blam_tags::math::RealQuaternion;
+
+    /// A NaN rotation from the decoder draws as identity rather than
+    /// poisoning the node's matrix; a finite one passes through normalized.
+    #[test]
+    fn a_nan_rotation_enters_the_preview_as_identity() {
+        let mut transform = NodeTransform::IDENTITY;
+        transform.rotation = RealQuaternion { i: f32::NAN, j: 0.0, k: 0.0, w: f32::NAN };
+        let preview = PreviewNodeTransform::from_node_transform(&transform);
+        assert_eq!(preview.rotation, RealQuaternion::IDENTITY.to_array());
+
+        transform.rotation = RealQuaternion { i: 0.0, j: 0.0, k: 0.0, w: 2.0 };
+        let preview = PreviewNodeTransform::from_node_transform(&transform);
+        assert_eq!(preview.rotation, [0.0, 0.0, 0.0, 1.0], "a finite rotation is only normalized");
     }
 }

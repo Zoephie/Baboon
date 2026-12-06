@@ -25,10 +25,7 @@ fn member<'a>(id: &'a str, prefix: &str) -> Option<&'a str> {
 fn prefixes(list: &StringList) -> BTreeSet<&str> {
     list.entries
         .iter()
-        .filter_map(|entry| {
-            let (prefix, suffix) = entry.id.as_deref()?.split_once('_')?;
-            (!prefix.is_empty() && !suffix.is_empty()).then_some(prefix)
-        })
+        .filter_map(|entry| super::string_groups::id_prefix(entry.id.as_deref()?))
         .collect()
 }
 
@@ -55,11 +52,12 @@ pub(super) fn rename(list: &StringList, prefix: &str, text: &str) -> Result<Rena
             edits: vec![],
         });
     }
+    let renamed: BTreeSet<usize> = indices.iter().copied().collect();
     let mut taken: BTreeSet<_> = list
         .entries
         .iter()
         .enumerate()
-        .filter(|(index, _)| !indices.contains(index))
+        .filter(|(index, _)| !renamed.contains(index))
         .filter_map(|(_, entry)| entry.id.clone())
         .collect();
     // Reserve natural incoming IDs before allocating numbered collisions.
@@ -100,62 +98,123 @@ pub(super) struct TransferPlan {
 
 /// Transfer a row range into a prefix, preserving natural IDs whenever free.
 pub(super) fn transfer(
-    list: &StringList, ordered: &[usize], before: usize, prefix: &str, copy: bool,
+    list: &StringList,
+    ordered: &[usize],
+    before: usize,
+    prefix: &str,
+    copy: bool,
 ) -> Result<TransferPlan, String> {
     let indices: BTreeSet<_> = ordered.iter().copied().collect();
-    if indices.is_empty() || indices.len() != ordered.len() || indices.iter().any(|&index| index >= list.entries.len()) {
+    if indices.is_empty()
+        || indices.len() != ordered.len()
+        || indices.iter().any(|&index| index >= list.entries.len())
+    {
         return Err("The dragged strings changed. Start the drag again.".into());
     }
     let mut entries = Vec::new();
     for &index in ordered {
         let mut entry = list.entries[index].clone();
         let id = entry.id.as_deref().unwrap_or("new_string");
-        let suffix = id.split_once('_').filter(|(owner,suffix)| !owner.is_empty() && !suffix.is_empty())
-            .map_or(id, |(_,suffix)| suffix);
+        let suffix = super::string_groups::split_id_prefix(id).map_or(id, |(_, suffix)| suffix);
         entry.id = Some(format!("{prefix}_{suffix}"));
         entries.push(entry);
     }
-    let mut taken: BTreeSet<_> = list.entries.iter().enumerate()
-        .filter(|(index,_)| copy || !indices.contains(index)).filter_map(|(_,entry)|entry.id.clone()).collect();
+    let mut taken: BTreeSet<_> = list
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| copy || !indices.contains(index))
+        .filter_map(|(_, entry)| entry.id.clone())
+        .collect();
     // Existing destination members keep their IDs when moved, even when an
     // earlier incoming member would otherwise claim the same natural name.
-    let keep: Vec<_> = ordered.iter().map(|&index| !copy && list.entries[index].id.as_deref()
-        .is_some_and(|id| member(id,prefix).is_some())).collect();
-    taken.extend(entries.iter().zip(&keep).filter(|(_,keep)| **keep).filter_map(|(entry,_)|entry.id.clone()));
-    let reserved: BTreeSet<_> = taken.iter().cloned().chain(entries.iter().filter_map(|entry|entry.id.clone())).collect();
-    for (entry,keep) in entries.iter_mut().zip(keep) {
-        if keep {continue;}
+    let keep: Vec<_> = ordered
+        .iter()
+        .map(|&index| {
+            !copy
+                && list.entries[index]
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| member(id, prefix).is_some())
+        })
+        .collect();
+    taken.extend(
+        entries
+            .iter()
+            .zip(&keep)
+            .filter(|(_, keep)| **keep)
+            .filter_map(|(entry, _)| entry.id.clone()),
+    );
+    let reserved: BTreeSet<_> = taken
+        .iter()
+        .cloned()
+        .chain(entries.iter().filter_map(|entry| entry.id.clone()))
+        .collect();
+    for (entry, keep) in entries.iter_mut().zip(keep) {
+        if keep {
+            continue;
+        }
         let base = entry.id.as_ref().unwrap();
         if !taken.insert(base.clone()) {
-            let id = (1..).map(|n|format!("{base}({n})")).find(|id| !taken.contains(id) && !reserved.contains(id)).expect("unbounded");
-            taken.insert(id.clone());
+            // A copy is named as every copy of a string ID is; a move that
+            // lands on a taken name is numbered, as a rename is.
+            let id = if copy {
+                super::string_row_clipboard::unused_copy_id_where(base, list.storage, |id| {
+                    !reserved.contains(id) && taken.insert(id.to_owned())
+                })
+            } else {
+                let id = (1..)
+                    .map(|n| format!("{base}({n})"))
+                    .find(|id| !taken.contains(id) && !reserved.contains(id))
+                    .expect("unbounded");
+                taken.insert(id.clone());
+                id
+            };
             entry.id = Some(id);
         }
     }
     let before = before.min(list.entries.len());
-    let at = if copy { before } else { before-indices.iter().filter(|&&index|index<before).count() };
+    let at = if copy {
+        before
+    } else {
+        before - indices.iter().filter(|&&index| index < before).count()
+    };
     let count = entries.len();
     let mut edits = Vec::new();
-    if !copy { edits.push(StringListEdit::Remove {indices:indices.iter().copied().collect()}); }
-    edits.push(StringListEdit::Insert {at,entries});
-    Ok(TransferPlan {at,count,edits})
+    if !copy {
+        edits.push(StringListEdit::Remove {
+            indices: indices.iter().copied().collect(),
+        });
+    }
+    edits.push(StringListEdit::Insert { at, entries });
+    Ok(TransferPlan { at, count, edits })
 }
 
 pub(super) fn duplicate(
     list: &StringList,
     prefix: &str,
 ) -> Result<(String, Vec<StringEntry>), String> {
-    duplicate_many(list,&[prefix]).map(|mut copies|copies.remove(0))
+    duplicate_many(list, &[prefix]).map(|mut copies| copies.remove(0))
 }
 
 /// Reserve each generated prefix before planning the next copy, so related
 /// prefixes such as pr and pr(1) cannot receive the same destination name.
-pub(super) fn duplicate_many(list: &StringList, sources: &[&str]) -> Result<Vec<(String,Vec<StringEntry>)>,String> {
-    let mut used: BTreeSet<String>=prefixes(list).into_iter().map(str::to_owned).collect();
-    sources.iter().map(|prefix|duplicate_reserved(list,prefix,&mut used)).collect()
+pub(super) fn duplicate_many(
+    list: &StringList,
+    sources: &[&str],
+) -> Result<Vec<(String, Vec<StringEntry>)>, String> {
+    let mut used: BTreeSet<String> = prefixes(list).into_iter().map(str::to_owned).collect();
+    sources
+        .iter()
+        .map(|prefix| duplicate_reserved(list, prefix, &mut used))
+        .collect()
 }
 
-fn duplicate_reserved(list: &StringList, prefix: &str, used: &mut BTreeSet<String>) -> Result<(String,Vec<StringEntry>),String> {
+fn duplicate_reserved(
+    list: &StringList,
+    prefix: &str,
+    used: &mut BTreeSet<String>,
+) -> Result<(String, Vec<StringEntry>), String> {
     let base = prefix
         .strip_suffix(')')
         .and_then(|stem| stem.rsplit_once('('))
@@ -239,6 +298,18 @@ mod tests {
         assert_eq!(entries[0].id.as_deref(),Some("new_one(2)"));
         assert_eq!(entries[1].id.as_deref(),Some("new_one(1)"));
         assert_eq!(entries[0].texts,source.entries[0].texts);
+    }
+
+    /// A copy dragged into a group is named as every copy of a string ID is
+    /// (`_copy`, `_copy_2`, …), and keeps clear of a natural name another
+    /// incoming row will take.
+    #[test]
+    fn cross_group_copy_names_collisions_as_copies_and_preserves_natural_incoming_ids() {
+        let source=list(&["old_one","old_one_copy","new_one","new_keep"]);
+        let plan=transfer(&source,&[0,1],4,"new",true).unwrap();
+        let [StringListEdit::Insert {at:4,entries}]=&plan.edits[..] else {panic!("unexpected transfer")};
+        assert_eq!(entries[0].id.as_deref(),Some("new_one_copy_2"));
+        assert_eq!(entries[1].id.as_deref(),Some("new_one_copy"));
     }
 
     #[test]

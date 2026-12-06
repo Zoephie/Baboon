@@ -6,9 +6,28 @@
 //! drag turns the joint about that axis. To scale it: a circle flat to the
 //! screen, which a drag outward grows and inward shrinks.
 
-use super::super::PreviewCamera;
-use super::super::pose::{Axes, Lock};
+use crate::app::model_preview::common::camera::PreviewCamera;
+use crate::app::model_preview::pose::{Axes, Lock};
+use super::screen::{point_segment_distance, polygon_area_twice};
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke, Vec2};
+
+/// Where the pointer at `pointer` picks under `lock` for a joint that began
+/// at `anchor`: [`Lock::target`] along the camera's sight, or none where that
+/// point lies at or behind the eye's near plane. In perspective, past a
+/// plane's horizon or an axis's vanishing point the sight meets them only
+/// behind the camera, and following that point would drag the joint the
+/// wrong way; the joint waits instead, as it does edge on.
+pub(super) fn locked_target(
+    camera: &PreviewCamera,
+    lock: Lock,
+    anchor: [f32; 3],
+    pointer: Pos2,
+    axes: &Axes,
+) -> Option<[f32; 3]> {
+    let (origin, direction) = camera.ray(pointer);
+    lock.target(anchor, origin, direction, axes)
+        .filter(|point| camera.project(*point).in_front)
+}
 
 /// How long an arrow is on screen, in points, whatever the zoom.
 const ARROW: f32 = 70.0;
@@ -52,6 +71,10 @@ impl PoseGizmo {
             return None;
         }
         let length = ARROW / per_unit;
+        // A handle point behind the eye projects far off screen, so its
+        // lines would streak across the view and catch stray presses: the
+        // gizmo is left out until the eye backs away, as error shapes are.
+        let behind = std::cell::Cell::new(false);
         let along = |along_axes: &[(usize, f32)]| {
             let mut point = joint;
             for &(axis, share) in along_axes {
@@ -59,7 +82,9 @@ impl PoseGizmo {
                     *coordinate += length * share * unit;
                 }
             }
-            camera.project(point).pos
+            let projected = camera.project(point);
+            behind.set(behind.get() || !projected.in_front);
+            projected.pos
         };
         let tips = [0, 1, 2].map(|axis| along(&[(axis, 1.0)]));
         let squares = [0, 1, 2].map(|normal| {
@@ -72,6 +97,9 @@ impl PoseGizmo {
                 along(&[(a, near), (b, far)]),
             ]
         });
+        if behind.get() {
+            return None;
+        }
         Some(Self {
             center: projected.pos,
             tips,
@@ -81,16 +109,27 @@ impl PoseGizmo {
 
     /// The handle under `pointer`: a plane square first, as they lie
     /// between the arrows, then the nearest arrow.
+    ///
+    /// A press on the joint's own dot is none of them, whatever lies there:
+    /// an arrow pointing near the eye is foreshortened until its hit area
+    /// covers the dot, and taking it would lock the drag almost along the
+    /// line of sight.
     pub(super) fn hit(&self, pointer: Pos2) -> Option<Lock> {
-        if let Some(normal) =
-            (0..3).find(|&normal| self.shown(normal) && inside(&self.squares[normal], pointer))
+        if pointer.distance(self.center) <= super::POSE_PICK_DISTANCE {
+            return None;
+        }
+        // Squares are painted in order, the later on top: the topmost one
+        // under the pointer is the one a press takes.
+        if let Some(normal) = (0..3)
+            .rev()
+            .find(|&normal| self.shown(normal) && inside(&self.squares[normal], pointer))
         {
             return Some(Lock::Plane(normal));
         }
         (0..3)
             .map(|axis| {
                 let start = self.center + (self.tips[axis] - self.center) * ARROW_FROM;
-                (axis, segment_distance(pointer, start, self.tips[axis]))
+                (axis, point_segment_distance(pointer, start, self.tips[axis]))
             })
             .filter(|&(_, distance)| distance <= ARROW_PICK)
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -150,20 +189,10 @@ const SQUARE_AREA: f32 = 40.0;
 
 impl PoseGizmo {
     /// Whether the plane square to axis `normal` faces the eye enough to show.
+    /// Its area on screen is the shoelace formula's, halved.
     fn shown(&self, normal: usize) -> bool {
-        area(&self.squares[normal]) >= SQUARE_AREA
+        polygon_area_twice(&self.squares[normal]).abs() * 0.5 >= SQUARE_AREA
     }
-}
-
-/// The area of the quad `corners` on screen (the shoelace formula).
-fn area(corners: &[Pos2; 4]) -> f32 {
-    let twice: f32 = (0..4)
-        .map(|index| {
-            let (a, b) = (corners[index], corners[(index + 1) % 4]);
-            a.x * b.y - b.x * a.y
-        })
-        .sum();
-    twice.abs() * 0.5
 }
 
 /// A rotate ring's radius on screen, in points, whatever the zoom.
@@ -201,6 +230,8 @@ impl PoseRings {
         }
         let radius = RING / per_unit;
         let eye = camera.ray(camera.project(joint).pos).1;
+        // As the gizmo: a ring reaching behind the eye is left out.
+        let behind = std::cell::Cell::new(false);
         let ring = |axis: usize| {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             (0..RING_POINTS)
@@ -213,11 +244,16 @@ impl PoseRings {
                     let toward: f32 = (0..3)
                         .map(|axis| (point[axis] - joint[axis]) * eye[axis])
                         .sum();
-                    (camera.project(point).pos, toward <= 0.0)
+                    let projected = camera.project(point);
+                    behind.set(behind.get() || !projected.in_front);
+                    (projected.pos, toward <= 0.0)
                 })
                 .unzip::<_, _, Vec<Pos2>, Vec<bool>>()
         };
         let [x, y, z] = [ring(0), ring(1), ring(2)];
+        if behind.get() {
+            return None;
+        }
         Some(Self {
             rings: [x.0, y.0, z.0],
             near: [x.1, y.1, z.1],
@@ -230,7 +266,7 @@ impl PoseRings {
         for (axis, ring) in self.rings.iter().enumerate() {
             for index in 0..ring.len() {
                 let (a, b) = (ring[index], ring[(index + 1) % ring.len()]);
-                let distance = segment_distance(pointer, a, b);
+                let distance = point_segment_distance(pointer, a, b);
                 if distance <= RING_PICK && best.is_none_or(|(closest, _, _)| distance < closest) {
                     let way = b - a;
                     if way.length() > 1e-3 {
@@ -258,10 +294,10 @@ impl PoseRings {
                     color.gamma_multiply(0.35)
                 };
                 for index in 0..ring.len() {
-                    let next = (index + 1) % ring.len();
-                    if self.near[axis][index] != near || self.near[axis][next] != near {
+                    if segment_on_near_half(&self.near[axis], index) != near {
                         continue;
                     }
+                    let next = (index + 1) % ring.len();
                     painter.line_segment([ring[index], ring[next]], Stroke::new(2.0_f32, color));
                 }
             }
@@ -313,26 +349,49 @@ impl PoseScale {
 /// Whether `point` lies in the convex quad `corners`, either winding.
 fn inside(corners: &[Pos2; 4], point: Pos2) -> bool {
     let side = |a: Pos2, b: Pos2| (b - a).x * (point - a).y - (b - a).y * (point - a).x;
-    let sides: Vec<f32> = (0..4)
-        .map(|index| side(corners[index], corners[(index + 1) % 4]))
-        .collect();
+    // Not `screen::point_in_polygon`: its even-odd rule differs on the
+    // edges, where this takes the point.
+    let sides: [f32; 4] = std::array::from_fn(|index| side(corners[index], corners[(index + 1) % 4]));
     sides.iter().all(|&value| value >= 0.0) || sides.iter().all(|&value| value <= 0.0)
 }
 
-/// How far `point` lies from the segment `a`–`b`.
-fn segment_distance(point: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let span = b - a;
-    let length = span.length_sq();
-    if length <= f32::EPSILON {
-        return (point - a).length();
-    }
-    let t = ((point - a).dot(span) / length).clamp(0.0, 1.0);
-    (point - (a + span * t)).length()
+/// Whether a ring's segment from point `index` to the next draws in the
+/// near pass: where either end is near, so the two segments where the ring
+/// crosses between its halves are drawn rather than left as gaps.
+fn segment_on_near_half(near: &[bool], index: usize) -> bool {
+    let next = (index + 1) % near.len().max(1);
+    near.get(index).copied().unwrap_or(false) || near.get(next).copied().unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In perspective, a pointer past the plane's horizon picks nothing
+    /// rather than a point behind the eye; the other side of the horizon, and
+    /// any pointer orthographically, picks a point.
+    #[test]
+    fn a_plane_lock_past_the_horizon_picks_nothing_behind_the_eye() {
+        let camera = |perspective: bool| PreviewCamera {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+            center: [0.0; 3],
+            radius: 3.0,
+            depth_radius: 4.0,
+            yaw: 0.0,
+            pitch: 0.1,
+            scale: 1.0,
+            perspective,
+        };
+        let axes = crate::app::model_preview::pose::GLOBAL_AXES;
+        let pick = |perspective: bool, y: f32| {
+            locked_target(&camera(perspective), Lock::Plane(2), [0.0; 3], Pos2::new(100.0, y), &axes)
+        };
+        // A slight pitch puts the xy plane's horizon just off centre: one
+        // edge of the view looks above it and the other below.
+        let (top, bottom) = (pick(true, 0.0), pick(true, 200.0));
+        assert!(top.is_some() != bottom.is_some(), "top {top:?}, bottom {bottom:?}");
+        assert!(pick(false, 0.0).is_some() && pick(false, 200.0).is_some());
+    }
 
     fn gizmo() -> PoseGizmo {
         // Seen straight on: x across to the right, z up, y away from the eye.
@@ -367,6 +426,94 @@ mod tests {
         }
     }
 
+    /// `at` lays each plane square out from the tips of the two axes in its
+    /// plane, at the squares' shares and in the corner order `inside` and
+    /// `area` walk. Orthographic, so the projection keeps those shares.
+    #[test]
+    fn each_plane_square_lies_between_its_two_axes_tips_at_the_squares_shares() {
+        let camera = PreviewCamera {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+            center: [0.0; 3],
+            radius: 3.0,
+            depth_radius: 4.0,
+            yaw: 0.3,
+            pitch: 0.2,
+            scale: 1.0,
+            perspective: false,
+        };
+        let gizmo = PoseGizmo::at(&camera, [0.0; 3], &crate::app::model_preview::pose::GLOBAL_AXES)
+            .expect("the joint is in view");
+        let [near, far] = SQUARE;
+        for normal in 0..3 {
+            let (a, b) = ((normal + 1) % 3, (normal + 2) % 3);
+            let share = |along_a: f32, along_b: f32| {
+                gizmo.center + (gizmo.tips[a] - gizmo.center) * along_a + (gizmo.tips[b] - gizmo.center) * along_b
+            };
+            let expected = [share(near, near), share(far, near), share(far, far), share(near, far)];
+            for (corner, wanted) in gizmo.squares[normal].iter().zip(expected) {
+                assert!(corner.distance(wanted) < 0.01, "square {normal}: {corner:?} for {wanted:?}");
+            }
+        }
+    }
+
+    /// `PoseRings::at` splits each ring into one near run and one far run,
+    /// half each, and turns each ring right-handed about its axis: seen
+    /// from the side an axis points to, its ring runs anticlockwise.
+    #[test]
+    fn each_ring_has_one_near_half_and_turns_right_handed_about_its_axis() {
+        let camera = PreviewCamera {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+            center: [0.0; 3],
+            radius: 3.0,
+            depth_radius: 4.0,
+            yaw: 0.5,
+            pitch: 0.4,
+            scale: 1.0,
+            perspective: false,
+        };
+        let axes = crate::app::model_preview::pose::GLOBAL_AXES;
+        let rings = PoseRings::at(&camera, [0.0; 3], &axes).expect("the joint is in view");
+        let eye = camera.ray(camera.project([0.0; 3]).pos).1;
+        for axis in 0..3 {
+            let near = &rings.near[axis];
+            let count = near.iter().filter(|&&on| on).count();
+            assert!(
+                (RING_POINTS / 2 - 1..=RING_POINTS / 2 + 1).contains(&count),
+                "ring {axis}: {count} of {RING_POINTS} points near"
+            );
+            let changes = (0..near.len())
+                .filter(|&index| near[index] != near[(index + 1) % near.len()])
+                .count();
+            assert_eq!(changes, 2, "ring {axis}: the near points are one run");
+
+            // Signed area with y down the screen: negative for a ring that
+            // runs anticlockwise as seen.
+            let ring = &rings.rings[axis];
+            let twice: f32 = (0..ring.len())
+                .map(|index| {
+                    let (a, b) = (ring[index], ring[(index + 1) % ring.len()]);
+                    a.x * b.y - b.x * a.y
+                })
+                .sum();
+            // The axis against the view direction points at the eye.
+            let facing: f32 = (0..3).map(|coordinate| axes[axis][coordinate] * eye[coordinate]).sum();
+            if facing.abs() > 0.2 {
+                assert!(
+                    twice * facing > 0.0,
+                    "ring {axis} winds the wrong way: area {twice}, facing {facing}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_segment_of_a_ring_draws_in_one_pass_or_the_other() {
+        let near = [false, false, true, true, false];
+        let passes: Vec<bool> = (0..near.len()).map(|index| segment_on_near_half(&near, index)).collect();
+        // 1-2 and 3-4 cross between the halves and draw with the near half.
+        assert_eq!(passes, [false, true, true, true, false]);
+    }
+
     /// A press on an arrow takes its axis, on a square its plane, and near
     /// the joint's own dot neither.
     #[test]
@@ -381,6 +528,24 @@ mod tests {
             "the joint's own dot drags freely"
         );
         assert_eq!(gizmo.hit(Pos2::new(60.0, 160.0)), None);
+    }
+
+    /// An arrow pointing almost at the eye is a few points long, and its
+    /// hit area reaches the joint's dot; a press there still drags freely.
+    #[test]
+    fn a_foreshortened_arrow_does_not_take_the_joints_own_dot() {
+        let mut gizmo = gizmo();
+        gizmo.tips[1] = gizmo.center + Vec2::new(9.0, 2.0);
+        assert_eq!(gizmo.hit(gizmo.center + Vec2::new(1.0, 0.0)), None);
+    }
+
+    /// Where two squares overlap, a press takes the one painted on top.
+    #[test]
+    fn overlapping_squares_give_the_press_to_the_one_on_top() {
+        let mut gizmo = gizmo();
+        gizmo.squares[1] = gizmo.squares[2];
+        let inside_both = Pos2::new(124.0, 93.0);
+        assert_eq!(gizmo.hit(inside_both), Some(Lock::Plane(2)));
     }
 
     /// A plane seen edge on is neither drawn nor taken: its square has

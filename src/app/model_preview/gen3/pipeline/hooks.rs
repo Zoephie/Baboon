@@ -2,8 +2,8 @@
 //! hooks `draw_pass` asks as it binds a pass's uniforms and textures, which
 //! each game's pipeline keeps on its state.
 
-use super::super::super::{ModelGpuFrame, RenderModelPreviewBatch};
-use super::super::shaders::Gen3Values;
+use crate::app::model_preview::{frame::ModelGpuFrame, data::RenderModelPreviewBatch};
+use crate::app::model_preview::gen3::shaders::Gen3Values;
 use super::{Gen3Material, Gen3Pass, Gen3Value};
 use eframe::glow;
 use std::sync::Arc;
@@ -41,7 +41,11 @@ pub(in crate::app::model_preview) trait Gen3PassHooks:
 
     /// A matrix the game's passes read by a name of their own, set ahead
     /// of every value; whether it set `name`.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// It sets a uniform: call it with the GL context the program was linked
+    /// in current on this thread, and the program bound and alive.
     unsafe fn set_matrix(
         &self,
         _gl: &glow::Context,

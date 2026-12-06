@@ -1,12 +1,15 @@
 //! A Halo CE object's lights: their reflections, coronas and colours, read off the object and what it holds.
 
-use super::super::super::{TagFile, TagReader};
-use super::super::markers::{CeFound, CeMarker, CeObjectMarkers};
-use super::flare::CeFlare;
+use crate::app::model_preview::common::attached::attachments_of;
+use blam_tags::TagFile;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::ce::markers::{CeFound, CeMarker, CeObjectMarkers};
+use super::flare::{BrightnessScale, CeFlare, CoronaRotation};
+use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use super::point::read_light_tag;
 use super::{
-    FlareSprite, OcclusionOffset, ViewFrame, cross, dot, elements, function_slot_of, lerp,
-    object_block, periodic_evaluate, posed_on, rgb_colors_interpolate,
+    FlareSprite, OcclusionOffset, RgbInterpolation, ViewFrame, cross, dot, function_slot_of, lerp,
+    periodic_evaluate, posed_on, rgb_colors_interpolate,
 };
 use std::sync::Arc;
 
@@ -26,14 +29,14 @@ pub(crate) struct CeReflection {
     pub(super) rotation: f32,
     pub(super) radius: [f32; 2],
     pub(super) brightness: [f32; 2],
-    pub(super) brightness_scaled_by: usize,
+    pub(super) brightness_scaled_by: BrightnessScale,
     pub(super) tint: [f32; 4],
     pub(super) lower: [f32; 4],
     pub(super) upper: [f32; 4],
     /// [`rgb_colors_interpolate`]'s flags.
-    pub(super) interpolation: i128,
-    /// `animation function`'s number, which [`periodic_evaluate`] switches on.
-    pub(super) animation_function: usize,
+    pub(super) interpolation: RgbInterpolation,
+    /// `animation function`, which [`periodic_evaluate`] switches on.
+    pub(super) animation_function: PeriodicFunction,
     pub(super) animation_period: f32,
     pub(super) animation_phase: f32,
 }
@@ -52,7 +55,7 @@ pub(crate) struct CeLight {
     pub(super) lower: [f32; 4],
     pub(super) upper: [f32; 4],
     /// `interpolation flags`, for [`rgb_colors_interpolate`].
-    pub(super) interpolation: i128,
+    pub(super) interpolation: RgbInterpolation,
     /// `lights_preprocess_scene` submits it to light models.
     pub(super) dynamic: bool,
     /// `find_point_lights_for_object_in_cluster` leaves its own object out.
@@ -62,6 +65,8 @@ pub(crate) struct CeLight {
     /// Cosines of its `falloff angle` and `cutoff angle`, or none in all ways.
     pub(super) cone: Option<[f32; 2]>,
     pub(crate) flare: Option<Arc<CeFlare>>,
+    /// The scale of the marker it sits at, for a flare that is scaled by it.
+    pub(super) marker_scale: f32,
     /// A light an effect made: the value its age gives it, in place of a
     /// function's, and a color of the bounds alone.
     pub(super) fixed: Option<f32>,
@@ -74,7 +79,7 @@ fn rgb_of(color: [f32; 4]) -> [f32; 3] {
 /// `lens_flare_evaluate_corona_rotation_function`: how far round a corona
 /// turns as a share of a whole turn, or none for `none`.
 pub(super) fn corona_rotation(
-    function: i128,
+    function: CoronaRotation,
     forward: [f32; 3],
     to_light: [f32; 3],
     view: &ViewFrame,
@@ -82,11 +87,11 @@ pub(super) fn corona_rotation(
     let back = view.forward.map(|axis| -axis);
     let along = cross(cross(forward, view.right), forward);
     let (sine, cosine) = match function {
-        1 => (dot(along, view.forward), -dot(forward, view.forward)),
-        2 => (-dot(view.right, forward), dot(back, forward)),
-        3 => (dot(along, to_light), -dot(forward, to_light)),
-        4 => (dot(view.right, to_light), -dot(back, to_light)),
-        _ => return 0.0,
+        CoronaRotation::RotationA => (dot(along, view.forward), -dot(forward, view.forward)),
+        CoronaRotation::RotationB => (-dot(view.right, forward), dot(back, forward)),
+        CoronaRotation::RotationTranslation => (dot(along, to_light), -dot(forward, to_light)),
+        CoronaRotation::Translation => (dot(view.right, to_light), -dot(back, to_light)),
+        CoronaRotation::None => return 0.0,
     };
     if sine == 0.0 {
         0.0
@@ -98,7 +103,7 @@ pub(super) fn corona_rotation(
 /// `rgb_colors_interpolate_and_scale`: the bounds' alphas say how much of the
 /// color the change color tints.
 pub(super) fn light_color(
-    flags: i128,
+    flags: RgbInterpolation,
     lower: [f32; 4],
     upper: [f32; 4],
     change: [f32; 3],
@@ -119,6 +124,17 @@ impl CeLight {
             .unwrap_or_else(|| self.primary.map_or(1.0, |index| outputs[index]))
     }
 
+    /// How much of its flare is seen: wholly for a flare marked `no
+    /// occlusion test` (MCC tag_test `sub_839E40`), otherwise what `test`
+    /// measures. `None` when the test could not run.
+    pub(crate) fn flare_seen(&self, test: impl FnOnce() -> Option<f32>) -> Option<f32> {
+        if self.flare.as_deref().is_some_and(|flare| flare.no_occlusion_test) {
+            Some(1.0)
+        } else {
+            test()
+        }
+    }
+
     /// The patch tested for how much of the flare the model hides, if it
     /// shows at all: `rasterizer_lens_flares_submit_occlusion_tests`.
     pub(crate) fn occlusion_patch(
@@ -129,7 +145,7 @@ impl CeLight {
         view: &ViewFrame,
     ) -> Option<FlareSprite> {
         let flare = self.flare.as_deref()?;
-        if self.color(self.value(outputs), change_colors) == [0.0; 3] {
+        if flare.first_person_only || self.color(self.value(outputs), change_colors) == [0.0; 3] {
             return None;
         }
         let (position, forward) = self.posed(bones);
@@ -218,8 +234,13 @@ impl CeLight {
         time: f32,
         occlusion: f32,
     ) -> Vec<FlareSprite> {
-        let Some(flare) = self.flare.as_deref() else {
+        let Some(flare) = self.flare.as_deref().filter(|flare| !flare.first_person_only) else {
             return Vec::new();
+        };
+        let marker_scale = if flare.scale_by_marker {
+            self.marker_scale
+        } else {
+            1.0
         };
         let value = self.value(outputs);
         let color = self.color(value, change_colors);
@@ -257,10 +278,7 @@ impl CeLight {
         let mut brightness = fade * occlusion;
         let mut sprites = Vec::new();
         for (index, reflection) in flare.reflections.iter().enumerate() {
-            let scale = scales
-                .get(reflection.brightness_scaled_by)
-                .copied()
-                .unwrap_or(1.0);
+            let scale = scales[reflection.brightness_scaled_by.number()];
             let alpha = lerp(reflection.brightness[0], reflection.brightness[1], value)
                 * scale
                 * brightness;
@@ -271,7 +289,7 @@ impl CeLight {
             if alpha <= 0.0 {
                 continue;
             }
-            let mut radius = lerp(reflection.radius[0], reflection.radius[1], value);
+            let mut radius = lerp(reflection.radius[0], reflection.radius[1], value) * marker_scale;
             if reflection.radius_scaled_by_occlusion {
                 radius *= (occlusion + 1.0) * 0.5;
             }
@@ -314,13 +332,13 @@ impl CeLight {
 
 impl CeReflection {
     /// The light's color, unless the reflection sets its own. An animation
-    /// function past `one` and `zero` runs it between its bounds.
+    /// function other than `one` and `zero` runs it between its bounds.
     fn tinted(&self, light: [f32; 3], time: f32) -> [f32; 3] {
         if self.tint == NO_COLOR && self.lower == NO_COLOR && self.upper == NO_COLOR {
             return light;
         }
         let tint: [f32; 3] = std::array::from_fn(|channel| self.tint[channel]);
-        let own = if self.animation_function > 1 {
+        let own = if !self.animation_function.is_constant() {
             let period = if self.animation_period == 0.0 {
                 1.0
             } else {
@@ -341,15 +359,13 @@ impl CeReflection {
     }
 }
 
-/// Mark the outputs an object's lights take their value from.
-pub(in crate::app::model_preview) fn mark_outputs_read(
-    lights: &[CeLight],
-    object: u8,
-    read: &mut [bool; 4],
-) {
-    let owned = lights.iter().filter(|light| light.object == object);
-    for output in owned.filter_map(|light| light.primary) {
-        read[output] = true;
+/// The output a light takes its value from.
+impl crate::app::model_preview::ce::functions::ReadsOutputs for CeLight {
+    fn object(&self) -> u8 {
+        self.object
+    }
+    fn outputs_read(&self) -> Vec<usize> {
+        self.primary.into_iter().collect()
     }
 }
 
@@ -366,17 +382,8 @@ pub(in crate::app::model_preview) fn read_ce_lights(
 ) -> Vec<CeLight> {
     const MOST_FLARES: usize = 8;
     let mut lights = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
-        return lights;
-    };
     let light_group = u32::from_be_bytes(*b"ligh");
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group != light_group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, light_group) {
         let Some(template) = read_light_tag(reader, &path) else {
             continue;
         };
@@ -392,6 +399,7 @@ pub(in crate::app::model_preview) fn read_ce_lights(
             node: at.node,
             position: at.position,
             forward: at.forward(),
+            marker_scale: at.scale,
             primary: function_slot_of(attachment, "primary scale"),
             change_color: function_slot_of(attachment, "change color"),
             dynamic,
@@ -416,7 +424,7 @@ fn light_placements(found: &CeFound, dynamic: bool, flare: bool) -> Vec<(CeMarke
 }
 #[cfg(test)]
 mod placement_tests {
-    use super::super::super::super::{ModelRegionSelection, RenderModelPreviewMarker};
+    use crate::app::model_preview::{state::ModelRegionSelection, data::RenderModelPreviewMarker};
     use super::*;
     use std::collections::HashMap;
 

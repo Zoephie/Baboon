@@ -3,7 +3,7 @@
 //! and kept parallel to the vertices as overlays, cloth and attached objects
 //! add to them. The games' streams are listed in `load::games`.
 
-use super::super::RenderModelPreview;
+use crate::app::model_preview::data::RenderModelPreview;
 use eframe::glow;
 
 /// Which stream: what a pipeline asks for when it draws by one.
@@ -49,5 +49,44 @@ pub(in crate::app::model_preview) trait VertexStream: Sync {
         count: usize,
     ) {
         self.pad(preview, count);
+    }
+}
+
+/// Uploads `data` into `buffer` and points each of `attributes` (location,
+/// float count, byte offset) into it at `stride`, or turns them all off when
+/// there is no data.
+///
+/// # Safety
+///
+/// `gl` must be current on this thread, `buffer` made in it and alive, and
+/// the vertex array the attributes belong to bound.
+pub(in crate::app::model_preview) unsafe fn upload_float_stream<T: crate::app::model_preview::gl::buffer::GpuBytes>(
+    gl: &glow::Context,
+    buffer: glow::NativeBuffer,
+    data: Option<&[T]>,
+    stride: i32,
+    attributes: &[(u32, i32, i32)],
+) {
+    use glow::HasContext as _;
+    unsafe {
+        match data {
+            Some(data) => {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    crate::app::model_preview::gl::buffer::slice_bytes(data),
+                    glow::STATIC_DRAW,
+                );
+                for &(attribute, size, offset) in attributes {
+                    gl.enable_vertex_attrib_array(attribute);
+                    gl.vertex_attrib_pointer_f32(attribute, size, glow::FLOAT, false, stride, offset);
+                }
+            }
+            None => {
+                for &(attribute, ..) in attributes {
+                    gl.disable_vertex_attrib_array(attribute);
+                }
+            }
+        }
     }
 }

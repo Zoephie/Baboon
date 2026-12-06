@@ -1,47 +1,51 @@
 //! The GPU core every game draws through: the slots, the main program and the shared frame steps.
 
-use super::super::common::sprite_gl::SpriteGl;
-use super::super::dx9::draw::Dx9Gl;
-use super::super::gl::buffer::model_draw_range;
-use super::super::gl::link::link;
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::ColorTarget;
-use super::super::gl::target::SceneTarget;
-use super::super::gl::texture::{
-    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid_volume,
+use crate::app::model_preview::common::lazy::Tried;
+use crate::app::model_preview::common::sprite_gl::SpriteGl;
+use crate::app::model_preview::dx9::draw::Dx9Gl;
+use crate::app::model_preview::gl::buffer::model_draw_range;
+use crate::app::model_preview::gl::link::link;
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::ColorTarget;
+use crate::app::model_preview::gl::target::SceneTarget;
+use crate::app::model_preview::gl::texture::{
+    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid,
 };
-use super::super::particles::{CheapGl, ParticleGl};
-use super::super::{
-    ALL_SLOTS, BatchOutline, DetailFunction, ModelGpuFrame, ModelGpuSlot, ModelPreviewLayer,
-    SLOT_COUNT, effects, material_color,
+use crate::app::model_preview::particles::{CheapGl, ParticleGl};
+use crate::app::model_preview::{
+    materials::{ALL_SLOTS, DetailFunction, SLOT_COUNT}, data::{BatchOutline, ModelPreviewLayer},
+    frame::ModelGpuFrame, renderer::ModelGpuSlot, effects, common::palette::material_color,
 };
 use super::grid::{background_is_dark, grid_line_color};
-use super::program::{SAMPLER_UNIFORMS, model_shader_sources, pass_context_supported};
-use super::slot::{MODEL_GPU_SLOTS, MaterialGlTextures, ModelSlotLru};
+use super::program::{
+    MAIN_ATTRIBUTES, SAMPLER_UNIFORMS, model_shader_sources, pass_context_supported,
+};
+use super::slot::{MaterialGlTextures, ModelSlotTable};
 use eframe::egui::Color32;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
-/// The GL state the preview draws with: the shared program, slots and
-/// targets, and, until each game's drawing moves to its own folder, every
-/// game's own state too.
 /// A draw's whole picture, as [`RenderCore::bloom_window`] has it.
 pub(in crate::app::model_preview) const WHOLE_WINDOW: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// The GL state the preview draws with: the shared program, slots and
+/// targets, and, until each game's drawing moves to its own folder, every
+/// game's own state too.
 pub(in crate::app::model_preview) struct RenderCore {
-    /// The gen3 targets between frames. Every gen3 pipeline draws through
-    /// the one set, taking it for its frame and handing it back, so a session
-    /// that previews several gen3 games keeps one set, not one each.
-    pub(in crate::app::model_preview) gen3_targets:
-        Option<super::super::gen3::pipeline::Gen3Targets>,
+    /// The gen3 targets between frames, one set per scene size lately drawn
+    /// and newest last. Every gen3 pipeline draws through these, taking the
+    /// set that fits its frame and handing it back, so a session that
+    /// previews several gen3 games keeps one set per size, not one each, and
+    /// split tiles of different sizes do not rebuild them every frame.
+    pub(in crate::app::model_preview) gen3_targets: Vec<crate::app::model_preview::gen3::pipeline::Gen3Targets>,
     /// What a gen3 array sampler reads with nothing of its own.
     pub(in crate::app::model_preview) black_array: Option<glow::NativeTexture>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) sprite_gl: Option<Option<SpriteGl>>,
+    pub(in crate::app::model_preview) sprite_gl: Tried<SpriteGl>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) particle_gl: Option<Option<ParticleGl>>,
+    pub(in crate::app::model_preview) particle_gl: Tried<ParticleGl>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) cheap_gl: Option<Option<CheapGl>>,
+    pub(in crate::app::model_preview) cheap_gl: Tried<CheapGl>,
     /// Particles step once a frame, however many calls draw them.
     pub(in crate::app::model_preview) sprites_advanced: bool,
     /// Halo 2's `target_particle_distortion`, copied from the frame.
@@ -62,6 +66,10 @@ pub(in crate::app::model_preview) struct RenderCore {
     pub(in crate::app::model_preview) black_volume: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) white_volume: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) scene: Option<SceneTarget>,
+    /// Scene targets of other sizes lately drawn, newest last: split tiles of
+    /// different sizes draw through this one context, and each would
+    /// otherwise rebuild the scene target every time the other drew.
+    spare_scenes: Vec<SceneTarget>,
     /// How the frame-sized targets that hold the background store colour:
     /// bytes for the viewport, half floats for a snapshot, whose render on a
     /// white background must not clamp where light is added to it.
@@ -86,7 +94,8 @@ pub(in crate::app::model_preview) struct RenderCore {
 
     pub(in crate::app::model_preview) program: glow::NativeProgram,
     pub(in crate::app::model_preview) slots: Vec<ModelGpuSlot>,
-    pub(super) lru: ModelSlotLru,
+    /// Which slot each model draws from: one per preview on screen.
+    pub(super) slot_table: ModelSlotTable,
     pub(in crate::app::model_preview) center: glow::NativeUniformLocation,
     pub(in crate::app::model_preview) scale: glow::NativeUniformLocation,
     pub(super) angles: glow::NativeUniformLocation,
@@ -121,10 +130,19 @@ pub(in crate::app::model_preview) struct RenderCore {
     pub(in crate::app::model_preview) notes: Vec<String>,
 }
 
+/// Add `note` to a frame's `notes` ([`RenderCore::notes`]) unless it is
+/// there already: for code that holds the notes apart from the core.
+pub(in crate::app::model_preview) fn note_once(notes: &mut Vec<String>, note: impl Into<String>) {
+    let note = note.into();
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
 impl RenderCore {
     /// Each simulation `geometry_id`'s slot keeps between frames, by name,
     /// for the refactor's G-sim gate.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn for_each_simulation(
         &self,
         geometry_id: u64,
@@ -142,22 +160,14 @@ impl RenderCore {
     }
 
     /// The slot holding `geometry_id`, if one does.
-    #[cfg(test)]
     pub(super) fn slot_of(&self, geometry_id: u64) -> Option<usize> {
-        let index = self
-            .lru
-            .slots
-            .iter()
-            .position(|(id, _)| *id == geometry_id)?;
+        let index = self.slot_table.slot_of(geometry_id)?;
         (index < self.slots.len()).then_some(index)
     }
 
     /// Record why this frame left something out, once per frame.
     pub(in crate::app::model_preview) fn note(&mut self, note: impl Into<String>) {
-        let note = note.into();
-        if !self.notes.contains(&note) {
-            self.notes.push(note);
-        }
+        note_once(&mut self.notes, note);
     }
 
     pub(super) fn new(gl: &glow::Context) -> Result<Self, String> {
@@ -171,13 +181,14 @@ impl RenderCore {
         let (vertex_source, fragment_source) =
             model_shader_sources(shader_version.version_declaration(), modern, precision);
 
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let stages = [
                 (glow::VERTEX_SHADER, vertex_source.as_str()),
                 (glow::FRAGMENT_SHADER, fragment_source.as_str()),
             ];
-            let program =
-                link(gl, &stages, &[]).map_err(|error| format!("model preview shader: {error}"))?;
+            let program = link(gl, &stages, &MAIN_ATTRIBUTES)
+                .map_err(|error| format!("model preview shader: {error}"))?;
 
             let uniform = |name| {
                 gl.get_uniform_location(program, name)
@@ -187,28 +198,29 @@ impl RenderCore {
             let context = gl_context_description(gl, version);
             eprintln!("model preview: {context}");
             // Made in this order so every texture keeps the name it had.
-            let black_array = upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
+            let black_array = upload_solid(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
             let black_flat = upload_black_flat(gl);
             Ok(Self {
-                gen3_targets: None,
+                gen3_targets: Vec::new(),
                 gen3_supported: !version.is_embedded && (version.major, version.minor) >= (4, 1),
                 black_flat,
                 black_array,
-                sprite_gl: None,
+                sprite_gl: Tried::Untried,
                 shaders_supported: pass_context_supported(
                     version.major,
                     version.minor,
                     version.is_embedded,
                 ),
                 black_cube: upload_black_cube(gl),
-                particle_gl: None,
-                cheap_gl: None,
+                particle_gl: Tried::Untried,
+                cheap_gl: Tried::Untried,
                 sprites_advanced: false,
                 distortion_copy: None,
-                black_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
-                white_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [255; 4]),
+                black_volume: upload_solid(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
+                white_volume: upload_solid(gl, glow::TEXTURE_3D, [255; 4]),
                 dx9: Dx9Gl::new(gl),
                 scene: None,
+                spare_scenes: Vec::new(),
                 frame_texels: crate::app::model_preview::gl::target::Texels::RGBA8,
                 held_bloom: false,
                 held_bloom_texture: None,
@@ -216,7 +228,7 @@ impl RenderCore {
                 tile_view_scale: 1.0,
                 program,
                 slots: Vec::new(),
-                lru: ModelSlotLru::default(),
+                slot_table: ModelSlotTable::default(),
                 center: uniform("u_center")?,
                 scale: uniform("u_scale")?,
                 angles: uniform("u_angles")?,
@@ -247,21 +259,46 @@ impl RenderCore {
         }
     }
 
+    /// Empty each slot whose preview closed while off screen at UI frame
+    /// `frame` ([`ModelSlotTable::closed`]), letting go of its GPU memory.
+    /// The slots emptied, whose games' state goes too.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(super) unsafe fn release_closed_slots(&mut self, gl: &glow::Context, frame: u64) -> Vec<usize> {
+        let closed = self.slot_table.closed(frame);
+        for &slot in &closed {
+            if let Some(held) = self.slots.get_mut(slot) {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+                unsafe { held.release_model(gl) };
+            }
+        }
+        closed
+    }
+
     /// The frame's slot, its geometry and textures uploaded and its
     /// simulations restarted for a new model; none if no slot can be made.
+    /// The slot `frame` draws in, and whether it just took the frame's model
+    /// in place of another.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn acquire_frame_slot(
         &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let (slot, upload) = self.lru.acquire(frame.geometry_id, MODEL_GPU_SLOTS);
+            let (slot, upload) = self.slot_table.acquire(frame.geometry_id, frame.ui_frame, &frame.preview);
             if slot == self.slots.len() {
                 match ModelGpuSlot::new(gl, self.program) {
                     Ok(created) => self.slots.push(created),
                     Err(error) => {
                         eprintln!("model preview: {error}");
-                        self.lru.abandon(slot);
+                        self.slot_table.abandon(slot);
                         return None;
                     }
                 }
@@ -276,17 +313,22 @@ impl RenderCore {
                 self.slots[slot].upload_geometry(gl, frame);
             }
             self.slots[slot].sync_textures(gl, frame);
-            Some(slot)
+            Some((slot, upload))
         }
     }
 
     /// The shared program's state, camera and pose, then the ground grid.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn begin_drawing(
         &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -395,30 +437,40 @@ impl RenderCore {
     }
 
     /// Bind the slot's model vertex array again.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn bind_slot_vertices(
         &self,
         gl: &glow::Context,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { gl.bind_vertex_array(Some(self.slots[slot].vertex_array)) }
     }
 
-    /// Whether a material's passes stand in for the slots, by either
-    /// pipeline's rule: its translated gen3 passes with game shaders on, or
-    /// the dx9 ones. Halo 3's and ODST's materials draw their dx9 shadow
-    /// passes too, and those stand in wherever the translated passes do.
-    pub(in crate::app::model_preview) fn passes_replace_slots(
+
+    /// Whether this material's passes replace the preview's slots, with whether the model is camouflaged
+    /// (`dx9_camo_on`, a walk of every material) worked out once by the
+    /// caller.
+    pub(in crate::app::model_preview) fn passes_replace_slots_when(
         &self,
         frame: &ModelGpuFrame,
         material: usize,
+        camouflaged: bool,
     ) -> bool {
         (frame.game_shaders && self.gen3_material(frame, material).is_some())
-            || self.dx9_replaces_slots(frame, material)
+            || self.dx9_replaces_slots_when(frame, material, camouflaged)
     }
 
     /// The slot's own draw of the visible batches, in the shared program:
     /// what a game's passes do not replace. `replaced` says, by material,
     /// which the calling game's own passes draw instead.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn draw_slot_batches(
         &mut self,
         gl: &glow::Context,
@@ -426,25 +478,32 @@ impl RenderCore {
         slot: usize,
         replaced: &dyn Fn(&Self, usize) -> bool,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.draw_batches(
                 gl,
                 frame,
-                &frame.visible_batches,
-                false,
-                replaced,
-                Self::bound_materials(frame, &self.slots[slot].materials),
+                BatchDraw {
+                    replaced,
+                    materials: Self::bound_materials(frame, &self.slots[slot].materials),
+                    ..BatchDraw::flat(&frame.visible_batches, false)
+                },
             )
         }
     }
 
     /// The wireframe over what shaded, in the shared program.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_wireframe(
         &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             if frame.render_mode.draws_wireframe() {
                 // The gen3 passes end on their own programs; the camera and
@@ -458,11 +517,15 @@ impl RenderCore {
                 self.draw_batches(
                     gl,
                     frame,
-                    &frame.visible_batches,
-                    true,
-                    &|_, _| false,
-                    Self::bound_materials(frame, &self.slots[slot].materials),
+                    BatchDraw {
+                        materials: Self::bound_materials(frame, &self.slots[slot].materials),
+                        ..BatchDraw::flat(&frame.visible_batches, true)
+                    },
                 );
+                // The game's finish (sprites, bloom) runs next and does not
+                // set the polygon mode itself; left at LINE it would draw
+                // its quads as outlines.
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             }
         }
     }
@@ -471,6 +534,10 @@ impl RenderCore {
     /// at half strength, so the model shows through, and solid 1px edges.
     /// Only the nearest surface draws, so a hull's far side does not double
     /// up, and the render mode's wireframe leaves them alone.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_overlays(
         &mut self,
         gl: &glow::Context,
@@ -480,6 +547,7 @@ impl RenderCore {
         if frame.overlay_batches.is_empty() {
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -491,7 +559,7 @@ impl RenderCore {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(1.0, 1.0);
             let draw = |core: &Self, wire: bool| {
-                core.draw_batches(gl, frame, &frame.overlay_batches, wire, &|_, _| false, &[]);
+                core.draw_batches(gl, frame, BatchDraw::flat(&frame.overlay_batches, wire));
             };
             // Depth first, so the faces below blend only where they are
             // nearest.
@@ -532,6 +600,10 @@ impl RenderCore {
     /// treads, through its motion-blur shell, under Textured. Only its own
     /// nearest surface facing the camera fills, so its far side doesn't
     /// double up.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_material_highlight(
         &mut self,
         gl: &glow::Context,
@@ -544,6 +616,7 @@ impl RenderCore {
         // fixed: the editor's highlight reads the same over every background.
         let fill = Color32::from_rgb(255, 176, 32);
         let edge = Color32::from_rgb(255, 255, 255);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -564,7 +637,8 @@ impl RenderCore {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(-1.0, -1.0);
             let draw = |core: &Self, wire: bool, color: Color32| {
-                core.draw_batches_in(gl, frame, &frame.highlight, wire, &|_, _| false, &[], Some(color));
+                let batches = BatchDraw { fixed: Some(color), ..BatchDraw::flat(&frame.highlight, wire) };
+                core.draw_batches(gl, frame, batches);
             };
             gl.color_mask(false, false, false, false);
             gl.depth_func(glow::LESS);
@@ -596,13 +670,18 @@ impl RenderCore {
 
     /// The frame's end: fill polygons again, `scene` copied to where the
     /// frame belonged, and nothing left bound.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn end_frame(&mut self, gl: &glow::Context, scene: Option<PostScope>) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             // Polygon mode is not reset by egui_glow's generic callback-state
             // restoration and would otherwise turn subsequent UI meshes into wireframes.
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             if let Some(scene) = scene {
-                self.finish_scene(gl, scene);
+                self.finish_scene(gl, &scene);
             }
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -612,22 +691,28 @@ impl RenderCore {
 
     /// A final composite's `view_scale` and `bloom_window`, for `program`.
     /// In a tile the zoom is left out and kept for the whole image.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn set_composite_window(
         &mut self,
         gl: &glow::Context,
-        program: glow::NativeProgram,
+        program: &crate::app::model_preview::gl::program::Linked,
         view_scale: f32,
     ) {
         let tiled = self.bloom_window != WHOLE_WINDOW;
         if tiled {
             self.tile_view_scale = view_scale;
         }
+        // Looked up once for the program's life (`Linked`), not every composite.
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "view_scale").as_ref(),
+                program.location(gl, "view_scale").as_ref(),
                 if tiled { 1.0 } else { view_scale },
             );
-            gl.uniform_4_f32_slice(gl.get_uniform_location(program, "bloom_window").as_ref(), &self.bloom_window);
+            gl.uniform_4_f32_slice(program.location(gl, "bloom_window").as_ref(), &self.bloom_window);
         }
     }
 
@@ -656,6 +741,10 @@ impl RenderCore {
 
     /// With game shaders on, send the whole frame to the scene target. What it
     /// replaces is handed back for `finish_scene`.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn begin_scene(
         &mut self,
         gl: &glow::Context,
@@ -677,21 +766,28 @@ impl RenderCore {
         {
             self.note("Halo 3, ODST and Reach shaders need desktop OpenGL 4.1 or later");
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
             let texels = self.frame_texels;
-            if self.scene.as_ref().is_none_or(|scene| scene.size != size || scene.texels != texels) {
-                if let Some(old) = self.scene.take() {
-                    old.delete(gl);
+            let fits = |scene: &SceneTarget| scene.size == size && scene.texels == texels;
+            if self.scene.as_ref().is_none_or(|scene| !fits(scene)) {
+                if let Some(old) = self.scene.take()
+                    && let Some(evicted) = keep_sized(&mut self.spare_scenes, old)
+                {
+                    self.delete_scene(gl, evicted);
                 }
-                match SceneTarget::new(gl, size[0], size[1], texels) {
-                    Ok(scene) => self.scene = Some(scene),
-                    Err(error) => self.note(format!("the scene target was not made: {error}")),
+                match take_sized(&mut self.spare_scenes, fits) {
+                    Some(scene) => self.scene = Some(scene),
+                    None => match SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size[0], size[1], texels) {
+                        Ok(scene) => self.scene = Some(scene),
+                        Err(error) => self.note(format!("the scene target was not made: {error}")),
+                    },
                 }
             }
             let Some(scene) = &self.scene else {
-                state.restore(gl);
+                state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
                 return None;
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene.framebuffer));
@@ -705,12 +801,35 @@ impl RenderCore {
         }
     }
 
+    /// Delete a scene target no longer kept, with the gen3 targets made on
+    /// its depth: GL may hand that renderbuffer's name to a new scene, and
+    /// targets still holding it would then match a scene they are not
+    /// attached to.
+    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: SceneTarget) {
+        let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gen3_targets)
+            .into_iter()
+            .partition(|targets| targets.depth == scene.depth);
+        self.gen3_targets = kept;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            for targets in stale {
+                targets.delete(gl);
+            }
+            scene.delete(gl);
+        }
+    }
+
     /// Copy the scene target to where the frame belonged, and put everything
     /// back.
-    pub(super) unsafe fn finish_scene(&self, gl: &glow::Context, state: PostScope) {
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(super) unsafe fn finish_scene(&self, gl: &glow::Context, state: &PostScope) {
         let Some(scene) = &self.scene else {
             return;
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let [x, y, width, height] = state.viewport;
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(scene.framebuffer));
@@ -736,7 +855,7 @@ impl RenderCore {
                 glow::COLOR_BUFFER_BIT,
                 glow::NEAREST,
             );
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 
@@ -749,6 +868,10 @@ impl RenderCore {
     /// and logs "unit 0 GLD_TEXTURE_INDEX_2D is unloadable" for any batch
     /// without a base map. That includes every batch while the textures are
     /// still loading.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn bind_material(
         &self,
         gl: &glow::Context,
@@ -763,11 +886,13 @@ impl RenderCore {
             if let Some(material) = material {
                 scales[index] = material.uv_scales[index];
             }
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 gl.active_texture(glow::TEXTURE0 + index as u32);
                 gl.bind_texture(glow::TEXTURE_2D, texture.or(self.placeholder));
             }
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             if let Some(location) = &self.shaded {
@@ -803,30 +928,11 @@ impl RenderCore {
         }
     }
 
-    pub(super) unsafe fn draw_batches(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batches: &[usize],
-        wire: bool,
-        replaced: &dyn Fn(&Self, usize) -> bool,
-        materials: &[MaterialGlTextures],
-    ) {
-        unsafe { self.draw_batches_in(gl, frame, batches, wire, replaced, materials, None) }
-    }
-
-    /// [`Self::draw_batches`], every batch in `fixed` when given one.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_batches_in(
-        &self,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        batches: &[usize],
-        wire: bool,
-        replaced: &dyn Fn(&Self, usize) -> bool,
-        materials: &[MaterialGlTextures],
-        fixed: Option<Color32>,
-    ) {
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    unsafe fn draw_batches(&self, gl: &glow::Context, frame: &ModelGpuFrame, draw: BatchDraw<'_>) {
+        let BatchDraw { batches, wire, fixed, replaced, materials } = draw;
         for &batch_index in batches {
             let Some(batch) = frame.preview.batches.get(batch_index) else {
                 continue;
@@ -879,6 +985,7 @@ impl RenderCore {
             let material = (!wire)
                 .then(|| materials.get(batch.material_index as usize))
                 .flatten();
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 self.bind_material(gl, material);
                 gl.uniform_3_f32(
@@ -893,6 +1000,32 @@ impl RenderCore {
     }
 }
 
+/// What one [`RenderCore::draw_batches`] call draws and how: the batches
+/// (indices into the frame's preview batches), as the wireframe pass (flat,
+/// untextured) or not, all in one `fixed` colour when given one, skipping
+/// the materials `replaced` says a game pass draws instead, and binding
+/// `materials`' textures.
+#[derive(Clone, Copy)]
+struct BatchDraw<'a> {
+    batches: &'a [usize],
+    wire: bool,
+    fixed: Option<Color32>,
+    replaced: &'a dyn Fn(&RenderCore, usize) -> bool,
+    materials: &'a [MaterialGlTextures],
+}
+
+impl<'a> BatchDraw<'a> {
+    /// `batches` in their own colours, none replaced and no textures bound.
+    fn flat(batches: &'a [usize], wire: bool) -> Self {
+        Self { batches, wire, fixed: None, replaced: &never_replaced, materials: &[] }
+    }
+}
+
+/// [`BatchDraw::replaced`] for a draw no game pass takes over.
+fn never_replaced(_: &RenderCore, _: usize) -> bool {
+    false
+}
+
 /// How strongly collision and physics faces cover what is behind them.
 const OVERLAY_FACE_OPACITY: f32 = 0.5;
 
@@ -901,7 +1034,12 @@ const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
 
 /// The context's version, renderer and vendor as the driver names them, and
 /// its profile: what decides which of the games' shaders it can run.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn gl_context_description(gl: &glow::Context, version: &glow::Version) -> String {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let (renderer, vendor, glsl) = unsafe {
         (
             gl.get_parameter_string(glow::RENDERER),
@@ -918,4 +1056,58 @@ unsafe fn gl_context_description(gl: &glow::Context, version: &glow::Version) ->
         "{profile} {}.{} ({}), GLSL {glsl}, {renderer} by {vendor}",
         version.major, version.minor, version.vendor_info
     )
+}
+
+/// How many sizes of the frame-sized targets a context keeps: enough for a
+/// few split tiles of different sizes, each drawn every frame.
+pub(in crate::app::model_preview) const SIZED_TARGETS_KEPT: usize = 3;
+
+/// Take the newest of `pool` that `fits`, if any does.
+pub(in crate::app::model_preview) fn take_sized<T>(pool: &mut Vec<T>, fits: impl Fn(&T) -> bool) -> Option<T> {
+    let index = pool.iter().rposition(fits)?;
+    Some(pool.remove(index))
+}
+
+/// Keep `kept` as the newest of `pool`, and hand back the oldest when that
+/// leaves more than [`SIZED_TARGETS_KEPT`], for the caller to delete.
+pub(in crate::app::model_preview) fn keep_sized<T>(pool: &mut Vec<T>, kept: T) -> Option<T> {
+    pool.push(kept);
+    (pool.len() > SIZED_TARGETS_KEPT).then(|| pool.remove(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_tile_sizes_drawn_in_turn_each_find_their_own_targets_kept() {
+        // Tiles of 100 and 200 drawing in turn, as split views do: after the
+        // first frame of each, neither has to make its targets again.
+        let mut pool: Vec<[i32; 2]> = Vec::new();
+        let mut made = 0;
+        let mut current: Option<[i32; 2]> = None;
+        for size in [[100, 100], [200, 200]].iter().cycle().take(10) {
+            if current != Some(*size) {
+                if let Some(old) = current.take() {
+                    assert_eq!(keep_sized(&mut pool, old), None, "nothing evicted");
+                }
+                current = take_sized(&mut pool, |kept| kept == size).or_else(|| {
+                    made += 1;
+                    Some(*size)
+                });
+            }
+        }
+        assert_eq!(made, 2, "one set per size, not one per frame");
+    }
+
+    #[test]
+    fn the_oldest_size_is_handed_back_once_more_are_kept_than_allowed() {
+        let mut pool = Vec::new();
+        for size in 0..SIZED_TARGETS_KEPT {
+            assert_eq!(keep_sized(&mut pool, size), None);
+        }
+        assert_eq!(keep_sized(&mut pool, 99), Some(0), "the oldest goes");
+        assert_eq!(take_sized(&mut pool, |size| *size == 0), None);
+        assert_eq!(take_sized(&mut pool, |size| *size == 99), Some(99));
+    }
 }

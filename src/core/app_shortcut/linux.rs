@@ -18,7 +18,7 @@ fn groups(text: &str) -> Groups {
             .strip_prefix('[')
             .and_then(|name| name.strip_suffix(']'))
         {
-            section = name.to_owned();
+            name.clone_into(&mut section);
         } else if let Some((key, value)) = line.split_once('=') {
             result
                 .entry(section.clone())
@@ -280,6 +280,14 @@ fn resolve_icon(
     None
 }
 
+/// The icon file the desktop entry for `path` names, resolved through the
+/// current icon theme.
+///
+/// This blocks: it runs `gsettings` and reads every `.desktop` file in the XDG
+/// data folders. It is called from the UI thread, which is accepted because
+/// the caller caches the answer per path, failures included, so each shortcut
+/// pays it once per session and a frame stalls at most on the first draw of a
+/// new shortcut.
 pub(super) fn icon_for_app(path: &Path) -> Option<PathBuf> {
     let data = data_dirs();
     let icon = entry_in_dirs(path, &data)?.icon?;
@@ -334,18 +342,18 @@ mod tests {
         .unwrap();
         let icon = root.join("icons/hicolor/64x64/apps/blender.svg");
         fs::write(&icon, "<svg/>").unwrap();
-        let entry = entry_in_dirs(Path::new("/usr/bin/blender"), &[root.clone()]).unwrap();
+        let entry = entry_in_dirs(Path::new("/usr/bin/blender"), std::slice::from_ref(&root)).unwrap();
         assert_eq!(entry.name.as_deref(), Some("Blender"));
         assert_eq!(
             resolve_icon(
                 entry.icon.as_deref().unwrap(),
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 None,
                 "custom"
             ),
             Some(icon)
         );
-        assert!(resolve_icon("../escape", &[root.clone()], None, "custom").is_none());
+        assert!(resolve_icon("../escape", std::slice::from_ref(&root), None, "custom").is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

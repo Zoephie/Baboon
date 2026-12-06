@@ -2,38 +2,26 @@
 //! headless. First its premise, that every game blends the background in
 //! linearly, so two renders give each pixel's colour and cover.
 
-use super::super::harness::gl::headless_gl;
-use super::super::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
-use super::super::renderer::ModelGlRenderer;
+use crate::app::model_preview::harness::gl::headless_gl;
+use crate::app::model_preview::harness::kit::kit_source;
+use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
+use crate::app::model_preview::renderer::ModelGlRenderer;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 use std::sync::Arc;
 
 /// An object of each game whose kit is set, and its kind.
-const MODELS: &[(&str, GameId, &str, &str)] = &[
-    ("BLAM_TEST_HCEEK", GameId::HaloCe, "vehicles\\scorpion\\scorpion", "vehicle"),
-    ("BLAM_TEST_HCEEK", GameId::HaloCe, "characters\\cyborg\\cyborg", "biped"),
-    ("BLAM_TEST_H2EK", GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped"),
-    ("BLAM_TEST_H3EK", GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped"),
-    ("BLAM_TEST_HREK", GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped"),
-    ("BLAM_TEST_HREK", GameId::HaloReach, "objects\\vehicles\\human\\warthog\\warthog", "vehicle"),
-    ("BLAM_TEST_H4EK", GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
+const MODELS: &[(GameId, &str, &str)] = &[
+    (GameId::HaloCe, "vehicles\\scorpion\\scorpion", "vehicle"),
+    (GameId::HaloCe, "characters\\cyborg\\cyborg", "biped"),
+    (GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped"),
+    (GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped"),
+    (GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped"),
+    (GameId::HaloReach, "objects\\vehicles\\human\\warthog\\warthog", "vehicle"),
+    (GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
     // A hologram: its own surface, bloom and combine.
-    ("BLAM_TEST_H4EK", GameId::Halo4, "objects\\characters\\storm_cortana\\storm_cortana", "biped"),
+    (GameId::Halo4, "objects\\characters\\storm_cortana\\storm_cortana", "biped"),
 ];
-
-/// The kit source for `variable`'s game, when it is set.
-fn source(variable: &str, game: GameId) -> Option<TagSource> {
-    let Ok(root) = std::env::var(variable) else {
-        eprintln!("skipping {game:?}: {variable} is not set");
-        return None;
-    };
-    Some(TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    })
-}
 
 fn shot(model: &str, kind: &str, shaders: bool) -> Shot {
     Shot { model: model.to_owned(), shaders, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) }
@@ -79,8 +67,8 @@ fn every_games_frame_is_linear_in_its_background() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut ran = 0;
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.bloom = true;
@@ -91,14 +79,14 @@ fn every_games_frame_is_linear_in_its_background() {
             // As the snapshot draws them: black first, building the bloom the
             // others add as it is.
             let [black, grey, white] = [(0.0, false), (0.5, true), (1.0, true)].map(|(background, held)| unsafe {
-                super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
+                crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
             });
             let label = format!("{game:?} {model} shaders {shaders}");
             // Covered: some of the background hidden, white showing less than
             // black plus the whole background.
             let covered = black
-                .chunks_exact(4)
-                .zip(white.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(white.as_chunks::<4>().0.iter())
                 .filter(|(b, w)| (0..3).any(|c| w[c] - b[c] < 0.99))
                 .count();
             let (worst, at) = worst_nonlinearity(&black, &grey, &white);
@@ -128,7 +116,7 @@ fn every_games_frame_is_linear_in_its_background() {
 /// Halo 3's Master Chief, whose bloom spreads past his outline: the snapshot
 /// of him, with `bloom` on or off, and his renders on black and white.
 fn halo_3_chief(bloom: bool) -> Option<(crate::app::model_preview::snapshot::SnapshotImage, Vec<f32>, Vec<f32>)> {
-    let source = source("BLAM_TEST_H3EK", GameId::Halo3)?;
+    let source = kit_source(GameId::Halo3)?;
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut options = ShotOptions::new(GameId::Halo3);
     options.bloom = bloom;
@@ -136,10 +124,16 @@ fn halo_3_chief(bloom: bool) -> Option<(crate::app::model_preview::snapshot::Sna
     let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(frame.clone(), size, Vec::new(), size.map(|edge| edge as f32), 1.0);
-    let image = unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+        frame.clone(),
+        size,
+        Vec::new(),
+        size.map(|edge| edge as f32),
+        1.0,
+    );
+    let image = unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
     let [black, white] = [(0.0, false), (1.0, true)].map(|(background, held)| unsafe {
-        super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
+        crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
     });
     Some((image, black, white))
 }
@@ -209,57 +203,92 @@ fn the_snapshot_has_no_background_and_keeps_the_glow() {
 }
 
 
-/// The simulations and the frame after 1.5 s then `next`, with a snapshot of
-/// the first frame in between when `snapshot`.
-fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, snapshot: bool) -> (String, Vec<f32>) {
+/// What [`after`] draws between the frame at 1.5 s and the next one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    /// A snapshot of the first frame.
+    Snapshot,
+    /// The first frame drawn again past the next one's time, as a stand-in
+    /// for a snapshot that moved the simulations on.
+    LaterFrame,
+}
+
+/// The frame at 1.5 s of one load of `model`, which each of [`after`]'s
+/// runs draws: every clock keeps the load it runs for
+/// ([`SimClock`](crate::app::model_preview::common::clock::SimClock)), and Halo 4's
+/// effect materials an id no other load reuses, so runs on loads of their
+/// own would differ by those alone.
+fn first_frame(source: &TagSource, game: GameId, model: &str, kind: &str) -> ShotFrame {
+    let mut options = ShotOptions::new(game);
+    options.time = 1.5;
+    options.bloom = true;
+    shot_frame(source, &shot(model, kind, true), &options)
+}
+
+/// The simulations and the frame after `first` then `next`, with `between`
+/// drawn in between, in a renderer of their own. Both frames are built from
+/// `first`'s load, so they share its geometry id, and so the renderer's slot
+/// and simulations the in-between draw touches are the ones compared.
+fn after(first: &ShotFrame, next: f32, between: Between) -> (String, Vec<f32>) {
     let size = SHOT_SIZE.map(|edge| edge as i32);
-    let at = |time: f32| {
-        let mut options = ShotOptions::new(game);
-        options.time = time;
-        options.bloom = true;
-        shot_frame(source, &shot(model, kind, true), &options)
-    };
-    let (first, second) = (at(1.5), at(next));
+    let second = crate::app::model_preview::frame::build_frame(&first.data, &first.state, first.rect, next, first.frame.background, &[]);
+    assert_eq!(second.geometry_id, first.frame.geometry_id);
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &first.frame, size, 0.2, false) };
-    if snapshot {
-        let request =
-            crate::app::model_preview::snapshot::SnapshotRequest::new(first.frame.clone(), size, Vec::new(), size.map(|edge| edge as f32), 1.0);
-        unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+    unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &first.frame, size, 0.2, false) };
+    match between {
+        Between::Nothing => {}
+        Between::Snapshot => {
+            let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+                first.frame.clone(),
+                size,
+                Vec::new(),
+                size.map(|edge| edge as f32),
+                1.0,
+            );
+            unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+        }
+        Between::LaterFrame => {
+            let mut later = first.frame.clone();
+            later.time = next + 0.1;
+            unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &later, size, 0.2, false) };
+        }
     }
-    let pixels = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &second.frame, size, 0.2, false) };
+    let pixels = unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &second, size, 0.2, false) };
     let mut simulations = String::new();
-    renderer.for_each_simulation(second.data.geometry_id, |name, state| {
-        super::super::gates::field_lines(&mut simulations, name, &state);
+    renderer.for_each_simulation(first.data.geometry_id, |name, state| {
+        crate::app::model_preview::gates::field_lines(&mut simulations, name, &state);
     });
     (simulations, pixels)
 }
 
 /// A snapshot draws the frame on screen again without moving anything on:
 /// the frame after it, and every simulation, are as they would have been
-/// without it. The comparison isn't blind: the next frame drawn a tenth of
-/// a second later differs, on the models whose effects and shaders move.
+/// without it. The comparison isn't blind: drawing the frame again at a
+/// later time in the snapshot's place changes the next frame or the
+/// simulations, on the models whose effects and shaders move.
 #[test]
 fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
     let mut ran = 0;
     let mut moving = 0;
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
-        let plain = after(&source, *game, model, kind, 1.6, false);
-        let snapped = after(&source, *game, model, kind, 1.6, true);
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
+        let first = first_frame(&source, *game, model, kind);
+        let plain = after(&first, 1.6, Between::Nothing);
+        let snapped = after(&first, 1.6, Between::Snapshot);
         let label = format!("{game:?} {model}");
         assert_eq!(snapped.0, plain.0, "{label}: the simulations moved");
         assert!(snapped.1 == plain.1, "{label}: the next frame changed");
-        let later = after(&source, *game, model, kind, 1.7, false);
-        if later.0 != plain.0 || later.1 != plain.1 {
+        let moved = after(&first, 1.6, Between::LaterFrame);
+        if moved.0 != plain.0 || moved.1 != plain.1 {
             moving += 1;
         }
         ran += 1;
     }
-    eprintln!("ran {ran}; {moving} move between 1.6 s and 1.7 s");
+    eprintln!("ran {ran}; {moving} change when a later frame is drawn in the snapshot's place");
     if ran > 0 {
-        assert!(moving > 0, "the comparison sees a frame that moved on");
+        assert!(moving > 0, "the comparison sees a draw that moved the slot on");
     }
 }
 
@@ -268,8 +297,8 @@ fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
 #[test]
 fn the_snapshots_render_is_the_viewports_frame() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -278,10 +307,13 @@ fn the_snapshots_render_is_the_viewports_frame() {
             frame.show_grid = false;
             let gl = Arc::new(headless_gl());
             let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-            let viewport = unsafe { super::super::harness::shot::paint_frame(&gl, &mut renderer, &frame, size) };
+            let viewport = unsafe { crate::app::model_preview::harness::shot::paint_frame(&gl, &mut renderer, &frame, size) };
             let gl = Arc::new(headless_gl());
             let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-            let floats = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, 0.0, false) };
+            let floats = unsafe { crate::app::model_preview::renderer::draw_floats(&gl, &mut renderer, &frame, size, 0.0, false) };
+            // `zip` stops at the shorter side, so an empty or short draw would compare nothing and pass.
+            assert!(!viewport.is_empty(), "{game:?} {model} shaders {shaders}: the viewport drew nothing");
+            assert_eq!(floats.len(), viewport.len(), "{game:?} {model} shaders {shaders}: the two draws differ in size");
             let worst = viewport
                 .iter()
                 .zip(&floats)
@@ -300,13 +332,13 @@ fn the_snapshots_render_is_the_viewports_frame() {
 /// over an empty corner of the viewport is there in its own colour, whole.
 #[test]
 fn the_snapshot_has_the_helpers_shown_over_the_frame() {
-    let Some(source) = source("BLAM_TEST_H3EK", GameId::Halo3) else { return };
+    let Some(source) = kit_source(GameId::Halo3) else { return };
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut options = ShotOptions::new(GameId::Halo3);
     options.time = 1.5;
     let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
     let ctx = eframe::egui::Context::default();
-    let _ = ctx.run_ui(Default::default(), |_| {});
+    let _ = crate::app::run_ui_test(&ctx, Default::default(), |_| {});
     let corner = eframe::egui::Rect::from_min_size(eframe::egui::pos2(10.0, 10.0), eframe::egui::vec2(40.0, 30.0));
     let shape = eframe::egui::Shape::rect_filled(corner, 0.0, eframe::egui::Color32::from_rgb(255, 128, 0));
     let helpers = ctx.tessellate(
@@ -336,14 +368,84 @@ fn the_snapshot_has_the_helpers_shown_over_the_frame() {
         texture
     };
     let request = crate::app::model_preview::snapshot::SnapshotRequest::new(frame, size, helpers, size.map(|edge| edge as f32), 1.0);
-    let image = unsafe { super::super::renderer::draw_snapshot(&gl, &|_| Some(white), &mut renderer, &request) }.expect("a snapshot");
+    let image = unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| Some(white), &mut renderer, &request) }.expect("a snapshot");
     let at = |x: usize, y: usize| image.rgba[(y * image.width + x) * 4..(y * image.width + x) * 4 + 4].to_vec();
     assert_eq!(at(30, 25), [255, 128, 0, 255], "the helper, whole");
     assert_eq!(at(70, 25), [0, 0, 0, 0], "beside it, clear");
 }
 
+/// A tiled snapshot puts the helpers on the pixels an untiled one does:
+/// drawn over the tiles once they are zoomed, never zoomed with them, so a
+/// field-of-view `view_scale` moves the model alone in both.
+#[test]
+fn a_tiled_snapshot_puts_the_helpers_where_an_untiled_one_does() {
+    let Some(source) = kit_source(GameId::Halo3) else { return };
+    let size = SHOT_SIZE.map(|edge| edge as i32 * 2);
+    let mut options = ShotOptions::new(GameId::Halo3);
+    options.time = 1.5;
+    let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
+    let ctx = eframe::egui::Context::default();
+    let _ = crate::app::run_ui_test(&ctx, Default::default(), |_| {});
+    let corner = eframe::egui::Rect::from_min_size(eframe::egui::pos2(10.0, 10.0), eframe::egui::vec2(40.0, 30.0));
+    let shape = eframe::egui::Shape::rect_filled(corner, 0.0, eframe::egui::Color32::from_rgb(255, 128, 0));
+    let helpers = ctx.tessellate(vec![eframe::egui::epaint::ClippedShape::new(eframe::egui::Rect::EVERYTHING, shape)], 2.0);
+    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+        frame,
+        size,
+        helpers,
+        [SHOT_SIZE[0] as f32, SHOT_SIZE[1] as f32],
+        2.0,
+    );
+    let draw = |limit: i32| {
+        let gl = Arc::new(headless_gl());
+        let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+        let white = white_texture(&gl);
+        unsafe { crate::app::model_preview::renderer::draw_snapshot_in_tiles(&gl, &|_| Some(white), &mut renderer, &request, limit) }
+            .expect("a snapshot")
+            .finished()
+    };
+    let (whole, tiled) = (draw(16384), draw(256));
+    let at = |image: &crate::app::model_preview::snapshot::SnapshotImage, x: usize, y: usize| {
+        image.rgba[(y * image.width + x) * 4..(y * image.width + x) * 4 + 4].to_vec()
+    };
+    // The square spans (20, 20) to (100, 80) in pixels at 2×.
+    for (x, y) in [(21, 21), (60, 50), (99, 79)] {
+        assert_eq!(at(&whole, x, y), [255, 128, 0, 255], "untiled helper at ({x}, {y})");
+        assert_eq!(at(&tiled, x, y), [255, 128, 0, 255], "tiled helper at ({x}, {y})");
+    }
+    let (beside_tiled, beside_whole) = (at(&tiled, 101, 50), at(&whole, 101, 50));
+    let off = beside_tiled.iter().zip(&beside_whole).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(off <= Some(8), "beside it, as untiled: {beside_tiled:?} against {beside_whole:?}");
+}
+
+/// egui's texture, white, as its font atlas is where shapes sample.
+fn white_texture(gl: &eframe::glow::Context) -> eframe::glow::NativeTexture {
+    use eframe::glow::HasContext as _;
+    unsafe {
+        let texture = gl.create_texture().unwrap();
+        gl.bind_texture(eframe::glow::TEXTURE_2D, Some(texture));
+        gl.tex_parameter_i32(eframe::glow::TEXTURE_2D, eframe::glow::TEXTURE_MIN_FILTER, eframe::glow::NEAREST as i32);
+        gl.tex_parameter_i32(eframe::glow::TEXTURE_2D, eframe::glow::TEXTURE_MAG_FILTER, eframe::glow::NEAREST as i32);
+        gl.tex_image_2d(
+            eframe::glow::TEXTURE_2D,
+            0,
+            eframe::glow::RGBA8 as i32,
+            1,
+            1,
+            0,
+            eframe::glow::RGBA,
+            eframe::glow::UNSIGNED_BYTE,
+            eframe::glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 255])),
+        );
+        texture
+    }
+}
+
 /// A snapshot of `frame` at `size`.
-fn snapshot_of(frame: &crate::app::model_preview::frame::ModelGpuFrame, size: [i32; 2]) -> crate::app::model_preview::snapshot::SnapshotImage {
+fn snapshot_of(
+    frame: &crate::app::model_preview::frame::ModelGpuFrame,
+    size: [i32; 2],
+) -> crate::app::model_preview::snapshot::SnapshotImage {
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
     let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
@@ -353,7 +455,7 @@ fn snapshot_of(frame: &crate::app::model_preview::frame::ModelGpuFrame, size: [i
         [SHOT_SIZE[0] as f32, SHOT_SIZE[1] as f32],
         size[0] as f32 / SHOT_SIZE[0] as f32,
     );
-    unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot")
+    unsafe { crate::app::model_preview::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot")
 }
 
 /// `image` halved each way, each pixel the mean of the four it covers, in
@@ -386,8 +488,8 @@ fn halved(image: &crate::app::model_preview::snapshot::SnapshotImage) -> Vec<[f3
 fn a_snapshot_at_twice_the_size_is_the_same_picture() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -404,6 +506,11 @@ fn a_snapshot_at_twice_the_size_is_the_same_picture() {
                         .map(|png| png.save(folder.join(format!("{name}_{suffix}.png"))));
                 }
             }
+            // An empty or wrongly sized image would make the mean NaN and the
+            // glow sums zero, which passes.
+            let what = format!("{game:?} {model} shaders {shaders}");
+            assert_eq!((one.width, one.height), (size[0] as usize, size[1] as usize), "{what}: 1x size");
+            assert_eq!((two_whole.width, two_whole.height), (2 * one.width, 2 * one.height), "{what}: 2x size");
             let two = halved(&two_whole);
             let premultiplied = |at: usize| {
                 let alpha = one.rgba[at * 4 + 3] as f32 / 255.0;
@@ -447,8 +554,8 @@ fn a_snapshot_at_twice_the_size_is_the_same_picture() {
 fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
     let size = SHOT_SIZE.map(|edge| edge as i32 * 2);
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -464,25 +571,35 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
             let draw = |limit: i32| {
                 let gl = Arc::new(headless_gl());
                 let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-                unsafe { super::super::renderer::draw_snapshot_in_tiles(&gl, &|_| None, &mut renderer, &request, limit) }
+                unsafe { crate::app::model_preview::renderer::draw_snapshot_in_tiles(&gl, &|_| None, &mut renderer, &request, limit) }
                     .expect("a snapshot")
+                    .finished()
             };
             let (whole, tiled) = (draw(16384), draw(1024));
+            let label = format!("{game:?} {model} shaders {shaders}");
+            // `zip` truncates, and an empty pair makes the mean NaN, which
+            // passes every bound below.
+            let wanted = (size[0] as usize, size[1] as usize);
+            assert_eq!((whole.width, whole.height), wanted, "{label}: whole size");
+            assert_eq!((tiled.width, tiled.height), wanted, "{label}: tiled size");
+            assert_eq!(tiled.rgba.len(), whole.rgba.len(), "{label}: tiled bytes");
             let differences: Vec<u8> = whole.rgba.iter().zip(&tiled.rgba).map(|(a, b)| a.abs_diff(*b)).collect();
             let mean = differences.iter().map(|&d| d as f64).sum::<f64>() / differences.len() as f64;
             let worst = differences.iter().copied().max().unwrap_or(0);
-            let label = format!("{game:?} {model} shaders {shaders}");
             // Where the differences are: on the tiles' seams, or anywhere.
-            let tiles = super::super::renderer::snapshot_tiles(size, 1024, 64).unwrap();
+            let tiles = crate::app::model_preview::renderer::snapshot_tiles(size, 1024, 64).unwrap();
             let on_seam = |x: i32, y: i32| {
                 tiles.iter().any(|tile| {
                     let [kx, ky, kw, kh] = tile.kept;
                     let near = |a: i32, b: i32| (a - b).abs() <= 2;
-                    (near(x, kx) && kx > 0) || (near(y, ky) && ky > 0) || (near(x, kx + kw) && kx + kw < size[0]) || (near(y, ky + kh) && ky + kh < size[1])
+                    (near(x, kx) && kx > 0)
+                        || (near(y, ky) && ky > 0)
+                        || (near(x, kx + kw) && kx + kw < size[0])
+                        || (near(y, ky + kh) && ky + kh < size[1])
                 })
             };
             let (mut big, mut big_on_seams) = (0, 0);
-            for (at, chunk) in differences.chunks_exact(4).enumerate() {
+            for (at, chunk) in differences.as_chunks::<4>().0.iter().enumerate() {
                 if chunk.iter().any(|&d| d > 8) {
                     big += 1;
                     let (x, y) = ((at % size[0] as usize) as i32, size[1] - 1 - (at / size[0] as usize) as i32);

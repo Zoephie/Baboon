@@ -1,30 +1,48 @@
 //! An object held or carried by another, folded into its preview: its own
 //! features by its game's readers, then its geometry, functions and change colors.
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::functions::{change_colors_for, read_change_colors};
-use super::super::load::LoadCx;
-use super::super::load::{merge_attached, read_attached_features, read_extension_weapon_features};
-use super::super::{RenderModelPreview, RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::functions::{change_colors_for, read_change_colors};
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::load::{
+    AttachedVariant, merge_attached, read_attached_features, read_extension_weapon_features,
+};
+use crate::app::model_preview::{
+    data::{RenderModelPreview, RenderModelPreviewMarker}, load::TagReader,
+};
 use crate::app::model_preview::animation::ik::weapon::attached_marker_frame;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::TagFile;
 
+/// The tags of an object attached to another: the object's own, its
+/// model's (built into the attached preview), the variant it is made as, and
+/// the name its features take.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct AttachedTags<'a> {
+    pub(in crate::app::model_preview) object: &'a TagFile,
+    pub(in crate::app::model_preview) model: &'a TagFile,
+    pub(in crate::app::model_preview) variant: &'a str,
+    pub(in crate::app::model_preview) name: &'a str,
+}
+
 /// An attached object's lights and flares, then its geometry, into `preview`.
-/// `model` is the object's, built into `attached`, made as `variant`.
-#[allow(clippy::too_many_arguments)]
+/// `tags.model` is the object's, built into `attached`, made as
+/// `tags.variant`.
 pub(in crate::app::model_preview) fn fold_attached(
     reader: &TagReader,
-    object: &TagFile,
-    model: &TagFile,
-    variant: &str,
+    tags: AttachedTags<'_>,
     attached: RenderModelPreview,
     parent: MarkerFrame,
     child: MarkerFrame,
     owner: u8,
-    name: &str,
     preview: &mut RenderModelPreview,
 ) -> Option<AttachedObject> {
+    let AttachedTags {
+        object,
+        model,
+        variant,
+        name,
+    } = tags;
     let frame = |marker: &RenderModelPreviewMarker| {
         (
             attached_marker_frame(marker, &parent, &child),
@@ -40,12 +58,9 @@ pub(in crate::app::model_preview) fn fold_attached(
         name: Some(name),
     };
     read_attached_features(&cx, &attached, preview);
-    // The per-vertex streams stay parallel: the attached object's own where
-    // its game keeps them per object, else none.
-    for stream in super::super::load::vertex_streams() {
-        stream.append_attached(preview, &attached, attached.vertices.len());
-    }
-    merge_attached(preview, attached, parent, child, owner, name);
+    let takes_all = reader.rules().none_instance_takes_all;
+    let chosen = AttachedVariant::read(model, variant, &attached.instances.names, takes_all);
+    merge_attached(preview, attached, parent, child, owner, name, Some(&chosen));
     // Its functions and change colors are Game Shaders' alone
     // (`TagReader::game_shaders`): without, it has none, as the opened
     // object has none.
@@ -56,7 +71,10 @@ pub(in crate::app::model_preview) fn fold_attached(
             change_colors: change_colors_for(&Default::default(), variant),
         });
     }
-    let functions = super::super::functions::read_object_functions(object, Some(model))?;
+    // Its geometry is already merged and drawn, so functions that do not
+    // read leave it with none rather than calling it unattached.
+    let functions =
+        crate::app::model_preview::functions::read_object_functions(object, Some(model)).unwrap_or_default();
     // `object_set_initial_change_colors`: each object its own, from its own tag.
     let change_colors = change_colors_for(&read_change_colors(object), variant);
     Some(AttachedObject {
@@ -78,7 +96,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
     preview: &mut RenderModelPreview,
 ) {
     let LoadCx { reader, object, .. } = *cx;
-    let Some(holder) = super::super::common::fields::object_block(object, "weapons") else {
+    let Some(holder) = crate::app::model_preview::common::fields::object_block(object, "weapons") else {
         return;
     };
     for entry in elements(holder, "weapons") {
@@ -88,10 +106,10 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
         else {
             continue;
         };
-        let Ok(weapon) = reader.load(&path, "weapon", b"weap") else {
+        let Ok(weapon) = reader.load(&path, "weapon", *b"weap") else {
             continue;
         };
-        let object = super::super::common::fields::object_block(&weapon, "bounding radius");
+        let object = crate::app::model_preview::common::fields::object_block(&weapon, "bounding radius");
         if !object.is_some_and(|object| has_flag(object, "flags", "extension of parent")) {
             continue;
         }
@@ -109,6 +127,6 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
 pub(crate) struct AttachedObject {
     /// What its materials carry as `object`.
     pub(crate) owner: u8,
-    pub(crate) functions: super::super::functions::ObjectFunctions,
+    pub(crate) functions: crate::app::model_preview::functions::ObjectFunctions,
     pub(crate) change_colors: [[f32; 3]; 4],
 }

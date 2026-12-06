@@ -1,12 +1,15 @@
 //! Reading a Halo 2 shader template's passes: their externs, parameter levels, blend, depth and alpha test.
 
-use super::super::super::common::fields::{path_elements, rgb};
-use super::super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::{path_elements, rgb};
+use crate::app::model_preview::dx9::passes::{
     Dx9Animation, Dx9AnimationKind, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare,
     Dx9Depth, animation_function,
 };
 use super::constants::read_custom_channels;
-use super::template::{Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant};
+use super::template::{
+    ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, Dx9PassTexture, Dx9VertexConstant,
+    ParameterKind, RegisterBank,
+};
 use super::{AlphaCompare, AlphaTest, has_flag, object_input};
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::collections::HashMap;
@@ -21,6 +24,12 @@ pub(super) const TEXACCUM_TARGET: &str = "GLOBAL target texaccum";
 pub(super) const FRAME_COPY: &str = "GLOBAL active camo";
 
 pub(super) const WATER_REFRACTION: &str = "GLOBAL water refraction";
+
+/// Whether the extern `name` is drawn from the preview's copy of the frame.
+/// One list, for what binds the copy and what lets a pass draw with it.
+pub(super) fn reads_frame_copy(name: &str) -> bool {
+    name == FRAME_COPY || name == WATER_REFRACTION
+}
 
 /// What a live camera feeds, which a preview has none of: a dark screen.
 pub(super) const CAMERA_FEEDS: [&str; 2] = ["GLOBAL texture camera", "FIRST-PERSON scope"];
@@ -79,6 +88,7 @@ fn read_animations(parameter: TagStruct<'_>) -> Vec<Dx9Animation> {
                 held_input,
                 range_input,
                 function: Arc::new(animation_function(&property)?),
+                moves: Default::default(),
             })
         })
         .collect()
@@ -88,7 +98,8 @@ fn read_animations(parameter: TagStruct<'_>) -> Vec<Dx9Animation> {
 /// differently, so each is read into this first.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ParameterLevel {
-    pub(super) kind: String,
+    /// None for a `type` with no name.
+    pub(super) kind: Option<ParameterKind>,
     pub(super) bitmap: String,
     pub(super) value: f32,
     pub(super) color: [f32; 3],
@@ -104,18 +115,21 @@ pub(super) type Parameters = HashMap<String, ParameterLevel>;
 pub(super) fn resolve_parameter(
     levels: [&Parameters; 3],
     name: &str,
-    kind: &str,
+    kind: Option<ParameterKind>,
 ) -> Dx9ParameterValue {
+    let Some(kind) = kind else {
+        return Dx9ParameterValue::Missing;
+    };
     for level in levels {
-        let Some(found) = level.get(name).filter(|found| found.kind == kind) else {
+        let Some(found) = level.get(name).filter(|found| found.kind == Some(kind)) else {
             continue;
         };
         match kind {
-            "bitmap" if found.bitmap.is_empty() => continue,
-            "bitmap" => return Dx9ParameterValue::Bitmap(found.bitmap.clone()),
-            "value" => return Dx9ParameterValue::Value(found.value),
-            "color" => return Dx9ParameterValue::Color(found.color),
-            _ => break,
+            ParameterKind::Bitmap if found.bitmap.is_empty() => continue,
+            ParameterKind::Bitmap => return Dx9ParameterValue::Bitmap(found.bitmap.clone()),
+            ParameterKind::Value => return Dx9ParameterValue::Value(found.value),
+            ParameterKind::Color => return Dx9ParameterValue::Color(found.color),
+            ParameterKind::Switch => break,
         }
     }
     Dx9ParameterValue::Missing
@@ -133,7 +147,10 @@ fn insert_level(
     };
     into.entry(name).or_insert_with(|| ParameterLevel {
         animations: Vec::new(),
-        kind: parameter.read_enum_option("type").unwrap_or_default(),
+        kind: parameter
+            .read_enum_option("type")
+            .as_deref()
+            .and_then(ParameterKind::named),
         bitmap: parameter.read_tag_ref_path(bitmap).unwrap_or_default(),
         value: parameter.read_real(value).unwrap_or(0.0),
         color: rgb(parameter, color),
@@ -359,7 +376,7 @@ pub(super) fn read_pass(
         .map(|(name, level)| {
             let value = match externs.get(name) {
                 Some(source) => Dx9ParameterValue::Extern(source.clone()),
-                None => resolve_parameter(levels, name, &level.kind),
+                None => resolve_parameter(levels, name, level.kind),
             };
             (name.clone(), value)
         })
@@ -387,7 +404,7 @@ pub(super) fn read_pass(
             let value = if !source.is_empty() && source != NO_EXTERN {
                 Dx9ParameterValue::Extern(source)
             } else {
-                resolve_parameter(levels, &parameter, "bitmap")
+                resolve_parameter(levels, &parameter, Some(ParameterKind::Bitmap))
             };
             Dx9PassTexture {
                 parameter,
@@ -405,9 +422,11 @@ pub(super) fn read_pass(
             .unwrap_or_default(),
         blend: read_blend(implementation),
         depth: read_depth(implementation),
-        channels: implementation
-            .read_enum_option("channels")
-            .unwrap_or_default(),
+        channels: ChannelMask::named(
+            &implementation
+                .read_enum_option("channels")
+                .unwrap_or_default(),
+        ),
         custom_channels: read_custom_channels(implementation),
         alpha_test: read_alpha_test(implementation),
         textures,
@@ -418,13 +437,17 @@ pub(super) fn read_pass(
                 parameter: constant
                     .read_string_id("source parameter")
                     .unwrap_or_default(),
-                bank: constant
-                    .read_enum_option("register bank")
-                    .unwrap_or_default(),
+                bank: RegisterBank::named(
+                    &constant
+                        .read_enum_option("register bank")
+                        .unwrap_or_default(),
+                ),
                 register: constant.read_int_any("register index").unwrap_or(0) as i32,
-                components: constant
-                    .read_enum_option("component mask")
-                    .unwrap_or_default(),
+                components: ComponentMask::named(
+                    &constant
+                        .read_enum_option("component mask")
+                        .unwrap_or_default(),
+                ),
             })
             .collect(),
     })
@@ -440,7 +463,7 @@ pub(in crate::app) fn h2_pass_needs_frame_texture(pass: &Dx9Pass, has_texaccum: 
                 if name != VECTOR_NORMALIZATION
                     && name != LIGHT_FALLOFF
                     && name != LIGHT_GEL
-                    && name != FRAME_COPY
+                    && !reads_frame_copy(name)
                     && name != ACTIVE_CAMO_BUMP
                     && !CAMERA_FEEDS.contains(&name.as_str())
                     && !(has_texaccum && name == TEXACCUM_TARGET)

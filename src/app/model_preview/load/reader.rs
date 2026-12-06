@@ -10,11 +10,16 @@ use blam_tags::TagFile;
 use blam_tags::render_method::{RenderMethodDefinition, RenderMethodOption};
 
 use crate::app::export::load_referenced_tag_from_source;
+use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 use crate::core::source::TagSource;
 
 /// A tag as one load asked for it: the reference exactly as given, its
 /// extension and its group.
 type TagKey = (String, String, [u8; 4]);
+
+/// Reference shaders by path, each read and brought up to one definition.
+pub(in crate::app::model_preview) type ReferenceShaders =
+    HashMap<String, Option<Arc<blam_tags::render_method::RenderMethod>>>;
 
 /// The source a preview load reads from, with the tags it has read. Made when
 /// a load starts and dropped when it ends, so an edit or a reload never sees a
@@ -26,10 +31,19 @@ pub(in crate::app) struct TagReader {
     /// shader editor's own caches keep them.
     definitions: RefCell<HashMap<String, Option<Arc<RenderMethodDefinition>>>>,
     options: RefCell<HashMap<String, Option<Arc<RenderMethodOption>>>>,
+    /// See [`TagReader::embedded_reference_shaders`].
+    reference_shaders: RefCell<HashMap<String, ReferenceShaders>>,
+    /// See [`TagReader::gen3_bitmap`].
+    gen3_bitmaps: RefCell<HashMap<(String, i16, usize), Option<Gen3Bitmap>>>,
     /// See [`TagReader::game_shaders`].
     game_shaders: bool,
     /// See [`TagReader::kit_root`].
     kit_root: Option<std::path::PathBuf>,
+    /// See [`TagReader::note`].
+    notes: RefCell<Vec<String>>,
+    /// See [`TagReader::with_resolve_caches`]; made on first use (a
+    /// `Gen3Sources` holds a reader of its own, and the caches hold one).
+    resolve_caches: RefCell<Option<Box<crate::app::model_preview::materials::ResolveCaches>>>,
 }
 
 impl TagReader {
@@ -48,8 +62,12 @@ impl TagReader {
             read: RefCell::new(HashMap::new()),
             definitions: RefCell::new(HashMap::new()),
             options: RefCell::new(HashMap::new()),
+            reference_shaders: RefCell::new(HashMap::new()),
+            gen3_bitmaps: RefCell::new(HashMap::new()),
             game_shaders,
             kit_root: None,
+            notes: RefCell::new(Vec::new()),
+            resolve_caches: RefCell::new(None),
         }
     }
 
@@ -65,9 +83,7 @@ impl TagReader {
     /// folder's parent, as a kit is laid out by default. `None` for a source
     /// that isn't a loose folder.
     pub(in crate::app::model_preview) fn kit_root(&self) -> Option<std::path::PathBuf> {
-        let TagSource::LooseFolder { root, .. } = &self.source else {
-            return None;
-        };
+        let root = self.source.loose_root()?;
         self.kit_root.clone().or_else(|| root.parent().map(std::path::Path::to_path_buf))
     }
 
@@ -78,6 +94,39 @@ impl TagReader {
     /// read, as the plain draw shows them.
     pub(in crate::app::model_preview) fn game_shaders(&self) -> bool {
         self.game_shaders
+    }
+
+    /// Record what a reader deep in the load left out and why (a pass that
+    /// did not translate, a material that did not resolve), for the panel:
+    /// a reader that has no notes of its own to push to says it here, once
+    /// for each distinct note, and the load hands them on
+    /// ([`Self::take_notes`]).
+    pub(in crate::app::model_preview) fn note(&self, note: impl Into<String>) {
+        let note = note.into();
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
+    /// `use_caches` over the caches this load's effect materials and
+    /// explicit shaders share ([`ResolveCaches`](crate::app::model_preview::materials::ResolveCaches)),
+    /// so a shader every particle, tracer or light volume names is read and
+    /// parsed once per load. A use inside another (which nothing does) gets
+    /// fresh caches rather than a borrow panic.
+    pub(in crate::app::model_preview) fn with_resolve_caches<R>(
+        &self,
+        use_caches: impl FnOnce(&mut crate::app::model_preview::materials::ResolveCaches) -> R,
+    ) -> R {
+        match self.resolve_caches.try_borrow_mut() {
+            Ok(mut caches) => use_caches(caches.get_or_insert_with(Default::default)),
+            Err(_) => use_caches(&mut Default::default()),
+        }
+    }
+
+    /// The notes recorded so far ([`Self::note`]), taken.
+    pub(in crate::app::model_preview) fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.notes.borrow_mut())
     }
 
     /// The kit's game's load rules.
@@ -97,6 +146,20 @@ impl TagReader {
         )
     }
 
+    /// The reference shaders embedded render methods of definition
+    /// `definition_path` have read so far this load, for
+    /// `reference_shader`'s cache: a light volume's every element and a
+    /// particle's two shader reads name the same few, and each read parses
+    /// and updates one.
+    pub(in crate::app::model_preview) fn embedded_reference_shaders(
+        &self,
+        definition_path: &str,
+    ) -> std::cell::RefMut<'_, ReferenceShaders> {
+        std::cell::RefMut::map(self.reference_shaders.borrow_mut(), |by_definition| {
+            by_definition.entry(definition_path.to_owned()).or_default()
+        })
+    }
+
     /// A render method's option, parsed once per load.
     pub(in crate::app::model_preview) fn render_method_option(
         &self,
@@ -109,12 +172,33 @@ impl TagReader {
         )
     }
 
+    /// Image `index` of the gen3 bitmap at `path`, sampled as `kind`, as
+    /// `decode` makes it, decoded once per load: materials, flares and light
+    /// volumes ask for the same maps again and again, and handing back the
+    /// one `Arc` each time also lets the upload pool make one texture of it.
+    pub(in crate::app::model_preview) fn gen3_bitmap(
+        &self,
+        path: &str,
+        index: i16,
+        kind: usize,
+        decode: impl FnOnce() -> Option<Gen3Bitmap>,
+    ) -> Option<Gen3Bitmap> {
+        let key = (path.to_owned(), index, kind);
+        if let Some(found) = self.gen3_bitmaps.borrow().get(&key) {
+            return found.clone();
+        }
+        // Not borrowed while decoding: the decode reads tags through `self`.
+        let found = decode();
+        self.gen3_bitmaps.borrow_mut().insert(key, found.clone());
+        found
+    }
+
     /// Take `tag` as `reference`'s, read in place of its file: a document's
     /// unsaved edits, as the Material Editor holds them.
-    pub(in crate::app::model_preview) fn seed(&self, reference: &str, extension: &str, group: &[u8; 4], tag: Arc<TagFile>) {
+    pub(in crate::app::model_preview) fn seed(&self, reference: &str, extension: &str, group: [u8; 4], tag: Arc<TagFile>) {
         self.read
             .borrow_mut()
-            .insert((reference.to_owned(), extension.to_owned(), *group), Ok(tag));
+            .insert((reference.to_owned(), extension.to_owned(), group), Ok(tag));
     }
 
     /// `reference`'s tag, read the first time it is asked for. A failure is
@@ -123,19 +207,48 @@ impl TagReader {
         &self,
         reference: &str,
         extension: &str,
-        group: &[u8; 4],
+        group: [u8; 4],
     ) -> anyhow::Result<Arc<TagFile>> {
-        let key = (reference.to_owned(), extension.to_owned(), *group);
+        let key = (reference.to_owned(), extension.to_owned(), group);
         if let Some(read) = self.read.borrow().get(&key) {
             return read.clone().map_err(|message| anyhow::anyhow!(message));
         }
         // Every error the loader makes is one message with no cause behind
         // it, so its text is all there is to keep.
-        let read = load_referenced_tag_from_source(&self.source, reference, extension, group)
-            .map(Arc::new)
-            .map_err(|error| error.to_string());
+        let read = self.read_tag(reference, extension, group).map_err(|error| error.to_string());
         self.read.borrow_mut().insert(key, read.clone());
         read.map_err(|message| anyhow::anyhow!(message))
+    }
+
+    /// `reference`'s tag for a read nothing else in the load repeats, such as
+    /// a scenario's BSPs: a seeded or already-read copy if there is one, but a
+    /// fresh read is not kept, so the caller's drop frees it rather than the
+    /// load's end. Kept, every BSP checked stayed parsed until the last was
+    /// built, and each can run to hundreds of megabytes.
+    pub(in crate::app::model_preview) fn load_once(
+        &self,
+        reference: &str,
+        extension: &str,
+        group: [u8; 4],
+    ) -> anyhow::Result<Arc<TagFile>> {
+        let key = (reference.to_owned(), extension.to_owned(), group);
+        if let Some(read) = self.read.borrow().get(&key) {
+            return read.clone().map_err(|message| anyhow::anyhow!(message));
+        }
+        self.read_tag(reference, extension, group)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    }
+
+    /// `reference`'s tag, read afresh: an open document the load was handed
+    /// (its unsaved edits, or a clean document matching its file) shared as
+    /// it is, else the file read and parsed.
+    fn read_tag(&self, reference: &str, extension: &str, group: [u8; 4]) -> anyhow::Result<Arc<TagFile>> {
+        if let TagSource::LooseFolder { root, .. } = &self.source
+            && let Some(open) = crate::core::source::reads::note_read(&crate::core::tag_path::resolve_tag_path(root, reference, extension))
+        {
+            return Ok(open);
+        }
+        load_referenced_tag_from_source(&self.source, reference, extension, group).map(Arc::new)
     }
 }
 
@@ -154,15 +267,32 @@ mod tests {
     }
 
     #[test]
+    fn a_gen3_bitmap_asked_for_again_is_not_decoded_again() {
+        let reader = reader();
+        let decodes = std::cell::Cell::new(0);
+        let decode = || {
+            decodes.set(decodes.get() + 1);
+            None
+        };
+        for _ in 0..3 {
+            assert!(reader.gen3_bitmap("bitmaps\\flare", 0, 0, decode).is_none());
+        }
+        assert_eq!(decodes.get(), 1, "a failed decode is kept too");
+        reader.gen3_bitmap("bitmaps\\flare", 1, 0, decode);
+        reader.gen3_bitmap("bitmaps\\flare", 0, 1, decode);
+        assert_eq!(decodes.get(), 3, "another image or shape decodes anew");
+    }
+
+    #[test]
     fn a_failure_is_read_once_and_fails_the_same_again() {
         let reader = reader();
         let first = reader
-            .load("objects\\missing\\missing", "biped", b"bipd")
+            .load("objects\\missing\\missing", "biped", *b"bipd")
             .unwrap_err()
             .to_string();
         assert_eq!(reader.read.borrow().len(), 1, "the failure is kept");
         let again = reader
-            .load("objects\\missing\\missing", "biped", b"bipd")
+            .load("objects\\missing\\missing", "biped", *b"bipd")
             .unwrap_err()
             .to_string();
         assert_eq!(first, again);
@@ -170,11 +300,59 @@ mod tests {
             format!(
                 "{:#}",
                 reader
-                    .load("objects\\missing\\missing", "biped", b"bipd")
+                    .load("objects\\missing\\missing", "biped", *b"bipd")
                     .unwrap_err()
             ),
             first
         );
+    }
+
+    /// A note a deep reader records reaches the load once, however often
+    /// it is said, and is gone once taken (owner answer 10: dropped H4 and
+    /// Reach failures become panel notes).
+    #[test]
+    fn a_note_is_kept_once_and_taken_once() {
+        let reader = reader();
+        reader.note("the lens flare pass did not translate");
+        reader.note("the lens flare pass did not translate");
+        reader.note("the shield pass did not translate");
+        assert_eq!(
+            reader.take_notes(),
+            [
+                "the lens flare pass did not translate",
+                "the shield pass did not translate"
+            ]
+        );
+        assert!(reader.take_notes().is_empty(), "a taken note came back");
+    }
+
+    /// What one use of the load's resolve caches keeps, the next sees; a use
+    /// inside another gets its own and leaves the outer one's alone
+    /// (WP17a-21).
+    #[test]
+    fn the_resolve_caches_last_the_load() {
+        let reader = reader();
+        reader.with_resolve_caches(|caches| {
+            caches.h4.bitmap_kinds.insert("a".to_owned(), Some(true));
+        });
+        reader.with_resolve_caches(|caches| {
+            assert_eq!(caches.h4.bitmap_kinds.get("a"), Some(&Some(true)), "the first use's entry went");
+            let inner = reader.with_resolve_caches(|inner| inner.h4.bitmap_kinds.len());
+            assert_eq!(inner, 0, "a nested use shares the outer borrow");
+        });
+    }
+
+    /// A one-shot read keeps nothing, but still reads a seeded copy.
+    #[test]
+    fn a_one_shot_read_is_not_kept_but_reads_a_seeded_copy() {
+        let reader = reader();
+        assert!(reader.load_once("levels\\test\\test", "scenario_structure_bsp", *b"sbsp").is_err());
+        assert!(reader.read.borrow().is_empty(), "a one-shot read was kept");
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let seeded = Arc::new(TagFile::new(definitions.join("halo3_mcc/scenario_structure_bsp.json")).unwrap());
+        reader.seed("levels\\test\\test", "scenario_structure_bsp", *b"sbsp", Arc::clone(&seeded));
+        let read = reader.load_once("levels\\test\\test", "scenario_structure_bsp", *b"sbsp").unwrap();
+        assert!(Arc::ptr_eq(&read, &seeded), "the seeded copy was passed over");
     }
 
     #[test]
@@ -188,8 +366,8 @@ mod tests {
             definitions_root: crate::core::bundled::locate_definitions_root(),
         });
         let path = "objects\\characters\\masterchief\\masterchief";
-        let first = reader.load(path, "biped", b"bipd").unwrap();
-        let again = reader.load(path, "biped", b"bipd").unwrap();
+        let first = reader.load(path, "biped", *b"bipd").unwrap();
+        let again = reader.load(path, "biped", *b"bipd").unwrap();
         assert!(Arc::ptr_eq(&first, &again), "read once, handed out twice");
         assert_eq!(reader.read.borrow().len(), 1);
     }

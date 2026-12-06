@@ -1,15 +1,16 @@
 //! Reading a decorator set and the meshes its types draw.
 
-use super::super::common::fields::{elements, has_flag};
-use super::super::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, elements_at, has_flag};
+use crate::app::model_preview::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
 use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple, WindDefinition};
+use crate::core::game::GameId;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
 
-/// Reach's and Halo 4's four render model slots, nearest first; Halo 3's
-/// one is `render model`.
-const LEVEL_FIELDS: [&str; 4] = ["Base", "Lod2", "Lod3", "Lod4"];
+/// The four render model slots of a set with [`lod::has_four_levels`],
+/// nearest first; Halo 3's one is `render model`.
+pub(super) const LEVEL_FIELDS: [&str; 4] = ["Base", "Lod2", "Lod3", "Lod4"];
 
 /// `rasterizer_globals`' `default bitmaps` element the stipple's pattern is
 /// (`rasterizer_stipple_initialize`): Reach's `dither_pattern4`, Halo 4's
@@ -25,12 +26,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
 ) -> Result<DecoratorSet, String> {
     let root = tag.root();
     let game = reader.and_then(|reader| reader.source.game());
-    // An older layout has no `render shader`: the game's version upgrade
-    // leaves it 0, its first option.
-    let shader_name = match root.field("render shader") {
-        Some(_) => root.read_enum_option("render shader").unwrap_or_default(),
-        None => DecoratorShader::first_option(game).name().to_owned(),
-    };
+    let shader_name = render_shader_name(root, game);
     let shader = DecoratorShader::from_option_name(&shader_name);
     if shader.is_none() {
         notes.push(format!(
@@ -43,7 +39,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
         .collect();
     let types: Vec<DecoratorType> = elements(root, "decorator types")
         .iter()
-        .map(|element| read_type(*element, &instance_names, LodRule::of(game).is_some()))
+        .map(|element| read_type(*element, &instance_names, lod::has_four_levels(game)))
         .collect();
     if types.is_empty() {
         return Err("This decorator set has no decorator types.".to_owned());
@@ -51,14 +47,14 @@ pub(in crate::app::model_preview) fn read_decorator_set(
     let reader = reader
         .ok_or_else(|| "A decorator set's render model needs a loaded editing kit.".to_owned())?;
     let rule = LodRule::of(game);
-    // Reach and Halo 4 name four LOD models, nearest first; each that loads
+    // Reach's layout names four LOD models, nearest first; each that loads
     // is a level, and the first of them is the one up close.
     let mut models = Vec::new();
     let mut paths = Vec::new();
     let mut valid = [false; 4];
     // Each type's subpart, by the nearest model's placement its mesh names.
     let mut subparts: Option<Vec<Option<usize>>> = None;
-    let slots: &[&str] = if rule.is_some() { &LEVEL_FIELDS } else { &["render model"] };
+    let slots: &[&str] = if lod::has_four_levels(game) { &LEVEL_FIELDS } else { &["render model"] };
     for (slot, name) in slots.iter().enumerate() {
         let path = root
             .read_tag_ref_path(name)
@@ -67,7 +63,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
         if path.is_empty() {
             continue;
         }
-        match reader.load(&path, "render_model", b"mode") {
+        match reader.load(&path, "render_model", *b"mode") {
             Ok(model) => match read_meshes(&model, &types, &mut subparts, notes) {
                 Ok(meshes) => {
                     valid[slot] = true;
@@ -77,7 +73,9 @@ pub(in crate::app::model_preview) fn read_decorator_set(
                 Err(error) if models.is_empty() => return Err(error),
                 Err(error) => notes.push(format!("Its {name} model: {error}")),
             },
-            Err(error) if slot == 0 && models.is_empty() => {
+            // The first model it names that fails to load, whichever slot it
+            // is in, is why the set has none: say so, not that it names none.
+            Err(error) if models.is_empty() => {
                 return Err(format!("Could not load {path}.render_model: {error}"));
             }
             Err(error) => notes.push(format!("Its {name} model, {path}, did not load: {error}")),
@@ -113,8 +111,8 @@ pub(in crate::app::model_preview) fn read_decorator_set(
             .map(|(start, end)| [start, end]),
         wind: WindDefinition::default_for(reader).map(std::sync::Arc::new),
         types,
-        meshes,
-        levels: models,
+        meshes: meshes.into(),
+        levels: models.into(),
         detail,
         stipple: rule.and_then(|_| read_stipple(reader)).map(Arc::new),
         layout: Default::default(),
@@ -127,6 +125,17 @@ pub(in crate::app::model_preview) fn read_decorator_set(
 /// The set's levels as `s_decorator_set::postprocess` leaves them, `valid`
 /// saying which slots' models loaded, and the throttle the game scales
 /// their distances by.
+/// The set's `render shader` option name. An older layout has no such
+/// field: the game's version upgrade leaves it 0, its first option. A field
+/// whose value names no option reads empty, which no shader answers to, so
+/// the set and its material both call it unknown.
+pub(super) fn render_shader_name(root: TagStruct<'_>, game: Option<GameId>) -> String {
+    match root.field("render shader") {
+        Some(_) => root.read_enum_option("render shader").unwrap_or_default(),
+        None => DecoratorShader::first_option(game).name().to_owned(),
+    }
+}
+
 fn read_detail_levels(
     root: TagStruct<'_>,
     reader: &TagReader,
@@ -163,10 +172,10 @@ fn read_detail_levels(
 /// outside a level that names its own (`update_current_performance_throttles`).
 fn decorator_fade_scale(reader: &TagReader) -> Option<f32> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = globals.root().read_tag_ref_path("default performance throttles")?;
-    let throttles = reader.load(path.trim(), "performance_throttles", b"perf").ok()?;
+    let throttles = reader.load(path.trim(), "performance_throttles", *b"perf").ok()?;
     elements(throttles.root(), "Performance Throttles")
         .first()?
         .read_real("decorator fade dist scale")
@@ -176,12 +185,12 @@ fn decorator_fade_scale(reader: &TagReader) -> Option<f32> {
 /// pixel, which `rasterizer_stipple_initialize` writes into the stencil.
 fn read_stipple(reader: &TagReader) -> Option<Stipple> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = elements(globals.root(), "default bitmaps")
         .get(STIPPLE_BITMAP)?
         .read_tag_ref_path("default bitmaps")?;
-    let tag = reader.load(path.trim(), "bitmap", b"bitm").ok()?;
+    let tag = reader.load(path.trim(), "bitmap", *b"bitm").ok()?;
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
     let image = bitmap.image(0)?;
     let (width, height) = (image.width(), image.height());
@@ -193,16 +202,16 @@ fn read_stipple(reader: &TagReader) -> Option<Stipple> {
         bitmap.p8_palette(),
     )
     .ok()?;
-    let values: Vec<u8> = rgba.chunks_exact(4).map(|texel| texel[0]).collect();
-    (width > 0 && height > 0 && values.len() == (width * height) as usize).then(|| Stipple {
+    let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|texel| texel[0]).collect();
+    (width > 0 && height > 0 && values.len() == (width * height) as usize).then_some(Stipple {
         size: [width as usize, height as usize],
         values,
     })
 }
 
-/// A type; `placed_by_the_game` for Reach and Halo 4, whose placement
-/// (`place_randomized_decorator`) reads `align random` (Halo 3's is
-/// Sapien's, unread).
+/// A type; `placed_by_the_game` for a set with [`lod::has_four_levels`],
+/// whose placement (`place_randomized_decorator`) reads `align random`
+/// (Halo 3's is Sapien's, unread).
 fn read_type(element: TagStruct<'_>, instance_names: &[String], placed_by_the_game: bool) -> DecoratorType {
     let real = |name: &str| element.read_real(name).unwrap_or(0.0);
     let range = |low: &str, high: &str| [real(low), real(high)];
@@ -338,11 +347,8 @@ fn decorator_strips(model: &TagFile) -> Option<Vec<Vec<u32>>> {
         subparts
             .iter()
             .map(|subpart| {
-                // Halo 3 declares `index start` a short, so past 32,767 it
-                // reads back negative.
-                let start = subpart.read_int_any("index start").unwrap_or(0);
-                let start = if start < 0 { start as i16 as u16 as usize } else { start as usize };
-                let count = subpart.read_int_any("index count").unwrap_or(0).max(0) as usize;
+                let start = unsigned_short(subpart.read_int_any("index start").unwrap_or(0));
+                let count = unsigned_short(subpart.read_int_any("index count").unwrap_or(0));
                 let end = (start + count).min(indices.len());
                 indices.get(start..end).unwrap_or_default().to_vec()
             })
@@ -350,12 +356,15 @@ fn decorator_strips(model: &TagFile) -> Option<Vec<Vec<u32>>> {
     )
 }
 
-/// The elements of the block at `path` below `holder`.
-fn elements_at<'a>(holder: TagStruct<'a>, path: &str) -> Vec<TagStruct<'a>> {
-    let block = holder.field_path(path).and_then(|field| field.as_block());
-    (0..block.as_ref().map_or(0, |block| block.len()))
-        .filter_map(|index| block.as_ref()?.element(index))
-        .collect()
+/// A start or count the tags declare a short but use as an index into a
+/// buffer of `u16`s: past 32,767 it reads back negative, and stands for the
+/// unsigned value its bits hold.
+pub(super) fn unsigned_short(value: i128) -> usize {
+    if value < 0 {
+        value as i16 as u16 as usize
+    } else {
+        usize::try_from(value).unwrap_or(usize::MAX)
+    }
 }
 
 /// The vertices `strip` names, each once, the strip renumbered, and its

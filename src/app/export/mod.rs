@@ -10,10 +10,11 @@ use crate::app::editor::material::clean_field_key;
 use crate::app::references::dependency_entry_reference_path;
 use crate::app::editor::clean_field_name;
 use crate::app::browser::{
-    ExtractKind, ExtractTargetPrompt, is_bitmap_tag, is_hlsl_include_group, is_hlsl_include_tag,
-    is_material_shader_group, native_display_path, tag_display_parent, tag_file_name,
+    is_bitmap_tag, is_hlsl_include_tag,
+    native_display_path, tag_display_parent, tag_file_name,
     tag_file_stem, tag_json_relative_path,
 };
+use std::fmt::Write as _;
 
 pub(super) mod bitmap;
 pub(super) mod container_dump;
@@ -40,7 +41,6 @@ pub(super) use references::*;
 pub(super) use scripts::*;
 pub(super) use shader_source::*;
 pub(in crate::app) use sound_extract::*;
-pub(in crate::app) use extract::*;
 
 /// What a batch export over many tags managed.
 pub(super) struct BatchExport {
@@ -104,14 +104,23 @@ impl BatchExport {
 /// `"; 5 failed: a: …; b: …; c: …; and 2 more"` — enough to act on without
 /// swamping a status line.
 fn failure_summary(failures: &[String]) -> String {
+    listed_summary("failed", failures)
+}
+
+/// `"; 5 {what}: a; b; c; and 2 more"`: the first few of `items`, for a status
+/// line. Nothing when there are none.
+pub(super) fn listed_summary(what: &str, items: &[String]) -> String {
     const SHOWN: usize = 3;
+    if items.is_empty() {
+        return String::new();
+    }
     let mut summary = format!(
-        "; {} failed: {}",
-        failures.len(),
-        failures[..failures.len().min(SHOWN)].join("; ")
+        "; {} {what}: {}",
+        items.len(),
+        items[..items.len().min(SHOWN)].join("; ")
     );
-    if failures.len() > SHOWN {
-        summary.push_str(&format!("; and {} more", failures.len() - SHOWN));
+    if items.len() > SHOWN {
+        let _ = write!(summary, "; and {} more", items.len() - SHOWN);
     }
     summary
 }
@@ -160,9 +169,10 @@ pub(in crate::app) enum ExportCommand {
         key: String,
         all: bool,
     },
-    /// Extract `scope` of the containers of `kit` into `output`. The
-    /// extraction reads the active kit's source, so the handler returns to
-    /// that workspace first and drops the run if it has closed.
+    /// Extract `scope` of the containers of `kit` into `output`. The source is
+    /// resolved from `kit` itself; the handler brings that workspace forward
+    /// so its progress bar is the one on screen, and drops the run if the
+    /// workspace has closed.
     StartContainerDump {
         kit: KitId,
         output: PathBuf,
@@ -191,16 +201,19 @@ impl Baboon {
             }
             ExportCommand::SaveStringTransferTags { stamp, key, all } => {
                 if let Some(index) = self.model.resolve_stamp(stamp) {
-                    self.model.active = index;
+                    // The window is modeless, so its workspace may be behind
+                    // another tab; focus it whole, or the next Ctrl+S lands
+                    // in a game the user is not looking at.
+                    self.focus_kit(index);
                     let keys = if all { self.model.kits[index].parsed_tags.iter().filter(|(_, doc)| doc.dirty.is_set()).map(|(key, _)| key.clone()).collect() } else { vec![key] };
                     for key in keys {
-                        if let Err(error) = self.save_tag_by_key(&key) { self.model.status = error; break; }
+                        if let Err(error) = self.save_tag_by_key(&key) { self.model.error(error); break; }
                     }
                 }
             }
             ExportCommand::StartContainerDump { kit, output, scope } => {
                 if self.focus_navigation_kit(kit) {
-                    self.start_container_dump(kit, output, scope, ctx.clone());
+                    self.start_container_dump(kit, output, &scope, &ctx.clone());
                 }
             }
             ExportCommand::Extract { kit, kind, key, target } => {
@@ -208,12 +221,12 @@ impl Baboon {
                 // from; two workspaces of one game share keys, so it used to
                 // extract the other workspace's tag if that one was active.
                 if !self.focus_navigation_kit(kit) {
-                    self.model.status = "The workspace this extraction was for is closed.".to_owned();
+                    self.model.warning("The workspace this extraction was for is closed.");
                     return;
                 }
                 match kind {
-                    ExtractKind::Geometry => self.begin_extract_geometry(key, target, ctx.clone()),
-                    ExtractKind::Animation => self.begin_extract_animation(key, target, ctx.clone()),
+                    ExtractKind::Geometry => self.begin_extract_geometry(&key, target, &ctx.clone()),
+                    ExtractKind::Animation => self.begin_extract_animation(&key, target, &ctx.clone()),
                 }
             }
             ExportCommand::QueueSoundExtract(request) => self.export.pending_sound_extract = Some(request),
@@ -224,6 +237,13 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_notes_are_listed_not_just_counted() {
+        let notes: Vec<String> = ["a collided", "b skipped"].iter().map(|note| (*note).to_owned()).collect();
+        assert_eq!(listed_summary("note(s)", &notes), "; 2 note(s): a collided; b skipped");
+        assert_eq!(listed_summary("note(s)", &[]), "");
+    }
 
     fn batch(written: usize, failures: usize) -> BatchExport {
         BatchExport {

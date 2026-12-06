@@ -89,12 +89,10 @@ impl DecoratorShader {
     /// A game's first option, which a layout without the field reads as:
     /// Reach renamed Halo 3's `wind + dynamic lights`.
     pub(crate) fn first_option(game: Option<crate::core::game::GameId>) -> Self {
-        use crate::core::game::GameId;
-        match game {
-            Some(GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp) => {
-                Self::BillboardWindDynamicLights
-            }
-            _ => Self::WindDynamicLights,
+        if super::lod::has_four_levels(game) {
+            Self::BillboardWindDynamicLights
+        } else {
+            Self::WindDynamicLights
         }
     }
 

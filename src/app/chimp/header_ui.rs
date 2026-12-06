@@ -84,8 +84,12 @@ pub(super) fn draw_chimp_header_view(
     {
         return Some(ChimpHeaderCommit::Export(edit.clone()));
     }
+    // Each draft closes the others, as identity and export do: they share one
+    // error, which would otherwise show under the wrong editor.
     if let Some((index, text)) = edits.start_name {
         pane.header_import_edit = None;
+        pane.header_export_edit = None;
+        pane.header_identity_edit = None;
         pane.header_name_edit = Some(ChimpNameEdit {
             index,
             text,
@@ -95,6 +99,8 @@ pub(super) fn draw_chimp_header_view(
     }
     if let Some((slot, current)) = edits.start_import {
         pane.header_name_edit = None;
+        pane.header_export_edit = None;
+        pane.header_identity_edit = None;
         pane.header_import_edit = Some(chimp_import_edit_for(slot, &current, world));
         pane.header_error = None;
     }
@@ -232,8 +238,8 @@ fn draw_chimp_header_sections(
                                     .strong(),
                             );
                             let response = ui.add(
-                                singleline_text_edit_with_error(ui, &mut edit.text, pane.header_error.is_some())
-                                    .id(egui::Id::unique(("chimp_name_edit", edit.index)))
+                                singleline_text_edit_with_error(&mut edit.text, pane.header_error.is_some())
+                                    .id(ui.make_persistent_id(("chimp_name_edit", edit.index)))
                                     .desired_width(320.0)
                                     .font(egui::TextStyle::Monospace),
                             );
@@ -306,12 +312,13 @@ fn draw_chimp_header_sections(
                         pane.header_name_edit = Some(edit);
                     }
 
-                    let filter = pane.header_name_filter.trim().to_ascii_lowercase();
+                    // Matched without case already: no lowered copy needed.
+                    let filter = pane.header_name_filter.trim();
                     let rows: Vec<usize> = names
                         .iter()
                         .enumerate()
                         .filter(|(_, name)| {
-                            filter.is_empty() || contains_ignore_ascii_case(name, &filter)
+                            filter.is_empty() || contains_ignore_ascii_case(name, filter)
                         })
                         .map(|(index, _)| index)
                         .collect();
@@ -330,9 +337,11 @@ fn draw_chimp_header_sections(
                                 .num_columns(3)
                                 .spacing([14.0, 2.0])
                                 .show(ui, |ui| {
+                                    let unused = ChimpNameUsage::default();
                                     for &index in &rows[range] {
-                                        let usage =
-                                            usage.names.get(index).cloned().unwrap_or_default();
+                                        // Borrowed: a cloned usage carried its
+                                        // sites, per visible row per frame.
+                                        let usage = usage.names.get(index).unwrap_or(&unused);
                                         ui.label(
                                             RichText::new(format!("{index}"))
                                                 .color(subtle_dark())
@@ -348,14 +357,18 @@ fn draw_chimp_header_sections(
                                         // here — see `apply_chimp_name_rename`.
                                         // Shown as a plain label so there is no
                                         // affordance to reach for.
+                                        // The tooltip text is built only when
+                                        // it shows.
+                                        let tooltip = |ui: &mut Ui| {
+                                            ui.label(name_usage_tooltip(usage));
+                                        };
                                         if usage.is_package_identity {
-                                            ui.label(label)
-                                                .on_hover_text(name_usage_tooltip(&usage));
+                                            ui.label(label).on_hover_ui(tooltip);
                                         } else if ui
                                             .add(
                                                 egui::Label::new(label).sense(egui::Sense::click()),
                                             )
-                                            .on_hover_text(name_usage_tooltip(&usage))
+                                            .on_hover_ui(tooltip)
                                             .clicked()
                                         {
                                             *start = Some((index, names[index].clone()));
@@ -375,7 +388,10 @@ fn draw_chimp_header_sections(
                         });
                 });
 
-            let slots = read_import_slots(header);
+            let slots: Result<&[ImportSlot], &str> = match &usage.import_slots_error {
+                Some(error) => Err(error.as_str()),
+                None => Ok(usage.import_slots.as_slice()),
+            };
             egui::CollapsingHeader::new(format!("Import map ({})", header.import_map.len()))
                 .default_open(true)
                 .show(ui, |ui| match &slots {
@@ -463,7 +479,7 @@ fn draw_chimp_header_sections(
                     }
                     Err(error) => {
                         ui.label(
-                            RichText::new(format!("Import map is not resolvable: {error:#}"))
+                            RichText::new(format!("Import map is not resolvable: {error}"))
                                 .color(invalid_value_text()),
                         );
                     }
@@ -662,7 +678,7 @@ fn draw_chimp_identity_panel(
         ui.label(RichText::new("Package flags").color(subtle_dark()).small());
         ui.horizontal(|ui| {
             ui.add(
-                singleline_text_edit_with_error(ui, &mut edit.package_flags, invalid_flags)
+                singleline_text_edit_with_error(&mut edit.package_flags, invalid_flags)
                     .desired_width(120.0)
                     .font(egui::TextStyle::Monospace),
             );
@@ -673,14 +689,14 @@ fn draw_chimp_identity_panel(
                 .on_hover_text("Every shipped tag group except the five cooked per level")
                 .clicked()
             {
-                edit.package_flags = "80002200".to_owned();
+                "80002200".clone_into(&mut edit.package_flags);
             }
             if ui
                 .button("0x88002200")
                 .on_hover_text("The _Generated_ level groups, which carry PKG_CookGenerated")
                 .clicked()
             {
-                edit.package_flags = "88002200".to_owned();
+                "88002200".clone_into(&mut edit.package_flags);
             }
         });
 
@@ -691,7 +707,11 @@ fn draw_chimp_identity_panel(
                     .color(subtle_dark())
                     .small(),
             );
-            ui.add(egui::DragValue::new(&mut edit.licensee_version));
+            // An unversioned package stores no versioning block, so a value
+            // typed here would be accepted and then lost; greyed, with why.
+            let unversioned = edit.is_unversioned;
+            ui.add_enabled(!unversioned, egui::DragValue::new(&mut edit.licensee_version))
+                .on_disabled_hover_text("Not stored: this package is unversioned");
         });
 
         ui.add_space(4.0);
@@ -778,14 +798,12 @@ fn draw_chimp_identity_panel(
     });
 }
 
-/// The five `EObjectFlags` this crate names, as `(bit, label)`.
-const CHIMP_OBJECT_FLAG_BITS: [(u32, &str); 5] = [
-    (0x0000_0001, "Public"),
-    (0x0000_0002, "Standalone"),
-    (0x0000_0008, "Transactional"),
-    (0x0000_0010, "ClassDefaultObject"),
-    (0x0000_0020, "ArchetypeObject"),
-];
+/// The `EObjectFlags` the engine names, as `(bit, label)`.
+fn chimp_object_flag_bits() -> impl Iterator<Item = (u32, &'static str)> {
+    blam_tags::iostore::package::zen::EObjectFlags::NAMED
+        .into_iter()
+        .map(|(flag, label)| (flag.bits(), label))
+}
 
 /// The draft panel for one export-map entry.
 fn draw_chimp_export_edit_panel(
@@ -803,7 +821,7 @@ fn draw_chimp_export_edit_panel(
         ui.label(RichText::new("Object name").color(subtle_dark()).small());
         let invalid_name = error.is_some() && edit.object_name.trim().is_empty();
         ui.add(
-            singleline_text_edit_with_error(ui, &mut edit.object_name, invalid_name)
+            singleline_text_edit_with_error(&mut edit.object_name, invalid_name)
                 .desired_width(320.0)
                 .font(egui::TextStyle::Monospace),
         );
@@ -839,8 +857,11 @@ fn draw_chimp_export_edit_panel(
             .get(edit.index)
             .map(|entry| entry.public_export_hash)
             .unwrap_or_default();
-        let new_hash = public_export_hash(edit.object_name.trim());
-        if stored_hash != new_hash {
+        let new_hash = public_export_hash_of(header, edit.index, edit.object_name.trim())
+            .unwrap_or_else(|| public_export_hash(edit.object_name.trim()));
+        // Zero marks a private export: it has no public hash to fall out of
+        // step, and giving it one would make it public.
+        if stored_hash != 0 && stored_hash != new_hash {
             ui.label(
                 RichText::new(format!(
                     "Public export hash 0x{stored_hash:016X} was computed from the old name. \
@@ -861,7 +882,7 @@ fn draw_chimp_export_edit_panel(
         ui.add_space(4.0);
         ui.label(RichText::new("Object flags").color(subtle_dark()).small());
         ui.horizontal_wrapped(|ui| {
-            for (bit, label) in CHIMP_OBJECT_FLAG_BITS {
+            for (bit, label) in chimp_object_flag_bits() {
                 let mut set = edit.object_flags & bit != 0;
                 if ui.baboon_checkbox(&mut set, label).changed() {
                     if set {
@@ -872,7 +893,7 @@ fn draw_chimp_export_edit_panel(
                 }
             }
         });
-        let named: u32 = CHIMP_OBJECT_FLAG_BITS.iter().map(|(bit, _)| bit).sum();
+        let named: u32 = chimp_object_flag_bits().map(|(bit, _)| bit).sum();
         let remainder = edit.object_flags & !named;
         ui.label(
             RichText::new(format!(
@@ -951,7 +972,7 @@ fn draw_chimp_import_editor(
                         .small(),
                 );
                 ui.add(
-                    singleline_text_edit_with_error(ui, &mut edit.script_path, error.is_some())
+                    singleline_text_edit_with_error(&mut edit.script_path, error.is_some())
                         .desired_width(420.0)
                         .font(egui::TextStyle::Monospace),
                 );
@@ -970,16 +991,22 @@ fn draw_chimp_import_editor(
                         .color(subtle_dark())
                         .small(),
                 );
-                ui.add(
-                    singleline_text_edit_with_error(ui, &mut edit.package_path,
+                let path_box = ui.add(
+                    singleline_text_edit_with_error(&mut edit.package_path,
                         error.is_some() || matches!(&edit.resolved, Some(Err(_))))
                         .desired_width(420.0)
                         .font(egui::TextStyle::Monospace),
                 );
+                // A listing belongs to the path it was read for: kept after
+                // the path changes, picking from it would name an export of
+                // another package, and its error would outlive the fix.
+                if path_box.changed() {
+                    edit.resolved = None;
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Object name").color(subtle_dark()).small());
                     ui.add(
-                        singleline_text_edit_with_error(ui, &mut edit.object_name, error.is_some())
+                        singleline_text_edit_with_error(&mut edit.object_name, error.is_some())
                             .desired_width(260.0)
                             .font(egui::TextStyle::Monospace),
                     );
@@ -991,13 +1018,12 @@ fn draw_chimp_import_editor(
                         edit.resolved = Some(chimp_public_exports_of(world, &edit.package_path));
                     }
                 });
+                // Hashed once a frame, not once per row of the export list.
+                let object_hash = public_export_hash(edit.object_name.trim());
                 ui.label(
-                    RichText::new(format!(
-                        "Stored as hash 0x{:016X}",
-                        public_export_hash(edit.object_name.trim())
-                    ))
-                    .color(subtle_dark())
-                    .small(),
+                    RichText::new(format!("Stored as hash 0x{object_hash:016X}"))
+                        .color(subtle_dark())
+                        .small(),
                 );
                 match &edit.resolved {
                     Some(Ok(exports)) if exports.is_empty() => {
@@ -1016,7 +1042,7 @@ fn draw_chimp_import_editor(
                                 for (name, hash) in exports {
                                     if ui
                                         .selectable_label(
-                                            public_export_hash(edit.object_name.trim()) == *hash,
+                                            object_hash == *hash,
                                             RichText::new(name).monospace(),
                                         )
                                         .clicked()
@@ -1165,7 +1191,7 @@ mod tests {
     /// bits have to be the ones the engine uses.
     #[test]
     fn the_named_object_flag_bits_match_the_engine_values() {
-        let named: Vec<(u32, &str)> = CHIMP_OBJECT_FLAG_BITS.to_vec();
+        let named: Vec<(u32, &str)> = chimp_object_flag_bits().collect();
         assert_eq!(named[0], (0x0000_0001, "Public"));
         assert_eq!(named[1], (0x0000_0002, "Standalone"));
         assert_eq!(named[2], (0x0000_0008, "Transactional"));
@@ -1175,7 +1201,7 @@ mod tests {
 
         // Campaign Evolved's measured tag flags decompose into these, with
         // nothing unnamed left over: 0xb is Public + Standalone + Transactional.
-        let all: u32 = CHIMP_OBJECT_FLAG_BITS.iter().map(|(bit, _)| bit).sum();
+        let all: u32 = chimp_object_flag_bits().map(|(bit, _)| bit).sum();
         assert_eq!(0xb_u32 & !all, 0, "0xb is fully named");
         assert_eq!(
             0x1_u32 & !all,

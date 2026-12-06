@@ -1,9 +1,8 @@
-//! Preview tag loading and render-model resolution.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Preview tag loading and render-model resolution: the data a preview
+//! draws, read from its tags (drawing it is the renderer's).
 
-use super::common::geometry::{Overflow, VertexBase};
-use super::common::marker::{MarkerFrame, attach_point, attach_vector};
-use super::{ModelPreviewData, TagEntry, TagFile, TagNameIndex, TagSource};
+use crate::app::{model_preview::data::ModelPreviewData, TagEntry, TagNameIndex, TagSource};
+use blam_tags::TagFile;
 use model::load_model;
 use std::sync::Arc;
 
@@ -35,12 +34,13 @@ pub(in crate::app) use stand_in::StandIn;
 pub(in crate::app) use detail::DetailLevels;
 mod render_model;
 pub(in crate::app) use render_model::build_render_preview;
+pub(in crate::app) use jobs::MergedOverlays;
 pub(in crate::app::model_preview) use render_model::*;
 mod games;
 use games::{add_overlay_shaders, load_own_object, load_unreal_model};
 pub(in crate::app::model_preview) use games::{
     decode_own_animation, function_rules, has_vertex_stream, list_own_animations,
-    own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
+    OwnClip, own_clip_after_listing, own_load_start, own_shield_gates, own_state_moves, own_view_settings,
     pad_vertex_streams, read_attached_features, read_extension_weapon_features, read_pose_solvers,
     resolve_own_shader, rules, shadow_passes, type_exports, vertex_streams,
 };
@@ -51,7 +51,6 @@ pub(in crate::app::model_preview) use rules::{
 mod object;
 pub(in crate::app::model_preview) use object::*;
 mod model;
-use super::common::geometry::expand_preview_bounds_local;
 mod cx;
 pub(in crate::app::model_preview) use cx::*;
 
@@ -75,6 +74,14 @@ pub(super) fn load_model_preview(
     preview.game = game;
     preview.generation = Some(generation);
     games::read_model_features(reader, &mut data);
+    // What readers with no notes of their own left out (`TagReader::note`).
+    if let Some(reader) = reader {
+        for note in reader.take_notes() {
+            if !data.notes.contains(&note) {
+                data.notes.push(note);
+            }
+        }
+    }
     Ok(data)
 }
 
@@ -95,7 +102,12 @@ fn load_tag_preview(
     }
     let group = model_tag.header.group_tag.to_be_bytes();
     if matches!(&group, b"mode" | b"mod2") {
-        return load_render_tag(model_tag, entry, settings.detail_level);
+        return load_render_tag(
+            model_tag,
+            entry,
+            reader.and_then(|reader| reader.source.game()),
+            settings.detail_level,
+        );
     }
     if &group == b"impo" {
         return imposter::load_imposter_tag(model_tag, entry);
@@ -112,7 +124,7 @@ fn load_tag_preview(
     if let Some(result) = load_own_object(model_tag, entry, reader, settings) {
         return result;
     }
-    if super::is_object_family_group(
+    if crate::app::editor::is_object_family_group(
         model_tag.header.group_tag,
         reader.and_then(|reader| reader.source.game()),
     ) {

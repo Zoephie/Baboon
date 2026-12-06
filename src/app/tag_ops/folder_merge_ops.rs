@@ -2,6 +2,7 @@
 //! journalled filesystem/reference operation. No writes happen during review.
 use super::folder_merge_review::{self as review, MergeControl, MergeUi, ReviewKind};
 use super::*;
+use crate::app::shell::LockKind;
 use crate::core::{
     folder_merge::{self as disk, Choice, Inventory, Transaction},
     recovery::{self, RecoveryOrigin},
@@ -13,6 +14,10 @@ use std::sync::atomic::Ordering;
 pub(in crate::app) struct MergeContext {
     pub recovery: Result<(PathBuf, RecoveryOrigin), String>,
     pub control: Arc<MergeControl>,
+    /// The kit's data folder, whose `.hsc` scripts a move checks and fixes.
+    /// Taken from the kit's layout on the UI thread, since a profile may
+    /// choose one other than `<tags parent>\data`; `None` means that one.
+    pub data: Option<PathBuf>,
 }
 
 impl MergeContext {
@@ -22,7 +27,14 @@ impl MergeContext {
         Self {
             recovery: Err("This operation never replaces files".into()),
             control: Arc::new(MergeControl::default()),
+            data: None,
         }
+    }
+
+    /// The same context, checking scripts in `data` (see [`Self::data`]).
+    pub(in crate::app) fn with_data(mut self, data: Option<PathBuf>) -> Self {
+        self.data = data;
+        self
     }
 }
 
@@ -35,9 +47,12 @@ impl Baboon {
         else {
             return;
         };
-        if self.model.resolve_stamp(request.kit) != Some(self.model.active) {
+        // The kit, not its generation: an index refresh or a reveal while the
+        // dialog is up bumps the generation of the same workspace, and the
+        // operation starts afresh from the folder path below anyway.
+        if self.model.resolve_kit(request.kit.kit) != Some(self.model.active) {
             self.dialogs.close::<review::SaveBeforeFolderOperation>();
-            self.model.status = "The workspace changed; start the folder operation again".into();
+            self.model.warning("The workspace changed; start the folder operation again");
             return;
         }
         let keys: Vec<_> = self.model.kits[self.model.active]
@@ -57,16 +72,27 @@ impl Baboon {
         self.dialogs.close::<review::SaveBeforeFolderOperation>();
         self.begin_refactor_loose_folder(request.rel_path, request.label, request.moving);
     }
+    /// The active kit's data folder, as its layout chooses it, for script
+    /// checks and fixes that run on a worker.
+    pub(in crate::app) fn active_kit_data_folder(&self) -> Option<PathBuf> {
+        self.model
+            .source()
+            .and_then(|source| source.kit_layout())
+            .map(|layout| layout.data)
+    }
+
     pub(in crate::app) fn new_merge_context(&mut self) -> MergeContext {
         let control = Arc::new(MergeControl::default());
         self.tag_ops.folder_merge = Some(MergeUi {
             control: control.clone(),
             review: None,
             items_preview: None,
+            covered: None,
         });
         MergeContext {
             recovery: self.loose_recovery_context(self.model.active),
             control,
+            data: self.active_kit_data_folder(),
         }
     }
 }
@@ -80,11 +106,11 @@ fn references(
     let entry = entries
         .iter()
         .find(|entry| matches!(&entry.location, TagEntryLocation::LooseFile(p) if p == path))?;
-    let reference = dependency_entry_reference_path(entry, names)?;
+    let reference = dependency_entry_reference_path(entry, names);
     Some(
         index
             .dependents_for(entry.group_tag, &reference)
-            .into_iter()
+            .iter()
             .filter(|key| *key != &entry.key)
             .collect::<HashSet<_>>()
             .len(),
@@ -94,44 +120,24 @@ fn references(
 /// Kept separate from the legacy rename path: renaming into an existing folder
 /// still reports a name error, while Move and Copy explicitly merge.
 pub(in crate::app) fn run(
-    root: PathBuf,
+    snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
     moving: bool,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
+    context: &MergeContext,
 ) -> Result<FolderRefactorFinished, String> {
-    run_many(
-        root,
-        vec![(source, destination)],
-        moving,
-        label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
-        context,
-        tx,
-        false,
-    )
+    // What `run_many_in` does for a batch that is not an item review.
+    run_batch(snapshot, &[(source, destination)], moving, report, context, BatchMode::Summary)
 }
 
-pub(in crate::app) fn run_many(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
+/// Move or copy every `(source, destination)` in `roots` as one batch.
+pub(in crate::app) fn run_many_in(
+    snapshot: RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
     moving: bool,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
+    context: &MergeContext,
     // Items picked in the browser: a move is reviewed in the Move Selected
     // Items? window, with the references it fixes; a copy asks only about
     // clashes.
@@ -142,19 +148,7 @@ pub(in crate::app) fn run_many(
         (true, false) => BatchMode::ItemsCopy,
         (false, _) => BatchMode::Summary,
     };
-    run_batch(
-        root,
-        roots,
-        moving,
-        label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
-        context,
-        tx,
-        mode,
-    )
+    run_batch(snapshot, roots, moving, report, context, mode)
 }
 
 /// How a batch is reviewed before it changes files.
@@ -175,27 +169,18 @@ enum BatchMode {
 
 /// Rename is collision-strict: a reviewed name is never silently merged,
 /// overwritten or suffixed by a conflict choice.
-pub(in crate::app) fn run_renames(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+pub(in crate::app) fn run_renames_in(
+    snapshot: RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     run_batch(
-        root,
+        snapshot,
         roots,
         true,
-        "Renaming Items".into(),
-        names,
-        game,
-        previous_entries,
-        previous_index,
+        FolderJobProgress { tx, kind: LockKind::Folder, label: "Renaming Items" },
         context,
-        tx,
         BatchMode::Renaming { same_folder: true },
     )
 }
@@ -203,31 +188,20 @@ pub(in crate::app) fn run_renames(
 /// A single tag or folder Move or Rename, already chosen by the user: no
 /// review, collision-strict, and journalled like every bulk operation, so a
 /// failed reference or script rewrite undoes the whole move.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_reviewed_move(
-    root: PathBuf,
+    snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
+    context: &MergeContext,
 ) -> Result<FolderRefactorFinished, String> {
     let same_folder = source.parent() == destination.parent();
     run_batch(
-        root,
-        vec![(source, destination)],
+        snapshot,
+        &[(source, destination)],
         true,
-        label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
+        report,
         context,
-        tx,
         BatchMode::Renaming { same_folder },
     )
 }
@@ -272,17 +246,27 @@ fn validate_rename_roots(
     Ok(())
 }
 
+/// What a Move Selected Items? review is about: each `(source, destination)`
+/// moved, the kit's entries before the move, and every tag whose references
+/// the move fixes, as keys.
+#[derive(Clone, Copy)]
+struct MoveScope<'a> {
+    roots: &'a [(PathBuf, PathBuf)],
+    entries: &'a [TagEntry],
+    referrers: &'a HashSet<String>,
+}
+
 /// The Move Selected Items? review: the moved items, the folder they move
-/// to, and every tag whose references the move fixes (`referrers`, as keys).
+/// to, and every tag whose references the move fixes.
 fn move_review(
     root: &Path,
-    roots: &[(PathBuf, PathBuf)],
-    entries: &[TagEntry],
-    referrers: &HashSet<String>,
+    data: Option<&Path>,
     game: Option<GameId>,
+    scope: MoveScope<'_>,
     conflicts: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> ReviewKind {
+    let MoveScope { roots, entries, referrers } = scope;
     // Where each selected tag would go. A clash settled by Keep Both changes
     // that afterwards; applying checks the scripts again.
     let planned: Vec<(String, String)> = entries
@@ -304,9 +288,7 @@ fn move_review(
             .iter()
             .map(|(old, new)| (old.as_str(), Some(new.as_str()))),
     );
-    let report = super::script_fixes::check(root, game, entries, &changes, cancelled);
-    let scripts =
-        crate::app::browser::bulk_rename::ScriptRows::new(game, changes.kind(), Some(&report));
+    let scripts = super::script_fixes::check_rows(root, data, game, entries, &changes, cancelled);
     let sources: Vec<_> = roots.iter().map(|(source, _)| source.clone()).collect();
     let folder = roots
         .first()
@@ -323,34 +305,176 @@ fn move_review(
         referrers: rows,
         scripts,
         game,
-        destination: crate::app::browser::bulk_rename::folder_display(folder, root),
+        destination: crate::app::ui_kit::review_rows::folder_display(folder, root),
         conflicts,
     }
 }
 
-fn run_batch(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
-    moving: bool,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    mut previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+/// `path` relative to the tags folder. `run_batch` refuses any item or
+/// destination outside it up front, and every path it derives stays beneath
+/// one of those, so the fallback to the whole path is never taken.
+fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
+    path.strip_prefix(root).unwrap_or(path)
+}
+
+/// Refuse a move while a tag Baboon can't read could name one of the tags
+/// moving.
+///
+/// A tag Baboon can't read (a damaged file, or a layout it doesn't know yet)
+/// matters only if it could name a tag that moves: it would be left pointing at
+/// the old place. Its raw bytes are searched for those paths. One that names
+/// them, or can't even be opened, stops the move; the rest are skipped, so one
+/// bad tag elsewhere in the kit doesn't block every move. A copy changes no
+/// outside reference, so only a move calls this. `first_pass` says the skipped
+/// tags are reported once, not again on every rebuilt review.
+fn refuse_unread_referrers(
+    all_before: &[TagEntry],
+    index: &ReverseDependencyIndex,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+    first_pass: bool,
     tx: &Sender<WorkerMessage>,
+) -> Result<(), String> {
+    let unread: Vec<_> = all_before
+        .iter()
+        .filter(|entry| !index.contains_tag(&entry.key))
+        .collect();
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let needles = ReferenceNeedles::new(&moving_reference_needles(all_before, roots, names));
+    if let Some(entry) = unread.iter().find(|entry| {
+        matches!(&entry.location, TagEntryLocation::LooseFile(path)
+            if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
+    }) {
+        return Err(format!(
+            "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
+            entry.display_path
+        ));
+    }
+    if first_pass {
+        let _ = tx.send(WorkerMessage::TerminalLine(format!(
+            "Skipped {} tag(s) Baboon can't read, such as {}; none of them name the tags being moved.",
+            unread.len(),
+            unread[0].display_path
+        )));
+    }
+    Ok(())
+}
+
+/// Every tag that refers to a tag under one of the moving `roots`, as keys.
+fn moving_referrers(
+    all_before: &[TagEntry],
+    index: &ReverseDependencyIndex,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+) -> HashSet<String> {
+    let mut referrers = HashSet::new();
+    for entry in all_before {
+        if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source))) {
+            let path = dependency_entry_reference_path(entry, names);
+            referrers.extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
+        }
+    }
+    referrers
+}
+
+/// A fingerprint of every loose tag in the kit, taken before a review so that
+/// applying it can tell what changed meanwhile: the content of each of the
+/// `referrers`, and only the metadata of the rest. Each entry is
+/// `(path, content hashed, fingerprint)`.
+fn reference_fingerprints(
+    all_before: &[TagEntry],
+    referrers: &HashSet<String>,
+    report: FolderJobProgress<'_>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(PathBuf, bool, disk::Fingerprint)>, String> {
+    let FolderJobProgress { tx, kind, label } = report;
+    all_before
+        .iter()
+        .enumerate()
+        .filter_map(|(number, entry)| match &entry.location {
+            TagEntryLocation::LooseFile(path) => Some(if cancelled() {
+                Err("Folder operation cancelled; no files changed".into())
+            } else {
+                if number % 100 == 0 {
+                    send_folder_refactor_progress(
+                        tx,
+                        kind,
+                        label,
+                        &format!(
+                            "Checking files before review: {}/{}",
+                            number,
+                            all_before.len()
+                        ),
+                        Some(number as f32 / all_before.len().max(1) as f32),
+                    );
+                }
+                let contents = referrers.contains(&entry.key);
+                let result = if contents {
+                    disk::fingerprint_cancellable(path, cancelled)
+                } else {
+                    disk::metadata_fingerprint(path)
+                };
+                result.map(|info| (path.clone(), contents, info))
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_batch(
+    snapshot: RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
+    moving: bool,
+    report: FolderJobProgress<'_>,
+    context: &MergeContext,
     mode: BatchMode,
 ) -> Result<FolderRefactorFinished, String> {
+    let FolderJobProgress { tx, kind, label } = report;
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: mut previous_entries,
+        reverse_dependencies: previous_index,
+    } = snapshot;
     let renaming = matches!(mode, BatchMode::Renaming { .. });
     let same_folder = matches!(mode, BatchMode::Renaming { same_folder: true });
-    let (source, destination) = roots.first().cloned().ok_or("No items selected")?;
-    let single_folder = roots.len() == 1 && source.is_dir();
-    let cancelled = || context.control.cancelled();
-    let source_kind = TagSource::LooseFolder {
-        root: root.clone(),
+    if roots.is_empty() {
+        return Err("No items selected".into());
+    }
+    // Every result below names its paths relative to the tags folder. A rename
+    // is checked in full further down; a merge or copy must be just as
+    // contained, since its destination comes from the caller.
+    if roots
+        .iter()
+        .any(|(source, target)| !source.starts_with(root) || !target.starts_with(root))
+    {
+        return Err("Every selected item and its destination must be inside the tags folder".into());
+    }
+    let batch = Batch {
+        root,
+        names,
         game,
-        definitions_root: locate_definitions_root(),
+        roots,
+        moving,
+        renaming,
+        same_folder,
+        // Asked before anything moves: a moved folder is not there after.
+        single_folder: roots.len() == 1 && roots[0].0.is_dir(),
+        kind,
+        label,
+        context,
+        tx,
+        mode,
+        source_kind: TagSource::LooseFolder {
+            root: root.to_path_buf(),
+            game,
+            definitions_root: locate_definitions_root(),
+        },
     };
+    let cancelled = || context.control.cancelled();
     let mut previous_index = previous_index;
     // Reviews rebuilt in a row because files changed meanwhile, and why the
     // last one was.
@@ -361,117 +485,170 @@ fn run_batch(
             return Err("Folder operation cancelled; no files changed".into());
         }
         if renaming {
-            validate_rename_roots(&root, &roots, same_folder)?;
+            validate_rename_roots(root, roots, same_folder)?;
         }
-        send_folder_refactor_progress(tx, &label, "Scanning folders and checking references", None);
-        let inventory = Inventory::scan_many(&roots, &cancelled)?;
-        let (all_before, mut index, mut index_changes) =
-            refactor::prepare_tag_refactor_index_cancellable(
-                &root,
-                &source_kind,
-                game,
-                &names,
+        send_folder_refactor_progress(tx, kind, label, "Scanning folders and checking references", None);
+        let inventory = Inventory::scan_many(roots, &cancelled)?;
+        let (all_before, mut index, index_changes) =
+            refactor::prepare_refactor_index(
+                &batch.source_kind,
+                names,
                 &previous_entries,
                 previous_index.take(),
-                &label,
-                tx,
+                report,
                 &cancelled,
             )?;
-        // A tag Baboon can't read (a damaged file, or a layout it doesn't
-        // know yet) matters only if it could name a tag that moves: it would
-        // be left pointing at the old place. Its raw bytes are searched for
-        // those paths. One that names them, or can't even be opened, stops
-        // the move; the rest are skipped, so one bad tag elsewhere in the kit
-        // doesn't block every move. A copy changes no outside reference.
-        let unread: Vec<_> = all_before
-            .iter()
-            .filter(|entry| !index.contains_tag(&entry.key))
-            .collect();
-        if moving && !unread.is_empty() {
-            let needles = moving_reference_needles(&all_before, &roots, &names);
-            if let Some(entry) = unread.iter().find(|entry| {
-                matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                    if fs::read(path).map_or(true, |bytes| {
-                        bytes_contain_any_ascii_case_insensitive(&bytes, &needles)
-                    }))
-            }) {
-                return Err(format!(
-                    "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
-                    entry.display_path
-                ));
-            }
-            if rebuilds == 0 {
-                let _ = tx.send(WorkerMessage::TerminalLine(format!(
-                    "Skipped {} tag(s) Baboon can't read, such as {}; none of them name the tags being moved.",
-                    unread.len(),
-                    unread[0].display_path
-                )));
-            }
+        if moving {
+            refuse_unread_referrers(&all_before, &index, roots, names, rebuilds == 0, tx)?;
         }
         // Inventory already hashes the reviewed source/destination trees. Only
         // their possible referrers need content hashes, not every tag payload
         // in the kit (which can total many GB). Metadata still catches edits
         // elsewhere that could introduce a new reference while review is open.
-        let mut referrers = HashSet::new();
-        if moving {
-            for entry in &all_before {
-                if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
-                {
-                    if let Some(path) = dependency_entry_reference_path(entry, &names) {
-                        referrers
-                            .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
-                    }
-                }
-            }
+        let referrers = if moving {
+            moving_referrers(&all_before, &index, roots, names)
+        } else {
+            HashSet::new()
+        };
+        // A rename has no review, so there is nothing to watch for changes
+        // across: the only window is the time these checks themselves take.
+        // `vacant_targets` and `unchanged` below still guard the items and
+        // their destinations, and the whole-kit fingerprints and rescan would
+        // only cost a stat or an open of every tag in the kit per rename.
+        if !renaming {
+            send_folder_refactor_progress(tx, kind, label, "Checking files before review", None);
         }
-        send_folder_refactor_progress(tx, &label, "Checking files before review", None);
-        let reference_files = all_before
-            .iter()
-            .enumerate()
-            .filter_map(|(number, entry)| match &entry.location {
-                TagEntryLocation::LooseFile(path) => Some(if cancelled() {
-                    Err("Folder operation cancelled; no files changed".into())
-                } else {
-                    if number % 100 == 0 {
-                        send_folder_refactor_progress(
-                            tx,
-                            &label,
-                            &format!(
-                                "Checking files before review: {}/{}",
-                                number,
-                                all_before.len()
-                            ),
-                            Some(number as f32 / all_before.len().max(1) as f32),
-                        );
-                    }
-                    let contents = referrers.contains(&entry.key);
-                    let result = if contents {
-                        disk::fingerprint_cancellable(path, &cancelled)
-                    } else {
-                        disk::metadata_fingerprint(path)
-                    };
-                    result.map(|info| (path.clone(), contents, info))
-                }),
-                _ => None,
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let reference_files = if renaming {
+            Vec::new()
+        } else {
+            reference_fingerprints(&all_before, &referrers, report, &cancelled)?
+        };
+        let plan = batch.review(&inventory, &all_before, &index, &referrers, rebuilt.take())?;
+        let check = batch.revalidate(&inventory, &plan, &all_before, &reference_files)?;
+        if let Some(reason) = check.reason {
+            rebuilds += 1;
+            if rebuilds >= 3 {
+                return Err(format!(
+                    "Files kept changing while the review was open ({reason}). No files changed; try again, or reload the kit if it repeats."
+                ));
+            }
+            let _ = tx.send(WorkerMessage::TerminalLine(format!(
+                "Rebuilding the review: {reason}"
+            )));
+            send_folder_refactor_progress(
+                tx,
+                kind,
+                label,
+                &format!("Files changed during review; rebuilding review: {reason}"),
+                None,
+            );
+            for key in check.changed_reference_keys {
+                index.clear_tag(&key);
+            }
+            rebuilt = Some(format!(
+                "Files changed while this was open, so it was checked again: {reason}."
+            ));
+            previous_index = Some(index);
+            // From what is on disk now: a remembered tag that is no longer
+            // quite what the disk says (one move's stale entry, say) must
+            // not make every rebuild disagree again.
+            previous_entries = check.current_entries.into();
+            continue;
+        }
+        if cancelled() {
+            return Err("Folder operation cancelled; no files changed".into());
+        }
+        let applied = batch.apply(&plan, &all_before, &index)?;
+        return Ok(batch.finish(&plan, applied, all_before, index, index_changes));
+    }
+}
+
+/// What every stage of one [`run_batch`] pass reads: the kit, the items and
+/// where they go, and how the batch is reviewed.
+struct Batch<'a> {
+    root: &'a Path,
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    roots: &'a [(PathBuf, PathBuf)],
+    moving: bool,
+    renaming: bool,
+    same_folder: bool,
+    /// One item, a folder, as the job started.
+    single_folder: bool,
+    kind: LockKind,
+    label: &'a str,
+    context: &'a MergeContext,
+    tx: &'a Sender<WorkerMessage>,
+    mode: BatchMode,
+    source_kind: TagSource,
+}
+
+/// What [`Batch::revalidate`] found changed while the review was open.
+struct Revalidation {
+    /// The kit's tags as they are on disk now.
+    current_entries: Vec<TagEntry>,
+    /// Referring tags whose bytes or metadata changed.
+    changed_reference_keys: Vec<String>,
+    /// Everything that changed, in words; `None` when nothing did and the
+    /// reviewed plan still holds.
+    reason: Option<String>,
+}
+
+/// What [`Batch::apply`] did, for [`Batch::finish`] to report.
+struct Applied {
+    old_entries: Vec<TagEntry>,
+    new_entries: Vec<TagEntry>,
+    rewritten: refactor::ReferenceRewriteResult,
+    scripts: crate::core::script_paths::ScriptFixSummary,
+    tree: TagTree,
+    recovery_paths: Vec<PathBuf>,
+}
+
+impl Batch<'_> {
+    /// The first item and where it goes, which the summary and the
+    /// terminal name.
+    fn first(&self) -> (&Path, &Path) {
+        let (source, destination) = &self.roots[0];
+        (source, destination)
+    }
+
+    /// Ask what the mode asks before anything is written (the summary, the
+    /// items review, nothing for a rename), then each conflict, and plan
+    /// the batch from the answers.
+    fn review(
+        &self,
+        inventory: &Inventory,
+        all_before: &[TagEntry],
+        index: &ReverseDependencyIndex,
+        referrers: &HashSet<String>,
+        rebuilt: Option<String>,
+    ) -> Result<disk::Plan, String> {
+        let Self { root, names, game, roots, renaming, context, tx, mode, .. } = *self;
+        let cancelled = || context.control.cancelled();
+        let (source, destination) = self.first();
+        // Counting conflicts plans the whole inventory, so it is done once a
+        // pass, and only when a review below shows or tests the count.
+        let conflicts = if mode == BatchMode::ItemsReview || !renaming {
+            inventory.conflicts(&cancelled)?
+        } else {
+            0
+        };
         if mode == BatchMode::ItemsReview {
             review::ask_again(
                 tx,
                 &context.control,
                 move_review(
-                    &root,
-                    &roots,
-                    &all_before,
-                    &referrers,
+                    root,
+                    context.data.as_deref(),
                     game,
-                    inventory.conflicts(&cancelled)?,
+                    MoveScope { roots, entries: all_before, referrers },
+                    conflicts,
                     &cancelled,
                 ),
-                rebuilt.take(),
+                rebuilt,
             )?;
         } else if !renaming
-            && !(mode == BatchMode::ItemsCopy && inventory.conflicts(&cancelled)? == 0)
+            && !(mode == BatchMode::ItemsCopy && conflicts == 0)
         {
             review::ask(
                 tx,
@@ -479,22 +656,22 @@ fn run_batch(
                 if roots.len() > 1 {
                     ReviewKind::BatchSummary {
                         sources: roots.iter().map(|(source, _)| source.clone()).collect(),
-                        destination: destination.parent().unwrap_or(&destination).to_owned(),
+                        destination: destination.parent().unwrap_or(destination).to_owned(),
                         files: inventory.files(),
-                        conflicts: inventory.conflicts(&cancelled)?,
+                        conflicts,
                     }
                 } else {
                     ReviewKind::Summary {
-                        source: source.clone(),
-                        destination: destination.clone(),
+                        source: source.to_owned(),
+                        destination: destination.to_owned(),
                         files: inventory.files(),
-                        conflicts: inventory.conflicts(&cancelled)?,
+                        conflicts,
                     }
                 },
             )?;
         }
         let mut remaining = None;
-        let plan = inventory.plan(
+        inventory.plan(
             |conflict| {
                 if renaming {
                     return Err("A destination changed after preview; no files changed".into());
@@ -505,9 +682,9 @@ fn run_batch(
                     return Ok(choice);
                 }
                 let incoming_references =
-                    references(&conflict.incoming, &all_before, &index, &names);
+                    references(&conflict.incoming, all_before, index, names);
                 let existing_references =
-                    references(&conflict.existing, &all_before, &index, &names);
+                    references(&conflict.existing, all_before, index, names);
                 let answer = review::ask(
                     tx,
                     &context.control,
@@ -524,22 +701,29 @@ fn run_batch(
                 Ok(choice)
             },
             &cancelled,
-        )?;
-        send_folder_refactor_progress(tx, &label, "Verifying reviewed files", None);
-        let current_entries =
-            scan_folder_subtree_entries(&root, Path::new(""), &names).map_err(|e| e.to_string())?;
-        // Compared as files: letter case and separators aside, which is how
-        // Windows tells them apart too.
-        let current_keys: HashSet<_> = current_entries
-            .iter()
-            .map(|entry| crate::core::tag_key::key_identity(&entry.key))
-            .collect();
-        let previous_keys: HashSet<_> = all_before
-            .iter()
-            .map(|entry| crate::core::tag_key::key_identity(&entry.key))
-            .collect();
+        )
+    }
+
+    /// Check, after the review, that nothing it was shown has changed: the
+    /// kit's tags, the targets, the items and their referrers.
+    fn revalidate(
+        &self,
+        inventory: &Inventory,
+        plan: &disk::Plan,
+        all_before: &[TagEntry],
+        reference_files: &[(PathBuf, bool, disk::Fingerprint)],
+    ) -> Result<Revalidation, String> {
+        let Self { root, names, renaming, kind, label, context, tx, .. } = *self;
+        let cancelled = || context.control.cancelled();
+        send_folder_refactor_progress(tx, kind, label, "Verifying reviewed files", None);
+        // Without a review there is no "meanwhile" to rescan for (see above).
+        let current_entries = if renaming {
+            all_before.to_vec()
+        } else {
+            scan_folder_subtree_entries(root, Path::new(""), names).map_err(|e| e.to_string())?
+        };
         let mut changed_reference_keys = Vec::new();
-        for (path, contents, info) in &reference_files {
+        for (path, contents, info) in reference_files {
             if cancelled() {
                 return Err("Folder operation cancelled; no files changed".into());
             }
@@ -556,24 +740,13 @@ fn run_batch(
         let shown = |key: &str| {
             let path = key.strip_prefix("file:").unwrap_or(key);
             Path::new(path)
-                .strip_prefix(&root)
+                .strip_prefix(root)
                 .map(tag_path::relative_tag_path)
                 .unwrap_or_else(|_| path.to_owned())
         };
         let mut reasons = Vec::new();
-        if current_keys != previous_keys {
-            let new: Vec<_> = current_keys.difference(&previous_keys).collect();
-            let gone: Vec<_> = previous_keys.difference(&current_keys).collect();
-            let example = new
-                .first()
-                .or(gone.first())
-                .map(|key| shown(key))
-                .unwrap_or_default();
-            reasons.push(format!(
-                "the kit's tags changed ({} new, {} gone, such as {example})",
-                new.len(),
-                gone.len()
-            ));
+        if let Some(reason) = tags_changed_reason(&current_entries, all_before) {
+            reasons.push(reason);
         }
         if !plan.vacant_targets()? {
             reasons.push("something now exists where an item would go".to_owned());
@@ -588,40 +761,24 @@ fn run_batch(
                 shown(first)
             ));
         }
-        if !reasons.is_empty() {
-            let reason = reasons.join("; ");
-            rebuilds += 1;
-            if rebuilds >= 3 {
-                return Err(format!(
-                    "Files kept changing while the review was open ({reason}). No files changed; try again, or reload the kit if it repeats."
-                ));
-            }
-            let _ = tx.send(WorkerMessage::TerminalLine(format!(
-                "Rebuilding the review: {reason}"
-            )));
-            send_folder_refactor_progress(
-                tx,
-                &label,
-                &format!("Files changed during review; rebuilding review: {reason}"),
-                None,
-            );
-            for key in changed_reference_keys {
-                index.clear_tag(&key);
-            }
-            rebuilt = Some(format!(
-                "Files changed while this was open, so it was checked again: {reason}."
-            ));
-            previous_index = Some(index);
-            // From what is on disk now: a remembered tag that is no longer
-            // quite what the disk says (one move's stale entry, say) must
-            // not make every rebuild disagree again.
-            previous_entries = current_entries;
-            continue;
-        }
-        if cancelled() {
-            return Err("Folder operation cancelled; no files changed".into());
-        }
+        Ok(Revalidation {
+            current_entries,
+            changed_reference_keys,
+            reason: (!reasons.is_empty()).then(|| reasons.join("; ")),
+        })
+    }
 
+    /// Carry out the reviewed plan in one journalled transaction: the files,
+    /// the references to them, and for a move the scripts that name them. A
+    /// failure rolls every part of it back.
+    fn apply(
+        &self,
+        plan: &disk::Plan,
+        all_before: &[TagEntry],
+        index: &ReverseDependencyIndex,
+    ) -> Result<Applied, String> {
+        let Self { root, names, game, roots, moving, renaming, same_folder, kind, label, context, tx, .. } = *self;
+        let source_kind = &self.source_kind;
         let targets: HashMap<_, _> = plan
             .files
             .iter()
@@ -637,7 +794,10 @@ fn run_batch(
                 let target = &targets[path];
                 TagEntry {
                     key: file_entry_key(target),
-                    display_path: tag_path::relative_tag_path(target.strip_prefix(&root).unwrap()),
+                    display_path: super::refactor::moved_display_path(
+                        &old.display_path,
+                        &tag_path::relative_tag_path(inside_root(root, target)),
+                    ),
                     location: TagEntryLocation::LooseFile(target.clone()),
                     ..old.clone()
                 }
@@ -645,35 +805,28 @@ fn run_batch(
             .collect();
         let mut rewrites = HashMap::new();
         for (old, new) in old_entries.iter().zip(&new_entries) {
-            if let (Some(from), Some(to)) = (
-                dependency_entry_reference_path(old, &names),
-                dependency_entry_reference_path(new, &names),
-            ) {
-                rewrites.insert((old.group_tag, from.to_ascii_lowercase()), to);
-            }
+            let (from, to) = (dependency_entry_reference_path(old, names), dependency_entry_reference_path(new, names));
+            rewrites.insert((old.group_tag, from.to_ascii_lowercase()), to);
         }
         let rewrite_entries = if moving {
             affected_move_rewrite_entries(
-                &all_before,
+                all_before,
                 &old_entries,
                 &new_entries,
                 &rewrites,
-                Some(&index),
+                Some(index),
             )
         } else {
             new_entries.clone()
         };
         let schema = game
-            .map(|g| {
-                locate_definitions_root()
-                    .join(g.as_str())
-                    .join("tag_dependency_list.json")
-            })
+            .map(|g| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), g.as_str()))
             .filter(|p| p.is_file());
         context.control.begin_apply()?;
         send_folder_refactor_progress(
             tx,
-            &label,
+            kind,
+            label,
             if same_folder {
                 "Applying rename (Cancel unavailable)"
             } else if renaming {
@@ -683,7 +836,7 @@ fn run_batch(
             },
             None,
         );
-        let mut transaction = Transaction::for_kit(&root)?;
+        let mut transaction = Transaction::for_kit(root)?;
         let mut recovery_paths = Vec::new();
         let mut recovery_tree = None;
         let applied = (|| {
@@ -693,7 +846,7 @@ fn run_batch(
                     transaction.remember(path)?;
                 }
             }
-            transaction.apply(&plan, |path| {
+            transaction.apply(plan, |path| {
                 // Reserve lazily, once per operation. A batch for each target
                 // scattered one merge's originals across timestamp suffixes.
                 if recovery_tree.is_none() {
@@ -705,7 +858,7 @@ fn run_batch(
                     let relative = roots
                         .iter()
                         .map(|(_, destination)| {
-                            destination.strip_prefix(&root).map(Path::to_path_buf)
+                            destination.strip_prefix(root).map(Path::to_path_buf)
                         })
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| e.to_string())?;
@@ -717,7 +870,7 @@ fn run_batch(
                         recovery::now_secs(),
                     )?);
                 }
-                let relative = path.strip_prefix(&root).map_err(|e| e.to_string())?;
+                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
                 let saved = recovery_tree.as_ref().unwrap().join(relative);
                 fs::create_dir_all(saved.parent().ok_or("Invalid recovery path")?)
                     .map_err(|e| format!("Could not create recovery subfolder: {e}"))?;
@@ -731,23 +884,23 @@ fn run_batch(
                 Ok(())
             })?;
             let rewritten = rewrite_transactional(
-                &source_kind,
+                source_kind,
                 &rewrite_entries,
                 &rewrites,
                 schema.as_deref(),
-                tx,
-                &label,
+                FolderJobProgress { tx, kind, label },
                 &mut transaction,
             )?;
             // Script paths, in the same transaction: a script that can't be
             // written undoes the whole batch. Scenarios that moved are
             // edited where the plan put them.
             let scripts = if moving {
-                send_folder_refactor_progress(tx, &label, "Updating script paths", None);
+                send_folder_refactor_progress(tx, kind, label, "Updating script paths", None);
                 super::script_fixes::fix(
-                    &root,
+                    root,
+                    context.data.as_deref(),
                     game,
-                    &all_before,
+                    all_before,
                     &super::script_fixes::renames(&old_entries, &new_entries),
                     &|path| {
                         targets
@@ -761,21 +914,38 @@ fn run_batch(
                 Default::default()
             };
             if moving {
-                transaction.remove_sources(&plan)?;
+                transaction.remove_sources(plan)?;
             }
-            let tree = crate::core::source::build_folder_directory_tree(&root)
+            let tree = crate::core::source::build_folder_directory_tree(root)
                 .map_err(|e| e.to_string())?;
             Ok::<_, String>((rewritten, scripts, tree))
         })();
         let (rewritten, scripts, tree) = match applied {
             Ok(done) => done,
             Err(error) => {
-                let error = transaction.rollback(error);
+                let error = transaction.rollback(&error);
                 let _ = tx.send(WorkerMessage::TerminalLine(error.clone()));
                 return Err(error);
             }
         };
         transaction.commit();
+        Ok(Applied { old_entries, new_entries, rewritten, scripts, tree, recovery_paths })
+    }
+
+    /// The kit's entries and reverse-dependency index brought up to date
+    /// and persisted, and the batch reported.
+    fn finish(
+        &self,
+        plan: &disk::Plan,
+        applied: Applied,
+        all_before: Vec<TagEntry>,
+        mut index: ReverseDependencyIndex,
+        mut index_changes: RefactorIndexChanges,
+    ) -> FolderRefactorFinished {
+        let Self { root, game, roots, moving, same_folder, single_folder, tx, .. } = *self;
+        let source_kind = &self.source_kind;
+        let Applied { old_entries, new_entries, rewritten, scripts, tree, recovery_paths } = applied;
+        let (source, destination) = self.first();
         let mut all: HashMap<_, _> = all_before
             .into_iter()
             .map(|entry| (entry.key.clone(), entry))
@@ -791,10 +961,9 @@ fn run_batch(
         }
         let mut all_entries: Vec<_> = all.into_values().collect();
         all_entries.sort_by_cached_key(|e| crate::core::source::natural_key(&e.display_path));
-        let mut index = index;
         refresh_reverse_dependency_index_after_refactor(
             &mut index,
-            &source_kind,
+            source_kind,
             moving,
             &old_entries,
             &new_entries,
@@ -808,7 +977,7 @@ fn run_batch(
             .touched
             .extend(rewritten.changed_keys.iter().cloned());
         refactor::persist_refactor_indexes(
-            &root,
+            root,
             game,
             &all_entries,
             Some(&index),
@@ -846,7 +1015,7 @@ fn run_batch(
         let mut lines = vec![
             {
                 let shown = |path: &Path| {
-                    path.strip_prefix(&root)
+                    path.strip_prefix(root)
                         .map(tag_path::relative_tag_path)
                         .unwrap_or_else(|_| path.display().to_string())
                 };
@@ -857,8 +1026,8 @@ fn run_batch(
                 };
                 format!(
                     "{action}: {} -> {}{more}",
-                    shown(&source),
-                    shown(&destination)
+                    shown(source),
+                    shown(destination)
                 )
             },
             status.clone(),
@@ -869,7 +1038,7 @@ fn run_batch(
                 .iter()
                 .map(|p| format!("Replaced file preserved at {}", p.display())),
         );
-        return Ok(FolderRefactorFinished {
+        FolderRefactorFinished {
             status,
             lines,
             tree,
@@ -892,8 +1061,8 @@ fn run_batch(
                     })
                     .map(|(source, target)| {
                         (
-                            source.strip_prefix(&root).unwrap().to_owned(),
-                            target.strip_prefix(&root).unwrap().to_owned(),
+                            inside_root(root, &source).to_owned(),
+                            inside_root(root, &target).to_owned(),
                         )
                     })
                     .collect()
@@ -902,23 +1071,191 @@ fn run_batch(
             },
             moved_folder: (single_folder && moving && !source.exists()).then(|| {
                 (
-                    source.strip_prefix(&root).unwrap().to_owned(),
-                    plan.directories
-                        .first()
-                        .unwrap_or(&destination)
-                        .strip_prefix(&root)
-                        .unwrap()
-                        .to_owned(),
+                    inside_root(root, source).to_owned(),
+                    inside_root(root, plan.directories.first().map_or(destination, PathBuf::as_path)).to_owned(),
                 )
             }),
-        });
+        }
     }
+}
+
+/// The reference paths of every tag under the moved `roots`, lowercased, as
+/// raw-byte needles: what a tag that names one of them would hold.
+fn moving_reference_needles(
+    entries: &[TagEntry],
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+) -> Vec<Vec<u8>> {
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.location, TagEntryLocation::LooseFile(path)
+                if roots.iter().any(|(source, _)| path.starts_with(source)))
+        })
+        .map(|entry| dependency_entry_reference_path(entry, names))
+        .map(|path| path.to_ascii_lowercase().into_bytes())
+        .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
+        .collect()
+}
+
+fn rewrite_transactional(
+    source: &TagSource,
+    entries: &[TagEntry],
+    rewrites: &HashMap<(u32, String), String>,
+    schema: Option<&Path>,
+    report: FolderJobProgress<'_>,
+    transaction: &mut Transaction,
+) -> Result<refactor::ReferenceRewriteResult, String> {
+    let FolderJobProgress { tx, kind, label } = report;
+    let mut result = refactor::ReferenceRewriteResult::default();
+    let needles = rewrite_reference_needles(rewrites);
+    if needles.is_empty() {
+        return Ok(result);
+    }
+    let needles = ReferenceNeedles::new(&needles);
+    for entry in entries {
+        let TagEntryLocation::LooseFile(path) = &entry.location else {
+            continue;
+        };
+        let bytes =
+            fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
+        if !needles.found_in(&bytes) {
+            continue;
+        }
+        send_folder_refactor_progress(
+            tx,
+            kind,
+            label,
+            &format!("Rewriting {}", entry.display_path),
+            None,
+        );
+        let mut tag = read_entry(source, entry)
+            .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
+        let (changed, rebuild_error) =
+            refactor::rewrite_references_and_dependencies(&mut tag, rewrites, schema)
+                .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
+        if changed == 0 {
+            continue;
+        }
+        if let Some(e) = rebuild_error {
+            return Err(format!(
+                "Could not rebuild dependencies for {}: {e}",
+                entry.display_path
+            ));
+        }
+        transaction.will_modify(path)?;
+        tag.write_atomic(path)
+            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
+        result.references_changed += changed;
+        result.tags_changed += 1;
+        result.changed_keys.push(entry.key.clone());
+    }
+    Ok(result)
+}
+
+/// The folders of `target` that came whole from `source`, which a move left
+/// behind in part: those with no folder of their name left in `source`,
+/// with where they were. A folder that came whole brings its own along.
+fn gone_subfolders(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let Ok(children) = std::fs::read_dir(target) else {
+        return Vec::new();
+    };
+    let mut gone = Vec::new();
+    for child in children.flatten() {
+        if !child.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let was = source.join(child.file_name());
+        if was.exists() {
+            gone.extend(gone_subfolders(&was, &child.path()));
+        } else {
+            gone.push((was, child.path()));
+        }
+    }
+    gone.sort();
+    gone
+}
+
+/// Why a review has to be rebuilt because the kit's tags changed, naming one
+/// as its tag path; `None` when the same tags are there. Compared as files
+/// (letter case and separators aside, as Windows tells them apart), but
+/// reported from the entry itself: the compared identity is lowercased with
+/// its separators turned, so stripping the kit root from it failed and the
+/// message showed a whole lowercased absolute path.
+fn tags_changed_reason(current: &[TagEntry], previous: &[TagEntry]) -> Option<String> {
+    fn by_identity(entries: &[TagEntry]) -> HashMap<String, &TagEntry> {
+        entries
+            .iter()
+            .map(|entry| (crate::core::tag_key::key_identity(&entry.key), entry))
+            .collect()
+    }
+    let (current, previous) = (by_identity(current), by_identity(previous));
+    let new: Vec<&TagEntry> = current
+        .iter()
+        .filter(|(identity, _)| !previous.contains_key(*identity))
+        .map(|(_, entry)| *entry)
+        .collect();
+    let gone: Vec<&TagEntry> = previous
+        .iter()
+        .filter(|(identity, _)| !current.contains_key(*identity))
+        .map(|(_, entry)| *entry)
+        .collect();
+    let example = new.first().or(gone.first())?;
+    Some(format!(
+        "the kit's tags changed ({} new, {} gone, such as {})",
+        new.len(),
+        gone.len(),
+        example.display_path
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::loose_fixture::*;
+
+    /// A rebuilt review names a changed tag by its tag path, not by the
+    /// lowercased absolute path it is compared under.
+    #[test]
+    fn a_rebuilt_review_names_the_changed_tag_by_its_tag_path() {
+        let entry = |path: &str, display: &str| TagEntry {
+            key: format!("file:{path}"),
+            display_path: display.to_owned(),
+            group_tag: u32::from_be_bytes(*b"bipd"),
+            group_name: Some("biped".into()),
+            location: TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let kept = entry("/Users/Me/Tags/objects/kept.biped", r"objects\kept.biped");
+        let added = entry("/Users/Me/Tags/objects/Added.biped", r"objects\Added.biped");
+        let reason = tags_changed_reason(&[kept.clone(), added], std::slice::from_ref(&kept)).unwrap();
+        assert_eq!(reason, r"the kit's tags changed (1 new, 0 gone, such as objects\Added.biped)");
+        // The same file in another letter case is no change.
+        let recased = entry("/users/me/tags/objects/KEPT.biped", r"objects\KEPT.biped");
+        assert_eq!(tags_changed_reason(&[recased], &[kept]), None);
+    }
+
+    /// A generation bump while Save-before is open (an index refresh, a
+    /// reveal) is the same workspace, so Save goes ahead rather than being
+    /// refused as a changed workspace.
+    #[test]
+    fn a_generation_bump_does_not_refuse_save_before_a_folder_operation() {
+        let mut app = Baboon::for_test();
+        app.dialogs.open(review::SaveBeforeFolderOperation {
+            kit: app.model.kit_stamp(),
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+            moving: true,
+            error: None,
+        });
+        app.model.kits[app.model.active].generation += 1;
+        app.save_before_folder_operation();
+        assert_ne!(app.model.status, "The workspace changed; start the folder operation again");
+        assert!(app.dialogs.get::<review::SaveBeforeFolderOperation>().is_none());
+    }
 
     fn kit() -> LooseKit {
         let kit = LooseKit::new("folder-merge", "halo3_mcc");
@@ -935,6 +1272,39 @@ mod tests {
         });
         kit
     }
+    /// A merge or copy whose destination lies outside the tags folder is
+    /// refused before anything is scanned or written.
+    #[test]
+    fn a_merge_into_a_folder_outside_the_tags_folder_is_refused() {
+        let kit = kit();
+        let (tx, _rx) = mpsc::channel();
+        let outside = kit.base.join("outside");
+        let root = kit.root.clone();
+        let names = kit.names();
+        let error = run(
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            kit.path("objects/props"),
+            outside.clone(),
+            false,
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Copying props" },
+            &MergeContext {
+                recovery: Err("no recovery needed".into()),
+                control: Arc::new(MergeControl::default()),
+                data: None,
+            },
+        )
+        .err()
+        .expect("refused");
+        assert!(error.contains("inside the tags folder"), "{error}");
+        assert!(!outside.exists());
+    }
+
     fn run_review(
         kit: &LooseKit,
         moving: bool,
@@ -948,30 +1318,34 @@ mod tests {
                 }
             }
         });
+        let root = kit.root.clone();
+        let names = kit.names();
         let result = run(
-            kit.root.clone(),
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
             kit.path("objects/props"),
             kit.path("levels/props"),
             moving,
-            "Merging props".into(),
-            kit.names(),
-            Some(GameId::Halo3),
-            kit.entries(),
-            Some(kit.index()),
-            MergeContext {
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Merging props" },
+            &MergeContext {
                 recovery: Ok((
                     kit.base.join("recovery"),
                     RecoveryOrigin {
                         source: recovery::RecoverySource::TagsFolder,
                         tags_root: kit.root.clone(),
-                        game: Some(kit.game.into()),
+                        game: Some(kit.game_id()),
                         kit_id: None,
                         kit_name: None,
                     },
                 )),
                 control: Arc::new(MergeControl::default()),
+                data: None,
             },
-            &tx,
         );
         drop(tx);
         responder.join().unwrap();
@@ -1145,29 +1519,18 @@ mod tests {
                 }
             }
         });
-        let result = run_many(
-            kit.root.clone(),
-            vec![(kit.path("objects/props"), kit.path("moved/props"))],
-            true,
-            "Moving Items".into(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(kit.index()),
-            MergeContext {
-                recovery: Ok((
-                    kit.base.join("recovery"),
-                    RecoveryOrigin {
-                        source: recovery::RecoverySource::TagsFolder,
-                        tags_root: kit.root.clone(),
-                        game: Some(kit.game.into()),
-                        kit_id: None,
-                        kit_name: None,
-                    },
-                )),
-                control: Arc::new(MergeControl::default()),
+        let result = run_many_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(kit.index()),
             },
-            &tx,
+            &[(kit.path("objects/props"), kit.path("moved/props"))],
+            true,
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Moving Items" },
+            &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game_id()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
             true,
         );
         drop(tx);
@@ -1291,114 +1654,13 @@ mod tests {
     }
 }
 
-/// The reference paths of every tag under the moved `roots`, lowercased, as
-/// raw-byte needles: what a tag that names one of them would hold.
-fn moving_reference_needles(
-    entries: &[TagEntry],
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-) -> Vec<Vec<u8>> {
-    let mut seen = HashSet::new();
-    entries
-        .iter()
-        .filter(|entry| {
-            matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                if roots.iter().any(|(source, _)| path.starts_with(source)))
-        })
-        .filter_map(|entry| dependency_entry_reference_path(entry, names))
-        .map(|path| path.to_ascii_lowercase().into_bytes())
-        .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
-        .collect()
-}
-
-fn rewrite_transactional(
-    source: &TagSource,
-    entries: &[TagEntry],
-    rewrites: &HashMap<(u32, String), String>,
-    schema: Option<&Path>,
-    tx: &Sender<WorkerMessage>,
-    label: &str,
-    transaction: &mut Transaction,
-) -> Result<refactor::ReferenceRewriteResult, String> {
-    let mut result = refactor::ReferenceRewriteResult::default();
-    let needles = rewrite_reference_needles(rewrites);
-    if needles.is_empty() {
-        return Ok(result);
-    }
-    for entry in entries {
-        let TagEntryLocation::LooseFile(path) = &entry.location else {
-            continue;
-        };
-        let bytes =
-            fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
-        if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
-            continue;
-        }
-        send_folder_refactor_progress(
-            tx,
-            label,
-            &format!("Rewriting {}", entry.display_path),
-            None,
-        );
-        let mut tag = read_entry(source, entry)
-            .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
-        let changed = rewrite_references_in_tag(&mut tag, rewrites);
-        if changed == 0 {
-            continue;
-        }
-        if tag.classic_engine().is_none()
-            && let Some(schema) = schema
-        {
-            tag.rebuild_dependency_list(schema).map_err(|e| {
-                format!(
-                    "Could not rebuild dependencies for {}: {e}",
-                    entry.display_path
-                )
-            })?;
-        }
-        transaction.will_modify(path)?;
-        tag.write_atomic(path)
-            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
-        result.references_changed += changed;
-        result.tags_changed += 1;
-        result.changed_keys.push(entry.key.clone());
-    }
-    Ok(result)
-}
-
-/// The folders of `target` that came whole from `source`, which a move left
-/// behind in part: those with no folder of their name left in `source`,
-/// with where they were. A folder that came whole brings its own along.
-fn gone_subfolders(
-    source: &std::path::Path,
-    target: &std::path::Path,
-) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
-    let Ok(children) = std::fs::read_dir(target) else {
-        return Vec::new();
-    };
-    let mut gone = Vec::new();
-    for child in children.flatten() {
-        if !child.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let was = source.join(child.file_name());
-        if was.exists() {
-            gone.extend(gone_subfolders(&was, &child.path()));
-        } else {
-            gone.push((was, child.path()));
-        }
-    }
-    gone.sort();
-    gone
-}
-
 #[cfg(test)]
 mod gone_subfolder_tests {
     /// A move that left `a` behind in part reports `a\whole`, which went
     /// whole, and not `a\part`, which stayed in part.
     #[test]
     fn a_partial_move_reports_the_folders_that_went_whole() {
-        let root = std::env::temp_dir().join(format!("baboon-gone-subfolders-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_path("gone-subfolders");
         let _ = std::fs::remove_dir_all(&root);
         let (source, target) = (root.join("a"), root.join("b").join("a"));
         for folder in [source.join("part"), target.join("part"), target.join("whole").join("deep")] {

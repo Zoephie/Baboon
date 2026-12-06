@@ -92,6 +92,7 @@ pub(super) fn rename_fixture() -> ChimpDocument {
             read_order: 0,
         },
         original: Vec::new(),
+        decoded_from: None,
         header,
         payloads: vec![Vec::new()],
         exports: vec![ChimpExport {
@@ -109,6 +110,7 @@ pub(super) fn rename_fixture() -> ChimpDocument {
         checkpoint_due: None,
         edits: 0,
         journal: Default::default(),
+        edited_exports: Default::default(),
     }
 }
 
@@ -122,9 +124,9 @@ pub(super) const THING: &str = "/Game/Test/Thing";
 pub(super) const OTHER: &str = "/Game/Test/Other";
 
 /// The synthetic class's properties, in schema order.
-pub(super) const SYNTHETIC_PROPERTIES: [&str; 14] = [
+pub(super) const SYNTHETIC_PROPERTIES: [&str; 15] = [
     "Count", "Scale", "Enabled", "Label", "Tag", "Values", "Lookup", "Unique", "Maybe", "Mode",
-    "Target", "Inner", "Spare", "Later",
+    "Target", "Inner", "Spare", "Later", "Bytes",
 ];
 
 /// The USMAP key a package import of the synthetic class resolves to: what
@@ -156,7 +158,7 @@ pub(super) fn synthetic_usmap() -> Usmap {
     let property = |index: u16, name: &str, ty: PropertyType| UsmapProperty {
         schema_index: index,
         array_dim: 1,
-        name: name.to_owned(),
+        name: name.into(),
         ty,
     };
     usmap.register_struct(
@@ -185,6 +187,8 @@ pub(super) fn synthetic_usmap() -> Usmap {
         PropertyType::Struct(SYNTHETIC_INNER.to_owned()),
         PropertyType::Int,
         PropertyType::Optional(Box::new(PropertyType::Int)),
+        // A signed byte, for the row that must not clamp what it is only showing.
+        PropertyType::Int8,
     ];
     usmap.register_struct(
         &synthetic_class_key(),
@@ -217,7 +221,9 @@ fn synthetic_entry(
 }
 
 /// `Thing`'s property block: every property but `Spare` present with a
-/// distinct non-zero value, and `Later` an unset optional.
+/// distinct non-zero value, `Later` an unset optional, and `Bytes` an `Int8`
+/// holding -1 — the shape a shipped `0xFF` byte decodes to now that the width is
+/// read signed, and the value the row used to clamp away.
 fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
     use blam_tags::iostore::object::value::{BlockLayout, FStr};
     let (_, enum_values) = synthetic_enum(usmap);
@@ -246,7 +252,7 @@ fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
         PropValue::Set(vec![PropValue::Int(4), PropValue::Int(5)]),
         PropValue::Int(9),
         PropValue::Int(enum_values[1].0 as i64),
-        PropValue::Object(import_package_index(0)),
+        PropValue::Object(blam_tags::iostore::package::imports::import_package_index(0)),
         PropValue::Struct(inner),
     ];
     let mut entries: Vec<_> = values
@@ -257,6 +263,9 @@ fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
     // `Spare` (12) is left out for "Add omitted property"; `Later` is present
     // but unset.
     entries.push(synthetic_entry(&SYNTHETIC_PROPERTIES, 13, PropValue::Unset));
+    // -1 in an `Int8`: the value a shipped byte `0xFF` now decodes to. It used to
+    // arrive as 255, which is the number the row then clamped.
+    entries.push(synthetic_entry(&SYNTHETIC_PROPERTIES, 14, PropValue::Int(-1)));
     PropertyBlock {
         entries,
         layout: BlockLayout::Unversioned {
@@ -286,14 +295,8 @@ fn synthetic_package(
         CE_HEADER_VERSION,
     )
     .expect("the bare synthetic header writes");
-    let mut header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .expect("the bare synthetic header reopens");
+    let mut header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .expect("the bare synthetic header reopens");
     let mut slots = imports.to_vec();
     slots.push(ImportSlot::Package(ImportTarget {
         package: SYNTHETIC_CLASS_PACKAGE.to_owned(),
@@ -368,8 +371,22 @@ pub(super) struct SyntheticInstall {
     pub(super) world: Arc<World>,
 }
 
+/// The package [`SyntheticInstall::with_unreadable_package`] adds, whose bytes
+/// are not a package.
+pub(super) const BROKEN: &str = "/Game/Test/Broken";
+
 impl SyntheticInstall {
     pub(super) fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// [`Self::new`] plus [`BROKEN`]: listed in the container like the others,
+    /// but its bytes are junk, so nothing can read its header.
+    pub(super) fn with_unreadable_package() -> Self {
+        Self::build(true)
+    }
+
+    fn build(with_broken: bool) -> Self {
         use blam_tags::iostore::container::writer::{
             CHUNK_TYPE_EXPORT_BUNDLE_DATA, OverrideContainerWriter, make_chunk_id,
         };
@@ -389,21 +406,31 @@ impl SyntheticInstall {
                 synthetic_thing_block(&usmap, FName::new(tag.index(), 0, "Rocket"))
             },
         );
-        let other = synthetic_package(&usmap, OTHER, "OtherThing", &[], |_| PropertyBlock {
+        let empty_block = |_: &mut FZenPackageHeader| PropertyBlock {
             entries: Vec::new(),
             layout: blam_tags::iostore::object::value::BlockLayout::Unversioned {
                 schema_len: SYNTHETIC_PROPERTIES.len() as u32,
                 leading_empty: 0,
             },
-        });
+        };
+        let other = synthetic_package(&usmap, OTHER, "OtherThing", &[], empty_block);
+        let mut packages = vec![(THING, thing), (OTHER, other)];
+        let mut files = vec!["Thing.uasset", "Other.uasset"];
+        if with_broken {
+            // A real store entry, so the container lists it, over bytes that
+            // are no package header.
+            let (_, store) = synthetic_package(&usmap, BROKEN, "BrokenThing", &[], empty_block);
+            packages.push((BROKEN, (vec![0xEE; 64], store)));
+            files.push("Broken.uasset");
+        }
 
         let root =
             std::env::temp_dir().join(format!("baboon-chimp-synthetic-{}", uuid::Uuid::new_v4()));
         let paks = root.join("Paks");
         fs::create_dir_all(&paks).expect("create the synthetic Paks folder");
         let utoc = paks.join("pakchunk0-Windows.utoc");
-        let mut writer = OverrideContainerWriter::new("../../../");
-        for (name, (bytes, store)) in [(THING, thing), (OTHER, other)] {
+        let mut writer = OverrideContainerWriter::new();
+        for (name, (bytes, store)) in packages {
             let id = FPackageId::from_name(name);
             writer.add_package(
                 make_chunk_id(id.0, 0, CHUNK_TYPE_EXPORT_BUNDLE_DATA),
@@ -413,11 +440,7 @@ impl SyntheticInstall {
             );
         }
         writer.write(&utoc).expect("write the synthetic container");
-        add_synthetic_directory_index(
-            &utoc,
-            "../../../Meteorite/Content/Test/",
-            &["Thing.uasset", "Other.uasset"],
-        );
+        add_synthetic_directory_index(&utoc, "../../../Meteorite/Content/Test/", &files);
         let world = Arc::new(World::open(&root, usmap).expect("mount the synthetic install"));
         Self { root, world }
     }
@@ -426,36 +449,25 @@ impl SyntheticInstall {
     pub(super) fn source(&self) -> LoadedSourceData {
         LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: self.root.clone(),
-                containers: Vec::new(),
-                index: Default::default(),
-                packages: Default::default(),
-                shipped: Default::default(),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: self.root.clone(),
+                    containers: Vec::new(),
+                    index: Default::default(),
+                    packages: Default::default(),
+                    shipped: Default::default(),
+                },
+                Vec::new(),
+            )
         }
     }
 
     /// Where a workspace over this install keeps its recovery checkpoints:
     /// the app's data folder, keyed by a hash of the Paks root.
     pub(super) fn recovery_dir(&self) -> PathBuf {
-        let digest = Sha256::digest(self.root.to_string_lossy().as_bytes());
-        let key: String = digest[..12]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        crate::core::storage::data_path(&format!("chimp-recovery-{key}"))
+        crate::core::storage::data_path(&chimp_recovery_dir_name(&self.root))
     }
 
     /// `package`, decoded as opening it does.
@@ -511,6 +523,8 @@ pub(super) fn first_value<'a>(document: &'a ChimpDocument, property: &str) -> &'
 /// Set `property` of `document`'s first export in place, the way the
 /// property editor mutates it.
 pub(super) fn set_first_value(document: &mut ChimpDocument, property: &str, value: PropValue) {
+    // As a property edit does, so a rebuild validates it.
+    document.edited_exports.insert(0);
     let block = document.exports[0]
         .decoded
         .as_mut()
@@ -562,246 +576,13 @@ pub(super) fn first_block(document: &ChimpDocument) -> &PropertyBlock {
         .expect("reflected")
 }
 
+/// The headless driver chimp's tests draw with, at its default screen.
+pub(super) use crate::app::test_support::HeadlessDriver as Frames;
+/// The margin a default central panel keeps inside the screen.
+pub(super) use crate::app::test_support::PANEL_MARGIN;
 /// Just inside the right edge of a default central panel on a [`Frames`]
 /// screen: where a right-aligned value widget sits.
-pub(super) const VALUE_X: f32 = 1600.0 - 8.0 - 6.0;
-
-/// Headless frames with a clock that advances and a pointer that moves the
-/// way a hand does: onto a target over several frames, so hover and hit
-/// tests (which read the previous frame) have settled before it presses.
-pub(super) struct Frames {
-    pub(super) ctx: egui::Context,
-    time: f64,
-    pointer: egui::Pos2,
-    /// Where each painted text landed on the last frame.
-    pub(super) labels: Vec<(String, egui::Rect)>,
-    /// Where [`Frames::click_value_of`] clicks across: [`VALUE_X`] unless
-    /// the panel is nested deeper.
-    pub(super) value_x: f32,
-}
-
-impl Frames {
-    pub(super) fn new() -> Self {
-        Self {
-            ctx: egui::Context::default(),
-            time: 0.0,
-            pointer: egui::Pos2::ZERO,
-            labels: Vec::new(),
-            value_x: VALUE_X,
-        }
-    }
-
-    /// The clock the next frame will run at.
-    pub(super) fn time(&self) -> f64 {
-        self.time
-    }
-
-    /// One frame of `events`, drawn by `draw`.
-    pub(super) fn frame(
-        &mut self,
-        events: Vec<egui::Event>,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) -> &[(String, egui::Rect)] {
-        // A tenth of a second, so two clicks a press apart are not a
-        // double click.
-        self.time += 0.1;
-        let output = crate::app::run_ui_test(
-            &self.ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1600.0, 2400.0),
-                )),
-                time: Some(self.time),
-                events,
-                ..Default::default()
-            },
-            |ui| draw(ui),
-        );
-        self.labels = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect();
-        &self.labels
-    }
-
-    /// Whether any painted text on the last frame starts with `text`. A
-    /// `DragValue` paints its prefix and its number as two texts, one after
-    /// the other on the same line; such a pair counts as one text.
-    pub(super) fn shows(&self, text: &str) -> bool {
-        self.labels.iter().any(|(label, _)| label.starts_with(text))
-            || self.labels.windows(2).any(|pair| {
-                let ((first, a), (second, b)) = (&pair[0], &pair[1]);
-                let gap = b.left() - a.right();
-                (a.center().y - b.center().y).abs() < 1.0
-                    && (-0.5..20.0).contains(&gap)
-                    && format!("{first}{second}").starts_with(text)
-            })
-    }
-
-    /// The `nth` painted text starting with `text`, once it has stopped
-    /// moving. A window lays itself out unseen on its first frame, and an
-    /// anchored one settles its position on the next.
-    pub(super) fn find(
-        &mut self,
-        text: &str,
-        nth: usize,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) -> egui::Rect {
-        self.find_by(&|label| label.starts_with(text), text, nth, draw)
-    }
-
-    fn find_by(
-        &mut self,
-        matches: &dyn Fn(&str) -> bool,
-        text: &str,
-        nth: usize,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) -> egui::Rect {
-        let located = |labels: &[(String, egui::Rect)]| {
-            labels
-                .iter()
-                .filter(|(label, _)| matches(label))
-                .nth(nth)
-                .map(|(_, rect)| *rect)
-        };
-        let mut previous = located(&self.labels);
-        for _ in 0..5 {
-            let current = located(self.frame(Vec::new(), draw));
-            if current.is_some() && current == previous {
-                return current.unwrap();
-            }
-            previous = current;
-        }
-        panic!("no settled `{text}` #{nth} drawn; drew {:?}", self.labels);
-    }
-
-    /// Click the `nth` painted text that is exactly `text`.
-    pub(super) fn click_exact(
-        &mut self,
-        text: &str,
-        nth: usize,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) {
-        let rect = self.find_by(&|label| label == text, text, nth, draw);
-        self.slide_to(rect.center(), draw);
-        self.press(egui::PointerButton::Primary, draw);
-    }
-
-    /// Right-click the first painted text that is exactly `text`.
-    pub(super) fn right_click_exact(&mut self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        let rect = self.find_by(&|label| label == text, text, 0, draw);
-        self.slide_to(rect.center(), draw);
-        self.press(egui::PointerButton::Secondary, draw);
-    }
-
-    /// Click the value widget on the row labelled exactly `label`, which a
-    /// property row right-aligns against the panel's edge.
-    pub(super) fn click_value_of(&mut self, label: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        let rect = self.find_by(&|text| text == label, label, 0, draw);
-        self.slide_to(egui::pos2(self.value_x, rect.center().y), draw);
-        self.press(egui::PointerButton::Primary, draw);
-    }
-
-    /// Type over the value on the row labelled `label` and press Enter.
-    pub(super) fn enter_value_of(
-        &mut self,
-        label: &str,
-        text: &str,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) {
-        self.click_value_of(label, draw);
-        self.replace_text(text, draw);
-        self.key(egui::Key::Enter, egui::Modifiers::NONE, draw);
-        self.frame(Vec::new(), draw);
-    }
-
-    /// Move onto `target` over three frames.
-    pub(super) fn slide_to(&mut self, target: egui::Pos2, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        let start = self.pointer;
-        for step in 1..=3 {
-            let at = start + (target - start) * (step as f32 / 3.0);
-            self.pointer = at;
-            self.frame(vec![egui::Event::PointerMoved(at)], draw);
-        }
-    }
-
-    /// Press and release at the pointer, then draw a frame for the result.
-    pub(super) fn press(
-        &mut self,
-        button: egui::PointerButton,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) {
-        let pos = self.pointer;
-        let event = |pressed| egui::Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(vec![event(true)], draw);
-        self.frame(vec![event(false)], draw);
-        self.frame(Vec::new(), draw);
-    }
-
-    /// Click the `nth` painted text starting with `text`.
-    pub(super) fn click_nth(
-        &mut self,
-        text: &str,
-        nth: usize,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) {
-        let rect = self.find(text, nth, draw);
-        self.slide_to(rect.center(), draw);
-        self.press(egui::PointerButton::Primary, draw);
-    }
-
-    pub(super) fn click(&mut self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        self.click_nth(text, 0, draw);
-    }
-
-    /// Click at `pos`, which need not be on any text.
-    pub(super) fn click_at(&mut self, pos: egui::Pos2, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        self.slide_to(pos, draw);
-        self.press(egui::PointerButton::Primary, draw);
-    }
-
-    /// Type `text` into whatever has focus.
-    pub(super) fn type_text(&mut self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        self.frame(vec![egui::Event::Text(text.to_owned())], draw);
-    }
-
-    pub(super) fn key(
-        &mut self,
-        key: egui::Key,
-        modifiers: egui::Modifiers,
-        draw: &mut dyn FnMut(&mut egui::Ui),
-    ) {
-        self.frame(
-            vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
-            draw,
-        );
-    }
-
-    /// Select everything in the focused text box and replace it with `text`.
-    pub(super) fn replace_text(&mut self, text: &str, draw: &mut dyn FnMut(&mut egui::Ui)) {
-        self.key(egui::Key::A, egui::Modifiers::COMMAND, draw);
-        self.type_text(text, draw);
-    }
-}
+pub(super) use crate::app::test_support::VALUE_X;
 
 #[test]
 fn the_synthetic_install_mounts_and_decodes_every_property() {
@@ -826,4 +607,35 @@ fn the_synthetic_install_mounts_and_decodes_every_property() {
         first_block(&document)
     );
     assert!(install.document(OTHER).exports[0].decoded.is_ok());
+}
+
+/// The package that defines a Blueprint `UUserDefinedStruct`: in no `.usmap`
+/// under any name, layout recovered from the package — the same arrangement the
+/// reader and writer already use.
+pub(super) struct UdsPackage;
+
+impl blam_tags::iostore::object::archive::PackageResolver for UdsPackage {
+    fn struct_name(&self, _package_index: i32) -> Option<String> {
+        Some("ChimpTestVector2D".to_owned())
+    }
+
+    fn struct_layout(&self, name: &str) -> Option<Vec<blam_tags::iostore::object::usmap::UsmapProperty>> {
+        (name == "ChimpTestVector2D").then(|| {
+            use blam_tags::iostore::object::usmap::{PropertyType, UsmapProperty};
+            vec![
+                UsmapProperty {
+                    schema_index: 0,
+                    array_dim: 1,
+                    name: "X".into(),
+                    ty: PropertyType::Float,
+                },
+                UsmapProperty {
+                    schema_index: 1,
+                    array_dim: 1,
+                    name: "Y".into(),
+                    ty: PropertyType::Float,
+                },
+            ]
+        })
+    }
 }

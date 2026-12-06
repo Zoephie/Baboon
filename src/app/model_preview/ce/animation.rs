@@ -1,9 +1,9 @@
 //! Halo CE's animations: the object's `model_animations`, decoded as tool's
 //! JMA export would, with the rest pose from its gbxmodel.
 
-use super::super::super::TagSource;
-use super::super::animation::{DecodedAnimationPose, PreviewAnimationEntry};
-use super::super::{load_referenced_tag_from_source, object_reference};
+use crate::app::TagSource;
+use crate::app::model_preview::animation::{DecodedAnimationPose, PreviewAnimationEntry};
+use crate::app::{export::load_referenced_tag_from_source, editor::object_reference};
 use blam_tags::animation::classic::{CeAnimation, CeAnimations};
 use blam_tags::{JmaKind, NodeTransform, Skeleton, TagFile};
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ pub(in crate::app::model_preview) fn load_object_animations(
 ) -> Result<TagFile, String> {
     let reference = object_reference(object, "animation graph")
         .ok_or("This object references no model_animations.")?;
-    load_referenced_tag_from_source(source, &reference, "model_animations", b"antr")
+    load_referenced_tag_from_source(source, &reference, "model_animations", *b"antr")
         .map_err(|error| error.to_string())
 }
 
@@ -41,11 +41,7 @@ pub(in crate::app::model_preview) fn list_ce_animations(
 }
 
 pub(in crate::app::model_preview) fn ce_jma_kind(animation: &CeAnimation<'_>) -> JmaKind {
-    JmaKind::from_metadata(
-        animation.animation_type.as_deref(),
-        animation.frame_info_type.as_deref(),
-        animation.world_relative,
-    )
+    JmaKind::from_kinds(animation.kind(), animation.frame_info_kind(), animation.world_relative)
 }
 
 /// Halo CE's rest pose for an animation skeleton: the gbxmodel's node
@@ -115,7 +111,7 @@ pub(in crate::app::model_preview) fn ce_idle_beneath<'a, 'tag>(
     })
 }
 
-/// The Halo CE half of [`decode_held_animation`]: the extractor's skeleton
+/// The Halo CE half of `decode_held_animation` (in `animation::decode`): the extractor's skeleton
 /// and the gbxmodel's rest pose, with overlays applied as the game applies
 /// them.
 pub(in crate::app::model_preview) fn decode_ce_animation(
@@ -129,7 +125,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
         .get(animation_index)
         .ok_or("The graph no longer lists this animation.")?;
     let gbxmodel = object_reference(object, "model").and_then(|reference| {
-        load_referenced_tag_from_source(source, &reference, "gbxmodel", b"mod2").ok()
+        load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2").ok()
     });
     // The extractor's skeleton: a graph that lists no nodes of its own
     // animates its gbxmodel's, when their node list checksums agree.
@@ -152,24 +148,29 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
     // `unit_preprocess_node_orientations` applies an action or overlay to the
     // pose the unit's state already holds: `replacement_animation_apply` and
     // `overlay_animation_apply` write only the nodes the clip animates.
-    let beneath = ce_idle_beneath(&animations, animation)
-        .map(|idle| ce_inverted_clip(idle).pose(&skeleton, Some(&rest)));
-    let over = |compose: &dyn Fn(&[NodeTransform]) -> blam_tags::Pose| match &beneath {
-        Some(idle) => {
-            let frames = (0..clip.frame_count.max(1) as usize).map(|frame| {
-                compose(&idle.frames[frame % idle.frames.len()])
-                    .frames
-                    .swap_remove(frame)
-            });
-            blam_tags::Pose {
-                frames: frames.collect(),
+    // Posed only for an overlay or replacement, the clips that read it.
+    let beneath = || {
+        ce_idle_beneath(&animations, animation)
+            .map(|idle| ce_inverted_clip(idle).pose(&skeleton, Some(&rest)))
+    };
+    // Each frame composes over that frame of the idle, so only the one row
+    // is composed: building the whole clip per frame to keep a row cost the
+    // clip's length squared.
+    let over = |compose: &dyn Fn(&[NodeTransform], usize) -> Vec<NodeTransform>| {
+        let beneath = beneath();
+        let frames = (0..clip.frame_count.max(1) as usize).map(|frame| match &beneath {
+            Some(idle) if !idle.frames.is_empty() => {
+                compose(&idle.frames[frame % idle.frames.len()], frame)
             }
+            _ => compose(&rest, frame),
+        });
+        blam_tags::Pose {
+            frames: frames.collect(),
         }
-        None => compose(&rest),
     };
     let mut pose = match ce_jma_kind(animation) {
-        JmaKind::Jmo => over(&|base| clip.runtime_overlay_pose(&skeleton, base)),
-        JmaKind::Jmr => over(&|base| clip.replacement_pose(&skeleton, base)),
+        JmaKind::Jmo => over(&|base, frame| clip.runtime_overlay_frame(&skeleton, base, frame)),
+        JmaKind::Jmr => over(&|base, frame| clip.replacement_frame(&skeleton, base, frame)),
         _ => clip.pose(&skeleton, Some(&rest)),
     };
     // Then the unit aims and looks straight ahead.
@@ -183,10 +184,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
         };
         let aim = ce_inverted_clip(aim);
         for row in &mut pose.frames {
-            *row = aim
-                .runtime_overlay_pose(&skeleton, row)
-                .frames
-                .swap_remove(frame);
+            *row = aim.runtime_overlay_frame(&skeleton, row, frame);
         }
     }
     Ok(DecodedAnimationPose::new(
@@ -199,7 +197,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
 #[cfg(test)]
 mod tests {
 
-    use super::super::super::load_referenced_tag_from_source;
+    use crate::app::export::load_referenced_tag_from_source;
     use super::{decode_ce_animation, load_object_animations};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
@@ -213,7 +211,7 @@ mod tests {
             return;
         };
         let path = "characters\\cyborg\\cyborg";
-        let object = load_referenced_tag_from_source(&source, path, "biped", b"bipd").unwrap();
+        let object = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
         let antr = load_object_animations(&source, &object).unwrap();
         let animations = CeAnimations::new(&antr);
         let index = |name: &str| {

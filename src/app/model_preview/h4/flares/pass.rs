@@ -1,23 +1,23 @@
 //! Halo 4's lens flares on the lit frame (`lens_flares_render`, X360
 //! 0x82A708D0, MCC 0x1408D1030): after the transparents, before the bloom,
 //! each flare's occlusion patch counted against the depth, then its
-//! reflections added through explicit shader 46. See
-//! `docs/h4-preview-research/lights.md` §4.
+//! reflections added through explicit shader 46.
 
-use super::super::super::gen3::state::Gen3State;
-use super::super::render::H4Game;
+use crate::app::model_preview::gen3::state::Gen3State;
+use crate::app::model_preview::h4::render::{FlareGeometry, H4Game};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext};
 
-use super::super::super::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
 
-use super::super::super::common::camera::{ModelGpuCamera, clip_position};
-use super::super::super::common::sprite_gl::link_sprite_gl;
-use super::super::super::common::view::camera_view_frame;
-use super::super::super::frame::ModelGpuFrame;
-use super::super::super::gl::buffer::slice_bytes;
-use super::super::super::renderer::RenderCore;
-use super::super::flares::{H4FlareDraw, H4FlareView};
+use crate::app::model_preview::common::camera::{ModelGpuCamera, clip_position};
+use crate::app::model_preview::common::sprite_gl::link_sprite_gl;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::buffer::slice_bytes;
+use crate::app::model_preview::renderer::RenderCore;
+use crate::app::model_preview::h4::flares::{H4FlareDraw, H4FlareView};
 use crate::app::model_preview::common::image::Sampler;
 
 /// The camera as the flares read it: a point's normalized device position,
@@ -41,22 +41,26 @@ fn project(
     Some(([clip[0] / clip[3], clip[1] / clip[3]], focal))
 }
 
-/// Each flare's images, after Halo 3's and Reach's in the slot's.
+/// Each distinct flare's images, uploaded once however many markers it is
+/// on, and which of those each flare instance draws; after Halo 3's and
+/// Reach's in the slot's.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn h4_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
-) -> Vec<Vec<Option<glow::NativeTexture>>> {
+) -> (Vec<Vec<Option<glow::NativeTexture>>>, Vec<usize>) {
     // `rasterizer_draw_screen_facing_lens_flare`: clamped, bilinear.
     let sampler = Sampler {
         address: [BitmapAddressMode::Clamp; 2],
         filter: BitmapFilterMode::Bilinear,
     };
-    frame
-        .preview
-        .h4
-        .flares
-        .iter()
-        .map(|at| {
+    crate::app::model_preview::gl::upload::upload_distinct(
+        &frame.preview.h4.flares,
+        |at| std::sync::Arc::as_ptr(&at.flare) as usize,
+        |at| {
             at.flare
                 .images
                 .iter()
@@ -65,20 +69,25 @@ pub(in crate::app::model_preview) unsafe fn h4_flare_images(
                         gl,
                         image,
                         *texels,
-                        mips.as_deref().map(Vec::as_slice),
+                        mips.as_deref(),
                         Some(sampler),
                     )
                 })
                 .collect()
-        })
-        .collect()
+        },
+    )
 }
 
 impl H4Game {
     /// `lens_flares_submit_occlusions` and `lens_flares_render` for the
     /// object's flares, into the bound light target, which holds the
-    /// object's depth. A pane paints on demand, so each patch's count is
-    /// waited for rather than read a frame late.
+    /// object's depth. Each patch's count is read a frame or more late, as
+    /// the game reads it (`gl::occlusion`); the viewport paints again while a
+    /// result is owed.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_flares(
         &mut self,
         core: &mut RenderCore,
@@ -94,11 +103,9 @@ impl H4Game {
             return;
         }
         unsafe {
-            let Some(flares) = core
-                .sprite_gl
-                .get_or_insert_with(|| link_sprite_gl(gl, core.program))
-                .take()
-            else {
+            let program = core.program;
+            core.sprite_gl.get_or_try(|| link_sprite_gl(gl, program));
+            let Some(flares) = core.sprite_gl.take_made() else {
                 return;
             };
             let camera = &frame.camera;
@@ -120,7 +127,7 @@ impl H4Game {
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
             let shown = |index: usize| {
                 frame.shown.is(
-                    super::super::super::common::features::paths::H4_FLARES,
+                    crate::app::model_preview::common::features::paths::H4_FLARES,
                     index,
                 )
             };
@@ -136,6 +143,9 @@ impl H4Game {
             gl.disable(glow::CULL_FACE);
             gl.color_mask(false, false, false, false);
             let mut drawn: Vec<(usize, Vec<H4FlareDraw>)> = Vec::new();
+            let occlusion = &mut core.slots[slot].flare_occlusion;
+            let mut backend = crate::app::model_preview::gl::occlusion::GlQueries::new(gl);
+            occlusion.begin_frame(&mut backend);
             for (index, at) in frame.preview.h4.flares.iter().enumerate() {
                 if !shown(index) {
                     continue;
@@ -150,23 +160,19 @@ impl H4Game {
                             [x, y, z, w, 0.0, 0.0]
                         });
                         let strip = [a, d, b, c];
-                        gl.buffer_data_u8_slice(
-                            glow::ARRAY_BUFFER,
-                            slice_bytes(&strip),
-                            glow::STREAM_DRAW,
-                        );
-                        gl.begin_query(glow::SAMPLES_PASSED, flares.queries[0]);
-                        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                        gl.end_query(glow::SAMPLES_PASSED);
-                        // As `sprite_occlusion`: the core entry point, no
-                        // query buffer bound, so the offset is the destination.
-                        let mut samples = 0_u64;
-                        let result = &raw mut samples as usize;
-                        gl.get_query_parameter_u64_with_offset(
-                            flares.queries[0],
-                            glow::QUERY_RESULT,
-                            result,
-                        );
+                        // The last count that came back, 0 before the first.
+                        let samples = occlusion
+                            .sample(&mut backend, index, 1, |queries| {
+                                gl.buffer_data_u8_slice(
+                                    glow::ARRAY_BUFFER,
+                                    slice_bytes(&strip),
+                                    glow::STREAM_DRAW,
+                                );
+                                gl.begin_query(glow::SAMPLES_PASSED, queries[0]);
+                                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                                gl.end_query(glow::SAMPLES_PASSED);
+                            })
+                            .map_or(0, |counts| counts[0]);
                         (samples as f32, patch.expected)
                     });
                 let visibility = at.visibility(passed);
@@ -175,33 +181,44 @@ impl H4Game {
                     drawn.push((index, draws));
                 }
             }
-            core.sprite_gl = Some(Some(flares));
+            core.sprite_gl = Tried::Made(flares);
             gl.color_mask(true, true, true, false);
             gl.disable(glow::DEPTH_TEST);
-            if drawn.is_empty() {
-                return;
-            }
-            let linked = state.with_program(core, gl, &pass, |state, this, program| {
+            // Whether or not any flare draws, or its program links, the
+            // patches' program and vertex array are put back below.
+            let _ = (!drawn.is_empty()).then(|| state.with_program(core, gl, &pass, |state, this, program| {
                 // `draw_textured_screen_quad`'s corners and texture coordinates.
-                let (vertex_array, buffer) = match self.flare_geometry {
-                    Some(geometry) => geometry,
-                    None => {
-                        let (Ok(vertex_array), Ok(buffer)) =
-                            (gl.create_vertex_array(), gl.create_buffer())
-                        else {
-                            return;
-                        };
-                        self.flare_geometry = Some((vertex_array, buffer));
-                        (vertex_array, buffer)
-                    }
+                if self.flare_geometry.is_none() {
+                    let (Ok(vertex_array), Ok(buffer)) =
+                        (gl.create_vertex_array(), gl.create_buffer())
+                    else {
+                        return;
+                    };
+                    self.flare_geometry = Some(FlareGeometry {
+                        vertex_array,
+                        buffer,
+                        laid_out_for: None,
+                    });
+                }
+                let Some(geometry) = self.flare_geometry.as_mut() else {
+                    return;
                 };
-                gl.bind_vertex_array(Some(vertex_array));
+                let buffer = geometry.buffer;
+                gl.bind_vertex_array(Some(geometry.vertex_array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                for (attribute, offset) in [("a_POSITION", 0), ("a_TEXCOORD0", 8)] {
-                    if let Some(location) = gl.get_attrib_location(program.program, attribute) {
-                        gl.enable_vertex_attrib_array(location);
-                        gl.vertex_attrib_pointer_f32(location, 2, glow::FLOAT, false, 16, offset);
+                // The attributes are the vertex array's own: laid out once
+                // for each pass and program, not every frame.
+                let laid_out = geometry.laid_out_for.as_ref().is_some_and(|(known, linked)| {
+                    std::sync::Arc::ptr_eq(known, &pass) && *linked == program.program
+                });
+                if !laid_out {
+                    for (attribute, offset) in [("a_POSITION0", 0), ("a_TEXCOORD0", 8)] {
+                        if let Some(location) = gl.get_attrib_location(program.program, attribute) {
+                            gl.enable_vertex_attrib_array(location);
+                            gl.vertex_attrib_pointer_f32(location, 2, glow::FLOAT, false, 16, offset);
+                        }
                     }
+                    geometry.laid_out_for = Some((std::sync::Arc::clone(&pass), program.program));
                 }
                 gl.use_program(Some(program.program));
                 // `set_alpha_blend_mode(1)`: added.
@@ -212,10 +229,9 @@ impl H4Game {
                     .targets
                     .as_ref()
                     .map_or([1, 1], |targets| targets.size);
-                let textures = this.slots[slot].flare_textures.clone();
                 let first = frame.preview.gen3.flares.len();
                 for (index, draws) in drawn {
-                    let images = textures.get(first + index);
+                    let images = this.slots[slot].flare_images(first + index);
                     for draw in draws {
                         let Some(texture) = images
                             .and_then(|images| images.get(draw.image))
@@ -258,11 +274,11 @@ impl H4Game {
                                 // `c_surface::get_alpha_multiplier`: 1 here.
                                 "ps_scale" => floats([1.0; 4]),
                                 other => {
-                                    super::super::lighting::h4_frame_values(frame, other, size, 0.0)
+                                    crate::app::model_preview::h4::lighting::h4_frame_values(frame, other, size, 0.0)
                                 }
                             };
                             if let Some(value) = value {
-                                super::super::super::gen3::pipeline::set_value(
+                                crate::app::model_preview::gen3::pipeline::set_value(
                                     gl,
                                     location.as_ref(),
                                     ty,
@@ -284,10 +300,7 @@ impl H4Game {
                         }
                     }
                 }
-            });
-            if linked.is_none() {
-                return;
-            }
+            }));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             gl.use_program(Some(core.program));

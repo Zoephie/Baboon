@@ -77,11 +77,9 @@ pub(in crate::app) fn register<R>(ui: &Ui, site: egui::Id, output: &egui::scroll
     if !rect.is_positive() || !axes.any() { return; }
     let target = Target { site, rect, axes, limit, offset: output.state.clamped_offset(),
         hovered: ui.rect_contains_pointer(rect) };
-    ui.data_mut(|data| {
-        let mut targets = data.get_temp::<Vec<Target>>(targets_id()).unwrap_or_default();
-        targets.push(target);
-        data.insert_temp(targets_id(), targets);
-    });
+    // Pushed in place: copying the list out and back for each scroll area
+    // cost a clone of every target drawn before it, every frame.
+    ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<Target>>(targets_id()).push(target));
 }
 
 pub(in crate::app) fn install(ctx: &egui::Context) {
@@ -271,9 +269,7 @@ mod tests {
 
         fn settle(&mut self) { for _ in 0..8 { self.frame(vec![]); } }
         fn pointer(&mut self, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
-            self.frame(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton {
-                pos: at, button, pressed, modifiers: Default::default(),
-            }]);
+            self.frame(vec![egui::Event::PointerMoved(at), crate::app::loose_fixture::pointer_button(at, button, pressed)]);
         }
         fn click(&mut self, at: egui::Pos2, button: egui::PointerButton) {
             self.pointer(at, button, true);

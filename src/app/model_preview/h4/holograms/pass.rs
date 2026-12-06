@@ -1,17 +1,21 @@
 //! The hologram pass: the screen maps uploaded and the hologram drawn.
 
-use super::super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch, clip_position};
-use super::super::lighting::h4_frame_values;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, common::camera::clip_position,
+};
+use crate::app::model_preview::h4::lighting::h4_frame_values;
 use super::screen::{
-    H4Holograms, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
+    H4Holograms, HologramCamera, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
     set_alpha_blend_max,
 };
 use super::{
-    DrawnObject, Gen3Material, Gen3Pass, Gen3State, Gen3Value, H4BloomSettings, H4Draw, H4Game,
+    BloomPicture, DrawnObject, Gen3Material, Gen3Pass, Gen3State, Gen3Value, H4BloomSettings, H4Draw, H4Game,
     H4HologramPost, H4ScreenMaterial, camera_view_frame, gen3_set_cull, set_value,
     upload_image_linear,
 };
 use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::texture::{SamplerFallbacks, bind_sampler};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 use std::collections::HashMap;
@@ -24,6 +28,10 @@ impl H4Game {
     /// `window` of the held hologram bloom `held`, copied into a target of
     /// `size` for the combine to read at its own places. Leaves `framebuffer`
     /// bound.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn hologram_window_of(
         &mut self,
         gl: &glow::Context,
@@ -35,29 +43,40 @@ impl H4Game {
     ) -> Option<glow::NativeTexture> {
         use crate::app::model_preview::gl::target::{ColorTarget, Sampling, Texels};
         unsafe {
-            if self.hologram_window.as_ref().is_none_or(|(_, target)| target.size != size) {
-                let program = match self.hologram_window.take() {
+            if self.pane.hologram_window.as_ref().is_none_or(|(_, target)| target.size != size) {
+                let program = match self.pane.hologram_window.take() {
                     Some((program, old)) => {
                         old.delete(gl);
                         program
                     }
-                    None => crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    None => crate::app::model_preview::gl::program::Linked::new(
+                        crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    ),
                 };
-                let target = ColorTarget::new(gl, size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)?;
-                self.hologram_window = Some((program, target));
+                // The program lives beside its target; with no target it is
+                // deleted rather than dropped, so a failing allocation does
+                // not leak a program every frame.
+                let Some(target) =
+                    ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)
+                else {
+                    gl.delete_program(program.program);
+                    return None;
+                };
+                self.pane.hologram_window = Some((program, target));
             }
-            let (program, target) = self.hologram_window.as_ref()?;
+            let (program, target) = self.pane.hologram_window.as_ref()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(0, 0, size[0], size[1]);
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::SCISSOR_TEST);
-            gl.use_program(Some(*program));
+            gl.use_program(Some(program.program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(held));
-            gl.uniform_1_i32(gl.get_uniform_location(*program, "source").as_ref(), 0);
-            gl.uniform_4_f32_slice(gl.get_uniform_location(*program, "window").as_ref(), &window);
-            gl.uniform_2_f32(gl.get_uniform_location(*program, "size").as_ref(), size[0] as f32, size[1] as f32);
+            // Each looked up once for the program's life (`Linked`).
+            gl.uniform_1_i32(program.location(gl, "source").as_ref(), 0);
+            gl.uniform_4_f32_slice(program.location(gl, "window").as_ref(), &window);
+            gl.uniform_2_f32(program.location(gl, "size").as_ref(), size[0] as f32, size[1] as f32);
             gl.bind_vertex_array(Some(vertices));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -68,18 +87,20 @@ impl H4Game {
     /// `RenderHolograms`' generate pass, after the albedo (`c_player_view::render`
     /// X360 0x82A3B5F4): the holograms into their own surface, then its bloom
     /// and `final_combine_hologram`. `scene` holds the depth to test against.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn generate_holograms(
         &mut self,
-        core: &mut RenderCore,
-        state: &mut Gen3State,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
-        holograms: &[(RenderModelPreviewBatch, Arc<Gen3Material>)],
+        cx: &mut Gen3Cx<'_>,
+        holograms: &[crate::app::model_preview::gen3::render::Gen3Batch],
         scene: glow::NativeFramebuffer,
         size: [i32; 2],
     ) -> Option<HologramPicture> {
+        let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);
+        let core: &mut RenderCore = cx.core;
+        let state: &mut Gen3State = cx.state;
         let (first, material) = holograms.first()?;
         let post = Arc::clone(material.h4()?.post()?);
         let owner = frame
@@ -124,25 +145,28 @@ impl H4Game {
             center,
             radius,
             window,
-            view.right,
-            view.up,
-            inside,
-            vertical_fov,
-            size,
+            HologramCamera {
+                right: view.right,
+                up: view.up,
+                inside,
+                vertical_fov,
+                size,
+            },
         )?;
         unsafe {
             if self
+                .pane
                 .surfaces
                 .as_ref()
                 .is_none_or(|holograms| holograms.size != size)
             {
-                if let Some(old) = self.surfaces.take() {
+                if let Some(old) = self.pane.surfaces.take() {
                     old.delete(gl);
                 }
-                self.surfaces = H4Holograms::new(gl, size);
+                self.pane.surfaces = H4Holograms::new(gl, size);
             }
             let (color, framebuffer, combined_framebuffer) = {
-                let holograms = self.surfaces.as_ref()?;
+                let holograms = self.pane.surfaces.as_ref()?;
                 (
                     holograms.color,
                     holograms.framebuffer,
@@ -164,7 +188,7 @@ impl H4Game {
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             // `handle_object_part`: what sorts after the bloom (layer 3)
             // waits for it.
-            let post_bloom = |material: &Gen3Material| material.sort_layer == 3;
+            let post_bloom = |material: &Gen3Material| material.sort_layer == crate::app::model_preview::common::sprites::GlobalSortLayer::PostPass;
             // Pass 0, "hologram opaque": depth written, back faces culled,
             // no blending.
             gl.disable(glow::BLEND);
@@ -172,32 +196,33 @@ impl H4Game {
             gl.depth_func(glow::LEQUAL);
             gl.depth_mask(true);
             gen3_set_cull(gl, frame);
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
                 Some(H4Draw::HologramOpaque);
             for (batch, material) in holograms
                 .iter()
                 .filter(|(_, material)| !post_bloom(material))
             {
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             // Mode 1 (`g_disableHologramOrderIndependentTransparency`, the
             // default) then draws pass 2, "hologram blend": blended holograms
-            // alone, tested but not written, through `alpha_blend_max`.
+            // whose own blend is not opaque, tested but not written, through
+            // `alpha_blend_max`.
             gl.enable(glow::BLEND);
             set_alpha_blend_max(gl);
             gl.depth_mask(false);
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
                 Some(H4Draw::HologramBlend);
             for (batch, material) in holograms.iter().filter(|(_, material)| {
                 !post_bloom(material)
-                    && material
-                        .h4()
-                        .is_some_and(|submit| submit.is_blended_hologram())
+                    && material.h4().is_some_and(|submit| {
+                        submit.is_blended_hologram() && submit.hologram_blend().is_some()
+                    })
             }) {
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
-            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.blend_equation(glow::FUNC_ADD);
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
@@ -205,42 +230,60 @@ impl H4Game {
             // bloom the whole picture's draw built.
             let vertices = state.empty_array(gl);
             let bloom = if core.held_bloom {
-                let held = self.held_hologram_bloom;
+                let held = self.pane.held_hologram_bloom;
                 let window = core.bloom_window;
                 held.and_then(|held| self.hologram_window_of(gl, vertices, held, window, size, framebuffer))
             } else {
-                if self.hologram_bloom.is_none() {
-                    self.hologram_bloom =
-                        super::super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
+                if self.pane.hologram_bloom.is_none() {
+                    self.pane.hologram_bloom =
+                        crate::app::model_preview::h4::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
                 }
                 let settings = H4BloomSettings::hologram(screen.bloom_scale);
-                let bloom = self
-                    .hologram_bloom
-                    .as_mut()?
-                    .build(gl, vertices, framebuffer, color, size, None, &settings);
-                self.held_hologram_bloom = bloom;
+                let Some(hologram_bloom) = self.pane.hologram_bloom.as_mut() else {
+                    // No bloom program: what the passes above changed is put
+                    // back, as the end of this draw does, before giving up.
+                    gl.depth_mask(true);
+                    gl.enable(glow::DEPTH_TEST);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene));
+                    gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
+                    return None;
+                };
+                let bloom =
+                    hologram_bloom.build(
+                        gl,
+                        vertices,
+                        BloomPicture {
+                            scene: framebuffer,
+                            accumulation: color,
+                            size,
+                        },
+                        None,
+                        &settings,
+                    );
+                self.pane.held_hologram_bloom = bloom;
                 bloom
             };
-            // Pass 3, "hologram postbloom": layer 3, by its own blend.
+            // Pass 3, "hologram postbloom": layer 3 under its own baked blend,
+            // tested but not written, back faces culled, unclipped; a layer-3
+            // hologram whose own blend is opaque draws nothing
+            // (`handle_object_part`, X360 0x83B2EB80).
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(x0, y0, x1 - x0, y1 - y0);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             gl.enable(glow::DEPTH_TEST);
-            for (batch, material) in holograms
-                .iter()
-                .filter(|(_, material)| post_bloom(material))
-            {
-                let blends =
-                    material.blend != super::super::super::gen3::shaders::Gen3Blend::Opaque;
-                if blends {
-                    gl.enable(glow::BLEND);
-                    super::super::super::gen3::pipeline::gen3_set_blend(gl, material.blend);
-                } else {
-                    gl.disable(glow::BLEND);
-                }
-                gl.depth_mask(!blends);
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+            gl.depth_mask(false);
+            gen3_set_cull(gl, frame);
+            gl.enable(glow::BLEND);
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw =
+                Some(H4Draw::HologramPostBloom);
+            for (batch, material) in holograms.iter().filter(|(_, material)| post_bloom(material)) {
+                let Some(blend) = material.h4().and_then(|submit| submit.hologram_blend()) else {
+                    continue;
+                };
+                crate::app::model_preview::gen3::pipeline::gen3_set_blend(gl, blend);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
+            crate::app::model_preview::h4::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.disable(glow::BLEND);
             gl.color_mask(true, true, true, true);
             // `postprocess_final_composite(22)` into `_surface_hologram_temp`.
@@ -274,18 +317,14 @@ impl H4Game {
                 ("ps_surface_sampler_texture", Some(color)),
                 ("ps_bloom_sampler_texture", bloom.or(core.black_flat)),
             ];
-            self.screen_pass(
-                core,
-                state,
-                gl,
-                frame,
-                &post,
-                &post.combine,
+            let pass = ScreenPass {
+                post: &post,
+                material: &post.combine,
                 owner,
-                &engine,
-                &textures,
-                size,
-            );
+                engine: &engine,
+                targets: &textures,
+            };
+            self.screen_pass(core, state, gl, frame, pass, size);
             gl.disable(glow::SCISSOR_TEST);
             gl.depth_mask(true);
             gl.enable(glow::DEPTH_TEST);
@@ -302,23 +341,26 @@ impl H4Game {
 
     /// `hologram_apply_callback` (X360 0x83AF4CF0): `hologram_composite` over
     /// the crop into the scene's light, premultiplied (blend mode 5), with no
-    /// depth. Leaves the blend as it found it off.
-    #[allow(clippy::too_many_arguments)]
+    /// depth. Leaves the blend off, as it found it, and depth writes off for
+    /// the caller's next draw to set.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn composite_holograms(
         &mut self,
-        core: &mut RenderCore,
-        state: &mut Gen3State,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        cx: &mut Gen3Cx<'_>,
         picture: &HologramPicture,
         size: [i32; 2],
     ) {
-        let Some(combined) = self.surfaces.as_ref().map(|holograms| holograms.combined) else {
+        let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);
+        let core: &mut RenderCore = cx.core;
+        let state: &mut Gen3State = cx.state;
+        let Some(combined) = self.pane.surfaces.as_ref().map(|holograms| holograms.combined) else {
             return;
         };
         unsafe {
-            use super::super::lighting::{H4_FILMIC_CURVE, h4_filmic_params};
+            use crate::app::model_preview::h4::lighting::{H4_FILMIC_CURVE, h4_filmic_params};
             let view_inverse = h4_filmic_params(H4_FILMIC_CURVE, true);
             let [x0, y0, x1, y1] = picture.screen.crop;
             gl.enable(glow::SCISSOR_TEST);
@@ -338,18 +380,15 @@ impl H4Game {
             ];
             let textures = [("source_samplerTexture", Some(combined))];
             let post = Arc::clone(&picture.post);
-            self.screen_pass(
-                core,
-                state,
-                gl,
-                frame,
-                &post,
-                &post.composite,
-                picture.owner,
-                &engine,
-                &textures,
-                size,
-            );
+            let screen = ScreenPass {
+                post: &post,
+                material: &post.composite,
+                owner: picture.owner,
+                engine: &engine,
+                targets: &textures,
+            };
+            self.screen_pass(core, state, gl, frame, screen, size);
+            gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
             gl.enable(glow::DEPTH_TEST);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
@@ -359,52 +398,56 @@ impl H4Game {
     /// One screen material's pass over the picture: the engine's values
     /// first, then the frame's, then the material's functions on `owner`'s
     /// values, then its bake.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn screen_pass(
         &mut self,
         core: &mut RenderCore,
         state: &mut Gen3State,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-        post: &Arc<H4HologramPost>,
-        material: &H4ScreenMaterial,
-        owner: u8,
-        engine: &[(&str, Gen3Value)],
-        targets: &[(&str, Option<glow::NativeTexture>)],
+        screen: ScreenPass<'_>,
         size: [i32; 2],
     ) {
+        let ScreenPass {
+            post,
+            material,
+            owner,
+            engine,
+            targets,
+        } = screen;
         unsafe {
-            let holograms = self.surfaces.as_mut().expect("the hologram surfaces");
-            if !uploaded_from(holograms.uploaded.as_ref().map(|(known, _)| known), post) {
-                for texture in holograms
-                    .uploaded
-                    .take()
-                    .into_iter()
-                    .flat_map(|(_, map)| map.into_values())
-                {
-                    gl.delete_texture(texture);
-                }
-                let mut map = HashMap::new();
-                for screen in [&post.combine, &post.composite] {
-                    for texture in &screen.textures {
-                        if let Some(uploaded) = upload_image_linear(
-                            gl,
-                            &texture.image,
-                            texture.texels,
-                            texture.mips.as_deref().map(Vec::as_slice),
-                            texture.sampler,
-                        ) {
-                            map.insert(texture.uniform.clone(), uploaded);
+            let holograms = self.pane.surfaces.as_mut().expect("the hologram surfaces");
+            holograms.uploaded.get_or_upload(
+                Some(post),
+                |post| {
+                    let mut maps = [HashMap::new(), HashMap::new()];
+                    for (map, screen) in maps.iter_mut().zip([&post.combine, &post.composite]) {
+                        for texture in &screen.textures {
+                            if let Some(uploaded) = upload_image_linear(
+                                gl,
+                                &texture.image,
+                                texture.texels,
+                                texture.mips.as_deref(),
+                                texture.sampler,
+                            ) {
+                                map.insert(texture.uniform.clone(), uploaded);
+                            }
                         }
                     }
-                }
-                holograms.uploaded = Some((post.clone(), map));
-            }
-            let uploaded = holograms
-                .uploaded
-                .as_ref()
-                .map(|(_, map)| map.clone())
-                .unwrap_or_default();
+                    maps
+                },
+                |old| {
+                    for texture in old.into_iter().flat_map(HashMap::into_values) {
+                        gl.delete_texture(texture);
+                    }
+                },
+            );
+            // This material's own bitmaps, borrowed for the draw.
+            let which = usize::from(std::ptr::eq(material, &post.composite));
+            let uploaded = holograms.uploaded.get().map(|maps| &maps[which]);
             let pass: &Arc<Gen3Pass> = &material.pass;
             state.with_program(core, gl, pass, |state, this, program| {
                 gl.use_program(Some(program.program));
@@ -435,15 +478,20 @@ impl H4Game {
                         set_value(gl, location.as_ref(), ty, &value);
                     }
                 }
-                for (unit, (name, _)) in pass.textures.iter().enumerate() {
+                let fallbacks = SamplerFallbacks {
+                    flat: this.placeholder,
+                    cube: this.black_cube,
+                    volume: this.black_volume,
+                    array: this.black_array,
+                };
+                for (unit, (name, kind)) in pass.textures.iter().enumerate() {
                     gl.active_texture(glow::TEXTURE0 + unit as u32);
                     let texture = targets
                         .iter()
                         .find(|(known, _)| known == name)
                         .map(|(_, texture)| *texture)
-                        .unwrap_or_else(|| uploaded.get(name).copied())
-                        .or(this.placeholder);
-                    gl.bind_texture(glow::TEXTURE_2D, texture);
+                        .unwrap_or_else(|| uploaded.and_then(|map| map.get(name).copied()));
+                    bind_sampler(gl, *kind, texture, fallbacks);
                     gl.uniform_1_i32(program.location(gl, name).as_ref(), unit as i32);
                 }
                 gl.active_texture(glow::TEXTURE0);
@@ -454,8 +502,15 @@ impl H4Game {
     }
 }
 
-/// Whether the uploaded bitmaps are `post`'s: the same post, not one equal to
-/// it, since another load's can differ after an edit.
-pub(super) fn uploaded_from<T>(held: Option<&Arc<T>>, post: &Arc<T>) -> bool {
-    held.is_some_and(|held| Arc::ptr_eq(held, post))
+/// One screen material's pass of a hologram's post: the post, which of its
+/// materials (`combine` or `composite`), the object whose values its
+/// functions read (`owner`), and the engine's values and targets, which go
+/// before the frame's and the material's own.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ScreenPass<'a> {
+    pub(in crate::app::model_preview) post: &'a Arc<H4HologramPost>,
+    pub(in crate::app::model_preview) material: &'a H4ScreenMaterial,
+    pub(in crate::app::model_preview) owner: u8,
+    pub(in crate::app::model_preview) engine: &'a [(&'a str, Gen3Value)],
+    pub(in crate::app::model_preview) targets: &'a [(&'a str, Option<glow::NativeTexture>)],
 }

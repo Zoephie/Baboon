@@ -1,15 +1,4 @@
-use super::pass::*;
 use super::*;
-use std::sync::Arc;
-
-#[test]
-fn a_new_loads_post_uploads_again_but_the_same_post_does_not() {
-    let held = Arc::new(0u8);
-    assert!(uploaded_from(Some(&held), &held.clone()));
-    // A later load reads an equal post into a new allocation.
-    assert!(!uploaded_from(Some(&held), &Arc::new(0u8)));
-    assert!(!uploaded_from(None, &held));
-}
 
 /// The sphere rides node 0 and shrinks with node 1's scale: at rest it is
 /// the offset from node 0's bind place; posed half size and moved up, the
@@ -55,17 +44,24 @@ fn ahead(point: [f32; 3]) -> Option<([f32; 2], f32)> {
     })
 }
 
+/// A camera looking along y with z up, through a 1 radian lens.
+fn camera(inside: bool, size: [i32; 2]) -> HologramCamera {
+    HologramCamera {
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        inside,
+        vertical_fov: 1.0,
+        size,
+    }
+}
+
 #[test]
 fn coverage_is_the_spheres_box_with_the_games_top_as_gl_y() {
     let screen = hologram_screen(
         [0.0, 10.0, 0.0],
         1.0,
         ahead,
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-        false,
-        1.0,
-        [200, 100],
+        camera(false, [200, 100]),
     )
     .unwrap();
     assert_eq!(
@@ -91,11 +87,7 @@ fn the_camera_inside_takes_the_whole_picture_and_off_screen_takes_none() {
         [0.0, 10.0, 0.0],
         1.0,
         ahead,
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-        true,
-        1.0,
-        [200, 100],
+        camera(true, [200, 100]),
     )
     .unwrap();
     assert_eq!(
@@ -108,11 +100,7 @@ fn the_camera_inside_takes_the_whole_picture_and_off_screen_takes_none() {
             [0.0, 10.0, 0.0],
             1.0,
             aside,
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            false,
-            1.0,
-            [200, 100]
+            camera(false, [200, 100])
         )
         .is_none()
     );
@@ -128,11 +116,7 @@ fn the_bloom_grows_with_distance_past_where_it_starts() {
             [0.0, 10.0, 0.0],
             1.0,
             point,
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            false,
-            1.0,
-            [200, 720],
+            camera(false, [200, 720]),
         )
         .map(|screen| screen.bloom_scale)
     };

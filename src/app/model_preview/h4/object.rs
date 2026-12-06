@@ -1,8 +1,10 @@
 //! What a Halo 4 object reads of itself when it opens.
 
-use super::super::common::marker::own_marker_frame;
-use super::super::load::{LoadCx, feature_into};
-use super::super::{ModelPreviewData, RenderModelPreviewMarker, TagReader};
+use crate::app::model_preview::common::marker::own_marker_frame;
+use crate::app::model_preview::load::{LoadCx, feature_into};
+use crate::app::model_preview::{
+    data::{ModelPreviewData, RenderModelPreviewMarker}, load::TagReader,
+};
 use blam_tags::TagFile;
 
 /// A Halo 4 object's `bounding offset` and `bounding radius`
@@ -10,7 +12,7 @@ use blam_tags::TagFile;
 pub(in crate::app::model_preview) fn read_h4_bounding_sphere(
     object: &TagFile,
 ) -> Option<([f32; 3], f32)> {
-    let holder = super::super::common::fields::object_block(object, "bounding radius")?;
+    let holder = crate::app::model_preview::common::fields::object_block(object, "bounding radius")?;
     let radius = holder.read_real("bounding radius")?;
     let offset = match holder
         .field("bounding offset")
@@ -27,9 +29,9 @@ pub(in crate::app::model_preview) fn read_h4_bounding_sphere(
 /// four the object has (`object_get_change_color` answers for each index
 /// below the block's count).
 pub(in crate::app::model_preview) fn read_h4_change_color_count(object: &TagFile) -> u8 {
-    let holder = super::super::common::fields::object_block(object, "change colors");
+    let holder = crate::app::model_preview::common::fields::object_block(object, "change colors");
     let count = holder.map_or(0, |holder| {
-        super::super::common::fields::elements(holder, "change colors").len()
+        crate::app::model_preview::common::fields::elements(holder, "change colors").len()
     });
     count.min(4) as u8
 }
@@ -53,28 +55,10 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
         preview.h4.shadow_caster = super::shadow::h4_shadow_caster(model_tag);
     }
     // The unit's markers its IK sets and chains place.
-    let own = |frame: &crate::app::model_preview::common::marker::MarkerFrame| {
-        (frame.axes, frame.position)
-    };
-    preview.gen3.ik_markers = super::super::animation::ik::solve::ik_markers(
-        preview,
-        super::super::animation::ik::solve::IkHolder::Unit,
-        own,
-        None,
-    );
-    let markers = preview.markers.clone();
+    let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
-    let center =
-        std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
     feature_into(notes, "its antennas and cloth", preview, |preview| {
-        let cx = LoadCx {
-            reader,
-            object: model_tag,
-            owner: 0,
-            markers: &markers,
-            frame: &frame,
-            name: None,
-        };
+        let cx = LoadCx::own(reader, model_tag, &markers, &frame);
         super::attached::read_h4_attached_features(&cx, center, preview);
     });
 }

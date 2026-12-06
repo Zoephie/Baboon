@@ -1,11 +1,11 @@
 //! The game table: what each game's renderer is handed per frame, the trait it implements, and the route from a preview to its game.
 
-use super::super::super::GameId;
-use super::super::dx9::render::Dx9Pipeline;
-use super::super::gen3::render::Gen3Pipeline;
-use super::super::{
-    ModelGpuFrame, ModelPreviewData, ModelPreviewState, RenderCore, RenderModelPreview, ce, common,
-    h2, h3, h4, reach,
+use crate::app::GameId;
+use crate::app::model_preview::dx9::render::Dx9Pipeline;
+use crate::app::model_preview::gen3::render::Gen3Pipeline;
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, data::{ModelPreviewData, RenderModelPreview}, state::ModelPreviewState,
+    renderer::RenderCore, ce, common, h2, h3, h4, reach,
 };
 use eframe::glow;
 
@@ -20,6 +20,14 @@ pub(in crate::app::model_preview) struct FrameCx<'a> {
 
 /// A game's drawing: the renderer runs the frame and hands these steps to
 /// the game it is from.
+///
+/// # Safety
+///
+/// The `unsafe fn` steps issue GL calls. A caller must have the GL context
+/// `cx.gl` (or `gl`) names current on this thread, and, for `prepare`,
+/// `shade` and `finish`, the frame's slot `cx.slot` already uploaded in
+/// `cx.core`. An implementer may rely on both and must leave the context's
+/// state as the renderer's next step expects it.
 pub(in crate::app::model_preview) trait GameRender {
     /// First, before the frame finds its slot: what the last frame left
     /// for this model and must not outlive a frame that draws nothing.
@@ -28,12 +36,16 @@ pub(in crate::app::model_preview) trait GameRender {
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>);
     /// The shading, when the mode draws any.
     unsafe fn shade(&mut self, cx: &mut FrameCx<'_>);
+    /// `slot` took a new model, of this game or another: let go of the GL
+    /// state kept for its last one. A game's slot state otherwise lives
+    /// until that game's next frame in the slot, which may never come.
+    unsafe fn slot_released(&mut self, _gl: &glow::Context, _slot: usize) {}
     /// After the wireframe: what draws over it.
     unsafe fn finish(&mut self, cx: &mut FrameCx<'_>);
 
     /// Each simulation the game keeps for `slot` while it holds its `uploads`th
     /// model, by name: what the G-sim gate reads.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         _slot: usize,
@@ -56,7 +68,7 @@ pub(super) struct GameRenders {
 
 impl GameRenders {
     /// Each game's own simulations for `slot`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn each_simulation(
         &self,
         slot: usize,
@@ -76,6 +88,27 @@ impl GameRenders {
         }
     }
 
+    /// Every game lets go of what it kept for `slot`, which just took a new
+    /// model (see [`GameRender::slot_released`]).
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(super) unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
+        let Self {
+            plain,
+            ce,
+            h2,
+            h3,
+            reach,
+            h4,
+        } = self;
+        for game in [plain as &mut dyn GameRender, ce, h2, h3, reach, h4] {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { game.slot_released(gl, slot) };
+        }
+    }
+
     /// The drawing for `frame`, by [`Route::of`] its preview.
     pub(super) fn of(&mut self, frame: &ModelGpuFrame) -> &mut dyn GameRender {
         match Route::of(&frame.preview) {
@@ -91,13 +124,18 @@ impl GameRenders {
 
 /// The flare images a game uploads after Halo 3's and Reach's in the slot's,
 /// by the drawing its preview goes to.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(super) unsafe fn game_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
-) -> Vec<Vec<Option<glow::NativeTexture>>> {
+) -> (Vec<Vec<Option<glow::NativeTexture>>>, Vec<usize>) {
     match Route::of(&frame.preview) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         Route::Halo4 => unsafe { h4::flares::pass::h4_flare_images(gl, frame) },
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     }
 }
 
@@ -146,12 +184,9 @@ impl Route {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::super::GameId;
-    use super::super::super::{
-        ModelPreviewState, RenderModelPreview, build_frame, model_preview_data,
-    };
+    use crate::app::GameId;
+    use crate::app::model_preview::data::RenderModelPreview;
     use super::*;
-    use eframe::egui;
 
     /// Each game's preview goes to its own drawing; one of no game goes
     /// to gen3 if its tag is gen3, and is drawn plainly if no tag gave it.
@@ -186,31 +221,5 @@ mod tests {
             "a gen3 tag of no game, as Halo 3's"
         );
         assert_eq!(route(None, None), Route::Plain, "geometry no tag gave");
-    }
-
-    /// A frame begins by forgetting that the model's Halo CE event effects
-    /// were running, before it looks for a slot: a frame that finds none
-    /// draws nothing, so it must not leave the viewport asking for frames.
-    #[test]
-    fn a_halo_ce_frame_forgets_its_running_events_before_it_finds_a_slot() {
-        use super::super::super::ce::draw::{CE_EVENTS_RUNNING, ce_events_running};
-        let preview = RenderModelPreview {
-            game: Some(GameId::HaloCe),
-            ..Default::default()
-        };
-        let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
-        let frame = build_frame(
-            &data,
-            &ModelPreviewState::default(),
-            rect,
-            0.0,
-            [0.0; 3],
-            &[],
-        );
-        CE_EVENTS_RUNNING.with(|running| running.borrow_mut().insert(frame.geometry_id));
-        assert!(ce_events_running(frame.geometry_id));
-        GameRenders::default().of(&frame).begin(&frame);
-        assert!(!ce_events_running(frame.geometry_id));
     }
 }

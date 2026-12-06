@@ -3,8 +3,8 @@
 //! setup_default_lighting(true)` leaves in the constants (X360 0x82A72368,
 //! MCC `sub_1408C3E60`), exposure, and the final composite.
 
-use super::super::gen3::shaders::Gen3Value;
-use super::super::{ModelGpuFrame, TagReader};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::{frame::ModelGpuFrame, load::TagReader};
 
 /// `s_dual_vmf_basis::SetDefaultLighting` (X360 0x82A3CF50, MCC
 /// `sub_1408E6B70`, the same immediates): two linear-SH lobes, the direct one
@@ -148,7 +148,7 @@ pub(in crate::app::model_preview) fn h4_turned_vmf(to_camera: [f32; 3]) -> [[f32
 }
 
 /// A Halo 4 engine constant's value for an object here, by name.
-/// Halo 4's [`FrameValues`](super::super::gen3::pipeline::FrameValues):
+/// Halo 4's [`FrameValues`](crate::app::model_preview::gen3::pipeline::FrameValues):
 /// its engine constants have names of their own, and none fall back to
 /// Halo 3's.
 pub(in crate::app::model_preview) fn h4_frame_values(
@@ -158,7 +158,7 @@ pub(in crate::app::model_preview) fn h4_frame_values(
     _stops: f32,
 ) -> Option<Gen3Value> {
     if name == "ps_lighting_constants" && frame.light_follows_camera {
-        let camera = super::super::gen3::pipeline::camera_to_world(frame);
+        let camera = crate::app::model_preview::gen3::pipeline::camera_to_world(frame);
         let backward = [camera[2], camera[6], camera[10]];
         return Some(Gen3Value::FloatArray(h4_turned_vmf(backward).to_vec()));
     }
@@ -213,19 +213,19 @@ pub(in crate::app::model_preview) fn h4_frame_value(name: &str) -> Option<Gen3Va
 /// (`c_player_view::setup_camera_fx_parameters`, X360 0x82B704C8).
 pub(in crate::app::model_preview) fn read_h4_color_grading(
     reader: &TagReader,
-) -> Option<super::super::gen3::materials::Gen3Bitmap> {
+) -> Option<crate::app::model_preview::gen3::materials::Gen3Bitmap> {
     let settings = reader
-        .load("globals\\defaults\\default", "camera_fx_settings", b"cfxs")
+        .load("globals\\defaults\\default", "camera_fx_settings", *b"cfxs")
         .ok()?;
     let grading = settings.root().descend("color_grading")?;
     let path = grading
         .read_tag_ref_path("color grading texture")
         .filter(|path| !path.is_empty())?;
-    super::super::gen3::materials::read_gen3_bitmap(
+    crate::app::model_preview::gen3::materials::read_gen3_bitmap(
         reader,
         &path,
         0,
-        crate::core::h2_pixel_shader::SamplerKind::Volume,
+        crate::core::shader_translate::SamplerKind::Volume,
     )
 }
 

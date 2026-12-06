@@ -3,6 +3,37 @@
 
 use eframe::glow::{self, HasContext};
 
+use super::current::CurrentGl;
+
+/// Where a make last failed, so a frame does not try it again until what it
+/// was made for changes: the gen3 targets at one scene size and depth
+/// renderbuffer, or a bloom's surfaces at one frame size, would otherwise be
+/// allocated and freed every frame (WP16a-22, WP16b-07).
+pub(in crate::app::model_preview) struct FailedAt<K>(Option<K>);
+
+impl<K> Default for FailedAt<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq> FailedAt<K> {
+    /// `make()` for `key`, unless it last failed for that same key; a
+    /// failure is remembered, a success forgets it.
+    pub(in crate::app::model_preview) fn make<T>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if self.0.as_ref() == Some(&key) {
+            return None;
+        }
+        let made = make();
+        self.0 = made.is_none().then_some(key);
+        made
+    }
+}
+
 /// How a target texture stores its texels: the internal format, and the
 /// format and type `tex_image_2d` is handed with no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,14 +110,16 @@ enum Object {
 }
 
 /// Everything a constructor has made so far, deleted when it is dropped
-/// unless [`Made::keep`] says the whole set was built.
+/// unless [`Made::keep`] says the whole set was built. It holds the context
+/// as [`CurrentGl`], which its calls and its `Drop` go through.
 pub(in crate::app::model_preview) struct Made<'a> {
-    gl: &'a glow::Context,
+    gl: CurrentGl<'a>,
     objects: Vec<Object>,
 }
 
 impl<'a> Made<'a> {
-    pub(in crate::app::model_preview) fn new(gl: &'a glow::Context) -> Self {
+    /// A set on a context known current.
+    pub(in crate::app::model_preview) fn current(gl: CurrentGl<'a>) -> Self {
         Self {
             gl,
             objects: Vec::new(),
@@ -95,155 +128,108 @@ impl<'a> Made<'a> {
 
     /// A texture of `size` with no contents, sampled as `sampling`. Leaves
     /// no texture bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn texture(
+    pub(in crate::app::model_preview) fn texture(
         &mut self,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
     ) -> Option<glow::NativeTexture> {
         let gl = self.gl;
-        unsafe {
-            let texture = gl.create_texture().ok()?;
-            self.objects.push(Object::Texture(texture));
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            let empty = glow::PixelUnpackData::Slice(None);
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                texels.internal as i32,
-                size[0],
-                size[1],
-                0,
-                texels.format,
-                texels.kind,
-                empty,
-            );
-            for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, name, sampling.filter as i32);
-            }
-            if sampling.clamp {
-                for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
-                }
-            }
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            Some(texture)
+        let texture = gl.create_texture()?;
+        self.objects.push(Object::Texture(texture));
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d_empty(glow::TEXTURE_2D, texels.internal, size, texels.format, texels.kind);
+        for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, sampling.filter as i32);
         }
+        if sampling.clamp {
+            for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
+            }
+        }
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Some(texture)
     }
 
     /// A renderbuffer of `size` stored as `format`. Leaves none bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn renderbuffer(
+    pub(in crate::app::model_preview) fn renderbuffer(
         &mut self,
         size: [i32; 2],
         format: u32,
     ) -> Option<glow::NativeRenderbuffer> {
         let gl = self.gl;
-        unsafe {
-            let renderbuffer = gl.create_renderbuffer().ok()?;
-            self.objects.push(Object::Renderbuffer(renderbuffer));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, format, size[0], size[1]);
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            Some(renderbuffer)
-        }
+        let renderbuffer = gl.create_renderbuffer()?;
+        self.objects.push(Object::Renderbuffer(renderbuffer));
+        gl.bind_renderbuffer(Some(renderbuffer));
+        gl.renderbuffer_storage(format, size);
+        gl.bind_renderbuffer(None);
+        Some(renderbuffer)
     }
 
     /// A framebuffer with each of `textures` at its attachment, left bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn framebuffer(
+    pub(in crate::app::model_preview) fn framebuffer(
         &mut self,
         textures: &[(u32, glow::NativeTexture)],
     ) -> Option<glow::NativeFramebuffer> {
         let gl = self.gl;
-        unsafe {
-            let framebuffer = gl.create_framebuffer().ok()?;
-            self.objects.push(Object::Framebuffer(framebuffer));
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            for (attachment, texture) in textures {
-                gl.framebuffer_texture_2d(
-                    glow::FRAMEBUFFER,
-                    *attachment,
-                    glow::TEXTURE_2D,
-                    Some(*texture),
-                    0,
-                );
-            }
-            Some(framebuffer)
+        let framebuffer = gl.create_framebuffer()?;
+        self.objects.push(Object::Framebuffer(framebuffer));
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        for (attachment, texture) in textures {
+            gl.attach_texture_2d(*attachment, *texture);
         }
+        Some(framebuffer)
     }
 
     /// A [`ColorTarget`] of `size`.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn color(
+    pub(in crate::app::model_preview) fn color(
         &mut self,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
     ) -> Option<ColorTarget> {
-        unsafe {
-            let texture = self.texture(size, texels, sampling)?;
-            let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
-            Some(ColorTarget {
-                framebuffer,
-                texture,
-                size,
-                texels,
-            })
+        let texture = self.texture(size, texels, sampling)?;
+        let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
+        // A format the driver will not draw into must fail here, as
+        // `SceneTarget::new` does, not draw nothing later.
+        if !self.complete(&[framebuffer]) {
+            return None;
         }
+        Some(ColorTarget {
+            framebuffer,
+            texture,
+            size,
+            texels,
+        })
     }
 
     /// A [`DepthTarget`] of `size`, its depth (and stencil, for a format
     /// that has one) at `attachment`, point sampled.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn depth(
+    pub(in crate::app::model_preview) fn depth(
         &mut self,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
         attachment: u32,
     ) -> Option<DepthTarget> {
-        unsafe {
-            let texture = self.texture(size, texels, sampling)?;
-            let framebuffer = self.framebuffer(&[(attachment, texture)])?;
-            self.gl.draw_buffers(&[glow::NONE]);
-            self.gl.read_buffer(glow::NONE);
-            Some(DepthTarget {
-                framebuffer,
-                texture,
-            })
-        }
+        let texture = self.texture(size, texels, sampling)?;
+        let framebuffer = self.framebuffer(&[(attachment, texture)])?;
+        self.gl.draw_buffers(&[glow::NONE]);
+        self.gl.read_buffer(glow::NONE);
+        Some(DepthTarget {
+            framebuffer,
+            texture,
+        })
     }
 
     /// Whether every one of `framebuffers` is complete. Leaves the last bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn complete(
+    pub(in crate::app::model_preview) fn complete(
         &self,
         framebuffers: &[glow::NativeFramebuffer],
     ) -> bool {
-        framebuffers.iter().all(|framebuffer| unsafe {
-            self.gl
-                .bind_framebuffer(glow::FRAMEBUFFER, Some(*framebuffer));
-            self.gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
+        framebuffers.iter().all(|framebuffer| {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*framebuffer));
+            self.gl.framebuffer_complete()
         })
     }
 
@@ -255,13 +241,12 @@ impl<'a> Made<'a> {
 
 impl Drop for Made<'_> {
     fn drop(&mut self) {
+        // The context is current: `self.gl` carries it, unwinding included.
         for object in self.objects.drain(..).rev() {
-            unsafe {
-                match object {
-                    Object::Texture(texture) => self.gl.delete_texture(texture),
-                    Object::Framebuffer(framebuffer) => self.gl.delete_framebuffer(framebuffer),
-                    Object::Renderbuffer(renderbuffer) => self.gl.delete_renderbuffer(renderbuffer),
-                }
+            match object {
+                Object::Texture(texture) => self.gl.delete_texture(texture),
+                Object::Framebuffer(framebuffer) => self.gl.delete_framebuffer(framebuffer),
+                Object::Renderbuffer(renderbuffer) => self.gl.delete_renderbuffer(renderbuffer),
             }
         }
     }
@@ -277,17 +262,15 @@ pub(in crate::app::model_preview) struct ColorTarget {
 }
 
 impl ColorTarget {
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn new(
-        gl: &glow::Context,
+    /// The target, or none (and nothing left made) when it cannot be made.
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
     ) -> Option<Self> {
-        let mut made = Made::new(gl);
-        let target = unsafe { made.color(size, texels, sampling) }?;
+        let mut made = Made::current(gl);
+        let target = made.color(size, texels, sampling)?;
         made.keep();
         Some(target)
     }
@@ -295,7 +278,8 @@ impl ColorTarget {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.texture);
@@ -311,6 +295,104 @@ pub(in crate::app::model_preview) struct DepthTarget {
     pub(in crate::app::model_preview) texture: glow::NativeTexture,
 }
 
+/// How a self shadow's targets are made: the depth map's sampling, the
+/// format and sampling of the targets between the map and the mask, and the
+/// mask's sampling.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ShadowLayout {
+    pub(in crate::app::model_preview) map: Sampling,
+    pub(in crate::app::model_preview) extra: (Texels, Sampling),
+    pub(in crate::app::model_preview) mask: Sampling,
+}
+
+/// A self shadow's targets, kept between frames: its square depth map, the
+/// `N` targets its passes draw between (a variance map's blurs), and the mask
+/// the lit pass reads.
+pub(in crate::app::model_preview) struct ShadowTargets<const N: usize> {
+    pub(in crate::app::model_preview) map: DepthTarget,
+    pub(in crate::app::model_preview) map_size: i32,
+    pub(in crate::app::model_preview) extra: [ColorTarget; N],
+    pub(in crate::app::model_preview) mask: ColorTarget,
+}
+
+impl<const N: usize> ShadowTargets<N> {
+    /// The targets, made in the order map, extra, mask, or none (and nothing
+    /// left made) when one cannot be made or drawn into.
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
+        map_size: i32,
+        mask_size: [i32; 2],
+        layout: ShadowLayout,
+    ) -> Option<Self> {
+        let mut made = Made::current(gl);
+        let square = [map_size; 2];
+        let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
+        let mut extra = Vec::with_capacity(N);
+        for _ in 0..N {
+            extra.push(made.color(square, layout.extra.0, layout.extra.1)?);
+        }
+        let mask = made.color(mask_size, Texels::RGBA8, layout.mask)?;
+        let framebuffers: Vec<_> = std::iter::once(map.framebuffer)
+            .chain(extra.iter().map(|target| target.framebuffer))
+            .chain([mask.framebuffer])
+            .collect();
+        if !made.complete(&framebuffers) {
+            return None;
+        }
+        let extra = extra.try_into().ok()?;
+        made.keep();
+        Some(Self {
+            map,
+            map_size,
+            extra,
+            mask,
+        })
+    }
+
+    /// Keeps targets for a map of `map_size` and a mask of `mask_size` in
+    /// `slot`: those held when they are those sizes, otherwise the held ones
+    /// deleted and new ones made (none when they fail; asked for again next
+    /// time).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure(
+        slot: &mut Option<Self>,
+        gl: &glow::Context,
+        map_size: i32,
+        mask_size: [i32; 2],
+        layout: ShadowLayout,
+    ) {
+        let stale = slot
+            .as_ref()
+            .is_some_and(|targets| targets.map_size != map_size || targets.mask.size != mask_size);
+        if stale && let Some(old) = slot.take() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { old.delete(gl) };
+        }
+        if slot.is_none() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            *slot = Self::new(unsafe { CurrentGl::assume_current(gl) }, map_size, mask_size, layout);
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            gl.delete_framebuffer(self.map.framebuffer);
+            gl.delete_texture(self.map.texture);
+            for target in self.extra {
+                target.delete(gl);
+            }
+            self.mask.delete(gl);
+        }
+    }
+}
+
 /// A color and depth target at a pane's size. One holds the whole scene while
 /// game shaders are on, because the environment layer blends by destination
 /// alpha, which the window's framebuffer need not keep. The other is texaccum,
@@ -324,48 +406,46 @@ pub(in crate::app::model_preview) struct SceneTarget {
 }
 
 impl SceneTarget {
-    pub(in crate::app::model_preview) unsafe fn new(
-        gl: &glow::Context,
+    /// The target, or why it could not be made (and nothing left made).
+    pub(in crate::app::model_preview) fn new(
+        gl: CurrentGl<'_>,
         width: i32,
         height: i32,
         texels: Texels,
     ) -> Result<Self, String> {
         let size = [width, height];
-        let mut made = Made::new(gl);
-        unsafe {
-            let color = made
-                .texture(size, texels, Sampling::NEAREST_CLAMPED)
-                .ok_or("no color texture")?;
-            let depth = made
-                .renderbuffer(size, glow::DEPTH24_STENCIL8)
-                .ok_or("no depth-stencil renderbuffer")?;
-            let framebuffer = made
-                .framebuffer(&[(glow::COLOR_ATTACHMENT0, color)])
-                .ok_or("no framebuffer")?;
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_STENCIL_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!(
-                    "{width}x{height} framebuffer incomplete: {status:#x}"
-                ));
-            }
-            made.keep();
-            Ok(Self {
-                framebuffer,
-                color,
-                depth,
-                size,
-                texels,
-            })
+        let mut made = Made::current(gl);
+        let color = made
+            .texture(size, texels, Sampling::NEAREST_CLAMPED)
+            .ok_or("no color texture")?;
+        let depth = made
+            .renderbuffer(size, glow::DEPTH24_STENCIL8)
+            .ok_or("no depth-stencil renderbuffer")?;
+        let framebuffer = made
+            .framebuffer(&[(glow::COLOR_ATTACHMENT0, color)])
+            .ok_or("no framebuffer")?;
+        gl.attach_renderbuffer(glow::DEPTH_STENCIL_ATTACHMENT, depth);
+        let status = gl.framebuffer_status();
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            return Err(format!(
+                "{width}x{height} framebuffer incomplete: {status:#x}"
+            ));
         }
+        made.keep();
+        Ok(Self {
+            framebuffer,
+            color,
+            depth,
+            size,
+            texels,
+        })
     }
 
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.color);
@@ -376,7 +456,12 @@ impl SceneTarget {
 
 /// How the framebuffer `framebuffer` stores its colour: half floats if its
 /// first colour attachment holds floats (a snapshot's frame, which must not
-/// clamp), else bytes. The window's own framebuffer is bytes.
+/// clamp), else bytes. The window's own framebuffer is bytes. The read
+/// binding is put back as it was.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
     gl: &glow::Context,
     framebuffer: Option<glow::NativeFramebuffer>,
@@ -384,13 +469,17 @@ pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
     if framebuffer.is_none() {
         return Texels::RGBA8;
     }
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let kind = unsafe {
+        let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, framebuffer);
-        gl.get_framebuffer_attachment_parameter_i32(
+        let kind = gl.get_framebuffer_attachment_parameter_i32(
             glow::READ_FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE,
-        )
+        );
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+        kind
     };
     if kind as u32 == glow::FLOAT { Texels::RGBA16F } else { Texels::RGBA8 }
 }
@@ -398,10 +487,15 @@ pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
 /// The viewport of the framebuffer being drawn, copied into a texture of its
 /// size and its colour format. A blit, as what is drawn to may be
 /// multisampled.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn copy_frame(
     gl: &glow::Context,
     copy: &mut Option<ColorTarget>,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let mut viewport = [0; 4];
         gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
@@ -419,12 +513,14 @@ pub(in crate::app::model_preview) unsafe fn copy_frame(
             old.delete(gl);
         }
         if copy.is_none() {
-            *copy = Some(ColorTarget::new(
-                gl,
-                [width, height],
-                texels,
-                Sampling::LINEAR_CLAMPED,
-            )?);
+            // Making the target binds its framebuffer; one that fails must
+            // still leave the frame being drawn bound.
+            let Some(made) = ColorTarget::new(CurrentGl::assume_current(gl), [width, height], texels, Sampling::LINEAR_CLAMPED)
+            else {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, drawn_to);
+                return None;
+            };
+            *copy = Some(made);
         }
         let made = copy.as_ref()?;
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, drawn_to);
@@ -460,6 +556,7 @@ mod gl_tests {
         // Each kind numbers its own names from 1.
         let held = |gl: &glow::Context| -> usize {
             (1..=32u32)
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 .map(|name| unsafe {
                     let name = std::num::NonZeroU32::new(name).unwrap();
                     usize::from(gl.is_texture(glow::NativeTexture(name)))
@@ -468,8 +565,9 @@ mod gl_tests {
                 })
                 .sum()
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let mut made = Made::new(&gl);
+            let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl));
             made.color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();
             made.depth(
@@ -483,7 +581,7 @@ mod gl_tests {
             assert_eq!(held(&gl), 5);
             drop(made);
             assert_eq!(held(&gl), 0, "a set never kept is gone");
-            let mut made = Made::new(&gl);
+            let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl));
             let target = made
                 .color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();
@@ -492,6 +590,31 @@ mod gl_tests {
             assert_eq!(held(&gl), 2, "a kept set stays");
             target.delete(&gl);
             assert_eq!(held(&gl), 0);
+        }
+    }
+
+    /// Asking a framebuffer's colour format leaves the read binding alone.
+    #[test]
+    fn reading_a_framebuffers_texels_puts_the_read_binding_back() {
+        use crate::app::model_preview::gl::target::{
+            ColorTarget, Sampling, Texels, framebuffer_texels,
+        };
+        let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            let float = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
+                .expect("a half-float target");
+            let bytes = ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(&gl), [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
+                .expect("a byte target");
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(bytes.framebuffer));
+            assert_eq!(framebuffer_texels(&gl, Some(float.framebuffer)), Texels::RGBA16F);
+            assert_eq!(
+                gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+                Some(bytes.framebuffer)
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            float.delete(&gl);
+            bytes.delete(&gl);
         }
     }
 }

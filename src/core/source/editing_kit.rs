@@ -1,8 +1,13 @@
 //! Editing-kit folder resolution, aliases, and game detection.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
-use super::*;
-use crate::core::game::{GameId, game_for_kit_folder, game_for_saved_id};
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use walkdir::WalkDir;
+
+use super::{EkFolderAlias, FolderRootInfo};
+use crate::core::game::{GameId, game_for_kit_folder};
+use std::fmt::Write as _;
 
 pub(crate) fn resolve_folder_root(
     selected_root: &Path,
@@ -65,20 +70,24 @@ fn find_tags_folder(selected_root: &Path) -> Option<PathBuf> {
         return Some(direct);
     }
 
+    // The shallowest match, ties broken by name, so which folder is browsed
+    // doesn't depend on the order the file system lists them in.
     WalkDir::new(selected_root)
         .min_depth(1)
         .max_depth(3)
         .follow_links(false)
+        .sort_by_file_name()
         .into_iter()
         .filter_map(Result::ok)
-        .find(|entry| {
+        .filter(|entry| {
             entry.file_type().is_dir()
                 && entry
                     .file_name()
                     .to_str()
                     .is_some_and(|name| name.eq_ignore_ascii_case("tags"))
         })
-        .map(|entry| entry.into_path())
+        .min_by_key(walkdir::DirEntry::depth)
+        .map(walkdir::DirEntry::into_path)
 }
 
 fn is_tags_folder(path: &Path) -> bool {
@@ -119,13 +128,22 @@ pub(super) fn detect_ek_root_with_aliases(
 }
 
 
+/// The game of the editing kit `path` is in or is, told by the kit folder's
+/// name alone (no disk access): one of the kits with tools, never Campaign
+/// Evolved, which is opened from its install's containers.
+pub(crate) fn editing_kit_named_in(path: &Path, aliases: &[EkFolderAlias]) -> Option<GameId> {
+    detect_ek_root_with_aliases(path, aliases)
+        .map(|(_, game)| game)
+        .filter(|game| *game != GameId::CampaignEvolved)
+}
+
 fn alias_folder_game(name: &str, aliases: &[EkFolderAlias]) -> Option<GameId> {
     aliases.iter().rev().find_map(|alias| {
         let folder_name = alias.folder_name.trim();
         if folder_name.is_empty() || !folder_name.eq_ignore_ascii_case(name) {
             return None;
         }
-        game_for_saved_id(&alias.game)
+        Some(alias.game)
     })
 }
 
@@ -149,7 +167,157 @@ fn folder_source_label(
         selected_label
     };
     if let Some(game) = game {
-        label.push_str(&format!(" ({game})"));
+        let _ = write!(label, " ({game})");
     }
     label
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::source::test_support::temp_dir;
+    use crate::core::test_kits::unique_temp_dir;
+    use std::fs;
+
+    #[test]
+    fn the_shallowest_tags_folder_is_found_whatever_the_listing_order() {
+        let root = unique_temp_dir("find-tags-folder");
+        std::fs::create_dir_all(root.join("aa").join("deep").join("tags")).unwrap();
+        std::fs::create_dir_all(root.join("zz").join("tags")).unwrap();
+        assert_eq!(find_tags_folder(&root), Some(root.join("zz").join("tags")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_game_from_game_id_folder_name() {
+        // A folder named after the game (not the EK) must still resolve, so the
+        // definitions/per-game features (incl. the doc overlay) work.
+        assert_eq!(
+            detect_ek_game(Path::new("/Users/x/Halo/halo3_mcc/tags/objects")),
+            Some(GameId::Halo3)
+        );
+        assert_eq!(
+            detect_ek_game(Path::new("/data/haloreach_mcc/tags")),
+            Some(GameId::HaloReach)
+        );
+        // EK-style names still work.
+        assert_eq!(detect_ek_game(Path::new("/x/H3EK/tags")), Some(GameId::Halo3));
+    }
+
+    #[test]
+    fn ek_root_without_tags_folder_errors_without_deep_search() {
+        let root = temp_dir("missing_tags");
+        let ek_root = root.join("HREK");
+        fs::create_dir_all(ek_root.join("data/tags")).unwrap();
+
+        let error = resolve_folder_root(&ek_root, &[]).unwrap_err().to_string();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(error.contains("expected tags folder was missing"));
+        assert!(error.contains("HREK"));
+    }
+
+    /// A kit keeping a second tags folder beside the stock one opens that
+    /// folder when it (or a folder in it) is picked. Picking the root, the
+    /// stock tags folder, or the data folder still opens the stock `tags`.
+    #[test]
+    fn another_tags_folder_under_an_ek_root_opens_itself() {
+        let root = temp_dir("other_tags_folder");
+        let ek_root = root.join("H2EK");
+        for folder in ["tags", "tags_moda/objects", "data", "data_moda"] {
+            fs::create_dir_all(ek_root.join(folder)).unwrap();
+        }
+        let scan = |selected: &Path| resolve_folder_root(selected, &[]).unwrap().scan_root;
+
+        let other = scan(&ek_root.join("tags_moda"));
+        let inside = scan(&ek_root.join("tags_moda/objects"));
+        let stock = scan(&ek_root);
+        let from_data = scan(&ek_root.join("data_moda"));
+        let label = resolve_folder_root(&ek_root, &[]).unwrap().label;
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(other, ek_root.join("tags_moda"));
+        assert_eq!(inside, ek_root.join("tags_moda"));
+        assert_eq!(stock, ek_root.join("tags"));
+        assert_eq!(from_data, ek_root.join("tags"));
+        assert_eq!(label, "H2EK/tags (halo2_mcc)");
+    }
+
+    #[test]
+    fn detects_supported_ek_games_from_root_or_tags_folder() {
+        assert_eq!(detect_ek_game(&PathBuf::from("HCEEK")), Some(GameId::HaloCe));
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("H1EK").join("tags")),
+            Some(GameId::HaloCe)
+        );
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("H2EK").join("tags")),
+            Some(GameId::Halo2)
+        );
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("HREK")),
+            Some(GameId::HaloReach)
+        );
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("H4EK").join("tags")),
+            Some(GameId::Halo4)
+        );
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("H3ODSTEK").join("tags")),
+            Some(GameId::Halo3Odst)
+        );
+        assert_eq!(
+            detect_ek_game(&PathBuf::from("H3EK").join("tags")),
+            Some(GameId::Halo3)
+        );
+    }
+
+    #[test]
+    fn custom_ek_alias_detects_root_folder() {
+        let root = temp_dir("custom_ek_alias_root");
+        let ek_root = root.join("h2rek");
+        fs::create_dir_all(ek_root.join("tags/objects")).unwrap();
+        let aliases = vec![EkFolderAlias {
+            folder_name: "h2rek".to_owned(),
+            game: GameId::Halo2,
+        }];
+
+        let info = resolve_folder_root(&ek_root, &aliases).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(info.game, Some(GameId::Halo2));
+        assert!(info.scan_root.ends_with("tags"));
+        assert_eq!(info.label, "h2rek/tags (halo2_mcc)");
+    }
+
+    #[test]
+    fn custom_ek_alias_detects_tags_folder() {
+        let root = temp_dir("custom_ek_alias_tags");
+        let tags_root = root.join("h2rek").join("tags");
+        fs::create_dir_all(tags_root.join("objects")).unwrap();
+        let aliases = vec![EkFolderAlias {
+            folder_name: "h2rek".to_owned(),
+            game: GameId::Halo2,
+        }];
+
+        let info = resolve_folder_root(&tags_root, &aliases).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(info.game, Some(GameId::Halo2));
+        assert!(info.scan_root.ends_with("tags"));
+        assert_eq!(info.label, "tags (halo2_mcc)");
+    }
+
+    #[test]
+    fn built_in_ek_name_takes_precedence_over_alias() {
+        let path = PathBuf::from("H2EK").join("tags");
+        let aliases = vec![EkFolderAlias {
+            folder_name: "H2EK".to_owned(),
+            game: GameId::Halo3,
+        }];
+
+        let detected = detect_ek_root_with_aliases(&path, &aliases).map(|(_, game)| game);
+
+        assert_eq!(detected, Some(GameId::Halo2));
+    }
 }

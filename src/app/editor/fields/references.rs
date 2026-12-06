@@ -1,5 +1,4 @@
 //! Tag-reference rows, validation, and path selection.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 use crate::core::tag_path_completion::Wanted;
@@ -9,8 +8,9 @@ pub(in crate::app) fn tag_reference_catalog_for_source(
     source: &LoadedSourceData,
     expert_mode: bool,
 ) -> Option<TagReferenceCatalog<'_>> {
-    matches!(&source.source, TagSource::IoStoreContainerSet { .. }).then_some(TagReferenceCatalog {
+    source.source.is_container_set().then_some(TagReferenceCatalog {
         entries: &source.entries,
+        revision: source.entries.revision(),
         group_tree: &source.group_tree,
         expert_mode,
     })
@@ -27,8 +27,9 @@ pub(super) fn tag_reference_picker_group_allowed(
     expert_mode || allowed_groups.is_empty() || allowed_groups.contains(&candidate_group)
 }
 
+#[cfg(test)]
 pub(super) fn tag_reference_catalog_entry_matches(entry: &TagEntry, filter: &str) -> bool {
-    entry_matches(entry, filter)
+    crate::app::browser::entry_matches(entry, filter)
 }
 
 pub(in crate::app) fn draw_tag_reference_catalog_picker_contents(
@@ -154,14 +155,12 @@ fn tag_reference_picker_matches<'m>(
     query: &str,
     matches: &'m mut TagReferencePickerMatches,
 ) -> &'m [(String, Vec<usize>)] {
-    let key = (
-        query.to_owned(),
-        allowed_groups.to_vec(),
-        catalog.expert_mode,
-        catalog.entries.as_ptr() as usize,
-        catalog.entries.len(),
-    );
+    // Keyed on the catalog's revision, not its entries' address and count: a
+    // rename (remove, then insert sorted) keeps both, and the picker then listed,
+    // and picked, whatever had moved into the cached indices.
+    let key = (query.to_owned(), allowed_groups.to_vec(), catalog.expert_mode, catalog.revision);
     if matches.key.as_ref() != Some(&key) {
+        let search = crate::app::browser::ScopedSearchQuery::new(query);
         matches.groups = catalog
             .group_tree
             .children
@@ -177,7 +176,7 @@ fn tag_reference_picker_matches<'m>(
                                 allowed_groups,
                                 entry.group_tag,
                                 catalog.expert_mode,
-                            ) && tag_reference_catalog_entry_matches(entry, query)
+                            ) && search.tags_only(entry)
                         })
                     })
                     .collect::<Vec<_>>();
@@ -189,8 +188,8 @@ fn tag_reference_picker_matches<'m>(
     &matches.groups
 }
 
-/// [`reference_target_missing`], answered from egui memory for a couple of
-/// seconds at a time.
+/// [`reference_target_missing`], answered from egui memory for up to the
+/// recheck interval (a second) at a time.
 ///
 /// Reference rows are redrawn every frame, and each one checked its target
 /// with a filesystem stat every time: dozens of stats a frame on a tag full
@@ -206,7 +205,7 @@ pub(in crate::app) fn reference_target_missing_cached(
     let Some(root) = tags_root else {
         return false;
     };
-    crate::app::shell::frame::recheck_cached(
+    crate::app::ui_kit::file_cache::recheck_cached(
         ui.ctx(),
         ("reference_target_missing", root, group_tag, rel_path),
         || reference_target_missing(names, tags_root, group_tag, rel_path),
@@ -229,14 +228,13 @@ pub(in crate::app) fn reference_target_missing(
         return false;
     };
     let mut rel = rel_path.to_owned();
-    if !ext.is_empty() {
-        if let Some(stripped) = rel
+    if !ext.is_empty()
+        && let Some(stripped) = rel
             .strip_suffix(&format!(".{ext}"))
             .or_else(|| rel.strip_suffix(&format!(".{}", ext.to_ascii_uppercase())))
         {
             rel = stripped.to_owned();
         }
-    }
     if rel.trim().is_empty() {
         return false;
     }
@@ -279,40 +277,49 @@ pub(super) fn bitmap_reference_hover_entry(
 
     let root = tags_root?;
     let path = blam_tags::paths::resolve_tag_path(root, &rel_path, "bitmap");
+    // Spelled as the folder scan spells the file, so a reference in another
+    // letter case finds the thumbnail cached under the scan's key rather than
+    // loading it again under a second one.
+    if let Some(names) = names
+        && let Ok(Some(entry)) = crate::core::source::loose_file_entry(root, &path, names)
+    {
+        return Some(entry);
+    }
     Some(TagEntry {
         key: file_entry_key(&path),
         display_path: format!("{rel_path}.bitmap"),
         group_tag,
-        group_name: names
-            .and_then(|names| names.name_for(group_tag))
-            .map(str::to_owned),
+        group_name: names.and_then(|names| crate::core::source::indexed_group_name(names, group_tag)),
         location: TagEntryLocation::LooseFile(path),
     })
 }
 
 pub(in crate::app) fn draw_foundation_tag_reference_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
-    target: Option<(u32, String)>,
+    target: Option<&(u32, String)>,
     // `Some(verb)` for references to a geometry tag (render/collision/physics
     // model or animation graph): shows an Import button that runs `tool <verb>`.
     import_verb: Option<&'static str>,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     value_width: f32,
 ) {
+    let FieldRow { meta, depth: _, path } = row;
     let suffix = "tag reference";
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("tag_ref", &buffer_key));
     let droppable = edit.can_edit(meta);
+    let hierarchy = edit.group_hierarchy();
     let draft = edit.buffers.draft_mut(&buffer_key, value);
 
-    let hierarchy = group_hierarchy(edit.definitions_root, edit.game);
-    let accepted = tag_reference_accepted_groups(meta, &hierarchy);
+    // The groups the field takes, expanded through the hierarchy only when
+    // something reads them: typing, a commit, a drop or Browse, not every
+    // reference row on screen every frame.
+    let accepted_groups = std::cell::OnceCell::new();
+    let accepted = || accepted_groups.get_or_init(|| tag_reference_accepted_groups(meta, &hierarchy)).as_deref();
     let mut rejected = (draft.text.trim() != value.trim()).then(|| {
-        tag_reference_input_ops(path, &draft.text, accepted.as_deref(), edit.names, edit.game).err().map(|reason| {
+        tag_reference_input_ops(path, &draft.text, accepted(), edit.names, edit.game).err().map(|reason| {
             let wrong_type = parse_tag_reference(&tag_reference_input_in_game(&draft.text, edit.game))
                 .ok().and_then(|reference| reference.group_tag_and_name)
                 .is_some_and(|(group, _)| hierarchy.name(group).is_some()
@@ -323,13 +330,9 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     }).flatten();
     // The kit's folders and tags of the groups the field takes, offered
     // under the box once its text has been changed.
-    let completion = TagPathCompletion::for_kit(
-        edit.tag_reference_catalog.map(|catalog| catalog.entries),
-        edit.tags_root,
-        edit.names,
-        Wanted::Tags(accepted.as_deref()),
-        edit.game,
-    );
+    let (catalog, tags_root, names, game) =
+        (edit.tag_reference_catalog.map(|catalog| catalog.entries), edit.tags_root, edit.names, edit.game);
+    let completion = || TagPathCompletion::for_kit(catalog, tags_root, names, Wanted::Tags(accepted()), game);
     // Escape in an open list only closes it.
     if rejected.is_some() && ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
         && !completion_list_open(ui, id)
@@ -344,7 +347,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let editing_draft = draft.changed && ui.memory(|memory| memory.has_focus(id));
     let unfinished_extension = editing_draft && rejected.is_some() && tag_path::split_extension(&tag_path::from_input(draft.text.trim())).is_some_and(|(_, extension)| {
         let prefix = extension.to_ascii_lowercase();
-        accepted.as_ref().is_some_and(|groups| groups.iter().any(|group| {
+        accepted().is_some_and(|groups| groups.iter().any(|group| {
             hierarchy.name(*group)
                 .or_else(|| edit.names.and_then(|names| names.name_for(*group)))
                 .or_else(|| blam_tags::paths::group_tag_to_extension(*group))
@@ -360,7 +363,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     // and the box takes what its buttons leave of the row.
     let bare = meta.label.is_empty();
     let stacked = bare || stacked_field_row(ui);
-    let row_response = foundation_field_row(ui, meta, depth, |ui| {
+    let row_response = foundation_field_row(ui, meta, |ui| {
             let value_width = if stacked {
                 let caption = if bare { 0.0 } else { foundation_caption_space(ui, suffix) };
                 (ui.available_size_before_wrap().x - 4.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)
@@ -369,7 +372,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let editable = droppable;
             let has_ref = target.is_some();
             let icon_group =
-                tag_reference_value_icon_group(meta, target.as_ref(), &draft.text, edit.game);
+                tag_reference_value_icon_group(meta, target, &draft.text, edit.game);
             // A non-empty reference whose target file is absent on disk.
             let missing = target.as_ref().is_some_and(|(group, rel)| {
                 reference_target_missing_cached(ui, edit.names, edit.tags_root, *group, rel)
@@ -377,16 +380,14 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let is_bitmap_reference = icon_group == Some(u32::from_be_bytes(*b"bitm"));
             let icon = tag_icon(icon_group, edit.game);
             let value_response = if editable {
-                let offer = Offer::new(draft.changed, &draft.text);
+                let changed = draft.changed;
                 let (response, picked) = foundation_tag_reference_text_edit_cell(
                     ui,
                     &mut draft.text,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing },
                     id,
-                    icon,
-                    missing,
                     rejected.as_ref().map(|(label, reason)| (*label, reason.as_str())),
-                    completion.as_ref().map(|completion| (completion, &offer)),
+                    Some(LazyCompletion { changed, build: &completion }),
                 );
 
                 if response.changed() { ui.ctx().request_repaint(); }
@@ -397,11 +398,11 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     Some(Picked::Tag { group_tag, path: tag }) => {
                         ui.ctx().request_repaint();
                         commit_tag_reference_input(
-                            edit.pending,
+                            &mut edit.ops.pending,
                             edit.status.as_deref_mut(),
                             path,
-                            format_tag_reference_input(group_tag, &tag),
-                            accepted.as_deref(),
+                            &format_tag_reference_input(group_tag, &tag),
+                            accepted(),
                             edit.names,
                             edit.game,
                         );
@@ -414,19 +415,22 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     ui.ctx().request_repaint();
                     let input = draft.text.trim().to_owned();
                     commit_tag_reference_input(
-                        edit.pending,
+                        &mut edit.ops.pending,
                         edit.status.as_deref_mut(),
                         path,
-                        input,
-                        accepted.as_deref(),
+                        &input,
+                        accepted(),
                         edit.names,
                         edit.game,
                     );
                 }
                 draft.keep_commit(|| {
-                    let (path, accepted, game) = (path.to_owned(), accepted.clone(), edit.game);
+                    let (path, accepted, game) = (path.to_owned(), accepted().map(<[u32]>::to_vec), edit.game);
+                    // Named with this kit's index now: the commit may run at
+                    // Save, where it is not at hand.
+                    let label = accepted.as_deref().map(|accepted| accepted_groups_label(accepted, edit.names)).unwrap_or_default();
                     DraftCommit::new(edit.tag_key, vec![buffer_key.clone()], move |texts| {
-                        tag_reference_input_ops(&path, texts[0], accepted.as_deref(), None, game)
+                        checked_reference_ops(&path, texts[0], accepted.as_deref(), game, |_| label.clone())
                     })
                 });
                 response
@@ -434,33 +438,27 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     "(no reference)",
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: false },
                     subtle_dark(),
                     Some("This reference is empty"),
-                    icon,
-                    false,
                     true,
                 )
             } else if missing {
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: true },
                     invalid_value_text(),
                     Some("Referenced tag not found on disk"),
-                    icon,
-                    true,
                     true,
                 )
             } else {
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: false },
                     text_dark(),
                     None,
-                    icon,
-                    false,
                     !is_bitmap_reference,
                 )
             };
@@ -474,16 +472,16 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     edit.tags_root,
                     edit.names,
                     &draft.text,
-                    if draft.changed { None } else { target.as_ref() },
+                    if draft.changed { None } else { target },
                 )
-                && let Some(Some(texture)) = bitmap_hover_texture(ui, &entry)
+                && let Some(crate::app::browser::CachedThumbnail::Ready(texture)) = bitmap_hover_texture(ui, &entry)
             {
                 paint_bitmap_hover_preview(ui, &value_response, &texture, &entry.display_path);
             }
             let browse_clicked = if let Some(catalog) = edit.tag_reference_catalog {
                 if editable && !catalog.entries.is_empty() {
-                    if foundation_header_button_clicked(ui, "...", true) {
-                        *edit.tag_reference_picker = Some(TagReferencePickerState {
+                    if foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", true) {
+                        edit.out.tag_reference_picker = Some(TagReferencePickerState {
                             tag_key: edit.tag_key.to_owned(),
                             field_path: path.to_owned(),
                             allowed_groups: hierarchy.expand(&meta.tag_reference_allowed),
@@ -492,50 +490,51 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         });
                     }
                 } else {
-                    let _ = foundation_header_button_clicked(ui, "...", false);
+                    let _ = foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", false);
                 }
                 false
             } else {
-                foundation_header_button_clicked(ui, "...", editable && edit.tags_root.is_some())
+                foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", editable && edit.tags_root.is_some())
             };
             // Open: load the referenced tag through the active source (loose
             // folder or mounted Campaign Evolved catalog).
-            if foundation_header_button_clicked(ui, "Open", target.is_some()) {
-                if let Some((group_tag, rel_path)) = target.clone() {
+            if foundation_header_button_clicked(ui, ButtonIcon::Open, "Open", target.is_some())
+                && let Some(&(group_tag, ref rel_path)) = target {
                     // Alt-click opens the referenced tag in a floating window.
 
                     let float = ui.input(|i| i.modifiers.alt);
-                    *edit.open_request = Some(OpenTagRequest {
+                    edit.out.open_request = Some(OpenTagRequest {
                         group_tag,
-                        rel_path,
+                        rel_path: rel_path.clone(),
                         float,
                     });
                 }
-            }
             // Import: only for geometry references (render/collision/physics model,
             // animation graph). Runs the matching `tool` command in the background.
             if let (Some(verb), Some((_, rel_path))) = (import_verb, target.as_ref()) {
-                if foundation_header_button_clicked(ui, "Import", edit.tags_root.is_some()) {
-                    *edit.tool_import = Some(ToolImportRequest {
+                if foundation_header_button_clicked(ui, ButtonIcon::Import, "Import", edit.tags_root.is_some()) {
+                    edit.out.tool_import = Some(ToolImportRequest {
                         verb,
                         source_dir: model_source_dir(rel_path),
                     });
                 }
             } else {
-                let _ = foundation_header_button_clicked(ui, "Import", false);
+                let _ = foundation_header_button_clicked(ui, ButtonIcon::Import, "Import", false);
             }
-            if browse_clicked {
-                if let Some(tags_root) = edit.tags_root {
+            if browse_clicked
+                && let Some(tags_root) = edit.tags_root {
                     let start_ref = target.as_ref().map(|(_, rel_path)| rel_path.as_str());
                     match choose_tag_reference_input(
                         tags_root,
                         start_ref,
-                        accepted.as_deref(),
+                        accepted(),
                         edit.names,
+                        edit.definitions_root,
+                        edit.game,
                     ) {
                         Ok(Some(input)) => {
                             draft.set_clean(input.clone());
-                            edit.pending.push(PendingFieldEdit {
+                            edit.ops.pending.push(PendingFieldEdit {
                                 path: path.to_owned(),
                                 input,
                             });
@@ -543,23 +542,22 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         Ok(None) => {}
                         Err(error) => {
                             if let Some(status) = edit.status.as_deref_mut() {
-                                *status = error;
+                                *status = Status::error(error);
                             }
                         }
                     }
                 }
-            }
             let draft_text = draft.text.trim();
             let can_clear = has_ref
                 || (!draft_text.is_empty() && !draft_text.eq_ignore_ascii_case("none"));
-            if foundation_header_button_clicked(ui, "Clear", editable && can_clear) {
+            if foundation_header_button_clicked(ui, ButtonIcon::Clear, "Clear", editable && can_clear) {
                 draft.set_clean("");
                 // Clicking Clear may blur the text edit and queue its draft
                 // first. Clear supersedes that edit; an already-empty stored
                 // reference needs no mutation when only a draft was discarded.
-                edit.pending.retain(|pending| pending.path != path);
+                edit.ops.pending.retain(|pending| pending.path != path);
                 if has_ref {
-                    edit.pending.push(PendingFieldEdit {
+                    edit.ops.pending.push(PendingFieldEdit {
                         path: path.to_owned(),
                         input: "NONE".to_owned(),
                     });
@@ -575,10 +573,13 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     // reference. Accept only when the field is editable and the dropped group
     // is one the reference takes.
     if droppable {
+        // A tag path names a tag only in its own kit: one dragged from
+        // another kit's browser would point at nothing here, or at an
+        // unrelated tag that happens to share the path.
+        let own_kit = edit.kit;
         let accepts = |payload: &DraggedTagRef| {
-            accepted
-                .as_ref()
-                .is_none_or(|accepted| accepted.contains(&payload.group_tag))
+            payload.fits_kit(own_kit)
+                && accepted().is_none_or(|accepted| accepted.contains(&payload.group_tag))
         };
         if let Some(drag) = crate::app::browser::drag_move::hovered_tag(&row_response) {
             let color = match drag {
@@ -593,22 +594,18 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     egui::StrokeKind::Middle,
                 );
         }
-        if let Some(payload) = crate::app::browser::drag_move::released_tag(&row_response) {
-            if accepts(&payload) {
+        if let Some(payload) = crate::app::browser::drag_move::released_tag(&row_response)
+            && accepts(&payload) {
                 draft.set_clean(payload.input.clone());
-                edit.pending.push(PendingFieldEdit {
+                edit.ops.pending.push(PendingFieldEdit {
                     path: path.to_owned(),
                     input: payload.input.clone(),
                 });
             }
-        }
     }
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
-/// The groups a reference takes: those its schema allows, with every group
-/// descended from them (an `object` field takes bipeds, weapons, scenery …),
-/// or — when the schema names none — the group it already points at. `None`
-/// when nothing narrows it.
 /// The groups a reference takes: those its schema allows and every group
 /// descended from them, or `None` — any group — when the schema lists none,
 /// as the tool does for such a field.
@@ -653,18 +650,18 @@ fn accepted_groups_label(accepted: &[u32], names: Option<&TagNameIndex>) -> Stri
 
 pub(super) fn commit_tag_reference_input(
     pending: &mut Vec<PendingFieldEdit>,
-    status: Option<&mut String>,
+    status: Option<&mut Status>,
     path: &str,
-    input: String,
+    input: &str,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
     game: Option<GameId>,
 ) {
-    match tag_reference_input_ops(path, &input, accepted, names, game) {
+    match tag_reference_input_ops(path, input, accepted, names, game) {
         Ok(ops) => pending.extend(ops.pending),
         Err(error) => {
             if let Some(status) = status {
-                *status = error;
+                *status = Status::error(error);
             }
         }
     }
@@ -679,16 +676,27 @@ pub(super) fn tag_reference_input_ops(
     names: Option<&TagNameIndex>,
     game: Option<GameId>,
 ) -> Result<DeferredOps, String> {
+    checked_reference_ops(path, input, accepted, game, |accepted| accepted_groups_label(accepted, names))
+}
+
+/// [`tag_reference_input_ops`] with the refusal's group names from `label`,
+/// for a commit that runs later without the kit's name index at hand: it
+/// takes the label built while drawing, so a save-time refusal names the
+/// groups as the row did.
+fn checked_reference_ops(
+    path: &str,
+    input: &str,
+    accepted: Option<&[u32]>,
+    game: Option<GameId>,
+    label: impl FnOnce(&[u32]) -> String,
+) -> Result<DeferredOps, String> {
     let input = tag_reference_input_in_game(input, game);
     let input = input.as_ref();
     let parsed = parse_tag_reference(input).map_err(|error| format!("Invalid tag reference: {error}"))?;
     if let Some(accepted) = accepted
         && !tag_reference_group_allowed(&parsed, accepted)
     {
-        return Err(format!(
-            "Reference must be a {} tag",
-            accepted_groups_label(accepted, names)
-        ));
+        return Err(format!("Reference must be a {} tag", label(accepted)));
     }
     Ok(field_edit_ops(path, input))
 }
@@ -731,9 +739,10 @@ pub(super) fn tag_reference_value_icon_group(
     if let Some((group, _)) = target {
         return Some(*group);
     }
+    let allowed: &[u32] = &meta.tag_reference_allowed;
     match (
         input.trim().is_empty() || input.eq_ignore_ascii_case("none"),
-        meta.tag_reference_allowed.as_slice(),
+        allowed,
     ) {
         (true, [group]) => Some(*group),
         _ => None,
@@ -800,6 +809,8 @@ pub(in crate::app) fn choose_tag_reference_input(
     start_ref: Option<&str>,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
+    definitions_root: Option<&Path>,
+    game: Option<GameId>,
 ) -> Result<Option<String>, String> {
     let start_dir = start_ref
         .map(|rel_path| tag_reference_start_dir(tags_root, rel_path))
@@ -819,7 +830,7 @@ pub(in crate::app) fn choose_tag_reference_input(
         .extension()
         .and_then(|ext| ext.to_str())
         .ok_or_else(|| "Selected tag file has no extension".to_owned())?;
-    let group_tag = tag_reference_group_for_extension(extension, accepted, names)?;
+    let group_tag = tag_reference_group_for_extension(extension, accepted, names, definitions_root, game)?;
     let path = tag_path::relative_tag_path(&rel.with_extension(""));
     Ok(Some(format_tag_reference_input(group_tag, &path)))
 }
@@ -842,10 +853,21 @@ pub(super) fn tag_reference_dialog_filter(
     Some((group_extension(accepted[0], names), extensions))
 }
 
+/// The group a picked file's `extension` names, checked against what the field
+/// takes.
+///
+/// An extension is a group's name in *some* game, and games name different groups
+/// alike — `.shader` is Campaign Evolved's `shdr`, Halo 2's `shad` and Halo 3's
+/// `rmsh`. So the answer is asked of this game's definitions first. The kit's index
+/// comes second, and used to come first: it is merged from every game's
+/// `_meta.json` with first-write-wins over folders in name order, so it answers
+/// Halo 2 for all of them, which is the same accident the game removes.
 pub(super) fn tag_reference_group_for_extension(
     extension: &str,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
+    definitions_root: Option<&Path>,
+    game: Option<GameId>,
 ) -> Result<u32, String> {
     if let Some(accepted) = accepted.filter(|accepted| !accepted.is_empty()) {
         if let Some(&group) = accepted
@@ -860,8 +882,12 @@ pub(super) fn tag_reference_group_for_extension(
         ));
     }
 
-    names
-        .and_then(|names| names.group_tag_for(extension))
+    let from_game = group_hierarchy(definitions_root, game)
+        .group_named(extension)
+        // A kit with no definitions folder of its own still has the bundled ones.
+        .or_else(|| crate::app::help::bundled_group_hierarchy(game).group_named(extension));
+    from_game
+        .or_else(|| names.and_then(|names| names.group_tag_for(extension)))
         .or_else(|| extension_to_group_tag(extension))
         .ok_or_else(|| format!("Unknown tag extension: {extension}"))
 }
@@ -881,10 +907,17 @@ pub(in crate::app) fn tag_reference_relative_path(
     picked: &Path,
     tags_root: &Path,
 ) -> Result<PathBuf, String> {
-    picked
-        .strip_prefix(tags_root)
-        .map(Path::to_path_buf)
-        .map_err(|_| "Selected file must be inside the tags folder".to_owned())
+    if let Ok(relative) = picked.strip_prefix(tags_root) {
+        return Ok(relative.to_path_buf());
+    }
+    // The dialog and the kit can spell one folder differently: a verbatim
+    // `\\?\` root, other letter case, a symlink or a `..`. Ask the disk
+    // whether the file is under the root, keeping the root as given.
+    crate::core::source::path_on_root(tags_root, picked)
+        .ok()
+        .flatten()
+        .and_then(|on_root| on_root.strip_prefix(tags_root).ok().map(Path::to_path_buf))
+        .ok_or_else(|| "Selected file must be inside the tags folder".to_owned())
 }
 
 pub(in crate::app) fn tag_reference_relative_path_with_extension(
@@ -898,126 +931,9 @@ pub(in crate::app) fn tag_reference_relative_path_with_extension(
     Ok(tag_path::relative_tag_path(&rel))
 }
 
-pub(in crate::app) fn draw_foundation_flags_row(
-    ui: &mut Ui,
-    meta: &FieldDisplayMeta,
-    raw: u64,
-    flag_names: &[(u32, String)],
-    field: TagField<'_>,
-
-    _depth: usize,
-    path: &str,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let options = match field.options() {
-        Some(blam_tags::TagOptions::Flags(options)) => options,
-        _ => Vec::new(),
-    };
-    let display_flags = if options.is_empty() {
-        flag_names
-            .iter()
-            .map(|(bit, name)| {
-                let is_set = 1u64.checked_shl(*bit).is_some_and(|mask| raw & mask != 0);
-                (*bit, name.as_str(), is_set)
-            })
-            .collect::<Vec<_>>()
-    } else {
-        options
-            .iter()
-            .map(|option| (option.bit, option.name, option.is_set))
-            .collect::<Vec<_>>()
-    };
-    // An option's name is marked up as a field's is; `!` options are listed
-    // only in expert mode, as Foundation does. A hidden bit keeps its value.
-    let display_flags = display_flags
-        .into_iter()
-        .map(|(bit, name, is_set)| (bit, field_display_meta(name), is_set))
-        .filter(|(_, option, _)| !option.advanced || edit.expert_mode)
-        .collect::<Vec<_>>();
-
-    let stacked = stacked_field_row(ui);
-    let row_width = ui.available_width();
-    let label_height = if stacked { 26.0 } else { 0.0 };
-    let panel_width = if stacked { (row_width - FOUNDATION_LABEL_INSET).max(1.0) }
-        else { (row_width - FOUNDATION_LABEL_WIDTH - 40.0).clamp(360.0, 760.0) };
-    let panel_height = flag_panel_height(display_flags.len(), edit.expert_mode);
-    let total_height = panel_height.max(32.0) + label_height;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_width, total_height), Sense::hover());
-
-    // The label cell every other row uses (help cue, gutter, hover docs), level
-    // with the first flag; the panel starts where other rows' values do.
-    let mut label_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_size(
-                rect.left_top() + Vec2::new(0.0, 4.0),
-                Vec2::new(FOUNDATION_LABEL_WIDTH, 24.0),
-            ))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    if stacked {
-        foundation_stacked_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
-    } else {
-        foundation_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
-    }
-
-    let flags_rect = egui::Rect::from_min_size(
-        rect.left_top() + Vec2::new(if stacked { FOUNDATION_LABEL_INSET }
-            else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x }, label_height),
-        Vec2::new(panel_width, panel_height),
-    );
-    crate::app::ui_kit::read_only_input_scope(ui, !edit.can_edit(meta), |ui| {
-        paint_flag_panel(ui, flags_rect);
-
-        if display_flags.is_empty() {
-            paint_findable_text(
-                ui,
-                flags_rect.left_center() + Vec2::new(8.0, 0.0),
-                Align2::LEFT_CENTER,
-                &if edit.expert_mode { format!("0x{raw:04X} (none set)") } else { "No visible flags".to_owned() },
-                FontId::proportional(12.5),
-                text_dark(),
-                FindTargetKind::Value,
-            );
-        } else {
-            let mut next_mask = raw;
-            for (index, (bit, option, is_set)) in display_flags.iter().enumerate() {
-                let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "flag", *bit));
-                let response = draw_flag_option(ui, flags_rect, index, id,
-                    &option.label, option.help.as_deref(), *is_set, edit.can_edit(meta));
-
-                if response.clicked() {
-                    if let Some(bit_mask) = 1u64.checked_shl(*bit) {
-                        if *is_set {
-                            next_mask &= !bit_mask;
-                        } else {
-                            next_mask |= bit_mask;
-                        }
-                        edit.pending.push(PendingFieldEdit {
-                            path: path.to_owned(),
-                            input: next_mask.to_string(),
-                        });
-                    }
-                }
-            }
-
-            if edit.expert_mode {
-                paint_findable_text(
-                    ui,
-                    flags_rect.left_bottom() + Vec2::new(8.0, -5.0),
-                    Align2::LEFT_BOTTOM,
-                    &format!("0x{raw:04X}"),
-                    FontId::proportional(11.5),
-                    subtle_dark(),
-                    FindTargetKind::Value,
-                );
-            }
-        }
-
-    });
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::app::editor::{model_source_dir, sanitize_ref_path};
 
@@ -1030,7 +946,7 @@ mod tests {
         edit.editable = true;
         edit.game = Some(GameId::Halo3);
         let mut meta = field_display_meta("bitmap");
-        meta.tag_reference_allowed = vec![u32::from_be_bytes(*b"bitm")];
+        meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*b"bitm")]);
         let draft = edit.buffers.draft_mut("tag|bitmap", "NONE");
         draft.text = "objects\\wrong.model".to_owned();
         draft.changed = true;
@@ -1039,10 +955,10 @@ mod tests {
             ..Default::default()
         }, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "bitmap", &mut edit, 320.0);
+                draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "bitmap" }, "NONE", None, None, &mut edit, 320.0);
             });
         });
-        assert!(edit.pending.is_empty(), "a mismatched type must not enter the document");
+        assert!(edit.ops.pending.is_empty(), "a mismatched type must not enter the document");
         let commits = edit.buffers.take_uncommitted(DraftFlush::All);
         assert!(commits[0].1.as_ref().is_err_and(|message| message.contains("bitmap")));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -1060,7 +976,7 @@ mod tests {
             edit.editable = true;
             edit.game = Some(GameId::Halo3);
             let mut meta = field_display_meta("reference");
-            meta.tag_reference_allowed = vec![u32::from_be_bytes(*group)];
+            meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*group)]);
             let key = "tag|reference".to_owned();
             let id = edit.widget_id(("tag_ref", &key));
             for length in 1..=extension.len() {
@@ -1069,7 +985,7 @@ mod tests {
                 draft.changed = true;
                 ctx.memory_mut(|memory| memory.request_focus(id));
                 let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                    draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "reference", &mut edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "reference" }, "NONE", None, None, &mut edit, 320.0);
                 });
                 assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
                     egui::Shape::Text(text) if text.galley.text() == "wrong tag type")), "{extension}, prefix length {length}");
@@ -1086,7 +1002,7 @@ mod tests {
         edit.editable = true;
         edit.game = Some(GameId::Halo3);
         let mut meta = field_display_meta("bitmap");
-        meta.tag_reference_allowed = vec![u32::from_be_bytes(*b"bitm")];
+        meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*b"bitm")]);
         let key = "tag|bitmap".to_owned();
         let id = edit.widget_id(("tag_ref", &key));
         let frame = |edit: &mut FieldEditContext<'_>, events| {
@@ -1095,7 +1011,7 @@ mod tests {
                 events, ..Default::default()
             }, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "bitmap", edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "bitmap" }, "NONE", None, None, edit, 320.0);
                 });
             })
         };
@@ -1160,7 +1076,7 @@ mod tests {
                 ..Default::default()
             }, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_foundation_tag_reference_row(ui, meta, "NONE", None, None, 0, "sky", edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta, depth: 0, path: "sky" }, "NONE", None, None, edit, 320.0);
                 });
             })
         }
@@ -1211,8 +1127,47 @@ mod tests {
 
         /// What a refused commit wrote to the status line.
         fn status(&self) -> &str {
-            self.edit.status.as_deref().map_or("", String::as_str)
+            self.edit.status.as_deref().map_or("", Status::text)
         }
+    }
+
+    /// The picker's cached matches follow the catalog's revision. A rename
+    /// changes an entry in place -- the list keeps its address and length, which
+    /// the cache used to be keyed on -- and the picker went on listing (and
+    /// picking) whatever now sat at the cached index.
+    #[test]
+    fn the_pickers_matches_follow_an_entry_changed_in_place() {
+        let entry = |path: &str| TagEntry {
+            key: format!("ce:{path}"),
+            group_name: Some("weapon".into()),
+            location: TagEntryLocation::LooseFile(path.into()),
+            display_path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"weap"),
+        };
+        let mut entries = crate::core::source::RevisedEntries::from(vec![
+            entry("objects\\w\\pistol.weapon"),
+            entry("objects\\w\\rifle.weapon"),
+        ]);
+        let group_tree = crate::core::source::build_group_tree(&entries);
+        let weapons = [u32::from_be_bytes(*b"weap")];
+        let mut cache = TagReferencePickerMatches::default();
+        let found = |entries: &crate::core::source::RevisedEntries, cache: &mut TagReferencePickerMatches| {
+            let catalog = TagReferenceCatalog {
+                entries,
+                revision: entries.revision(),
+                group_tree: &group_tree,
+                expert_mode: false,
+            };
+            tag_reference_picker_matches(catalog, &weapons, "rifle", cache)
+                .iter()
+                .flat_map(|(_, indices)| indices.iter().map(|&index| entries[index].display_path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&entries, &mut cache), ["objects\\w\\rifle.weapon"]);
+        let (address, length) = (entries.as_ptr(), entries.len());
+        entries[1].display_path = "objects\\w\\carbine.weapon".to_owned();
+        assert_eq!((entries.as_ptr(), entries.len()), (address, length), "the rename kept the list where it was");
+        assert!(found(&entries, &mut cache).is_empty(), "the renamed tag is still listed as a match");
     }
 
     /// The Campaign Evolved picker draws only the rows in view, finds its
@@ -1221,7 +1176,7 @@ mod tests {
     fn tag_reference_picker_draws_only_the_rows_in_view() {
         let entry = |path: String, group: &[u8; 4]| TagEntry {
             key: format!("ce:{path}"),
-            group_name: path.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
+            group_name: tag_path::split_extension(&path).map(|(_, ext)| crate::core::source::intern_group_name(ext)),
             location: TagEntryLocation::LooseFile(path.clone().into()),
             display_path: path,
             group_tag: u32::from_be_bytes(*group),
@@ -1230,7 +1185,7 @@ mod tests {
             (0..5000).map(|index| entry(format!("objects\\m\\model_{index:04}.model"), b"hlmt")).collect();
         entries.push(entry("objects\\w\\rifle.weapon".to_owned(), b"weap"));
         let group_tree = crate::core::source::build_group_tree(&entries);
-        let catalog = TagReferenceCatalog { entries: &entries, group_tree: &group_tree, expert_mode: false };
+        let catalog = TagReferenceCatalog { entries: &entries, revision: 0, group_tree: &group_tree, expert_mode: false };
         let mut picker = TagReferencePickerState {
             tag_key: "t".to_owned(),
             field_path: "model".to_owned(),
@@ -1317,7 +1272,7 @@ mod tests {
     /// over a tags folder holding `altis\sky\snow\snow` as a sky and as a
     /// bitmap, `snowflake.bitmap` beside them, and `altis\sky\snowy.sky`.
     fn with_completion_row(name: &str, allowed: &[u32], test: impl FnOnce(&mut CompletionRow<'_>)) {
-        let root = std::env::temp_dir().join(format!("baboon-ref-completion-{name}-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir(&format!("baboon-ref-completion-{name}"));
         let snow = root.join("altis").join("sky").join("snow");
         std::fs::create_dir_all(&snow).unwrap();
         for file in ["snow.sky", "snow.bitmap", "snowflake.bitmap"] {
@@ -1332,7 +1287,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
         egui_extras::install_image_loaders(&ctx);
-        let mut status = String::new();
+        let mut status = Status::default();
         let mut sinks = EditSinks::default();
         let mut edit = FieldEditContext::read_only(&mut sinks, "test", "tag");
         edit.status = Some(&mut status);
@@ -1341,7 +1296,7 @@ mod tests {
         edit.tags_root = Some(&root);
         edit.names = Some(&names);
         let mut meta = field_display_meta("sky");
-        meta.tag_reference_allowed = allowed.to_vec();
+        meta.tag_reference_allowed = allowed.to_vec().into();
         let key = "tag|sky".to_owned();
         let id = edit.widget_id(("tag_ref", &key));
         let mut row = CompletionRow { ctx, edit, meta, key, id, time: 0.0 };
@@ -1371,7 +1326,7 @@ mod tests {
                 for label in &not_listed {
                     assert!(drawn_at(&output, label).is_none(), "{allowed:?} must not list {label}");
                 }
-                assert!(row.edit.pending.is_empty(), "listing applies nothing");
+                assert!(row.edit.ops.pending.is_empty(), "listing applies nothing");
             });
         }
     }
@@ -1386,7 +1341,7 @@ mod tests {
             assert!(drawn_at(&output, "snow.sky").is_some(), "the one matching tag is offered");
             row.ctx.memory_mut(|memory| memory.surrender_focus(row.id));
             let output = row.frame(Vec::new());
-            assert!(row.edit.pending.is_empty(), "the path was applied without being picked");
+            assert!(row.edit.ops.pending.is_empty(), "the path was applied without being picked");
             assert!(drawn_at(&output, "invalid reference").is_some());
             assert!(drawn_at(&output, "snow.sky").is_none(), "the list closes with the box");
             assert_eq!(row.text(), r"altis\sky\snow\snow", "the text stays in the box");
@@ -1400,7 +1355,7 @@ mod tests {
         with_completion_row("enter", &[SKY], |row| {
             row.type_text(r"altis\sky\snow\snow");
             let output = row.press(egui::Key::Enter);
-            let inputs: Vec<_> = row.edit.pending.iter().map(|edit| edit.input.as_str()).collect();
+            let inputs: Vec<_> = row.edit.ops.pending.iter().map(|edit| edit.input.as_str()).collect();
             assert_eq!(inputs, [r"sky:altis\sky\snow\snow"]);
             assert_eq!(row.text(), r"altis\sky\snow\snow.sky");
             assert!(drawn_at(&output, "invalid reference").is_none());
@@ -1415,7 +1370,7 @@ mod tests {
             let output = row.type_text(r"altis\sky\snow\snow");
             let bitmap = drawn_at(&output, "snow.bitmap").expect("the bitmap is offered");
             row.click(bitmap);
-            let inputs: Vec<_> = row.edit.pending.iter().map(|edit| edit.input.as_str()).collect();
+            let inputs: Vec<_> = row.edit.ops.pending.iter().map(|edit| edit.input.as_str()).collect();
             assert_eq!(inputs, [r"bitm:altis\sky\snow\snow"], "only the picked tag is applied");
             assert_eq!(row.text(), r"altis\sky\snow\snow.bitmap");
             assert_eq!(row.status(), "", "the typing was committed (and refused) before the pick");
@@ -1428,7 +1383,7 @@ mod tests {
             assert!(!row.focused());
             assert!(row.status().contains("Invalid tag reference"), "{}", row.status());
             assert!(drawn_at(&output, "invalid reference").is_some());
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
         });
     }
 
@@ -1457,7 +1412,7 @@ mod tests {
             assert!(drawn_at(&output, "snowy.sky").is_some());
             row.press(egui::Key::Enter);
             assert_eq!(row.text(), "altis\\sky\\snow\\", "the folder sorts first and is picked");
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
             assert!(row.focused());
             // The list closes on the frame a row is picked, and paints
             // nothing on the frame it reopens.
@@ -1494,13 +1449,15 @@ mod tests {
             assert!(row.focused());
             row.press(egui::Key::Escape);
             assert_eq!(row.text(), "NONE", "the second Escape restores the stored value");
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
         });
     }
 
     #[test]
     fn rejected_reference_draft_keeps_the_previous_reference_when_other_edits_are_saved() {
-        use crate::app::loose_fixture::{LooseKit, edit_field, group_tag, real_of, reference_of, set_reference};
+        use crate::app::loose_fixture::{
+            LooseKit, edit_field, group_tag, real_of, reference_of, set_reference,
+        };
         let fixture = LooseKit::new("rejected-reference-save", "halo3_mcc");
         let render_model = group_tag("halo3_mcc", "render_model");
         fixture.write_mcc("objects\\example", "model", |tag| {
@@ -1519,7 +1476,7 @@ mod tests {
         }));
         app.commit_drafts(DraftFlush::All);
         assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set());
-        assert!(app.model.status.contains("render_model"));
+        assert!(app.model.status.text().contains("render_model"));
         edit_field(&mut app, &key, "disappear distance", "12.5");
         app.save_tag_by_key(&key).expect("other valid changes still save");
         let saved = blam_tags::TagFile::read(fixture.path("objects\\example.model")).unwrap();
@@ -1548,9 +1505,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_foundation_tag_reference_row(ui, &field_display_meta("bitmap"),
-                            &format!("objects\\{name}.bitmap"), Some((u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))),
-                            None, 0, "bitmap", &mut edit, 320.0);
+                        draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("bitmap"), depth: 0, path: "bitmap" }, &format!("objects\\{name}.bitmap"), Some(&(u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))), None, &mut edit, 320.0);
                     });
                 });
                 let x = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1564,123 +1519,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
-
-    /// A read-only flags row leaves the cursor below its panel, so the next
-    /// field starts under it. Its `read-only` hint was drawn in a scope at the
-    /// panel's top, which pulled the cursor back up and laid the next field
-    /// over the flags.
-    #[test]
-    fn read_only_flags_row_keeps_the_next_field_below_it() {
-        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
-        let root = tag.root();
-        let field = root
-            .fields_all()
-            .find(|field| field.value().as_ref().and_then(flag_value_parts).is_some_and(|(_, names)| names.len() >= 2)
-                || matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
-            .expect("a flags field with several options");
-        let (raw, names) = field.value().as_ref().and_then(flag_value_parts).unwrap_or_default();
-        let mut meta = field_display_meta(field.name());
-        meta.read_only = true;
-        let ctx = egui::Context::default();
-        let mut moved = 0.0;
-        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-            super::with_test_edit_context(|edit| {
-                let before = ui.cursor().top();
-                draw_foundation_flags_row(ui, &meta, raw, &names, field, 0, "flags", edit);
-                moved = ui.cursor().top() - before;
-            });
-        });
-        assert!(moved > 50.0, "the cursor moved {moved}px past a flags panel of several rows");
-    }
-
-    /// A flags row lines up with every other row: its label where theirs are
-    /// painted, its panel where their values start.
-    #[test]
-    fn flags_row_lines_up_with_other_rows() {
-        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
-        let root = tag.root();
-        let field = root
-            .fields_all()
-            .find(|field| matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
-            .expect("a flags field with several options");
-        let mut meta = field_display_meta(field.name());
-        meta.label = "flagsrow".to_owned();
-        meta.read_only = true;
-        let ctx = egui::Context::default();
-        let mut value_left = 0.0;
-        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-            ui.horizontal(|ui| {
-                foundation_label_cell(ui, "otherrow", None);
-                value_left = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover()).0.left();
-            });
-            super::with_test_edit_context(|edit| {
-                draw_foundation_flags_row(ui, &meta, 0, &[], field, 1, "flags", edit);
-            });
-        });
-        let mut text_x = std::collections::HashMap::new();
-        let mut panels = Vec::new();
-        for clipped in &output.shapes {
-            match &clipped.shape {
-                egui::Shape::Text(text) => {
-                    text_x.insert(text.galley.text().to_owned(), text.pos.x);
-                }
-                egui::Shape::Rect(rect) if rect.rect.height() > 40.0 && rect.fill == foundation_input().gamma_multiply(0.5) => panels.push(rect.rect.left()),
-                _ => {}
-            }
-        }
-        assert_eq!(text_x.get("flagsrow"), text_x.get("otherrow"), "labels: {text_x:?}");
-        assert!(text_x.contains_key("flagsrow"));
-        assert_eq!(panels.first().copied(), Some(value_left), "panel left vs value left");
-    }
-
-    /// An option's name is marked up as a field's is. CE's weapon flags showed
-    /// `prevents crouching*#NOT YET BACKPORTED from H3` and `unused0!` as written;
-    /// Foundation shows `prevents crouching`, and lists `!` options only in
-    /// expert mode.
-    #[test]
-    fn flags_row_shows_option_names_as_foundation_does() {
-        let tag = blam_tags::TagFile::new(locate_definitions_root().join("haloce_mcc/weapon.json")).unwrap();
-        let root = tag.root();
-        let field = root
-            .fields_all()
-            .find(|field| {
-                matches!(field.options(), Some(blam_tags::TagOptions::Flags(options))
-                    if options.iter().any(|option| option.name.contains('#'))
-                        && options.iter().any(|option| option.name.contains('!')))
-            })
-            .expect("the CE weapon flags, with `#` and `!` options");
-        let meta = field_display_meta(field.name());
-        let painted = |expert_mode: bool| {
-            let ctx = egui::Context::default();
-            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                super::with_test_edit_context(|edit| {
-                    edit.expert_mode = expert_mode;
-                    draw_foundation_flags_row(ui, &meta, 0, &[], field, 0, "flags", edit);
-                });
-            });
-            output
-                .shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let normal = painted(false);
-        assert!(normal.iter().any(|text| text == "prevents crouching"), "{normal:?}");
-        assert!(normal.iter().all(|text| !text.contains(['#', '!', '*'])), "{normal:?}");
-        assert!(!normal.iter().any(|text| text == "unused0"), "{normal:?}");
-
-        assert!(normal.iter().all(|text| !text.starts_with("0x")), "normal mode hides raw flag values: {normal:?}");
-
-        let expert = painted(true);
-        assert!(expert.iter().any(|text| text.starts_with("0x")), "expert mode retains raw flag values: {expert:?}");
-        assert!(expert.iter().any(|text| text == "unused0"), "{expert:?}");
-        assert!(expert.len() > normal.len(), "expert mode lists the `!` options too");
-    }
 
     #[test]
     fn ce_collision_geometry_reference_uses_loaded_game_extension() {
@@ -1688,11 +1526,7 @@ mod tests {
         let ce_names = TagNameIndex::load_game(&definitions_root, GameId::HaloCe).unwrap();
         let h3_names = TagNameIndex::load_game(&definitions_root, GameId::Halo3).unwrap();
         let coll = parse_group_tag("coll").unwrap();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_ce_collision_reference_test_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::core::test_kits::unique_temp_dir("baboon_ce_collision_reference_test");
         std::fs::create_dir_all(root.join("weapons").join("assault rifle")).unwrap();
         let rel = "weapons\\assault rifle\\assault rifle";
         std::fs::write(
@@ -1738,14 +1572,7 @@ mod tests {
     /// that disappears once that interval has passed.
     #[test]
     fn reference_rows_recheck_their_target_every_second() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-ref-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("baboon-ref-missing");
         std::fs::create_dir_all(root.join("objects")).unwrap();
         let file = root.join("objects/crate.bitmap");
         std::fs::write(&file, []).unwrap();
@@ -1804,7 +1631,7 @@ mod tests {
             with_test_edit_context(|edit| {
                 let path = "model";
                 if let Some(text) = draft_text {
-                    let draft = edit.buffers.draft_mut(&format!("{}|{path}", edit.tag_key), value);
+                    let draft = edit.buffers.draft_mut(&edit.buffer_key(path), value);
                     draft.text = text.to_owned();
                     draft.changed = true;
                 }
@@ -1815,9 +1642,13 @@ mod tests {
                     }, |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             draw_foundation_tag_reference_row(
-                                ui, &field_display_meta(path), value,
-                                has_reference.then(|| (u32::from_be_bytes(*b"mode"), "objects/test".to_owned())),
-                                None, 0, path, edit, 300.0,
+                                ui,
+                                FieldRow { meta: &field_display_meta(path), depth: 0, path },
+                                value,
+                                has_reference.then(|| (u32::from_be_bytes(*b"mode"), "objects/test".to_owned())).as_ref(),
+                                None,
+                                edit,
+                                300.0,
                             );
                         });
                     })
@@ -1838,12 +1669,12 @@ mod tests {
                 frame(vec![egui::Event::PointerMoved(pos), pointer(true)], edit);
                 frame(vec![pointer(false)], edit);
                 frame(Vec::new(), edit);
-                assert_eq!(edit.pending.len(), usize::from(has_reference), "value {value:?}, draft {draft_text:?}");
+                assert_eq!(edit.ops.pending.len(), usize::from(has_reference), "value {value:?}, draft {draft_text:?}");
                 if has_reference {
-                    assert_eq!(edit.pending[0].input, "NONE");
+                    assert_eq!(edit.ops.pending[0].input, "NONE");
                 }
                 if draft_text.is_some() {
-                    let draft = edit.buffers.draft_mut(&format!("{}|{path}", edit.tag_key), value);
+                    let draft = edit.buffers.draft_mut(&edit.buffer_key(path), value);
                     assert!(!draft.changed);
                     assert!(draft.text.is_empty() || draft.text.eq_ignore_ascii_case("none"));
                 }
@@ -1879,13 +1710,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_tag_under_a_root_spelled_another_way_is_accepted() {
+        let directory = crate::core::test_kits::unique_temp_dir("baboon-tag-picker");
+        let folder = directory.join("tags").join("objects");
+        std::fs::create_dir_all(&folder).unwrap();
+        let picked = folder.join("thing.weapon");
+        std::fs::write(&picked, b"").unwrap();
+        // The same folder, reached through a `..`: no plain prefix of the pick.
+        let tags_root = directory.join("tags").join("objects").join("..");
+        let result = tag_reference_relative_path_with_extension(&picked, &tags_root);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(result.unwrap(), r"objects\thing.weapon");
+    }
+
+    #[test]
     fn bitmap_hover_resolves_a_loaded_entry_from_reference_text() {
         let bitmap_group = parse_group_tag("bitm").unwrap();
         let entry = TagEntry {
             key: "bitmap-key".to_owned(),
             display_path: "ui\\hud\\scope.bitmap".to_owned(),
             group_tag: bitmap_group,
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("tags/ui/hud/scope.bitmap")),
         };
 
@@ -1913,6 +1758,22 @@ mod tests {
             resolved.location,
             TagEntryLocation::LooseFile(path) if path == root.join("ui").join("hud").join("scope.bitmap")
         ));
+    }
+
+    /// A reference in another letter case resolves to the key the folder
+    /// scan gives the file, so its thumbnail is cached once.
+    #[test]
+    fn bitmap_hover_takes_the_scans_key_for_a_reference_in_another_case() {
+        let kit = crate::app::loose_fixture::LooseKit::new("bitmap-hover-case", "halo3_mcc");
+        kit.write_mcc(r"ui\Hud\Scope", "bitmap", |_| {});
+        if !kit.root.join("ui").join("hud").join("scope.bitmap").exists() {
+            eprintln!("skip: this file system tells letter case apart, so the reference names no file");
+            return;
+        }
+        let names = kit.names();
+        let resolved = bitmap_reference_hover_entry(None, Some(&kit.root), Some(&names), r"ui\hud\scope.bitmap", None)
+            .unwrap();
+        assert_eq!(resolved.key, kit.key(r"ui\Hud\Scope.bitmap"));
     }
 
     #[test]
@@ -1952,14 +1813,9 @@ mod tests {
     fn empty_schema_constrained_reference_keeps_its_required_group() {
         let structure_design = parse_group_tag("sddt").unwrap();
         let meta = FieldDisplayMeta {
-            label: "structure design".to_owned(),
-            unit: None,
-            range: None,
-            help: None,
-            tag_reference_allowed: vec![structure_design],
-            read_only: false,
-            advanced: false,
-            slider: None,
+            label: std::sync::Arc::from("structure design"),
+            tag_reference_allowed: std::sync::Arc::from(vec![structure_design]),
+            ..FieldDisplayMeta::default()
         };
 
         assert_eq!(
@@ -1977,14 +1833,9 @@ mod tests {
         let hierarchy = group_hierarchy(Some(&locate_definitions_root()), Some(GameId::HaloReach));
         let object = parse_group_tag("obje").unwrap();
         let meta = |allowed| FieldDisplayMeta {
-            label: "object".to_owned(),
-            unit: None,
-            range: None,
-            help: None,
-            tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            label: std::sync::Arc::from("object"),
+            tag_reference_allowed: std::sync::Arc::from(allowed),
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta(vec![object]), &hierarchy).unwrap();
         for group in ["scen", "weap"] {
@@ -2003,7 +1854,7 @@ mod tests {
         let hierarchy = group_hierarchy(Some(&definitions_root), Some(GameId::HaloCe));
         let docs =
             crate::app::help::field_docs::build_def_docs(&definitions_root, GameId::HaloCe, "gbxmodel");
-        let allowed: Vec<u32> = docs
+        let allowed: std::sync::Arc<[u32]> = docs
             .all_entries()
             .find_map(|entry| match entry {
                 DefEntry::Field {
@@ -2014,16 +1865,11 @@ mod tests {
                 _ => None,
             })
             .expect("no shader field in gbxmodel");
-        assert_eq!(allowed, [parse_group_tag("shdr").unwrap()]);
+        assert_eq!(&allowed[..], [parse_group_tag("shdr").unwrap()]);
         let meta = FieldDisplayMeta {
-            label: "shader".to_owned(),
-            unit: None,
-            range: None,
-            help: None,
+            label: std::sync::Arc::from("shader"),
             tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta, &hierarchy).unwrap();
         for group in ["shdr", "soso", "senv", "schi", "swat"] {
@@ -2046,7 +1892,7 @@ mod tests {
             GameId::HaloReach,
             "multiplayer_object_type_list",
         );
-        let allowed: Vec<u32> = docs
+        let allowed: std::sync::Arc<[u32]> = docs
             .all_entries()
             .find_map(|entry| match entry {
                 DefEntry::Field {
@@ -2057,16 +1903,11 @@ mod tests {
                 _ => None,
             })
             .expect("no object field in the multiplayer object type list");
-        assert_eq!(allowed, [parse_group_tag("obje").unwrap()]);
+        assert_eq!(&allowed[..], [parse_group_tag("obje").unwrap()]);
         let meta = FieldDisplayMeta {
-            label: "object".to_owned(),
-            unit: None,
-            range: None,
-            help: None,
+            label: std::sync::Arc::from("object"),
             tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta, &hierarchy).unwrap();
         for (extension, group) in [
@@ -2076,7 +1917,13 @@ mod tests {
             ("vehicle", "vehi"),
         ] {
             assert_eq!(
-                tag_reference_group_for_extension(extension, Some(&accepted), Some(&names)),
+                tag_reference_group_for_extension(
+                    extension,
+                    Some(&accepted),
+                    Some(&names),
+                    Some(&definitions_root),
+                    Some(crate::core::game::GameId::HaloReach),
+                ),
                 Ok(parse_group_tag(group).unwrap()),
                 "{extension}"
             );
@@ -2099,7 +1946,13 @@ mod tests {
             );
         }
         assert!(!extensions.iter().any(|e| e == "bitmap"));
-        let refused = tag_reference_group_for_extension("bitmap", Some(&accepted), Some(&names));
+        let refused = tag_reference_group_for_extension(
+            "bitmap",
+            Some(&accepted),
+            Some(&names),
+            Some(&definitions_root),
+            Some(crate::core::game::GameId::HaloReach),
+        );
         assert!(
             refused
                 .as_ref()
@@ -2112,7 +1965,7 @@ mod tests {
             &mut pending,
             None,
             "object types[0]/object",
-            "weap:objects\\weapons\\rifle\\assault_rifle\\assault_rifle".to_owned(),
+            "weap:objects\\weapons\\rifle\\assault_rifle\\assault_rifle",
             Some(&accepted),
             Some(&names),
             Some(GameId::HaloReach),
@@ -2146,7 +1999,7 @@ mod tests {
             key: "ublock:model".to_owned(),
             display_path: "objects\\characters\\elite\\garbage\\hg_arm.render_model".to_owned(),
             group_tag: model,
-            group_name: Some("render_model".to_owned()),
+            group_name: Some("render_model".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/characters/elite/garbage/hg_arm-render_model.ubulk"
@@ -2157,7 +2010,7 @@ mod tests {
             key: "ublock:weapon".to_owned(),
             display_path: "objects\\weapons\\rifle\\battle_rifle.weapon".to_owned(),
             group_tag: weapon,
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/weapons/rifle/battle_rifle-weapon.ubulk".to_owned(),
@@ -2174,24 +2027,18 @@ mod tests {
     fn catalog_picker_is_exposed_only_for_iostore_sources() {
         let container_source = LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/CampaignEvolved/Content/Paks"),
-                containers: Vec::new(),
-                index: std::sync::Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: std::sync::Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: std::sync::Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::IoStoreContainerSet {
+                    root: PathBuf::from("C:/CampaignEvolved/Content/Paks"),
+                    containers: Vec::new(),
+                    index: std::sync::Arc::new(crate::core::source::ContainerTagIndex::default()),
+                    packages: std::sync::Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                    shipped: std::sync::Arc::new(crate::core::source::ShippedTagIndex::default()),
+                },
+                Vec::new(),
+            )
         };
         let catalog = tag_reference_catalog_for_source(&container_source, true)
             .expect("container source should expose a catalog");
@@ -2199,22 +2046,16 @@ mod tests {
 
         let loose_source = LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("C:/H3EK/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::from("C:/H3EK/definitions"),
-            },
-            names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            entries: Vec::new(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: PathBuf::from("C:/H3EK/tags"),
+                    game: Some(GameId::Halo3),
+                    definitions_root: PathBuf::from("C:/H3EK/definitions"),
+                },
+                Vec::new(),
+            )
         };
         assert!(tag_reference_catalog_for_source(&loose_source, true).is_none());
     }
@@ -2230,6 +2071,8 @@ mod tests {
                     "structure_design",
                     Some(&[structure_design]),
                     Some(&names),
+                    Some(&definitions_root),
+                    GameId::from_id(game),
                 )
                 .unwrap(),
                 structure_design,
@@ -2247,14 +2090,9 @@ mod tests {
         let bitmap = parse_group_tag("bitm").unwrap();
         let target = (collision_model, r"objects\foo\foo".to_owned());
         let meta = |allowed| FieldDisplayMeta {
-            label: "reference".to_owned(),
-            unit: None,
-            range: None,
-            help: None,
-            tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            label: std::sync::Arc::from("reference"),
+            tag_reference_allowed: std::sync::Arc::from(allowed),
+            ..FieldDisplayMeta::default()
         };
 
         assert_eq!(
@@ -2331,6 +2169,15 @@ mod tests {
                 .expect("a typed Halo CE shader reference is a shader");
         assert_eq!(ops.pending.len(), 1);
         assert_eq!(ops.pending[0].input, r"shdr:levels\a\shaders\floor");
+    }
+
+    #[test]
+    fn a_later_reference_commit_names_the_groups_it_was_given() {
+        let collision = u32::from_be_bytes(*b"coll");
+        let Err(refused) = checked_reference_ops("collision", r"a\b.bitmap", Some(&[collision]), Some(GameId::HaloCe), |_| "model_collision_geometry".to_owned()) else {
+            panic!("a bitmap is not a collision model");
+        };
+        assert_eq!(refused, "Reference must be a model_collision_geometry tag");
     }
 
     #[test]

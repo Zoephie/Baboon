@@ -1,10 +1,10 @@
 //! A classic Halo CE object's own features, read when it opens.
 
-use super::super::load::{build_render_preview_at, feature, feature_into};
-use super::super::object_reference;
-use super::super::{
-    ModelPreviewData, ModelRegionSelection, PreviewLoadSettings, RenderModelPreview,
-    RenderModelPreviewMaterial, TagEntry, TagReader, model_preview_data, read_change_colors,
+use crate::app::model_preview::load::{build_render_preview_at, feature, feature_into};
+use crate::app::editor::object_reference;
+use crate::app::{
+    model_preview::{data::{ModelPreviewData, RenderModelPreview, RenderModelPreviewMaterial, model_preview_data}, state::ModelRegionSelection, load::{PreviewLoadSettings, TagReader}, functions::read_change_colors},
+    TagEntry,
 };
 use super::markers::{CeMarker, CeObjectMarkers};
 use blam_tags::TagFile;
@@ -25,9 +25,11 @@ pub(in crate::app) struct CeObjectData {
     /// Those of them a pick could move a marker in: another pick there
     /// loads it again (`markers::picks_match`).
     pub(in crate::app) marker_picks: Option<super::markers::CeMarkerPicks>,
+    /// The names of the panel's Play and Fire buttons.
+    pub(in crate::app) effect_labels: super::panel::CeEffectLabels,
 }
 
-impl super::super::ModelPreviewData {
+impl crate::app::model_preview::data::ModelPreviewData {
     /// The clips the unit's own held weapon hides, where its game picks them
     /// itself: Halo CE's, by the graph's weapon labels.
     pub(in crate::app::model_preview) fn own_hidden_clips(
@@ -49,7 +51,7 @@ impl super::super::ModelPreviewData {
 pub(in crate::app::model_preview) fn read_ce_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
-    attached: Option<&super::super::ce::weapons::CeAttachedObject>,
+    attached: Option<&super::weapons::CeAttachedObject>,
     picks: &HashMap<String, ModelRegionSelection>,
     preview: &mut RenderModelPreview,
 ) {
@@ -59,7 +61,7 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     let own =
         CeObjectMarkers::of_markers(&preview.markers, &preview.regions, picks, CeMarker::ORIGIN);
     let held = attached.and_then(|held| {
-        let weapon = reader.load(&held.path, "weapon", b"weap").ok()?;
+        let weapon = reader.load(&held.path, "weapon", *b"weap").ok()?;
         let markers =
             CeObjectMarkers::of_markers(&held.markers, &preview.regions, picks, held.origin);
         Some((weapon, markers, held.hidden))
@@ -76,30 +78,32 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     // Whatever hangs on each, the opened object's first: `render_object_list`
     // skips a hidden object's model alone, so a held weapon with none still
     // lights and draws its widgets.
+    // One cache for every effect and system both objects bring.
+    let mut cache = super::effects::CeEffectCache::default();
     for (object, owner, markers) in objects.clone() {
-        let lights = super::super::ce::lights::read_ce_lights(reader, object, owner, markers);
+        let lights = super::lights::read_ce_lights(reader, object, owner, markers);
         preview.ce.lights.extend(lights);
-        read_ce_features(reader, object, owner, markers, &mut preview.ce);
+        read_ce_features(reader, (object, owner, markers), &mut cache, &mut preview.ce);
     }
     // What each names for its events, which the panel plays: the weapon's on
     // the weapon, as `weapon_effect_new` makes them, or on the unit when the
     // weapon is hidden.
-    let events = super::super::ce::effects::read_ce_event_effects(reader, model_tag, 0, &own);
+    let events = super::effects::read_ce_event_effects(reader, model_tag, 0, &own, &mut cache);
     preview.ce.effects.extend(events);
     if let Some((weapon, markers, hidden)) = &held {
         let (on, at) = if *hidden { (0, &own) } else { (1, markers) };
         preview
             .ce
             .effects
-            .extend(super::super::ce::effects::read_ce_event_effects(
-                reader, weapon, on, at,
+            .extend(super::effects::read_ce_event_effects(
+                reader, weapon, on, at, &mut cache,
             ));
     }
     let own_firing =
-        super::super::ce::firing::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
+        super::firing::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
     let held_firing = held.as_ref().and_then(|(weapon, _, hidden)| {
         let effects_on = if *hidden { 0 } else { 1 };
-        super::super::ce::firing::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
+        super::firing::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
     });
     preview.ce.firing = own_firing.into_iter().chain(held_firing).collect();
     read_flags(reader, objects, preview);
@@ -113,7 +117,7 @@ fn read_flags<'a>(
 ) {
     preview.ce.flags.clear();
     for (object, owner, markers) in objects {
-        let flags = super::super::ce::flags::read_ce_flags(reader, object, owner, markers, preview);
+        let flags = super::flags::read_ce_flags(reader, object, owner, markers, preview);
         preview.ce.flags.extend(flags);
     }
 }
@@ -123,35 +127,34 @@ fn read_flags<'a>(
 /// lightning, glows and particle systems, added after what `ce` holds.
 fn read_ce_features(
     reader: &TagReader,
-    object: &TagFile,
-    owner: u8,
-    markers: &CeObjectMarkers,
-    ce: &mut super::super::ce::CeFeatures,
+    (object, owner, markers): (&TagFile, u8, &CeObjectMarkers),
+    cache: &mut super::effects::CeEffectCache,
+    ce: &mut super::CeFeatures,
 ) {
     ce.antennas
         .extend(super::antennas::read_ce_antennas(reader, object, markers));
     ce.effects
-        .extend(super::super::ce::effects::read_ce_effects(
-            reader, object, owner, markers,
+        .extend(super::effects::read_ce_effects(
+            reader, object, owner, markers, cache,
         ));
     ce.contrails
-        .extend(super::super::ce::contrails::read_ce_contrails(
+        .extend(super::contrails::read_ce_contrails(
             reader, object, owner, markers,
         ));
     ce.light_volumes
-        .extend(super::super::ce::widgets::read_ce_light_volumes(
+        .extend(super::widgets::read_ce_light_volumes(
             reader, object, owner, markers,
         ));
     ce.lightning
-        .extend(super::super::ce::widgets::read_ce_lightning(
+        .extend(super::widgets::read_ce_lightning(
             reader, object, owner, markers,
         ));
-    ce.glows.extend(super::super::ce::widgets::read_ce_glows(
+    ce.glows.extend(super::widgets::read_ce_glows(
         reader, object, owner, markers,
     ));
     ce.particle_systems.extend(
-        super::super::ce::particle_systems::read_ce_particle_systems(
-            reader, object, owner, markers,
+        super::particle_systems::read_ce_particle_systems(
+            reader, object, owner, markers, cache,
         ),
     );
 }
@@ -172,9 +175,9 @@ pub(in crate::app::model_preview) fn load_ce_object(
     let reference =
         object_reference(model_tag, "model").ok_or("This object references no gbxmodel.")?;
     let render = reader
-        .load(&reference, "gbxmodel", b"mod2")
+        .load(&reference, "gbxmodel", *b"mod2")
         .map_err(|error| format!("Could not load {reference}.gbxmodel: {error}"))?;
-    let mut preview = build_render_preview_at(&render, settings.detail_level)?;
+    let mut preview = build_render_preview_at(&render, reader.source.game(), settings.detail_level)?;
     if preview.batches.is_empty() {
         return Err("Referenced gbxmodel has no previewable draw batches.".to_owned());
     }
@@ -216,7 +219,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
         (true, Some(weapons)) => chosen
             .filter(|path| {
                 weapons.equippable.as_ref().is_none_or(|listed| {
-                    listed.iter().any(|weapon| weapon.path == *path)
+                    listed.iter().any(|weapon| weapon.option.path == *path)
                 })
             })
             .map(str::to_owned),
@@ -235,7 +238,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
     });
     // The permutations its markers are found under: the panel's, once a load
     // gave it some, else those it starts in.
-    let mut picks = super::super::selection::base_selection(&preview);
+    let mut picks = crate::app::model_preview::selection::base_selection(&preview);
     if let Some(chosen) = &settings.ce.picks {
         for (region, selection) in chosen {
             if let Some(kept) = picks.get_mut(region) {
@@ -284,6 +287,16 @@ pub(in crate::app::model_preview) fn load_ce_object(
         });
     }
     data.ce.attached.extend(attached);
+    // A held object's buttons go under its name.
+    let held_name = |object: u8| {
+        let held = usize::from(object).checked_sub(1)?;
+        data.ce.attached.get(held).map(|held| held.name.clone())
+    };
+    data.ce.effect_labels = super::panel::CeEffectLabels::of(
+        &data.preview.ce.effects,
+        &data.preview.ce.firing,
+        held_name,
+    );
     data.ce.weapons = weapons;
     data.notes = notes;
     Ok(data)

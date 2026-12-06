@@ -3,28 +3,32 @@
 //! `lens_flare_render_internal` occludes and colors it. Halo 4 shares the
 //! occlusion offset and rotation function readers.
 
+use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::super::common::fields::{elements, has_flag, object_block};
-use super::super::super::common::view::{ViewFrame, posed_on};
-use super::super::super::effects::{
-    EffectTimes, for_each_attached_part, marker_name, part_markers,
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::common::view::{PartFollow, ViewFrame};
+use crate::app::model_preview::effects::{
+    EffectTimes, for_each_attached_part, part_frame, part_markers,
+    read_part_placement,
 };
-use super::super::super::functions::FunctionValues;
-use crate::app::model_preview::common::flares::FlareSprite;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::common::flares::{
+    CoronaRotation, FlareColorCurve, FlareSprite, OcclusionOffset, bitmap_aspect, block_function,
+    corona_rotation, occlusion_inner_scale,
+};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::tag_function::transition_function_evaluate;
 
-use super::super::super::common::image::Image;
-use super::super::super::common::named_function::tag_function_at;
-use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-use super::super::super::{RenderModelPreviewMarker, TagReader};
-use super::super::pipeline::EXPOSURE;
+use crate::app::model_preview::common::named_function::tag_function_at;
+use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::{data::RenderModelPreviewMarker, load::TagReader};
+use crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_by_reciprocal};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
+use crate::core::shader_translate::SamplerKind;
 
 /// A `lens_flare`'s first reflection, the only one H3 draws.
 #[derive(Debug, Clone)]
@@ -52,10 +56,10 @@ pub(crate) struct Gen3Flare {
     age_brightness: Option<Arc<TagFunction>>,
     time_rotation: Option<Arc<TagFunction>>,
     age_rotation: Option<Arc<TagFunction>>,
-    time_color: Option<Gen3FlareColor>,
-    age_color: Option<Gen3FlareColor>,
+    time_color: Option<FlareColorCurve>,
+    age_color: Option<FlareColorCurve>,
     /// `lens_flares_evaluate_corona_rotation_function`'s, and its scale in radians.
-    rotation_function: i128,
+    rotation_function: CoronaRotation,
     rotation_scale: f32,
     rotates_from_center: bool,
     radius_by_distance: bool,
@@ -69,8 +73,8 @@ pub(crate) struct Gen3Flare {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FlareInner {
     /// Halo 3's `occlusion inner radius scale`: an enum, the radius halved
-    /// that many times.
-    Halved(i128),
+    /// up to six times, held as the share it leaves.
+    Halved(f32),
     /// Reach's: the fraction of the corona to occlude against, which
     /// `lens_flare_render_internal` (the 360's 0x826a8ce0) eases back toward
     /// the whole corona as it shrinks on screen.
@@ -81,13 +85,22 @@ impl FlareInner {
     /// The patch's share of `radius`, for a flare `pixels` wide plus high.
     fn share(self, pixels: f32) -> f32 {
         match self {
-            Self::Halved(times) => 1.0 / 2f32.powi(times as i32),
+            Self::Halved(share) => share,
             Self::Fraction(inner) => {
                 let size = (pixels / INNER_OCCLUSION_PIXELS).clamp(0.0, 1.0);
                 inner + (1.0 - inner) * (1.0 - size)
             }
         }
     }
+}
+
+/// What `lens_flare_evaluate_parameters` works out for a pass.
+struct FlareParameters {
+    to_flare: [f32; 3],
+    brightness: f32,
+    /// Before the occlusion factor, which each pass takes its own way.
+    radius: f32,
+    age: f32,
 }
 
 /// The width plus height, in pixels, at which a Reach flare occludes against
@@ -101,61 +114,6 @@ const INNER_OCCLUSION_PIXELS: f32 = 600.0;
 struct ScaleFlareCurves {
     radius: Arc<TagFunction>,
     brightness: Arc<TagFunction>,
-}
-
-/// `s_editing_function`: a color curve, and what can drive it off the object.
-#[derive(Debug, Clone)]
-struct Gen3FlareColor {
-    function: Arc<TagFunction>,
-    input: String,
-}
-
-impl Gen3FlareColor {
-    fn read(root: TagStruct<'_>, block: &str) -> Option<Self> {
-        let first = elements(root, block).into_iter().next()?;
-        Some(Self {
-            function: Arc::new(tag_function_at(&first, "function")?),
-            input: first
-                .read_string_id("input name")
-                .or_else(|| first.read_string_id("Input Variable"))
-                .unwrap_or_default(),
-        })
-    }
-
-    fn at(&self, input: f32, values: Option<&FunctionValues>) -> [f32; 3] {
-        let driven = values
-            .filter(|_| !self.input.is_empty())
-            .and_then(|values| values.get(&self.input))
-            .copied();
-        let input = driven.unwrap_or_else(|| self.function.evaluate(input, 0.0));
-        let color = self.function.evaluate_color(input, 1.0);
-        [color.red, color.green, color.blue]
-    }
-}
-
-/// `lens_flares_evaluate_corona_rotation_function`.
-fn corona_rotation(
-    function: i128,
-    scale: f32,
-    position: [f32; 3],
-    forward: [f32; 3],
-    view: &ViewFrame,
-) -> f32 {
-    let across = cross(cross(forward, view.forward), forward);
-    let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
-    let back = forward.map(|axis| -axis);
-    let (x, y) = match function {
-        1 => (dot(view.forward, across), -dot(view.forward, forward)),
-        2 => (dot(back, view.forward), -dot(back, view.up)),
-        3 => (dot(to_flare, across), -dot(to_flare, forward)),
-        4 => (dot(to_flare, view.forward), -dot(to_flare, view.up)),
-        _ => return 0.0,
-    };
-    if x == 0.0 {
-        0.0
-    } else {
-        x.atan2(y) * scale / std::f32::consts::PI
-    }
 }
 
 /// A flare at a marker of the object it is attached to.
@@ -176,6 +134,16 @@ pub(crate) struct Gen3FlareAt {
     flare: Arc<Gen3Flare>,
     /// A light's own flare: the light, whose state colors and scales it.
     light: Option<Arc<dyn FlareLight>>,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward still, as its light's is ([`PartFollow`]).
+    follow: PartFollow,
+}
+
+/// What an attached effect's part gives a flare it draws.
+struct FlarePart {
+    scale: Gen3EffectScale,
+    times: Arc<EffectTimes>,
+    event: usize,
 }
 
 /// A light with a flare of its own (`light_submit_lens_flares`), which its
@@ -190,6 +158,12 @@ pub(crate) trait FlareLight: std::fmt::Debug + Send + Sync {
         time: f32,
         onset: f32,
     ) -> Option<([f32; 3], f32)>;
+
+    /// Whether the light changes with time alone (comes on, goes out or
+    /// pulses), so its flare keeps the preview drawing as it does.
+    fn moves(&self) -> bool {
+        false
+    }
 }
 
 /// Where a light with a flare hangs: its object, node and place on it, the
@@ -201,6 +175,8 @@ pub(in crate::app::model_preview) struct FlareLightAt {
     pub(in crate::app::model_preview) forward: [f32; 3],
     pub(in crate::app::model_preview) only_under: Option<(String, String)>,
     pub(in crate::app::model_preview) scale_by: String,
+    /// The light's `use parent position but world orientation`.
+    pub(in crate::app::model_preview) world_oriented: bool,
 }
 
 /// `effect_generate_lens_flares`' use of the attachment's scale.
@@ -211,51 +187,17 @@ pub(in crate::app::model_preview) struct Gen3EffectScale {
     pub(in crate::app::model_preview) scaled: bool,
 }
 
-/// `occlusion offset direction`: where the occlusion quad moves
-/// `occlusion offset distance` to (`lens_flare_render_internal`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app::model_preview) enum OcclusionOffset {
-    /// Along the flare-to-eye line.
-    TowardViewer,
-    MarkerForward,
-    None,
-}
-
-impl OcclusionOffset {
-    pub(in crate::app::model_preview) fn read(root: TagStruct<'_>) -> Self {
-        match root
-            .read_enum_option("occlusion offset direction")
-            .as_deref()
-        {
-            Some("marker forward") => Self::MarkerForward,
-            Some("none") => Self::None,
-            _ => Self::TowardViewer,
-        }
-    }
-}
-
-/// `rotation function`, as `lens_flares_evaluate_corona_rotation_function`
-/// numbers it: 0 for none.
-pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> i128 {
-    match root.read_enum_option("rotation function").as_deref() {
-        Some("rotation A") => 1,
-        Some("rotation B") => 2,
-        Some("rotation-translation") => 3,
-        Some("translation") => 4,
-        _ => 0,
-    }
-}
-
-fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> {
-    let first = elements(root, block).into_iter().next()?;
-    tag_function_at(&first, "function").map(Arc::new)
+/// `rotation function`, which `lens_flares_evaluate_corona_rotation_function`
+/// switches on.
+pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> CoronaRotation {
+    CoronaRotation::read(root)
 }
 
 pub(in crate::app::model_preview) fn read_h3_flare(
     reader: &TagReader,
     path: &str,
 ) -> Option<Gen3Flare> {
-    let tag = reader.load(path, "lens_flare", b"lens").ok()?;
+    let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
     if has_flag(root, "flags", "only render in first person") {
         return None;
@@ -271,18 +213,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
     let bitmap = override_map.or(bitmap)?;
     let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
     let bitmap = read_gen3_bitmap(reader, &bitmap, index as i16, SamplerKind::Texture2D)?;
-    let (width, height) = match &*bitmap.0 {
-        Image::Flat(image) => (image.width as f32, image.height as f32),
-        _ => (1.0, 1.0),
-    };
-    // `lens_flare_get_bitmap_aspect_ratio`.
-    let aspect = if width > height {
-        [1.0, (width / height).floor()]
-    } else if height > width {
-        [(height / width).floor(), 1.0]
-    } else {
-        [1.0, 1.0]
-    };
+    let aspect = bitmap_aspect(&bitmap.0);
     let radius = reflection.read_real_bounds("radius");
     let brightness = reflection.read_fraction_bounds("brightness");
     let curve = |name: &str| {
@@ -300,10 +231,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
             root.read_real("occlusion inner radius scale")
                 .unwrap_or(1.0),
         ),
-        None => FlareInner::Halved(
-            root.read_int_any("occlusion inner radius scale")
-                .unwrap_or(0),
-        ),
+        None => FlareInner::Halved(occlusion_inner_scale(root).unwrap_or(1.0)),
     };
     let color = reflection.read_rgb("color");
     let fade = |name: &str| root.read_real(name).unwrap_or(0.0);
@@ -320,7 +248,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
             .and_then(|index| u8::try_from(index).ok())
             .unwrap_or(0),
         occlusion_offset: fade("occlusion offset distance"),
-        occlusion_offset_direction: OcclusionOffset::read(root),
+        occlusion_offset_direction: OcclusionOffset::read(root, OcclusionOffset::TowardViewer),
         inner,
         curves,
         rotation_offset: reflection
@@ -340,8 +268,8 @@ pub(in crate::app::model_preview) fn read_h3_flare(
         age_brightness: block_function(root, "age brightness"),
         time_rotation: block_function(root, "time rotation"),
         age_rotation: block_function(root, "age rotation"),
-        time_color: Gen3FlareColor::read(root, "time color"),
-        age_color: Gen3FlareColor::read(root, "age color"),
+        time_color: FlareColorCurve::read(root, "time color"),
+        age_color: FlareColorCurve::read(root, "age color"),
         rotation_function: rotation_function(root),
         rotation_scale: root.read_real("rotation function scale").unwrap_or(0.0),
         rotates_from_center: reflected("rotate from center of screen"),
@@ -361,24 +289,24 @@ pub(in crate::app::model_preview) fn read_h3_flares(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> Vec<Gen3FlareAt> {
     let mut flares = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
+    // An object with no attachments block reads no attached effects either.
+    if crate::app::model_preview::common::fields::object_block(object, "attachments").is_none() {
         return flares;
-    };
+    }
     let flare_group = u32::from_be_bytes(*b"lens");
     let mut place_flare =
         |path: &str,
          found: Vec<RenderModelPreviewMarker>,
          scale_by: String,
          secondary_by: String,
-         by_effect: Option<Gen3EffectScale>,
-         event: Option<(Arc<EffectTimes>, usize)>,
-         placed: &dyn Fn(MarkerFrame, usize) -> (MarkerFrame, usize)| {
+         part: Option<FlarePart>,
+         placed: &dyn Fn(MarkerFrame, usize) -> (MarkerFrame, usize, PartFollow)| {
             let Some(flare) = read_h3_flare(reader, path).map(Arc::new) else {
                 return;
             };
             for marker in &found {
                 let (place, node) = frame(marker);
-                let (place, node) = placed(place, node);
+                let (place, node, follow) = placed(place, node);
                 flares.push(Gen3FlareAt {
                     object: owner,
                     node,
@@ -391,44 +319,50 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                     } else {
                         String::new()
                     },
-                    by_effect,
-                    event: event.clone(),
+                    by_effect: part.as_ref().map(|part| part.scale),
+                    event: part.as_ref().map(|part| (Arc::clone(&part.times), part.event)),
+                    follow,
                     flare: Arc::clone(&flare),
                     light: None,
                 });
             }
         };
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group == flare_group && !path.is_empty() {
-            let name = marker_name(attachment, "marker");
-            let scale_by = attachment
-                .read_string_id("primary scale")
-                .unwrap_or_default();
-            // Reach's `render_object_attachments` (0x8274f128) scales by both.
-            let secondary_by = attachment
-                .read_string_id("secondary scale")
-                .unwrap_or_default();
-            place_flare(
-                &path,
-                part_markers(markers, &name, false),
-                scale_by,
-                secondary_by,
-                None,
-                None,
-                &|place, node| (place, node),
-            );
-        }
+    let root_on_node_zero = reader.rules().gen3.root_flare_on_node_zero;
+    // `object_attachments` names an empty marker `root`.
+    for ObjectAttachment {
+        path,
+        marker: name,
+        scale_by,
+        secondary_by,
+        ..
+    } in object_attachments(object, &[flare_group])
+    {
+        // Reach's `render_object_attachments` (0x8274f128) scales by both.
+        place_flare(
+            &path,
+            flare_attachment_markers(markers, &name, root_on_node_zero),
+            scale_by,
+            secondary_by,
+            None,
+            &|place, node| (place, node, PartFollow::Turned),
+        );
     }
     for_each_attached_part(reader, object, |part| {
         if part.group == flare_group {
-            let by_effect = Some(Gen3EffectScale {
-                scaled: part.scaled,
+            let effect_part = Some(FlarePart {
+                scale: Gen3EffectScale {
+                    scaled: part.scaled,
+                },
+                times: Arc::clone(&part.times),
+                event: part.event,
             });
-            let event = Some((Arc::clone(&part.times), part.event));
-            let placed = |place, node| part.placed(place, node);
+            // The part's own offset and turn, as every other part reader
+            // places it (`effect_get_part_to_node`).
+            let (offset, yaw, pitch) = read_part_placement(part.part);
+            let placed = |place, node| {
+                let (place, node, follow) = part.placed(place, node);
+                (part_frame(&place, offset, yaw, pitch), node, follow)
+            };
             let scale_by = part.effect.scale_by.clone();
             let found = part.effect.locations(markers, &part.marker, &frame);
             place_flare(
@@ -436,13 +370,36 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 found,
                 scale_by,
                 String::new(),
-                by_effect,
-                event,
+                effect_part,
                 &placed,
             );
         }
     });
     flares
+}
+
+/// Where a lens flare attachment on `name` hangs. With `root_on_node_zero`
+/// (Halo 3's and ODST's `submit_object_attachments`, Ares
+/// `render_objects.cpp` 1793-1801), `root` (an empty name, as
+/// `object_attachments` reads it) is one placement at node 0's origin and
+/// axes, never a marker named `root`; any other name is each of its markers,
+/// at most 16, as `object_get_markers_by_string_id` finds them.
+fn flare_attachment_markers(
+    markers: &[RenderModelPreviewMarker],
+    name: &str,
+    root_on_node_zero: bool,
+) -> Vec<RenderModelPreviewMarker> {
+    if root_on_node_zero && name.eq_ignore_ascii_case("root") {
+        return vec![RenderModelPreviewMarker {
+            name: name.to_owned(),
+            node_index: 0,
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: None,
+        }];
+    }
+    part_markers(markers, name, false)
 }
 
 /// `light_submit_lens_flares`: a light's `Lens Flare`, drawn where the
@@ -464,6 +421,7 @@ pub(in crate::app::model_preview) fn light_flare(
         event: None,
         flare,
         light: Some(light),
+        follow: PartFollow::of(at.world_oriented),
     }
 }
 
@@ -490,9 +448,40 @@ impl Gen3EffectScale {
     }
 }
 
+/// What a flare is drawn and tested from this frame: its light's `state`
+/// for a light's own flare, its object's function values and bones, the
+/// view, and the flare's event time.
+#[derive(Clone, Copy)]
+pub(crate) struct Gen3FlareFrame<'a> {
+    pub(crate) light: Option<([f32; 3], f32)>,
+    pub(crate) values: Option<&'a FunctionValues>,
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) view: &'a ViewFrame,
+    pub(crate) time: f32,
+}
+
 impl Gen3FlareAt {
+    /// Where it is and which way it faces, posed: a world-oriented flare
+    /// keeps its forward as its light does.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
+        self.follow.pose(self.node, self.position, self.forward, bones)
+    }
+
+    /// Whether it hangs on its object as an attachment of its own
+    /// (`attachment_type == 2`), not as a light's or an effect's flare: only
+    /// such a flare's colour curves read the object's functions.
+    fn object_attached(&self) -> bool {
+        self.light.is_none() && self.event.is_none()
+    }
+
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
+    }
+
+    /// Every attachment value its scale reads: the primary, and Reach's
+    /// secondary, which multiplies it and reads 0 when the frame lacks it.
+    pub(crate) fn scale_names(&self) -> [&str; 2] {
+        [&self.scale_by, &self.secondary_by]
     }
 
     /// For a light's own flare, the light.
@@ -540,9 +529,19 @@ impl Gen3FlareAt {
                 .as_ref()
                 .is_some_and(|function| function.as_constant().is_none())
         };
+        // A time color runs on the clock too, unless an object function
+        // drives it.
+        let object_attached = self.object_attached();
+        let tinting = self
+            .flare
+            .time_color
+            .as_ref()
+            .is_some_and(|color| color.runs_on_the_clock(object_attached));
         moving(&self.flare.time_brightness)
             || moving(&self.flare.time_rotation)
+            || tinting
             || self.event.as_ref().is_some_and(|(times, _)| times.moves())
+            || self.light.as_ref().is_some_and(|light| light.moves())
     }
 
     /// The object's `primary scale`, which also runs the flare's bounds.
@@ -584,79 +583,27 @@ impl Gen3FlareAt {
         (upper - lower) * scale + lower
     }
 
-    /// `lens_flare_render_occlusion`'s patch, or none for a flare without one.
-    /// `light` is its light's `state`, for a light's own flare. `pixels` is
-    /// how many pixels wide plus high a flare of a radius is at a point.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn occlusion_patch(
+    /// `lens_flare_evaluate_parameters` (halo3.dll 0x1806B09F0; Ares
+    /// `render/render_lens_flares.cpp` 831-866), which both of
+    /// `lens_flare_render_internal`'s passes run: the brightness, from
+    /// `corona` (the occlusion fraction) through the fades, cone and
+    /// curves, and the radius before the occlusion factor, scaled by the
+    /// distance where the flare asks. None behind the eye.
+    fn parameters(
         &self,
-        light: Option<([f32; 3], f32)>,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
+        scale: f32,
+        position: [f32; 3],
+        forward: [f32; 3],
         view: &ViewFrame,
         time: f32,
-        pixels: &dyn Fn([f32; 3], [f32; 2]) -> f32,
-    ) -> Option<FlareSprite> {
+        mut corona: f32,
+    ) -> Option<FlareParameters> {
         let flare = &*self.flare;
-        let (scale, _) = self.scale_and_tint(light, values, time);
-        if !flare.tests_occlusion || scale <= 0.0 {
-            return None;
-        }
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
-        let offset = match flare.occlusion_offset_direction {
-            OcclusionOffset::TowardViewer => {
-                unit_by_reciprocal(std::array::from_fn(|axis| view.eye[axis] - position[axis]))
-            }
-            OcclusionOffset::MarkerForward => forward,
-            OcclusionOffset::None => [0.0; 3],
-        };
-        let radius = self.radius(scale);
-        let across = pixels(
-            position,
-            [radius * flare.aspect[0], radius * flare.aspect[1]],
-        );
-        let radius = radius * flare.inner.share(across);
-        Some(FlareSprite {
-            center: std::array::from_fn(|axis| {
-                position[axis] + offset[axis] * flare.occlusion_offset
-            }),
-            extent: [radius; 2],
-            rotation: 0.0,
-            color: [0.0; 3],
-            alpha: 0.0,
-            image: 0,
-            highlight: None,
-            tint: None,
-            depth_tested: false,
-        })
-    }
-
-    /// `lens_flare_evaluate_parameters` and the screen-facing half of
-    /// `lens_flare_render_internal`. Only reflection 0 ever draws. `light` is
-    /// its light's `state`, for a light's own flare.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sprite(
-        &self,
-        light: Option<([f32; 3], f32)>,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        occlusion: f32,
-        image: usize,
-    ) -> Option<FlareSprite> {
-        let flare = &*self.flare;
-        let (scale, tint) = self.scale_and_tint(light, values, time);
-        if scale <= 0.0 || occlusion <= 0.0 {
-            return None;
-        }
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
         let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
         let distance = dot(view.forward, to_flare);
         if distance <= 0.0 {
             return None;
         }
-        let mut corona = occlusion_fraction(flare.falloff, flare.tests_occlusion, occlusion);
         let [far_begin, far_end] = flare.far_fade;
         if far_begin != far_end {
             corona *= ((distance - far_end) / (far_begin - far_end)).clamp(0.0, 1.0);
@@ -693,11 +640,122 @@ impl Gen3FlareAt {
             }
         };
         let mut radius = self.radius(scale);
-        if flare.radius_by_occlusion {
-            radius *= ((1.0 + occlusion) * 0.5).clamp(0.0, 1.0);
-        }
         if flare.radius_by_distance {
             radius *= distance;
+        }
+        Some(FlareParameters {
+            to_flare,
+            brightness,
+            radius,
+            age,
+        })
+    }
+
+    /// `lens_flare_render_occlusion`'s patch, or none for a flare without one.
+    /// `light` is its light's `state`, for a light's own flare. `pixels` is
+    /// how many pixels wide plus high a flare of a radius is at a point.
+    pub(crate) fn occlusion_patch(
+        &self,
+        at: Gen3FlareFrame<'_>,
+        pixels: &dyn Fn([f32; 3], [f32; 2]) -> f32,
+    ) -> Option<FlareSprite> {
+        let Gen3FlareFrame {
+            light,
+            values,
+            bones,
+            view,
+            time,
+        } = at;
+        let flare = &*self.flare;
+        let (scale, _) = self.scale_and_tint(light, values, time);
+        if !flare.tests_occlusion || scale <= 0.0 {
+            return None;
+        }
+        let (position, forward) = self.posed(bones);
+        let offset = match flare.occlusion_offset_direction {
+            OcclusionOffset::TowardViewer => {
+                unit_by_reciprocal(std::array::from_fn(|axis| view.eye[axis] - position[axis]))
+            }
+            OcclusionOffset::MarkerForward => forward,
+            OcclusionOffset::None => [0.0; 3],
+        };
+        let radius = if flare.curves.is_none() {
+            // Halo 3's `lens_flare_render_occlusion` (halo3.dll
+            // 0x1806AFC60) runs the drawn flare's parameters at an opacity
+            // of 1, so the patch is the drawn radius (distance included),
+            // and a flare faded, cut off or behind the eye tests none.
+            let fraction = transition_function_evaluate(flare.falloff, 1.0);
+            let drawn = self.parameters(scale, position, forward, view, time, fraction)?;
+            let mut radius = drawn.radius;
+            if flare.radius_by_occlusion {
+                radius *= ((1.0 + fraction) * 0.5).clamp(0.0, 1.0);
+            }
+            if drawn.brightness <= 0.0 || radius <= 0.0 {
+                return None;
+            }
+            radius
+        } else {
+            self.radius(scale)
+        };
+        let across = pixels(
+            position,
+            [radius * flare.aspect[0], radius * flare.aspect[1]],
+        );
+        let radius = radius * flare.inner.share(across);
+        Some(FlareSprite {
+            center: std::array::from_fn(|axis| {
+                position[axis] + offset[axis] * flare.occlusion_offset
+            }),
+            extent: [radius; 2],
+            rotation: 0.0,
+            color: [0.0; 3],
+            alpha: 0.0,
+            image: 0,
+            highlight: None,
+            tint: None,
+            depth_tested: false,
+        })
+    }
+
+    /// `lens_flare_evaluate_parameters` and the screen-facing half of
+    /// `lens_flare_render_internal`. Only reflection 0 ever draws. `light` is
+    /// its light's `state`, for a light's own flare.
+    pub(crate) fn sprite(
+        &self,
+        at: Gen3FlareFrame<'_>,
+        occlusion: f32,
+        image: usize,
+    ) -> Option<FlareSprite> {
+        let Gen3FlareFrame {
+            light,
+            values,
+            bones,
+            view,
+            time,
+        } = at;
+        let flare = &*self.flare;
+        let (scale, tint) = self.scale_and_tint(light, values, time);
+        if scale <= 0.0 || occlusion <= 0.0 {
+            return None;
+        }
+        let (position, forward) = self.posed(bones);
+        let fraction = occlusion_fraction(flare.falloff, flare.tests_occlusion, occlusion);
+        let FlareParameters {
+            to_flare,
+            brightness,
+            mut radius,
+            age,
+        } = self.parameters(scale, position, forward, view, time, fraction)?;
+        if flare.radius_by_occlusion {
+            radius *= if flare.curves.is_none() {
+                // Halo 3 scales by the transitioned fraction in
+                // `lens_flare_evaluate_parameters`, then the screen-facing
+                // pass by the fraction once more (Ares
+                // `render_lens_flares.cpp` 441-446).
+                ((1.0 + fraction) * 0.5).clamp(0.0, 1.0) * fraction
+            } else {
+                ((1.0 + occlusion) * 0.5).clamp(0.0, 1.0)
+            };
         }
         if brightness <= 0.0 || radius <= 0.0 {
             return None;
@@ -726,9 +784,10 @@ impl Gen3FlareAt {
             (0..3).for_each(|channel| color[channel] *= tint[channel]);
         }
         let curves = [(&flare.time_color, time), (&flare.age_color, age)];
+        let object_attached = self.object_attached();
         for (curve, input) in curves {
             if let Some(curve) = curve {
-                let tint = curve.at(input, values);
+                let tint = curve.at(input, object_attached, values);
                 (0..3).for_each(|channel| color[channel] *= tint[channel]);
             }
         }
@@ -738,7 +797,7 @@ impl Gen3FlareAt {
             rotation,
             color,
             // `lens_flare.hlsl` lights itself by `ILLUM_EXPOSURE`.
-            alpha: brightness * EXPOSURE,
+            alpha: brightness * H3_RENDER_EXPOSURE,
             image,
             highlight: None,
             tint: Some([flare.modulation, flare.tint_power]),
@@ -752,6 +811,35 @@ attached!(Gen3FlareAt);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WP16a-30: Halo 3 hangs a `root` (or unnamed) flare once on node 0,
+    /// even beside a marker named `root`; Reach takes the marker.
+    #[test]
+    fn a_halo_3_root_flare_hangs_on_node_zero_not_on_a_root_marker() {
+        let root_marker = RenderModelPreviewMarker {
+            name: "root".to_owned(),
+            node_index: 3,
+            position: [1.0, 2.0, 3.0],
+            axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: Some(("body".to_owned(), "base".to_owned())),
+        };
+        let markers = [root_marker];
+        let halo3 = flare_attachment_markers(&markers, "root", true);
+        assert_eq!(halo3.len(), 1);
+        assert_eq!(halo3[0].node_index, 0);
+        assert_eq!(halo3[0].position, [0.0; 3]);
+        assert!(halo3[0].only_under.is_none());
+        let reach = flare_attachment_markers(&markers, "root", false);
+        assert_eq!(reach.len(), 1);
+        assert_eq!(reach[0].node_index, 3, "Reach keeps the marker");
+        assert_eq!(
+            flare_attachment_markers(&[], "root", true).len(),
+            1,
+            "no markers at all still hangs on node 0"
+        );
+        assert!(flare_attachment_markers(&markers, "light", true).is_empty());
+    }
 
     #[test]
     fn a_half_hidden_flare_follows_its_falloff_table() {
@@ -784,11 +872,11 @@ mod tests {
         assert_eq!(reach.share(600.0), 0.25);
         assert_eq!(reach.share(5000.0), 0.25);
         assert_eq!(
-            FlareInner::Halved(2).share(5000.0),
+            FlareInner::Halved(0.25).share(5000.0),
             0.25,
             "Halo 3's ignores its size"
         );
-        assert_eq!(FlareInner::Halved(2).share(0.0), 0.25);
+        assert_eq!(FlareInner::Halved(0.25).share(0.0), 0.25);
     }
 
     /// `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: the kits' tags folders.
@@ -870,26 +958,134 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_coronas_rotation_follows_the_eye_only_when_it_has_a_function() {
-        let view = ViewFrame {
-            eye: [0.0; 3],
-            forward: [1.0, 0.0, 0.0],
-            right: [0.0, -1.0, 0.0],
-            up: [0.0, 0.0, 1.0],
+    /// A Halo 3 flare at 10 units ahead of the eye, scaled by distance,
+    /// radius 0.5 whatever its scale.
+    fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
+        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use crate::app::model_preview::materials::TextureImage;
+        let image = Arc::new(Image::Flat(TextureImage {
+            rgba: vec![0; 4].into(),
+            width: 1,
+            height: 1,
+            repeat_x: true,
+            repeat_y: true,
+            scale: [1.0, 1.0],
+        }));
+        let flare = Gen3Flare {
+            cones: [0.0, 0.0],
+            near_fade: [0.0, 0.0],
+            far_fade,
+            tests_occlusion: true,
+            falloff: 0,
+            occlusion_offset: 0.0,
+            occlusion_offset_direction: OcclusionOffset::None,
+            inner: FlareInner::Halved(1.0),
+            curves: None,
+            rotation_offset: 0.0,
+            radius: [0.5, 0.5],
+            brightness: [1.0, 1.0],
+            color: [1.0; 3],
+            modulation: 0.0,
+            tint_power: 0.0,
+            aspect: [1.0, 1.0],
+            time_brightness: None,
+            age_brightness: None,
+            time_rotation: None,
+            age_rotation: None,
+            time_color: None,
+            age_color: None,
+            rotation_function: CoronaRotation::None,
+            rotation_scale: 0.0,
+            rotates_from_center: false,
+            radius_by_distance: true,
+            radius_by_occlusion: false,
+            ignores_external_color: false,
+            bitmap: (image, ImageTexels::Linear, None),
         };
-        assert_eq!(
-            corona_rotation(0, 1.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &view),
-            0.0
+        Gen3FlareAt {
+            object: 0,
+            node: 0,
+            position: [0.0, 10.0, 0.0],
+            forward: [0.0, -1.0, 0.0],
+            only_under: None,
+            scale_by: String::new(),
+            secondary_by: String::new(),
+            by_effect: None,
+            event: None,
+            flare: Arc::new(flare),
+            light: None,
+            follow: PartFollow::Turned,
+        }
+    }
+
+    const AHEAD: ViewFrame = ViewFrame {
+        eye: [0.0; 3],
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+
+    /// No light, values or bones, seen from [`AHEAD`] at time 0.
+    fn ahead() -> Gen3FlareFrame<'static> {
+        Gen3FlareFrame {
+            light: None,
+            values: None,
+            bones: None,
+            view: &AHEAD,
+            time: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_halo_3_occlusion_patch_is_as_wide_as_the_flare_it_gates() {
+        let at = distant_flare([0.0, 0.0]);
+        let patch = at
+            .occlusion_patch(ahead(), &|_, _| 0.0)
+            .expect("a patch");
+        let drawn = at
+            .sprite(ahead(), 1.0, 0)
+            .expect("a sprite");
+        assert_eq!(patch.extent, [5.0, 5.0], "the radius times the distance");
+        assert_eq!(patch.extent, drawn.extent);
+    }
+
+    /// A light's own flare keeps the preview drawing while its light comes
+    /// on and goes out, though nothing of the flare's own moves.
+    #[test]
+    fn a_flare_moves_with_a_light_that_moves() {
+        #[derive(Debug)]
+        struct Light(bool);
+        impl FlareLight for Light {
+            fn state(
+                &self,
+                _: Option<&FunctionValues>,
+                _: &[[f32; 3]; 4],
+                _: f32,
+                _: f32,
+            ) -> Option<([f32; 3], f32)> {
+                Some(([1.0; 3], 1.0))
+            }
+            fn moves(&self) -> bool {
+                self.0
+            }
+        }
+        let with = |moving: bool| Gen3FlareAt {
+            light: Some(Arc::new(Light(moving))),
+            ..distant_flare([0.0, 0.0])
+        };
+        assert!(with(true).animates());
+        assert!(!with(false).animates());
+    }
+
+    #[test]
+    fn a_flare_faded_out_tests_no_patch() {
+        // Past its far fade's end at 10 units: nothing drawn, nothing tested.
+        let at = distant_flare([2.0, 5.0]);
+        assert!(at.sprite(ahead(), 1.0, 0).is_none());
+        assert!(
+            at.occlusion_patch(ahead(), &|_, _| 0.0)
+                .is_none()
         );
-        let turned = corona_rotation(
-            4,
-            std::f32::consts::PI,
-            [1.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            &view,
-        );
-        assert!((turned - (1.0f32).atan2(-1.0)).abs() < 1e-5, "{turned}");
     }
 
     #[test]

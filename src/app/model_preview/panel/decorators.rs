@@ -1,10 +1,12 @@
 //! A decorator set's cards: what the set is, its types to show or hide, and
 //! the patch its placements fill (`model_preview::decorators`).
 
-use super::super::super::editor::fields::BoxPart;
-use super::super::super::ui_kit::style::subtle_dark;
-use super::super::decorators::{DecoratorSet, Layout};
-use super::super::{ModelPreviewData, ModelPreviewState, ModelRegionSelection};
+use crate::app::editor::fields::BoxPart;
+use crate::app::ui_kit::style::subtle_dark;
+use crate::app::model_preview::decorators::{DecoratorSet, Layout};
+use crate::app::model_preview::{
+    data::ModelPreviewData, state::{ModelPreviewState, ModelRegionSelection},
+};
 use super::functions::setup_section;
 use super::rows::{CardRows, name_cell, name_column_width, row_font};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
@@ -13,6 +15,29 @@ use eframe::egui::{RichText, Ui};
 
 /// Past this many placements a patch takes a while to lay out, bake and draw.
 const LARGE_PATCH: usize = 100_000;
+
+/// The most placements Count takes. The patch is laid out and baked on the UI
+/// thread, and its placements reserved up front, so a typed count with no
+/// bound could abort the app on the allocation.
+pub(in crate::app::model_preview) const MOST_PLACEMENTS: usize = 500_000;
+
+/// The Count field. A drag lays the patch out once, where it is let go, not
+/// on every frame of it: each change re-scatters and re-bakes the whole patch
+/// in the draw. The dragged value is held in the field's memory meanwhile.
+fn draw_count(ui: &mut Ui, count: &mut usize) -> egui::Response {
+    let held = ui.scope_id().with("decorator_count_held");
+    let mut value = ui.data(|data| data.get_temp::<usize>(held)).unwrap_or(*count);
+    let response = ui.add(egui::DragValue::new(&mut value).range(0..=MOST_PLACEMENTS).speed(5.0));
+    if response.dragged() {
+        ui.data_mut(|data| data.insert_temp(held, value));
+    } else {
+        ui.data_mut(|data| data.remove::<usize>(held));
+        if response.changed() || response.drag_stopped() {
+            *count = value;
+        }
+    }
+    response
+}
 
 /// The cards of an opened decorator set, in place of the Permutations card.
 pub(in crate::app::model_preview) fn draw_decorator_cards(
@@ -66,15 +91,14 @@ pub(in crate::app::model_preview) fn draw_decorator_cards(
     }) {
         layout.light = default.light;
     }
-    if set.shader.is_some_and(|shader| shader.moves()) {
-        if setup_section(ui, "Wind", layout.sway != default.sway, |ui, part| {
+    if set.shader.is_some_and(|shader| shader.moves())
+        && setup_section(ui, "Wind", layout.sway != default.sway, |ui, part| {
             if part == BoxPart::Body {
                 draw_wind_rows(ui, set, layout);
             }
         }) {
             layout.sway = default.sway;
         }
-    }
 }
 
 /// Whether the game's fade with distance draws, and over what distances.
@@ -113,12 +137,12 @@ fn draw_level_rows(
     ui: &mut Ui,
     rows: &mut CardRows,
     set: &DecoratorSet,
-    detail: &super::super::decorators::DetailLevels,
+    detail: &crate::app::model_preview::decorators::DetailLevels,
     layout: &mut Layout,
 ) {
     let name = |model: usize| {
         let path = detail.models.get(model).map_or("", String::as_str);
-        let leaf = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let leaf = crate::core::tag_path::name(path);
         format!("{}: {leaf}", model + 1)
     };
     let width = name_column_width(ui, ["Shown level"], ui.available_width().max(1.0));
@@ -186,7 +210,7 @@ fn draw_wind_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
 }
 
 fn type_region(set: &DecoratorSet, index: usize) -> String {
-    super::super::decorators::type_name(index, &set.types[index].mesh_name)
+    crate::app::model_preview::decorators::type_name(index, &set.types[index].mesh_name)
 }
 
 /// A row per type: whether it shows, its name, and how many the patch
@@ -200,17 +224,25 @@ fn draw_type_rows(ui: &mut Ui, set: &DecoratorSet, state: &mut ModelPreviewState
         names.iter().map(String::as_str),
         ui.available_width().max(1.0),
     );
+    let counts = set.placed_counts();
     let mut rows = CardRows::default();
+    // A still page draws the old set's types: shown, they must not add to
+    // the live selections.
+    let live = ui.is_enabled();
     for (index, name) in names.iter().enumerate() {
-        let placed = set.placed(index);
+        let placed = counts.get(index).copied().unwrap_or(0);
         let drawn = set.draws_type(index);
-        let selection = state
-            .region_selections
-            .entry(name.clone())
-            .or_insert_with(|| ModelRegionSelection {
-                enabled: true,
-                permutation: super::super::decorators::PERMUTATION.to_owned(),
-            });
+        let fresh = || ModelRegionSelection {
+            enabled: true,
+            permutation: crate::app::model_preview::decorators::PERMUTATION.to_owned(),
+        };
+        let mut scratch;
+        let selection = if live {
+            state.region_selections.entry(name.clone()).or_insert_with(fresh)
+        } else {
+            scratch = state.region_selections.get(name).cloned().unwrap_or_else(fresh);
+            &mut scratch
+        };
         rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn, |ui| ui.baboon_checkbox(&mut selection.enabled, ""));
             name_cell(ui, name, width);
@@ -241,10 +273,11 @@ fn draw_layout_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
     });
     rows.row(ui, |ui| {
         name_cell(ui, names[1], width);
-        ui.add(egui::DragValue::new(&mut layout.count).speed(5.0))
+        draw_count(ui, &mut layout.count)
             .on_hover_text("How many decorators the patch tries to stand; fewer fit where types keep their distance");
-        if set.placements.len() < layout.count && set.layout == *layout {
-            ui.label(RichText::new(format!("{} fit", set.placements.len())).color(subtle_dark()).font(row_font()));
+        let placed = set.placed_total();
+        if placed < layout.count && set.layout == *layout {
+            ui.label(RichText::new(format!("{placed} fit")).color(subtle_dark()).font(row_font()));
         }
     });
     rows.row(ui, |ui| {
@@ -258,5 +291,58 @@ fn draw_layout_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
                 .color(subtle_dark())
                 .small(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drag on Count leaves the layout alone until it is let go, then takes
+    /// the dragged value.
+    #[test]
+    fn count_lays_the_patch_out_where_a_drag_lets_go() {
+        let ctx = egui::Context::default();
+        let mut count = 250usize;
+        let mut seen = Vec::new();
+        let mut rect = egui::Rect::NOTHING;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, count: &mut usize, rect: &mut egui::Rect| {
+            time += 1.0 / 60.0;
+            crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        *rect = draw_count(ui, count).rect;
+                    });
+                },
+            );
+        };
+        frame(Vec::new(), &mut count, &mut rect);
+        let at = rect.center();
+        for step in 0..3 {
+            frame(vec![egui::Event::PointerMoved(at - egui::vec2(6.0 - step as f32 * 3.0, 0.0))], &mut count, &mut rect);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![button(at, true)], &mut count, &mut rect);
+        for step in 1..=4 {
+            frame(vec![egui::Event::PointerMoved(at + egui::vec2(step as f32 * 10.0, 0.0))], &mut count, &mut rect);
+            seen.push(count);
+        }
+        let end = at + egui::vec2(40.0, 0.0);
+        frame(vec![button(end, false)], &mut count, &mut rect);
+        assert_eq!(seen, [250; 4], "the layout moved while the drag was held");
+        assert!(count > 250, "the let-go value was not taken: {count}");
     }
 }

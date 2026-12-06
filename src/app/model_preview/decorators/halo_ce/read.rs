@@ -1,7 +1,7 @@
 //! Reading a Halo CE detail object collection and its sprite plate.
 
-use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::load::TagReader;
+use crate::app::model_preview::common::fields::{elements, has_flag};
+use crate::app::model_preview::load::TagReader;
 use super::{DetailType, HaloCeCollection, Plate, Sprite};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
@@ -30,7 +30,7 @@ pub(in crate::app::model_preview) fn read_halo_ce_collection(
         "A detail object collection's sprite plate needs a loaded editing kit.".to_owned()
     })?;
     let bitmap = reader
-        .load(&plate_path, "bitmap", b"bitm")
+        .load(&plate_path, "bitmap", *b"bitm")
         .map_err(|error| format!("Could not load {plate_path}.bitmap: {error}"))?;
     let definition = BitmapDefinition::from_tag(&bitmap);
     let plate = Plate {

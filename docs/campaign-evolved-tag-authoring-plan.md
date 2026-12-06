@@ -68,7 +68,7 @@ pressure (the `imported_public_export_hashes` dedup rule, worth 8 bytes; and the
 `FUnversionedHeader` fragment bit layout), and both were caught only by checking
 against all 12,291 packages.
 
-### 1.1 `iostore::unversioned::write_export_struct`
+### 1.1 `iostore::object::unversioned::write_export_struct`
 
 The mirror of the existing reader. The complete surface it must cover, measured
 across every tag export:

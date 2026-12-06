@@ -38,16 +38,76 @@ pub(crate) fn key_identity(key: &str) -> String {
 }
 
 /// Which file `path` names, as [`key_identity`] has it: separators and ASCII
-/// letter case aside, as tag paths compare. For telling paths apart; never
-/// saved.
+/// letter case aside, as tag paths compare, and a Windows verbatim prefix
+/// aside too ([`without_verbatim_prefix`]), so a canonicalized root is the
+/// same folder as the plain one a profile stores. For telling paths apart;
+/// never saved.
 pub(crate) fn path_identity(path: &std::path::Path) -> String {
-    key_identity(&path.to_string_lossy())
+    key_identity(&without_verbatim_prefix(path).to_string_lossy())
 }
 
-/// Whether two keys are spelled the same, separators aside: a saved key is
-/// reused only when it still matches the file's letter case.
-pub(crate) fn same_spelling(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.replace('/', "\\") == b.replace('/', "\\")
+/// `path` without a Windows verbatim prefix (`\\?\C:\…`, `\\?\UNC\…`), the
+/// spelling `canonicalize` returns. Done on path components rather than on
+/// the displayed text, which replaced any bytes that weren't valid UTF-8, so
+/// such a path no longer named its folder. Unchanged elsewhere.
+pub(crate) fn without_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let plain = match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => Some(std::path::PathBuf::from(format!("{}:", char::from(letter)))),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = std::ffi::OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    Some(std::path::PathBuf::from(unc))
+                }
+                _ => None,
+            };
+            if let Some(mut plain) = plain {
+                // The rest starts at the root, which keeps the new prefix.
+                plain.push(components.as_path());
+                return plain;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// `path` relative to `root`, or `None` when it is not `root` or inside it.
+///
+/// Compared component by component in any ASCII letter case, as
+/// [`path_identity`] compares: a folder picker or a typed path can spell a
+/// folder differently from the root a kit stored (`d:\h3ek\tags` against
+/// `D:\H3EK\Tags`), and `Path::strip_prefix` would call those unrelated.
+pub(crate) fn path_relative_to(path: &Path, root: &Path) -> Option<std::path::PathBuf> {
+    let mut rest = path.components();
+    for wanted in root.components() {
+        let found = rest.next()?;
+        if !found.as_os_str().eq_ignore_ascii_case(wanted.as_os_str()) {
+            return None;
+        }
+    }
+    Some(rest.as_path().to_path_buf())
+}
+
+/// `path` below `root` as a tag path (`\`-separated, empty for `root`
+/// itself), or `None` when it is not `root` or inside it.
+///
+/// Compared segment by segment as [`path_relative_to`] compares, never by
+/// slicing `path` at the root's byte length, which panicked on a root
+/// spelled in other letter case outside ASCII.
+pub(crate) fn rel_within(path: &Path, root: &Path) -> Option<String> {
+    path_relative_to(path, root).map(|rel| crate::core::tag_path::relative_tag_path(&rel))
+}
+
+/// Whether `path` is `root` or inside it, letter case aside; see
+/// [`path_relative_to`].
+pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
+    path_relative_to(path, root).is_some()
 }
 
 /// A monolithic cache tag's key: its group with trailing spaces trimmed (`rm`
@@ -89,5 +149,39 @@ pub(crate) fn same_entry_key(a: &str, b: &str) -> bool {
     #[cfg(not(windows))]
     {
         a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_spelled_in_another_letter_case_is_still_within_its_root() {
+        let root = Path::new("/Kits/H3EK/Tags");
+        assert!(path_within(Path::new("/kits/h3ek/tags/objects"), root));
+        assert_eq!(
+            path_relative_to(Path::new("/kits/h3ek/tags/objects/sky"), root),
+            Some(Path::new("objects/sky").to_path_buf())
+        );
+        assert!(path_within(root, root));
+    }
+
+    #[test]
+    fn a_relative_tag_path_within_a_root_is_backslashed_in_any_case() {
+        let root = Path::new("/Kits/Hálo/Tags");
+        assert_eq!(
+            rel_within(Path::new("/kits/Hálo/tags/objects/sky.scenery"), root).as_deref(),
+            Some("objects\\sky.scenery")
+        );
+        assert_eq!(rel_within(root, root).as_deref(), Some(""));
+        assert_eq!(rel_within(Path::new("/Kits/Hálo/Tags_old/a"), root), None);
+    }
+
+    #[test]
+    fn a_sibling_that_shares_a_prefix_is_not_within_the_root() {
+        let root = Path::new("/Kits/H3EK/tags");
+        assert!(!path_within(Path::new("/Kits/H3EK/tags_backup/objects"), root));
+        assert!(!path_within(Path::new("/Kits/H3EK"), root));
     }
 }

@@ -1,11 +1,12 @@
 //! Halo CE's sprite sheets and secondary maps, which effects, particle systems and contrails share.
 
-use super::super::TagReader;
-use super::super::common::image::Image;
-use super::super::common::view::ViewFrame;
-use super::super::materials::decode_image;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::materials::decode_image;
 use super::shaders::{CeMapAnimation, read_effect_map_animation};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
+use super::options::{CeOption, ce_options};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -30,21 +31,24 @@ pub(crate) struct CeSecondaryMap {
     zsprite_scale: f32,
 }
 
-/// A second map's `anchor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Anchor {
-    WithPrimary,
-    WithScreenSpace,
-    Zsprite,
+ce_options! {
+    /// A second map's `anchor`.
+    pub(crate) enum Anchor {
+        WithPrimary = "with primary",
+        WithScreenSpace = "with screen space",
+        Zsprite = "zsprite",
+    }
 }
 
 impl Anchor {
-    fn read(holder: TagStruct<'_>) -> Self {
-        match holder.read_enum_option("anchor").as_deref() {
-            Some("with screen space") => Self::WithScreenSpace,
-            Some("zsprite") => Self::Zsprite,
-            _ => Self::WithPrimary,
-        }
+    fn read_or_primary(holder: TagStruct<'_>) -> Self {
+        Self::read(holder, "anchor").unwrap_or_default()
+    }
+
+    /// What the `effect` shader's `u_mode` switches on: 1 over the sprite,
+    /// 2 over the screen, 3 as depth (0 is no second map).
+    pub(crate) fn shader_mode(self) -> i32 {
+        self.number() as i32 + 1
     }
 }
 
@@ -52,8 +56,7 @@ impl Anchor {
 #[derive(Debug, Clone)]
 pub(crate) struct CeSecondaryDraw {
     pub(crate) map: Arc<CeSecondaryMap>,
-    /// 1 over the sprite, 2 over the screen, 3 as depth.
-    pub(crate) mode: i32,
+    pub(crate) anchor: Anchor,
     /// `C_TEXTURE1_XFORM`'s two rows.
     pub(crate) rows: [[f32; 4]; 2],
     /// How far toward the camera the map's green moves a zsprite's pixels.
@@ -71,7 +74,7 @@ pub(in crate::app::model_preview) fn read_secondary_map(
         .filter(|path| !path.is_empty())?;
     let image = decode_image(reader, &path, SamplerKind::Texture2D, 0)?;
     Some(Arc::new(CeSecondaryMap {
-        anchor: Anchor::read(holder),
+        anchor: Anchor::read_or_primary(holder),
         image: Arc::new(image),
         animation: read_effect_map_animation(holder),
         zsprite_scale: holder.read_real("zsprite radius scale").unwrap_or(0.0),
@@ -90,11 +93,7 @@ impl CeSecondaryMap {
         };
         CeSecondaryDraw {
             map: self.clone(),
-            mode: match self.anchor {
-                Anchor::WithPrimary => 1,
-                Anchor::WithScreenSpace => 2,
-                Anchor::Zsprite => 3,
-            },
+            anchor: self.anchor,
             rows: self.animation.rows(time, &[1.0; 4]),
             radius: radius * scale,
         }
@@ -114,7 +113,7 @@ pub(in crate::app::model_preview) fn read_sprite_sheet(
     reader: &TagReader,
     bitmap_path: &str,
 ) -> Option<CeSpriteSheet> {
-    let bitmap = reader.load(bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(bitmap_path, "bitmap", *b"bitm").ok()?;
     let (sizes, sequences) = read_sheet_layout(&bitmap);
     let used: Vec<usize> = sequences
         .iter()
@@ -165,6 +164,16 @@ pub(in crate::app::model_preview) fn read_sheet_layout(
     (sizes, sequences)
 }
 
+/// Where a sprite is set out: about `center`, `scale` world units to a
+/// pixel of its image, turned by `rotation` and mirrored across.
+#[derive(Clone, Copy)]
+pub(crate) struct SpritePlaced {
+    pub(crate) center: [f32; 3],
+    pub(crate) rotation: f32,
+    pub(crate) scale: f32,
+    pub(crate) mirror: bool,
+}
+
 impl CeSpriteSheet {
     /// How many sprites a sequence has; none past the end.
     pub(crate) fn count(&self, sequence: i32) -> usize {
@@ -175,19 +184,20 @@ impl CeSpriteSheet {
     }
 
     /// `build_sprite` for one sprite, facing the view as mode 0 does: the
-    /// corners (place, then u and v) about `center`, `scale` world units to
-    /// a pixel of its image, turned by `rotation` and mirrored across.
-    #[allow(clippy::too_many_arguments)]
+    /// corners (place, then u and v) as `placed` sets them out.
     pub(crate) fn corners(
         &self,
         sequence: i32,
         sprite: usize,
-        center: [f32; 3],
-        rotation: f32,
-        scale: f32,
-        mirror: bool,
+        placed: SpritePlaced,
         view: &ViewFrame,
     ) -> Option<(usize, [[f32; 5]; 4])> {
+        let SpritePlaced {
+            center,
+            rotation,
+            scale,
+            mirror,
+        } = placed;
         let frame = usize::try_from(sequence)
             .ok()
             .and_then(|at| self.sequences.get(at))

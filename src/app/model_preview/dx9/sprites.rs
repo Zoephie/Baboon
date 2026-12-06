@@ -4,16 +4,16 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::common::sprite_gl::SpriteGl;
-use super::super::common::sprites::{
+use crate::app::model_preview::common::sprite_gl::SpriteGl;
+use crate::app::model_preview::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
 };
-use super::super::common::view::ViewFrame;
-use super::super::common::view::camera_view_frame;
-use super::super::effects::EffectOnsets;
-use super::super::frame::ModelGpuFrame;
-use super::super::gl::pass_state::PassState;
-use super::super::renderer::RenderCore;
+use crate::app::model_preview::common::view::ViewFrame;
+use crate::app::model_preview::common::view::camera_view_frame;
+use crate::app::model_preview::effects::EffectOnsets;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::renderer::RenderCore;
 use super::pipeline::Dx9Game;
 use crate::app::model_preview::common::sprites::layered_distance;
 
@@ -28,14 +28,24 @@ impl RenderCore {
         slot: usize,
     ) {
         unsafe {
-            if self.begin_sprites(gl, frame, slot).is_none() {
+            let gen3 = self.gen3_draws(frame);
+            if RenderCore::begin_sprites(
+                &mut self.sprite_gl,
+                (&mut self.particle_gl, &mut self.notes),
+                &mut self.slots[slot],
+                self.program,
+                gen3,
+                gl,
+                frame,
+            )
+            .is_none()
+            {
                 return;
             }
             self.draw_dx9_particles(frame, gl, slot);
-            let Some(gen3) = self.begin_sprites(gl, frame, slot) else {
-                return;
-            };
-            let Some(flares) = self.sprite_gl.as_ref().and_then(Option::as_ref) else {
+            // The particles left their own state; the maps and programs are
+            // already up to date from the call above.
+            let Some(flares) = RenderCore::sprite_state(&self.sprite_gl, gen3, gl) else {
                 return;
             };
             let uploaded = &mut self.slots[slot];
@@ -66,7 +76,6 @@ impl RenderCore {
                 &mut uploaded.simulations.antennas,
                 &uploaded.antenna_textures,
                 frame,
-                bones,
                 &view,
                 gen3,
             );
@@ -88,7 +97,7 @@ impl RenderCore {
         slot: usize,
     ) {
         unsafe {
-            let particle_gl = self.particle_gl.as_ref().and_then(Option::as_ref);
+            let particle_gl = self.particle_gl.made();
             let uploaded = &mut self.slots[slot];
             let view = camera_view_frame(&frame.camera);
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
@@ -112,7 +121,7 @@ impl RenderCore {
             for (_, index) in sorted {
                 if !frame
                     .shown
-                    .is(super::super::common::features::paths::PARTICLES, index)
+                    .is(crate::app::model_preview::common::features::paths::PARTICLES, index)
                 {
                     continue;
                 }

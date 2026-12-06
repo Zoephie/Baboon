@@ -1,10 +1,11 @@
 //! Reading cloth tags and the cloth on an object.
 
-use super::super::{
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::data::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
-use super::links::{ClothLink, ClothPin, ClothSphere, cloth_pins, flag_grid, generate_links};
+use super::links::{ClothLink, ClothPin, ClothSphere, cloth_pins, flag_grid, generate_links, grid_size};
 use super::rules::{ClothGame, ClothSheetBasis, MOST_SPHERES, gravity_per_tick, tick_rate};
 use super::{
     MarkerFrame, Overflow, VertexBase, cross, elements, has_flag, marker_name, object_block,
@@ -64,13 +65,17 @@ fn cloth_tags(object: &TagFile) -> Vec<String> {
     paths
 }
 
-fn read_cloth_tag(
+/// A cloth tag read: where it hangs, its vertices' texture coordinates, and its
+/// shader's reference.
+type ClothRead = (ClothAt, Vec<[f32; 2]>, Option<(String, String)>);
+
+pub(super) fn read_cloth_tag(
     root: TagStruct<'_>,
     markers: &[RenderModelPreviewMarker],
     frame: &impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
     game: ClothGame,
     center: [f32; 3],
-) -> Option<(ClothAt, Vec<[f32; 2]>, Option<(String, String)>)> {
+) -> Option<ClothRead> {
     let clamps = game.rules().clamps_properties;
     // The ranges are `tool.exe`'s postprocess, which tags on disk have not been through.
     let int = |name: &str| root.read_int_any(name).unwrap_or(0).clamp(2, 32) as usize;
@@ -100,10 +105,20 @@ fn read_cloth_tag(
         ..Default::default()
     };
     let (middle, middle_node) = frame(&middle);
+    let attach_name = marker_name(root, "marker attachment name");
+    // The game finds markers only on shown permutations, so a sheet hung on
+    // one goes with it.
+    let under = markers_named(markers, &attach_name)
+        .next()
+        .and_then(|marker| marker.only_under.clone());
+    // The preview's markers are every permutation's at once; the sheet takes
+    // those of the one it hangs on, and those every permutation shares.
     let placed = |name: &str| -> Vec<(usize, [f32; 3])> {
-        let named = markers
-            .iter()
-            .filter(|marker| !name.is_empty() && marker.name.eq_ignore_ascii_case(name));
+        let named = markers.iter().filter(|marker| {
+            !name.is_empty()
+                && marker.name.eq_ignore_ascii_case(name)
+                && (marker.only_under.is_none() || marker.only_under == under)
+        });
         named
             .map(|marker| {
                 let (place, node) = frame(marker);
@@ -111,21 +126,13 @@ fn read_cloth_tag(
             })
             .collect()
     };
-    let attach_name = marker_name(root, "marker attachment name");
     let attach = placed(&attach_name);
     if attach.is_empty() {
         return None;
     }
-    // The game finds markers only on shown permutations, so a sheet hung on
-    // one goes with it.
-    let under = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&attach_name))
-        .and_then(|marker| marker.only_under.clone());
     let secondary = placed(&marker_name(root, "secondary axis attachment name"))
         .first()
         .copied();
-    let high = places.len() / size[0].max(1);
     let spheres = elements(root, "collision spheres")
         .into_iter()
         .take(MOST_SPHERES)
@@ -140,7 +147,7 @@ fn read_cloth_tag(
         .collect();
     let links = generate_links(&places, &indices, real("longest_rod", 1.0, 10.0));
     let top = has_flag(root, "flags", "Uses grid attach top");
-    let pins = cloth_pins(attach, secondary, [size[0], high], places.len(), top, game);
+    let pins = cloth_pins(attach, secondary, grid_size(size, game), places.len(), top, game);
     let cloth = ClothAt {
         places,
         indices,
@@ -210,12 +217,12 @@ pub(super) fn cloth_region_name(path: &str, game: ClothGame) -> String {
 pub(in crate::app::model_preview) fn read_cloth<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
-    cx: &super::super::load::LoadCx<'_, F>,
+    cx: &crate::app::model_preview::load::LoadCx<'_, F>,
     preview: &mut RenderModelPreview,
     game: ClothGame,
     center: [f32; 3],
 ) {
-    let super::super::load::LoadCx {
+    let crate::app::model_preview::load::LoadCx {
         reader,
         object,
         owner,
@@ -224,7 +231,7 @@ pub(in crate::app::model_preview) fn read_cloth<
         ..
     } = *cx;
     for path in cloth_tags(object) {
-        let Ok(tag) = reader.load(&path, "cloth", b"clwd") else {
+        let Ok(tag) = reader.load(&path, "cloth", *b"clwd") else {
             continue;
         };
         let root = tag.root();
@@ -250,7 +257,7 @@ pub(in crate::app::model_preview) fn read_cloth<
             .extend(cloth.indices.iter().map(|index| base.offset(*index as u32)));
         preview
             .indices
-            .extend(cloth.indices.chunks_exact(3).rev().flat_map(|triangle| {
+            .extend(cloth.indices.as_chunks::<3>().0.iter().rev().flat_map(|triangle| {
                 [triangle[2], triangle[1], triangle[0]]
                     .map(|index| base.offset(index as u32) + count)
             }));
@@ -286,7 +293,7 @@ pub(in crate::app::model_preview) fn read_cloth<
             sort_position: None,
         });
         // The games' per-vertex streams stay parallel to the vertices.
-        super::super::load::pad_vertex_streams(preview, cloth.places.len() * 2);
+        crate::app::model_preview::load::pad_vertex_streams(preview, cloth.places.len() * 2);
         preview.cloth.push(cloth);
     }
 }

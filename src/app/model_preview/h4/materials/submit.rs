@@ -3,13 +3,13 @@
 //! `material::update_constants`), and a hologram's light rig.
 
 use blam_tags::material::{
-    BakedMaterial, FunctionContext, PIXEL_REGISTERS, TEXTURE_TRANSFORM_REGISTERS, VERTEX_REGISTERS,
+    BakedMaterial, FunctionContext, MaterialAlphaBlendMode, PIXEL_REGISTERS, TEXTURE_TRANSFORM_REGISTERS, VERTEX_REGISTERS,
     postprocess_flags, update_constants,
 };
 
 use std::sync::Arc;
 
-use super::super::super::gen3::shaders::{
+use crate::app::model_preview::gen3::shaders::{
     Gen3Material, Gen3MaterialExtension, Gen3Pass, Gen3Texture, Gen3Value, Gen3Values,
 };
 
@@ -37,25 +37,25 @@ pub(crate) enum H4Draw {
     HologramOpaque,
     /// Its pass 2, `alpha_blend_max`.
     HologramBlend,
+    /// Its pass 3, "hologram postbloom": a layer-3 hologram under its own
+    /// baked blend mode, unclipped (`handle_object_part`, X360 0x83B2EB80).
+    HologramPostBloom,
 }
 
-/// `alpha_blend` and `alpha_blend_additive_transparent`, the modes under
-/// which the blend constant's w is −1.
-const FLIPPED_CLIP_MODES: [u8; 2] = [3, 24];
-/// `multiply`, `double_multiply` and `multiply_add`, under which its z is 1.
-const MULTIPLY_MODES: [u8; 3] = [2, 4, 7];
-
 /// `SetAlphaBlendShaderConstants` (X360 0x82BC890C) with no atmosphere:
-/// `(0, 1, z, w)`. Alpha-clipped shaders (`srf_char_hair`) clip below
-/// near-white under w = 1 and above it under w = −1, so one material's
-/// opaque and blended halves meet.
-pub(crate) fn blend_constant(state_mode: u8) -> [f32; 4] {
-    let z = if MULTIPLY_MODES.contains(&state_mode) {
+/// `(0, 1, z, w)`. z is 1 under `multiply`, `double_multiply` and
+/// `multiply_add`; w is −1 under `alpha_blend` and
+/// `alpha_blend_additive_transparent`. Alpha-clipped shaders
+/// (`srf_char_hair`) clip below near-white under w = 1 and above it under
+/// w = −1, so one material's opaque and blended halves meet.
+pub(crate) fn blend_constant(state_mode: MaterialAlphaBlendMode) -> [f32; 4] {
+    use MaterialAlphaBlendMode as Mode;
+    let z = if matches!(state_mode, Mode::Multiply | Mode::DoubleMultiply | Mode::MultiplyAdd) {
         1.0
     } else {
         0.0
     };
-    let w = if FLIPPED_CLIP_MODES.contains(&state_mode) {
+    let w = if matches!(state_mode, Mode::AlphaBlend | Mode::AlphaBlendAdditiveTransparent) {
         -1.0
     } else {
         1.0
@@ -91,14 +91,34 @@ pub(crate) struct H4Submit {
     albedo_phases: u8,
     lit_phases: u8,
     /// `alpha_blend_mode` as baked, the state its own pass draws under.
-    alpha_blend_mode: u8,
-    /// For a hologram, the alpha its pass 0 clips below: 1 for a blended one.
-    hologram: Option<f32>,
+    alpha_blend_mode: MaterialAlphaBlendMode,
+    /// For a hologram, which kind: the alpha its pass 0 clips below.
+    hologram: Option<HologramKind>,
     /// For a hologram, the screen materials its picture goes through.
     post: Option<Arc<H4HologramPost>>,
     /// Samplers whose image a frame-index function picks, by uniform: the
     /// function's queue index and the bitmap's image count.
     frames: Vec<(String, usize, usize)>,
+}
+
+/// Which hologram a material draws as (`shader_flags`' `IS_HOLOGRAM` and
+/// `IS_BLENDED_HOLOGRAM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HologramKind {
+    /// Drawn through `RenderHolograms`, its pass 0 unclipped.
+    Plain,
+    /// Drawn again in the blend pass, and clipped below full alpha in pass 0.
+    Blended,
+}
+
+impl HologramKind {
+    /// The alpha `handle_object_part` has pass 0 clip below.
+    pub(crate) fn clip(self) -> f32 {
+        match self {
+            Self::Plain => 0.0,
+            Self::Blended => 1.0,
+        }
+    }
 }
 
 /// One of `rasterizer_globals`' explicit shaders that is a `material`: its
@@ -123,7 +143,7 @@ pub(crate) struct H4HologramPost {
 
 /// The drawn object, as a material's functions read it.
 pub(crate) struct DrawnObject<'a> {
-    pub(crate) values: Option<&'a super::super::super::functions::FunctionValues>,
+    pub(crate) values: Option<&'a crate::app::model_preview::functions::FunctionValues>,
     pub(crate) time: f32,
     pub(crate) owner: u8,
 }
@@ -133,7 +153,7 @@ impl FunctionContext for DrawnObject<'_> {
     /// do not know reads as an idle object's.
     fn object_function(&self, name: &str) -> f32 {
         let known = self.values.and_then(|values| values.get(name)).copied();
-        known.unwrap_or_else(|| super::super::super::functions::object_input(name))
+        known.unwrap_or_else(|| crate::app::model_preview::functions::object_input(name))
     }
 
     fn time(&self) -> f32 {
@@ -147,12 +167,12 @@ impl FunctionContext for DrawnObject<'_> {
 
 impl H4Submit {
     /// `albedo_entry` and `lit_entry` are the entry points the passes were
-    /// taken from; `hologram` the clip alpha of a hologram's pass 0.
+    /// taken from; `hologram` the kind of hologram it is, if one.
     pub(crate) fn new(
         baked: BakedMaterial,
         albedo_entry: usize,
         lit_entry: usize,
-        hologram: Option<f32>,
+        hologram: Option<HologramKind>,
     ) -> Self {
         Self {
             alpha_blend_mode: baked.alpha_blend_mode,
@@ -198,7 +218,16 @@ impl H4Submit {
     /// A blended hologram (`is_blended_hologram`): drawn again in the blend
     /// pass, and clipped below full alpha in the first.
     pub(crate) fn is_blended_hologram(&self) -> bool {
-        self.hologram == Some(1.0)
+        self.hologram == Some(HologramKind::Blended)
+    }
+
+    /// The blend a hologram's own baked `alpha_blend_mode` draws under in
+    /// passes 1 to 3, or none for an opaque one, which `handle_object_part`
+    /// leaves out of them; the scene's blend is forced opaque for every
+    /// hologram, as passes 0 and 2 set their own states.
+    pub(crate) fn hologram_blend(&self) -> Option<crate::app::model_preview::gen3::shaders::Gen3Blend> {
+        (self.alpha_blend_mode != MaterialAlphaBlendMode::Opaque)
+            .then(|| super::options::h4_blend(self.alpha_blend_mode))
     }
 
     pub(crate) fn post(&self) -> Option<&Arc<H4HologramPost>> {
@@ -294,18 +323,18 @@ impl H4Submit {
         object: &DrawnObject<'_>,
         node: [[f32; 4]; 3],
     ) -> Gen3Values {
-        /// `single_pass_single_probe`, the fringe's entry.
-        pub(super) const ENTRY_SINGLE_PASS_SINGLE_PROBE: usize = 23;
         let baked = &self.baked;
         let (phases, state) = match draw {
             H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
             H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
             H4Draw::Fringe => (
-                blam_tags::material::entry_point_phase_mask(ENTRY_SINGLE_PASS_SINGLE_PROBE),
-                3,
+                // `single_pass_single_probe`, the fringe's entry.
+                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
+                MaterialAlphaBlendMode::AlphaBlend,
             ),
-            H4Draw::HologramOpaque => (self.lit_phases, 0),
-            H4Draw::HologramBlend => (self.lit_phases, 22),
+            H4Draw::HologramOpaque => (self.lit_phases, MaterialAlphaBlendMode::Opaque),
+            H4Draw::HologramBlend => (self.lit_phases, MaterialAlphaBlendMode::AlphaBlendMax),
+            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
         };
         let mut values = Gen3Values::new();
         values.insert(
@@ -342,9 +371,9 @@ impl H4Submit {
                 Gen3Value::FloatArray(xforms),
             );
         }
-        if let Some(clip) = self.hologram {
+        if let Some(clip) = self.hologram.map(HologramKind::clip) {
             // `handle_object_part` sets the threshold in pass 0 alone.
-            let clip = if draw == H4Draw::HologramBlend {
+            let clip = if matches!(draw, H4Draw::HologramBlend | H4Draw::HologramPostBloom) {
                 0.0
             } else {
                 clip
@@ -439,19 +468,11 @@ pub(crate) fn hologram_rows(
 }
 
 impl Gen3MaterialExtension for H4Submit {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
     /// The sampler's frame-index function, on the object's values.
     fn frame(
         &self,
         uniform: &str,
-        values: Option<&super::super::super::functions::FunctionValues>,
+        values: Option<&crate::app::model_preview::functions::FunctionValues>,
         time: f32,
         owner: u8,
     ) -> Option<usize> {
@@ -506,11 +527,55 @@ mod tests {
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::core::game::GameId;
 
+    /// The kit's material at `path` (under the tags folder `root`), baked
+    /// with its shader as the game bakes it, every bitmap read as 2D.
+    fn bake_kit_material(
+        root: &std::path::Path,
+        path: &str,
+    ) -> blam_tags::material::BakedMaterial {
+        let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
+        let material = blam_tags::material::Material::from_tag(&read(path));
+        let shader = blam_tags::material::MaterialShader::from_tag(&read(&format!(
+            "{}.material_shader",
+            material.shader.replace('\\', "/")
+        )));
+        blam_tags::material::bake(&material, &shader, &|_: &str| Some(false))
+    }
+
     const IDENTITY: [[f32; 4]; 3] = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ];
+
+    /// Pass 3 draws a hologram under its own baked blend, unclipped, and
+    /// leaves an opaque one out.
+    #[test]
+    fn a_post_bloom_hologram_draws_by_its_own_blend() {
+        use crate::app::model_preview::gen3::shaders::Gen3Blend;
+        let mut baked = BakedMaterial::default();
+        let opaque = H4Submit::new(baked.clone(), 1, 23, Some(HologramKind::Blended));
+        assert_eq!(opaque.hologram_blend(), None, "an opaque hologram skips passes 2 and 3");
+        baked.alpha_blend_mode = MaterialAlphaBlendMode::AlphaBlend;
+        let blended = H4Submit::new(baked, 1, 23, Some(HologramKind::Blended));
+        assert_eq!(blended.hologram_blend(), Some(Gen3Blend::AlphaBlend));
+        let object = DrawnObject {
+            values: None,
+            time: 0.0,
+            owner: 0,
+        };
+        let drawn = blended.draw_values(H4Draw::HologramPostBloom, &object, IDENTITY);
+        assert!(matches!(
+            drawn.get("ps_material_blend_constant"),
+            Some(Gen3Value::Floats(constant)) if *constant == blend_constant(MaterialAlphaBlendMode::AlphaBlend)
+        ));
+        let pass_zero = blended.draw_values(H4Draw::HologramOpaque, &object, IDENTITY);
+        assert_ne!(
+            format!("{:?}", drawn.get("ps_material_generic_parameters")),
+            format!("{:?}", pass_zero.get("ps_material_generic_parameters")),
+            "pass 0 clips a blended hologram, pass 3 does not"
+        );
+    }
 
     /// The light vectors run across register boundaries, the even externs
     /// fill w, and the blended hologram (Cortana's hair) clips below full
@@ -564,16 +629,12 @@ mod tests {
         let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
         let biped = read("objects/characters/storm_cortana/storm_cortana.biped");
         let functions =
-            super::super::super::super::functions::read_object_functions(&biped, None).unwrap();
-        let material = blam_tags::material::Material::from_tag(&read(
+            crate::app::model_preview::functions::read_object_functions(&biped, None).unwrap();
+        let baked = bake_kit_material(
+            root,
             "objects/characters/storm_cortana/materials/storm_cortana_default/storm_cortana_default_body.material",
-        ));
-        let shader = blam_tags::material::MaterialShader::from_tag(&read(&format!(
-            "{}.material_shader",
-            material.shader.replace('\\', "/")
-        )));
-        let baked = blam_tags::material::bake(&material, &shader, &|_: &str| Some(false));
-        let submit = H4Submit::new(baked, 1, 23, Some(0.0));
+        );
+        let submit = H4Submit::new(baked, 1, 23, Some(HologramKind::Plain));
         let extra: Vec<String> = submit.inputs().map(str::to_owned).collect();
         let values = functions.values(&Default::default(), 0, &extra, 0.0, 0);
         for name in &extra {
@@ -622,21 +683,7 @@ mod tests {
             return;
         };
         let root = std::path::Path::new(&root);
-        let submit = |path: &str| {
-            let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
-            let material = blam_tags::material::Material::from_tag(&read(path));
-            let shader = read(&format!(
-                "{}.material_shader",
-                material.shader.replace('\\', "/")
-            ));
-            let shader = blam_tags::material::MaterialShader::from_tag(&shader);
-            H4Submit::new(
-                blam_tags::material::bake(&material, &shader, &|_: &str| Some(false)),
-                1,
-                8,
-                None,
-            )
-        };
+        let submit = |path: &str| H4Submit::new(bake_kit_material(root, path), 1, 8, None);
         assert!(submit("globals/materials/final_combine_hologram.material").moves());
         let helmet = "objects/characters/storm_masterchief/materials/storm_masterchief_default/storm_masterchief_default_armor_helm.material";
         assert!(!submit(helmet).moves());
@@ -647,11 +694,14 @@ mod tests {
     /// multiplies set z.
     #[test]
     fn the_blend_constant_follows_the_state_drawn() {
-        assert_eq!(blend_constant(23), [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(blend_constant(3), [0.0, 1.0, 0.0, -1.0]);
-        assert_eq!(blend_constant(24), [0.0, 1.0, 0.0, -1.0]);
-        assert_eq!(blend_constant(2), [0.0, 1.0, 1.0, 1.0]);
-        assert_eq!(blend_constant(0), [0.0, 1.0, 0.0, 1.0]);
+        use MaterialAlphaBlendMode as Mode;
+        assert_eq!(blend_constant(Mode::OpaqueAlphaBlend), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(blend_constant(Mode::AlphaBlend), [0.0, 1.0, 0.0, -1.0]);
+        assert_eq!(blend_constant(Mode::AlphaBlendAdditiveTransparent), [0.0, 1.0, 0.0, -1.0]);
+        assert_eq!(blend_constant(Mode::Multiply), [0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(blend_constant(Mode::DoubleMultiply), [0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(blend_constant(Mode::MultiplyAdd), [0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(blend_constant(Mode::Opaque), [0.0, 1.0, 0.0, 1.0]);
     }
 
     /// The colours the object has come through packed to bytes; the rest
@@ -680,15 +730,10 @@ mod tests {
         };
         let root = std::path::Path::new(&root);
         let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
-        let material = blam_tags::material::Material::from_tag(&read(
+        let baked = bake_kit_material(
+            root,
             "environments/shared/materials/cinematics/screens/cin_unsc_screen_crest_anim_b.material",
-        ));
-        let shader = read(&format!(
-            "{}.material_shader",
-            material.shader.replace('\\', "/")
-        ));
-        let shader = blam_tags::material::MaterialShader::from_tag(&shader);
-        let baked = blam_tags::material::bake(&material, &shader, &|_: &str| Some(false));
+        );
         let texture = baked
             .textures
             .iter()
@@ -697,7 +742,7 @@ mod tests {
         let function = texture.frame_index_function.unwrap();
         let bitmap = read(&format!("{}.bitmap", texture.bitmap.replace('\\', "/")));
         let count =
-            super::super::super::super::common::fields::elements(bitmap.root(), "bitmaps*").len();
+            crate::app::model_preview::common::fields::elements(bitmap.root(), "bitmaps*").len();
         assert!(count > 1, "{count}");
         let mut submit = H4Submit::new(baked, 1, 8, None);
         submit.add_frames("selfillum_mapTexture".to_owned(), function, count);

@@ -84,6 +84,11 @@ pub(super) struct ChimpHeaderUsage {
     pub(super) names: Vec<ChimpNameUsage>,
     /// Per import slot, how many object properties name it.
     pub(super) import_references: Vec<usize>,
+    /// The import map resolved to slots, or why it could not be. Resolved
+    /// with the counts and kept until they go stale: resolving it in the draw
+    /// cloned every imported package's name each frame.
+    pub(super) import_slots: Vec<ImportSlot>,
+    pub(super) import_slots_error: Option<String>,
 }
 
 #[derive(Default, Clone)]
@@ -98,11 +103,13 @@ pub(super) struct ChimpNameUsage {
 }
 
 impl ChimpNameUsage {
-    fn record(&mut self, site: impl Into<String>) {
+    /// Count one reference at `site`. The site is copied only when it is
+    /// kept: the walk records every name reference in the package, and all
+    /// but the first eight distinct sites are only counted.
+    fn record(&mut self, site: &str) {
         self.count += 1;
-        let site = site.into();
-        if self.sites.len() < 8 && !self.sites.iter().any(|existing| *existing == site) {
-            self.sites.push(site);
+        if self.sites.len() < 8 && !self.sites.iter().any(|existing| existing == site) {
+            self.sites.push(site.to_owned());
         }
     }
 }
@@ -153,6 +160,42 @@ fn validate_chimp_header_parts(
             return Err(format!(
                 "{package}: export {index}'s object name points outside the name map"
             ));
+        }
+    }
+    // An export's outer, class, super and template are import references too, and
+    // of the kind whose payload indexes the two *imported* arrays rather than the
+    // slot list. `write_import_slots` retargets them when it rebuilds, so a header
+    // that still names a pair outside them was damaged somewhere else -- and the
+    // way that shows up is a Blueprint class resolving to nothing on reopen, with
+    // the save having reported no problem at all.
+    for (index, export) in header.export_map.iter().enumerate() {
+        for (what, index_or_null) in [
+            ("outer", export.outer_index),
+            ("class", export.class_index),
+            ("super", export.super_index),
+            ("template", export.template_index),
+        ] {
+            let Some(reference) = index_or_null.package_import() else {
+                continue;
+            };
+            if let Some(package_index) =
+                (reference.imported_package_index as usize >= header.imported_package_names.len())
+                    .then_some(reference.imported_package_index)
+            {
+                return Err(format!(
+                    "{package}: export {index}'s {what} names imported package {package_index}                      of {}",
+                    header.imported_package_names.len()
+                ));
+            }
+            if let Some(hash_index) = (reference.imported_public_export_hash_index as usize
+                >= header.imported_public_export_hashes.len())
+                .then_some(reference.imported_public_export_hash_index)
+            {
+                return Err(format!(
+                    "{package}: export {index}'s {what} names imported export hash {hash_index}                      of {}",
+                    header.imported_public_export_hashes.len()
+                ));
+            }
         }
     }
     for (index, cell) in header.cell_export_map.iter().enumerate() {
@@ -292,10 +335,20 @@ pub(super) fn apply_chimp_name_rename(
 /// Replace, or append, one import slot and rebuild the four arrays it feeds.
 ///
 /// `write_import_slots` rederives `import_map`, `imported_packages`,
-/// `imported_package_names` and `imported_public_export_hashes` from the slot
-/// list, preserving slot order — which is what keeps every `FPackageIndex` in
-/// every export payload pointing where it did. Appending is safe for the same
-/// reason: it cannot renumber an existing slot.
+/// `imported_package_names` and `imported_public_export_hashes` from the slot list,
+/// preserving slot order — which is what keeps every `FPackageIndex` in every export
+/// *payload* pointing where it did, payloads addressing imports by slot.
+///
+/// The export map's own references are a different matter, and the reason this
+/// function cannot treat a rebuild as a slot edit: an `FPackageObjectIndex` of import
+/// kind carries `(imported_package_index, imported_public_export_hash_index)`, which
+/// index the arrays being rebuilt. Appending a package therefore *is* able to renumber
+/// what an export's class points at — a package sorting before the existing ones moves
+/// every later index under it — and retargeting a slot away can orphan a class
+/// outright. The engine retargets the export map as it rebuilds and refuses an edit
+/// that would leave an export naming a pair the new list does not import, which is the
+/// only reason the cached `ChimpExport::class` string stays true to the header here:
+/// nothing in a document built without a mounted container can re-derive it.
 pub(super) fn apply_chimp_import_slot(
     document: &mut ChimpDocument,
     index: usize,
@@ -332,14 +385,8 @@ fn chimp_header_survives_reopen(
 ) -> Result<(), String> {
     let (bytes, _) = write_package(header, payloads, CE_HEADER_VERSION)
         .map_err(|error| format!("The edited header could not be written: {error:#}"))?;
-    let reopened = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("The edited header did not reopen: {error:#}"))?;
+    let reopened = FZenPackageHeader::from_ce_bytes(&bytes)
+        .map_err(|error| format!("The edited header did not reopen: {error:#}"))?;
 
     let mut drift: Vec<String> = Vec::new();
     let mut check = |field: &str, intended: String, got: String| {
@@ -524,7 +571,11 @@ fn apply_chimp_export_metadata(document: &mut ChimpDocument, edit: &ChimpExportE
             .try_get(entry.object_name)
             .map(|name| name.to_string())
             .unwrap_or_else(|| object_name.to_owned());
-        document.header.export_map[index].public_export_hash = public_export_hash(&resolved);
+        // The hash is of the package-relative path, outers included; only a
+        // top-level export's path is its bare name.
+        document.header.export_map[index].public_export_hash =
+            public_export_hash_of(&document.header, index, &resolved)
+                .unwrap_or_else(|| public_export_hash(&resolved));
     }
 
     document.exports[index].object = document
@@ -551,8 +602,8 @@ fn chimp_redecode_export(
     let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded) else {
         return Ok(None);
     };
-    let names = document.header.name_map.copy_raw_names();
-    let resolver = world.resolver(&document.header, &document.original, &names);
+    let names = document.header.name_map.names();
+    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
     let payload = write_export_in(class, decoded, world.usmap(), Some(&resolver))
         .map_err(|error| format!("Could not re-serialize export {index}: {error:#}"))?;
     let bulk: Vec<(i64, i64)> = document
@@ -567,7 +618,7 @@ fn chimp_redecode_export(
     };
     read_export_in(
         &payload,
-        &names,
+        names,
         world.usmap(),
         class,
         object_flags,
@@ -601,14 +652,8 @@ pub(super) fn chimp_public_exports_of(
     let bytes = world
         .read_provider(&provider)
         .map_err(|error| error.to_string())?;
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("{package} did not parse: {error:#}"))?;
+    let header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .map_err(|error| format!("{package} did not parse: {error:#}"))?;
     let mut exports: Vec<(String, u64)> = header
         .export_map
         .iter()
@@ -641,13 +686,20 @@ pub(super) fn chimp_export_hash_desyncs(
         .iter()
         .enumerate()
         .filter(|(_, export)| export.object_name.index() as usize == index)
-        .filter(|(_, export)| {
+        // A hash of zero marks an export that is not public: nothing imports
+        // it by hash, so a rename leaves nothing out of step.
+        .filter(|(_, export)| export.public_export_hash != 0)
+        .filter(|(export_index, export)| {
             let resolved = if export.object_name.number != 0 {
                 format!("{text}_{}", export.object_name.number - 1)
             } else {
                 text.to_owned()
             };
-            export.public_export_hash != public_export_hash(&resolved)
+            // Of the package-relative path, so a nested export is compared
+            // with its outers in front, as the cooker hashed it.
+            let renamed = public_export_hash_of(header, *export_index, &resolved)
+                .unwrap_or_else(|| public_export_hash(&resolved));
+            export.public_export_hash != renamed
         })
         .map(|(index, _)| index)
         .collect()
@@ -705,44 +757,116 @@ pub(super) fn chimp_header_usage(document: &mut ChimpDocument) -> ChimpHeaderUsa
     }
 
     // Import slots, by the `FPackageIndex` an object property would carry.
+    // One walk of each block, counting every import index it meets: walking
+    // every block once per slot was slots times exports walks, after every
+    // edit, for a level package with hundreds of slots.
     let slot_count = document.header.import_map.len();
     let mut import_references = vec![0usize; slot_count];
-    for slot in 0..slot_count {
-        let package_index = import_package_index(slot);
-        for export in &document.exports {
-            let Ok(decoded) = &export.decoded else {
-                continue;
-            };
-            let ExportBlock::Reflected(block) = &decoded.block else {
-                continue;
-            };
-            import_references[slot] += count_object_references(block, package_index);
-        }
+    for export in &document.exports {
+        let Ok(decoded) = &export.decoded else {
+            continue;
+        };
+        let ExportBlock::Reflected(block) = &decoded.block else {
+            continue;
+        };
+        block.visit_object_refs(&mut |package_index| {
+            if let Some(count) = import_slot_of(package_index).and_then(|slot| import_references.get_mut(slot)) {
+                *count += 1;
+            }
+        });
     }
 
+    let (import_slots, import_slots_error) = match read_import_slots(&document.header) {
+        Ok(slots) => (slots, None),
+        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+    };
     ChimpHeaderUsage {
         names,
         import_references,
+        import_slots,
+        import_slots_error,
     }
 }
 
+/// Check every reflected entry before it is written, recursing into struct blocks.
+///
+/// `resolver` is the package that *defines* the class, when the class is a
+/// Blueprint `UUserDefinedStruct`: it appears in no `.usmap` under any name, and its
+/// layout has to come back out of the package. Passing `None` used to be the only
+/// option, and it made every property inside such a struct untypeable — so an
+/// untouched package holding one was unsaveable, because this check ran before the
+/// write (the audit's E03c-S1-01). The save path has had the resolver all along: it
+/// hands the very same one to `write_export_in` a few lines later.
 pub(super) fn validate_chimp_property_block(
     class: &str,
     block: &PropertyBlock,
     usmap: &Usmap,
+    resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>,
 ) -> Result<(), String> {
+    // Flattened once, when the first slotted entry needs it, rather than once
+    // per entry.
+    let mut schema = None;
     for entry in &block.entries {
         let Some(slot) = entry.slot else {
             continue;
         };
-        let ty = property_type_for_slot(class, slot, usmap).map_err(|error| error.to_string())?;
-        validate_value_for_type(&ty, &entry.value)
+        let flat = match &mut schema {
+            Some(flat) => flat,
+            empty => empty.insert(
+                blam_tags::iostore::object::edit::schema_slots(class, usmap, resolver)
+                    .map_err(|error| error.to_string())?,
+            ),
+        };
+        let ty = blam_tags::iostore::object::edit::slot_type(class, flat, slot)
+            .map_err(|error| error.to_string())?;
+        validate_value_for_type(ty, &entry.value)
             .map_err(|error| format!("{}: {error}", entry.name))?;
-        if let (PropertyType::Struct(nested), PropValue::Struct(value)) = (&ty, &entry.value) {
-            validate_chimp_property_block(nested, value, usmap)?;
-        }
+        validate_nested_chimp_blocks(ty, &entry.value, usmap, resolver)
+            .map_err(|error| format!("{}: {error}", entry.name))?;
     }
     Ok(())
+}
+
+/// Check every struct block inside `value` against its own layout.
+///
+/// `validate_value_for_type` accepts a struct block without looking inside
+/// it, and walks containers without descending into the structs they hold,
+/// so a struct in an array, set, map or optional would otherwise reach the
+/// writer unchecked.
+fn validate_nested_chimp_blocks(
+    ty: &PropertyType,
+    value: &PropValue,
+    usmap: &Usmap,
+    resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>,
+) -> Result<(), String> {
+    match (ty, value) {
+        (PropertyType::Struct(nested), PropValue::Struct(block)) => {
+            validate_chimp_property_block(nested, block, usmap, resolver)
+        }
+        (PropertyType::Array(inner) | PropertyType::Set(inner), PropValue::Array(items) | PropValue::Set(items)) => {
+            items
+                .iter()
+                .try_for_each(|item| validate_nested_chimp_blocks(inner, item, usmap, resolver))
+        }
+        (PropertyType::Map(key, item), PropValue::Map(pairs)) => pairs.iter().try_for_each(|(k, v)| {
+            validate_nested_chimp_blocks(key, k, usmap, resolver)?;
+            validate_nested_chimp_blocks(item, v, usmap, resolver)
+        }),
+        (PropertyType::Array(_) | PropertyType::Set(_) | PropertyType::Map(_, _), PropValue::WithRemovals { removals, inner }) => {
+            let removed = match ty {
+                PropertyType::Set(element) | PropertyType::Map(element, _) => Some(element),
+                _ => None,
+            };
+            if let Some(removed) = removed {
+                for value in removals.keys() {
+                    validate_nested_chimp_blocks(removed, value, usmap, resolver)?;
+                }
+            }
+            validate_nested_chimp_blocks(ty, inner, usmap, resolver)
+        }
+        (PropertyType::Optional(inner), value) => validate_nested_chimp_blocks(inner, value, usmap, resolver),
+        _ => Ok(()),
+    }
 }
 
 /// Seed a draft from the slot as it stands, so opening the editor shows what is
@@ -765,14 +889,14 @@ pub(super) fn chimp_import_edit_for(
             edit.kind = ChimpImportKind::Script;
             // Only the mount can name a script hash; an unknown one is left
             // blank rather than filled with something invented.
-            edit.script_path = world
+            world
                 .class_path(index.raw_index())
                 .unwrap_or_default()
-                .to_owned();
+                .clone_into(&mut edit.script_path);
         }
         ImportSlot::Package(target) => {
             edit.kind = ChimpImportKind::Package;
-            edit.package_path = target.package.clone();
+            edit.package_path.clone_from(&target.package);
             // The object name is not in the file — only its hash is. Recover it
             // from the package that holds the export, and leave it blank when
             // that is not possible rather than guessing.
@@ -792,6 +916,66 @@ pub(super) fn chimp_import_edit_for(
 
 #[cfg(test)]
 mod tests {
+
+    use super::super::test_support::UdsPackage;
+
+    /// An untouched package holding a user-defined struct saves.
+    ///
+    /// `validate_chimp_property_block` runs over every reflected export before a
+    /// byte is written, and it resolved slot types from the `.usmap` alone — while
+    /// the very next line of the same save path handed a package resolver to
+    /// `write_export_in`. So a UDS-typed property read fine, would have written
+    /// back fine, and could not be *validated*: every Chimp save of such a package
+    /// stopped with "no .usmap schema for struct X" (the audit's E03c-S1-01).
+    #[test]
+    fn an_untouched_user_defined_struct_validates_on_the_save_path() {
+        use blam_tags::iostore::object::usmap::Usmap;
+        use blam_tags::iostore::object::value::{BlockLayout, PropertyEntry, PropertyBlock, SchemaSlot};
+
+        let usmap = Usmap::meteorite().expect("the bundled mappings");
+        let block = PropertyBlock {
+            entries: vec![PropertyEntry {
+                name: "X".into(),
+                value: blam_tags::iostore::object::value::PropValue::Float(1.5),
+                slot: Some(SchemaSlot { index: 0, array_index: 0, zero_masked: false }),
+            }],
+            layout: BlockLayout::Unversioned { schema_len: 2, leading_empty: 0 },
+        };
+
+        validate_chimp_property_block("ChimpTestVector2D", &block, &usmap, Some(&UdsPackage))
+            .expect("the save path's own check rejects a UDS it can read and write");
+
+        let error = validate_chimp_property_block("ChimpTestVector2D", &block, &usmap, None)
+            .expect_err("without the resolver there is no layout to check against");
+        assert!(error.contains("no .usmap schema"), "{error}");
+    }
+
+    /// A struct held in an array is checked against its own layout, not only
+    /// a struct held directly by a property.
+    #[test]
+    fn a_struct_inside_an_array_is_checked_against_its_layout() {
+        use blam_tags::iostore::object::usmap::{PropertyType, Usmap};
+        use blam_tags::iostore::object::value::{BlockLayout, PropValue, PropertyEntry, PropertyBlock, SchemaSlot};
+
+        let usmap = Usmap::meteorite().expect("the bundled mappings");
+        let vector = |x: PropValue| {
+            PropValue::Struct(PropertyBlock {
+                entries: vec![PropertyEntry {
+                    name: "X".into(),
+                    value: x,
+                    slot: Some(SchemaSlot { index: 0, array_index: 0, zero_masked: false }),
+                }],
+                layout: BlockLayout::Unversioned { schema_len: 2, leading_empty: 0 },
+            })
+        };
+        let ty = PropertyType::Array(Box::new(PropertyType::Struct("ChimpTestVector2D".to_owned())));
+
+        validate_nested_chimp_blocks(&ty, &PropValue::Array(vec![vector(PropValue::Float(1.5))]), &usmap, Some(&UdsPackage))
+            .expect("a well-formed element validates");
+        let error = validate_nested_chimp_blocks(&ty, &PropValue::Array(vec![vector(PropValue::Bool(true))]), &usmap, Some(&UdsPackage))
+            .expect_err("a float field holding a bool is refused inside an array too");
+        assert!(error.contains("X"), "{error}");
+    }
     use super::*;
     use blam_tags::iostore::package::name_map::EMappedNameType;
 
@@ -896,9 +1080,131 @@ mod tests {
         assert!(chimp_export_hash_desyncs(&document.header, 0, "Anything").is_empty());
     }
 
+    /// A nested export's hash covers its outers' names, so comparing a rename
+    /// against the bare name reported a desync for every nested public export.
+    #[test]
+    fn a_nested_exports_hash_desync_is_judged_on_its_whole_path() {
+        let mut document = rename_fixture();
+        let mut outer = document.header.export_map[0].clone();
+        outer.object_name = FMappedName::create(0, EMappedNameType::Package, 0);
+        outer.outer_index = FPackageObjectIndex::create_null();
+        outer.public_export_hash = 0;
+        document.header.export_map.push(outer);
+        document.header.export_map[0].outer_index = FPackageObjectIndex::create_export(1);
+        document.header.export_map[0].public_export_hash = public_export_hash("Warthog/Material");
+        assert!(chimp_export_hash_desyncs(&document.header, 1, "Material").is_empty());
+        assert_eq!(chimp_export_hash_desyncs(&document.header, 1, "Surface"), vec![0]);
+    }
+
+    /// A private export, whose public hash is zero, is imported by nobody, so
+    /// renaming its name entry is no desync.
+    #[test]
+    fn a_private_export_never_reports_a_hash_desync() {
+        let mut document = rename_fixture();
+        document.header.export_map[0].public_export_hash = 0;
+        assert!(chimp_export_hash_desyncs(&document.header, 1, "Surface").is_empty());
+    }
+
     /// Retargeting a slot must leave every other slot where it was: an object
     /// property names an import by position, so a reordered list would silently
     /// repoint properties nobody edited.
+    /// What an export's class index resolves to through the header's own imported
+    /// arrays -- the pair `World::class_key` consumes, and so the thing that must not
+    /// move when a slot is appended for all.
+    fn named_class(document: &ChimpDocument) -> Option<(String, u64)> {
+        let reference = document.header.export_map[0].class_index.package_import()?;
+        let package = document
+            .header
+            .imported_package_names
+            .get(reference.imported_package_index as usize)?
+            .clone();
+        let hash = *document
+            .header
+            .imported_public_export_hashes
+            .get(reference.imported_public_export_hash_index as usize)?;
+        Some((package, hash))
+    }
+
+    /// The audit's WP12a-S2-01. These export-map fields are import references, not
+    /// slot numbers, so a rebuild that re-sorts the packages has to move them with it
+    /// -- and the damage used to be invisible until the package was reopened and the
+    /// Blueprint class named something else, or nothing.
+    #[test]
+    fn an_import_edit_cannot_move_what_an_export_names_as_its_class() {
+        let mut document = rename_fixture();
+        let target = |package: &str| {
+            ImportSlot::Package(ImportTarget {
+                package: format!("/Game/Tags/{package}"),
+                object_hash: public_export_hash(package),
+            })
+        };
+        write_import_slots(
+            &mut document.header,
+            &[target("Zulu"), target("Alpha")],
+        )
+        .unwrap();
+        // The export is a Blueprint-class export: its class is a package import.
+        document.header.export_map[0].class_index = document
+            .header
+            .import_map
+            .iter()
+            .find(|index| {
+                index
+                    .package_import()
+                    .is_some_and(|reference| reference.imported_package_index > 0)
+            })
+            .copied()
+            .unwrap_or_else(|| panic!("Alpha and Zulu cannot both sort first"));
+        let class = named_class(&document).expect("the export names an imported package");
+
+        // A slot for a package that may sort before either of them.
+        apply_chimp_import_slot(&mut document, 2, target("Bravo")).unwrap();
+        assert_eq!(
+            named_class(&document),
+            Some(class.clone()),
+            "appending a slot re-sorted the imported arrays under the export's class"
+        );
+
+        // And retargeting the very slot it names is refused rather than shipped --
+        // the saved package would name a pair its own import list no longer holds.
+        let position = read_import_slots(&document.header)
+            .unwrap()
+            .iter()
+            .position(|slot| {
+                slot == &target(class.0.rsplit('/').next().unwrap())
+            })
+            .expect("the class pair is still one of the slots");
+        let error = apply_chimp_import_slot(&mut document, position, ImportSlot::Null).unwrap_err();
+        assert!(
+            error.contains("class"),
+            "dropping the import an export names as its class was accepted: {error}"
+        );
+        assert_eq!(
+            named_class(&document),
+            Some(class),
+            "and the refused edit left the header as it was"
+        );
+    }
+
+    /// The header check catches a class reference that points outside the arrays --
+    /// which is what a package damaged before the retarget existed looks like, and the
+    /// state a save must not walk past.
+    #[test]
+    fn a_class_reference_past_the_end_of_the_imported_arrays_is_refused() {
+        let mut document = normalized_fixture();
+        let reference = blam_tags::iostore::package::ue_types::FPackageImportReference {
+            imported_package_index: 7,
+            imported_public_export_hash_index: 0,
+        };
+        document.header.export_map[0].class_index =
+            FPackageObjectIndex::create_package_import(reference);
+        let error = validate_chimp_header(&document).unwrap_err();
+        assert!(
+            error.contains("names imported package 7"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn retargeting_one_import_slot_leaves_the_others_in_place() {
         let mut document = rename_fixture();
@@ -961,8 +1267,7 @@ mod tests {
         assert_ne!(public_export_hash("Crates"), hash);
     }
 
-    /// Interning rather than renaming is the difference between "this export is
-    /// now called X" and "everything called Y is now called X".
+    /// A draft renaming export 0 to `object_name`, keeping its current flags.
     fn export_edit(document: &ChimpDocument, object_name: &str) -> ChimpExportEdit {
         ChimpExportEdit {
             index: 0,
@@ -1081,14 +1386,8 @@ mod tests {
 
         // ...and this is what actually comes back.
         let (bytes, _) = write_package(&candidate, &document.payloads, CE_HEADER_VERSION).unwrap();
-        let reopened = FZenPackageHeader::deserialize(
-            &mut Cursor::new(&bytes),
-            None,
-            CE_TOC_VERSION,
-            CE_HEADER_VERSION,
-            None,
-        )
-        .unwrap();
+        let reopened = FZenPackageHeader::from_ce_bytes(&bytes)
+            .unwrap();
         assert_eq!(reopened.versioning_info.licensee_version, 0);
         assert_ne!(
             reopened
@@ -1153,14 +1452,8 @@ mod tests {
     }
 
     fn reopen(bytes: &[u8]) -> FZenPackageHeader {
-        FZenPackageHeader::deserialize(
-            &mut Cursor::new(bytes),
-            None,
-            CE_TOC_VERSION,
-            CE_HEADER_VERSION,
-            None,
-        )
-        .expect("the package reopens")
+        FZenPackageHeader::from_ce_bytes(bytes)
+            .expect("the package reopens")
     }
 
     /// The fixture, put through one write and reopen so its summary holds real

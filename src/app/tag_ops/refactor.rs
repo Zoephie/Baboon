@@ -2,7 +2,10 @@
 //! rewrite every reference to what moved.
 
 use super::*;
+use crate::app::shell::LockKind;
 use crate::app::documents::saving::lexical_normalize_path;
+use std::fmt::Write as _;
+use crate::app::browser::{FilterCache, FolderDateCache};
 
 impl Baboon {
     /// Starts a filesystem refactoring transaction from a captured source snapshot.
@@ -13,8 +16,12 @@ impl Baboon {
         label: String,
         move_folder: bool,
     ) {
+        // Both write into the kit: a move takes the folder away, a copy adds one.
+        if self.refuse_read_only_edit(self.model.active) {
+            return;
+        }
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A folder move/copy is already running".to_owned();
+            self.model.warning("A folder move/copy is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -22,14 +29,14 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before moving/copying folders".to_owned();
+            self.model.warning("Save or close dirty tags before moving/copying folders");
             self.dialogs.open(super::folder_merge_review::SaveBeforeFolderOperation {
                 kit: self.model.kit_stamp(), rel_path, label, moving: move_folder, error: None,
             });
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Folder move/copy requires a loaded tags folder".to_owned();
+            self.model.warning("Folder move/copy requires a loaded tags folder");
             return;
         };
         let title = if move_folder {
@@ -45,7 +52,12 @@ impl Baboon {
         else {
             return;
         };
-        if !lexical_normalize_path(&destination_parent).starts_with(lexical_normalize_path(&root)) {
+        // In any letter case: a folder picker can spell the kit's folder
+        // differently from the root it stored (`C:\Halo\tags` against `c:\halo\tags`).
+        if !crate::core::tag_key::path_within(
+            &lexical_normalize_path(&destination_parent),
+            &lexical_normalize_path(&root),
+        ) {
             self.picked_outside_kit(&destination_parent, &[source], !move_folder);
             return;
         }
@@ -78,41 +90,56 @@ impl Baboon {
         move_folder: bool,
         job_label: String,
     ) {
-        self.forget_import_undo();
-        let merge_context = new_name.is_none().then(|| self.new_merge_context());
+        let merge_context = match new_name {
+            None => self.new_merge_context(),
+            // A rename is never a merge, so it has no review; it still fixes
+            // the kit's own scripts.
+            Some(_) => super::folder_merge_ops::MergeContext::unreviewed()
+                .with_data(self.active_kit_data_folder()),
+        };
+        // The last import is forgotten once this job begins changing files,
+        // not now: most of its refusals come before it touches any.
+        self.tag_ops.refactor_apply = Some(merge_context.control.clone());
+        let merge_context = Some(merge_context);
         let names = self.model.names().clone();
         let existing_all_entries = self
             .model.source()
-            .map(|source| source.all_entries.clone())
+            .map(|source| source.all_entries.shared())
             .unwrap_or_default();
         let existing_reverse_dependencies = self
             .model.source()
             .and_then(|source| source.reverse_dependencies.clone());
-        let game = self.model.source().and_then(|source| source.game.clone());
+        let game = self.model.source().and_then(|source| source.game);
         // Routed back to the kit the refactor was started in, not
         // whichever one is focused when it lands.
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: LockKind::Folder,
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
             progress: None,
         });
-        self.model.status = format!("{job_label}: Preparing");
+        self.model.info(format!("{job_label}: Preparing"));
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
                 result: run_folder_refactor_job_inner(
-                    root,
-                    rel_path,
-                    destination_parent,
-                    new_name,
-                    move_folder,
-                    job_label,
-                    names,
-                    game,
-                    existing_all_entries,
-                    existing_reverse_dependencies,
+                    RefactorSnapshot {
+                        root: &root,
+                        names: &names,
+                        game,
+                        all_entries: existing_all_entries,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: existing_reverse_dependencies.map(Arc::unwrap_or_clone),
+                    },
+                    FolderMove {
+                        rel_path: &rel_path,
+                        destination_parent: &destination_parent,
+                        new_name: new_name.as_deref(),
+                        move_folder,
+                    },
+                    &job_label,
                     merge_context,
                     &tx,
                 ),
@@ -124,9 +151,6 @@ impl Baboon {
         );
     }
 
-    /// Tags that reference `entry` (its "parents"), via the reverse-dependency
-    /// index. `None` when no index is available (non-folder source or not yet
-    /// scanned).
     /// Open the rename/move dialog for a tag, pre-listing the tags that
     /// reference it (which will be rewritten on apply).
     pub(in crate::app) fn open_rename_tag(&mut self, key: &str) {
@@ -161,23 +185,22 @@ impl Baboon {
             TagNameOperation::Duplicate => {
                 // Two writers on one container's UTOC would race, and each
                 // validates against a handle the other is invalidating.
-                !self
-                    .tag_ops.container_duplicate_running
-                    .contains(&self.model.active_kit_id())
-                    && !self
-                        .tag_ops.container_delete_running
-                        .contains(&self.model.active_kit_id())
+                !self.tag_ops.container_write_running(self.model.active_kit_id())
                     && matches!(
                         entry.location,
                         TagEntryLocation::LooseFile(_) | TagEntryLocation::Container { .. }
                     )
             }
-            TagNameOperation::Rename | TagNameOperation::SaveAsOverlay => {
+            TagNameOperation::Rename => {
                 is_container || matches!(entry.location, TagEntryLocation::LooseFile(_))
             }
+            // Container tags only: a loose entry would fall through to the
+            // loose rename route, so a "Save As" would move the file and
+            // rewrite every referrer instead of copying it.
+            TagNameOperation::SaveAsOverlay => is_container,
         };
         if !supported {
-            self.model.status = match operation {
+            self.model.warning(match operation {
                 TagNameOperation::Duplicate => {
                     "Only loose-file and Campaign Evolved container tags can be duplicated"
                         .to_owned()
@@ -188,14 +211,12 @@ impl Baboon {
                 TagNameOperation::SaveAsOverlay => {
                     "Save As is only available for writable tag sources".to_owned()
                 }
-            };
+            });
             return;
         }
         let display = entry.display_path.clone();
-        let (stem, extension) = match display.rsplit_once('.') {
-            Some((stem, ext)) => (stem.to_owned(), ext.to_owned()),
-            None => (display.clone(), String::new()),
-        };
+        let (stem, extension) = tag_path::split_extension(&display)
+            .map_or_else(|| (display.clone(), String::new()), |(stem, ext)| (stem.to_owned(), ext.to_owned()));
         let leaf = tag_path::name(&stem).to_owned();
         let fixed_parent = tag_path::parent(&stem).unwrap_or_default().to_owned();
         let duplicate_parts = duplicate::duplicate_dialog_parts(&display);
@@ -222,7 +243,7 @@ impl Baboon {
             TagNameOperation::Duplicate => duplicate_parts.prefill.clone(),
             TagNameOperation::Rename | TagNameOperation::SaveAsOverlay => {
                 if whole_path_editable {
-                    stem.clone()
+                    stem
                 } else {
                     leaf
                 }
@@ -238,7 +259,7 @@ impl Baboon {
         self.dialogs.open(RenameTagState {
             scripts: None,
             kit: self.model.active_kit_id(),
-            key: entry.key.clone(),
+            key: entry.key,
             old_display: display,
             extension: if operation == TagNameOperation::Duplicate {
                 duplicate_parts.extension
@@ -279,7 +300,7 @@ impl Baboon {
         };
         if !self.focus_navigation_kit(kit) {
             self.dialogs.close::<RenameTagState>();
-            self.model.status = "The workspace this rename came from is closed".to_owned();
+            self.model.warning("The workspace this rename came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -309,28 +330,31 @@ impl Baboon {
         else {
             return;
         };
-        if duplicate::name_operation_route(operation)
-            == duplicate::NameOperationRoute::InPlaceDuplicateConfirmation
-        {
+        if matches!(operation, TagNameOperation::Duplicate) {
             self.begin_duplicate_tag();
             return;
         }
         let new_name = new_name_raw.trim().to_owned();
         if new_name.is_empty() {
-            self.model.status = "Enter a new tag name".to_owned();
+            self.model.warning("Enter a new tag name");
             return;
         }
         // Only Move and destination-copy dialogs accept a relative path.
         if !whole_path_editable && tag_path::from_input(&new_name).contains(tag_path::SEPARATOR) {
-            self.model.status = "Enter a name only; use Move to choose a folder".to_owned();
+            self.model.warning("Enter a name only; use Move to choose a folder");
             return;
         }
         if new_name.contains('.') {
-            self.model.status = "Enter a name without an extension".to_owned();
+            self.model.warning("Enter a name without an extension");
             return;
         }
         let new_rel = if whole_path_editable {
             normalize_container_tag_rel(&new_name)
+        } else if is_new_container {
+            // Lowercased as New Tag, Move and Save As give it, and as a mount
+            // shows container paths; a change of case alone then lands on
+            // the same tag rather than re-registering it under a new key.
+            normalize_container_tag_rel(&tag_path::join(tag_path::parent(&old_display).unwrap_or(""), &new_name))
         } else {
             tag_path::join(tag_path::parent(&old_display).unwrap_or(""), &new_name)
         };
@@ -344,8 +368,8 @@ impl Baboon {
                 &new_rel,
                 matches!(operation, TagNameOperation::SaveAsOverlay),
             ) {
-                Ok(message) => self.model.status = message,
-                Err(error) => self.model.status = error,
+                Ok(message) => self.model.info(message),
+                Err(error) => self.model.error(error),
             }
             return;
         }
@@ -356,9 +380,10 @@ impl Baboon {
         // it, and the pak format cannot forward those references — see
         // `container_rename_eligibility`. Everything else keeps the overlay
         // route, which copies rather than moves and so breaks nothing.
+        // The dialog stays open through the checks; the in-place route closes
+        // it once every refusal has passed, so a refused path is not lost.
         if in_place_pak.is_some() {
-            self.dialogs.close::<RenameTagState>();
-            self.begin_container_rename_in_place(&key, &new_rel, ctx.clone());
+            self.begin_container_rename_in_place(&key, &new_rel, &ctx.clone());
             return;
         }
 
@@ -368,28 +393,19 @@ impl Baboon {
             self.dialogs.close::<RenameTagState>();
             if matches!(operation, TagNameOperation::SaveAsOverlay) {
                 match self.save_container_tag_as_copy(&key, &new_rel) {
-                    Ok(message) | Err(message) => self.model.status = message,
+                    Ok(message) => self.model.info(message),
+                    Err(message) => self.model.error(message),
                 }
                 return;
             }
             // A rename: the new tag plus a redirect from the old package.
-            match self.export_container_override(&key, Some((new_rel, true))) {
-                Ok(Some(path)) => {
-                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
-                    self.model.status = format!(
-                        "Exported renamed tag → {stem}.utoc/.ucas/.pak — copy all three into \
-                         Meteorite/Content/Paks/ (base game unchanged)"
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => self.model.status = format!("Export failed: {e}"),
-            }
+            self.begin_export_container_override(&key, &new_rel, true);
             return;
         }
 
         // Loose folder: move the file on disk + rewrite references.
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A move/rename is already running".to_owned();
+            self.model.warning("A move/rename is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -397,24 +413,31 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before renaming".to_owned();
+            self.model.warning("Save or close dirty tags before renaming");
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Rename requires a loaded tags folder".to_owned();
+            self.model.warning("Rename requires a loaded tags folder");
             return;
         };
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Tag no longer exists".to_owned();
+            self.model.warning("Tag no longer exists");
             return;
         };
         self.dialogs.close::<RenameTagState>();
-        self.start_tag_rename_job(root, entry, new_rel, "Renaming tag");
+        self.start_tag_rename_job(root, entry, new_rel, LockKind::Rename, "Renaming tag");
     }
 
-    /// Starts a filesystem refactoring transaction from a captured source snapshot.
-    /// Progress and the final replacement tree are applied only through worker messages.
+    /// Moves the tag at `key` to another folder. A tag inside a pak opens the
+    /// rename dialog with its whole path editable (a move there is a rename to
+    /// a different parent); a loose tag asks for a destination folder in this
+    /// kit and starts a rename job that rewrites every reference to it.
     pub(in crate::app) fn begin_move_tag(&mut self, key: &str) {
+        // Every branch writes into the kit; the container one is refused again
+        // by the rename it opens.
+        if self.refuse_read_only_edit(self.model.active) {
+            return;
+        }
         // Nothing inside a pak has a folder to browse to, so the folder picker
         // below has nothing to show either way. Both container cases edit the
         // whole path in the rename dialog instead: for a brand-new tag that is
@@ -430,13 +453,12 @@ impl Baboon {
                 && state.key == key && state.is_container
             {
                 state.whole_path_editable = true;
-                state.new_path_input = state.old_display.rsplit_once('.')
-                    .map(|(stem, _)| stem).unwrap_or(&state.old_display).to_owned();
+                state.new_path_input = tag_path::without_extension(&state.old_display).to_owned();
             }
             return;
         }
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A move/rename is already running".to_owned();
+            self.model.warning("A move/rename is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -444,19 +466,19 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before moving".to_owned();
+            self.model.warning("Save or close dirty tags before moving");
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Move requires a loaded tags folder".to_owned();
+            self.model.warning("Move requires a loaded tags folder");
             return;
         };
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag no longer exists".to_owned();
+            self.model.warning("Tag no longer exists");
             return;
         };
         let TagEntryLocation::LooseFile(path) = &entry.location else {
-            self.model.status = "Only loose-folder tags can be moved".to_owned();
+            self.model.warning("Only loose-folder tags can be moved");
             return;
         };
         let Some(destination_parent) = rfd::FileDialog::new()
@@ -466,17 +488,20 @@ impl Baboon {
         else {
             return;
         };
-        let root = lexical_normalize_path(&root);
         let destination_parent = lexical_normalize_path(&destination_parent);
-        if !destination_parent.starts_with(&root) {
+        // In any letter case, as the folder Move/Copy checks. The root is
+        // normalized for the comparison only: the job keeps it as the kit
+        // gave it, which is how every key of the kit is spelled.
+        let Some(folder_rel) =
+            crate::core::tag_key::path_relative_to(&destination_parent, &lexical_normalize_path(&root))
+        else {
             self.picked_outside_kit(&destination_parent, std::slice::from_ref(path), false);
             return;
-        }
-        let folder_rel =
-            tag_path::relative_tag_path(destination_parent.strip_prefix(&root).unwrap_or(Path::new("")));
+        };
+        let folder_rel = tag_path::relative_tag_path(&folder_rel);
         let stem = tag_path::without_extension(tag_path::name(&entry.display_path));
         let new_rel = tag_path::join(&folder_rel, stem);
-        self.start_tag_rename_job(root, entry, new_rel, "Moving tag");
+        self.start_tag_rename_job(root, entry, new_rel, LockKind::Move, "Moving tag");
     }
 
     pub(in crate::app) fn start_tag_rename_job(
@@ -484,13 +509,14 @@ impl Baboon {
         root: PathBuf,
         entry: TagEntry,
         new_rel: String,
+        kind: LockKind,
         job_label: &str,
     ) {
         let names = self.model.names().clone();
-        let game = self.model.source().and_then(|source| source.game.clone());
+        let game = self.model.source().and_then(|source| source.game);
         let all_entries = self
             .model.source()
-            .map(|source| source.all_entries.clone())
+            .map(|source| source.all_entries.shared())
             .unwrap_or_default();
         let reverse_dependencies = self
             .model.source()
@@ -500,26 +526,36 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         let job_label = job_label.to_owned();
-        // A new file operation: the last import can no longer be undone.
-        self.forget_import_undo();
+        let context = super::folder_merge_ops::MergeContext::unreviewed()
+            .with_data(self.active_kit_data_folder());
+        // A new file operation: the last import can no longer be undone once
+        // it begins changing files, which is after its checks (see
+        // `refactor_apply`).
+        self.tag_ops.refactor_apply = Some(context.control.clone());
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind,
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
             progress: None,
         });
-        self.model.status = format!("{job_label}: Preparing");
+        self.model.info(format!("{job_label}: Preparing"));
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
-                result: run_tag_rename_job(
-                    root,
-                    entry,
-                    new_rel,
+                result: run_tag_rename_job_with(
+                    RefactorSnapshot {
+                        root: &root,
+                        names: &names,
+                        game,
+                        all_entries,
+                        // Copied on the worker, not on the UI thread.
+                        reverse_dependencies: reverse_dependencies.map(Arc::unwrap_or_clone),
+                    },
+                    &context,
+                    &entry,
+                    &new_rel,
+                    kind,
                     job_label,
-                    names,
-                    game,
-                    all_entries,
-                    reverse_dependencies,
                     &tx,
                 ),
             },
@@ -559,32 +595,86 @@ pub(in crate::app) fn rewrite_failure_lines(failed: &[(String, String)]) -> Vec<
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The kit as a refactor job starts from: its tags folder, names and game,
+/// every entry and the reverse-dependency index, captured on the UI thread
+/// and handed to the worker. The entries and index are taken, since the job
+/// returns them updated.
+pub(in crate::app) struct RefactorSnapshot<'a> {
+    pub(in crate::app) root: &'a Path,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) game: Option<GameId>,
+    /// Shared with the source it was taken from, not copied; a worker that
+    /// changes it takes its own copy then (see [`merge_refactored_entries`]).
+    pub(in crate::app) all_entries: Arc<Vec<TagEntry>>,
+    pub(in crate::app) reverse_dependencies: Option<ReverseDependencyIndex>,
+}
+
+/// Which folder a folder refactor moves or copies, and where to.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FolderMove<'a> {
+    /// The folder, relative to the tags folder.
+    pub(in crate::app) rel_path: &'a Path,
+    /// The folder it goes into.
+    pub(in crate::app) destination_parent: &'a Path,
+    /// Its new name, if it is renamed on the way.
+    pub(in crate::app) new_name: Option<&'a str>,
+    /// Moved rather than copied.
+    pub(in crate::app) move_folder: bool,
+}
+
 /// Rename/move a SINGLE tag and rewrite every reference to it, mirroring
-/// [`run_folder_refactor_job`] for one file with an explicit new relative path
-/// (no extension). Reuses the same reference-rewrite + key-remap machinery and
-/// returns a [`FolderRefactorFinished`] so the existing finish handler applies
-/// the in-memory update.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn run_tag_rename_job(
-    root: PathBuf,
-    entry: TagEntry,
-    new_rel: String,
+/// [`run_folder_refactor_job_inner`] for one file with an explicit new relative
+/// path (no extension). Reuses the same reference-rewrite + key-remap machinery
+/// and returns a [`FolderRefactorFinished`] so the existing finish handler
+/// applies the in-memory update.
+///
+/// `data` is the kit's data folder (for its scripts), as its layout chooses;
+/// `None` is the one beside the tags folder.
+#[cfg(test)]
+pub(in crate::app) fn run_tag_rename_job_in(
+    snapshot: RefactorSnapshot<'_>,
+    data: Option<PathBuf>,
+    entry: &TagEntry,
+    new_rel: &str,
+    kind: LockKind,
     job_label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    all_entries_before: Vec<TagEntry>,
-    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
+    let context = super::folder_merge_ops::MergeContext::unreviewed().with_data(data);
+    run_tag_rename_job_with(snapshot, &context, entry, new_rel, kind, job_label, tx)
+}
+
+/// [`run_tag_rename_job_in`] under `context`, whose control the job marks as
+/// applying just before it changes the first file, so the caller can tell a
+/// refusal that changed nothing from a move that began.
+pub(in crate::app) fn run_tag_rename_job_with(
+    snapshot: RefactorSnapshot<'_>,
+    context: &super::folder_merge_ops::MergeContext,
+    entry: &TagEntry,
+    new_rel: &str,
+    kind: LockKind,
+    job_label: String,
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: all_entries_before,
+        reverse_dependencies: existing_reverse_dependencies,
+    } = snapshot;
     let label = job_label;
-    send_folder_refactor_progress(tx, &label, "Preparing", None);
-    let root = lexical_normalize_path(&root);
+    send_folder_refactor_progress(tx, kind, &label, "Preparing", None);
+    // The root and the tag's path as the kit spells them, never normalized:
+    // the new key is built from them, and has to be the key the next scan
+    // makes (see `core::tag_key`). Path comparisons go by component, which
+    // passes over `.` and separator spelling anyway.
+    let root = root.to_path_buf();
 
     let TagEntryLocation::LooseFile(old_path) = &entry.location else {
         return Err("Only loose-folder tags can be renamed".to_owned());
     };
-    let old_path = lexical_normalize_path(old_path);
+    let old_path = old_path.clone();
     if !old_path.is_file() {
         return Err(format!("Source tag not found: {}", old_path.display()));
     }
@@ -601,7 +691,8 @@ pub(in crate::app) fn run_tag_rename_job(
     {
         return Err("Destination path is not a valid relative path".to_owned());
     }
-    let new_path = lexical_normalize_path(&tag_path::resolve_tag_path(&root, &new_rel, &extension));
+    // No `.` or `..` segment (refused above), so nothing to normalize.
+    let new_path = tag_path::resolve_tag_path(&root, new_rel, &extension);
     if !new_path.starts_with(&root) {
         return Err("Destination escapes the tags folder".to_owned());
     }
@@ -636,16 +727,17 @@ pub(in crate::app) fn run_tag_rename_job(
     // Journalled like every bulk operation: a referrer or script that can't
     // be rewritten undoes the move.
     super::folder_merge_ops::run_reviewed_move(
-        root,
+        RefactorSnapshot {
+            root: &root,
+            names,
+            game,
+            all_entries: all_entries_before,
+            reverse_dependencies: existing_reverse_dependencies,
+        },
         old_path,
         new_path,
-        label,
-        names,
-        game,
-        all_entries_before,
-        existing_reverse_dependencies,
-        super::folder_merge_ops::MergeContext::unreviewed(),
-        tx,
+        FolderJobProgress { tx, kind, label: &label },
+        context,
     )
 }
 
@@ -655,21 +747,26 @@ pub(in crate::app) struct RefactorIndexChanges {
     pub(in crate::app) touched: HashSet<String>,
 }
 
-pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
-    root: &Path,
+/// The loose folder `source`'s entries and reverse-dependency index brought
+/// up to date with its files before a refactor: `existing` (or the saved
+/// index) refreshed, and every tag that changed since `previous_entries`
+/// reread. Refused for any other kind of source.
+pub(in crate::app) fn prepare_refactor_index(
     source: &TagSource,
-    game: Option<GameId>,
     names: &TagNameIndex,
     previous_entries: &[TagEntry],
     existing: Option<ReverseDependencyIndex>,
-    label: &str,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
+    let FolderJobProgress { tx, kind, label } = report;
+    let (Some(root), game) = (source.loose_root(), source.game()) else {
+        return Err("Moving, copying and deleting tags needs a loose tags folder".into());
+    };
     if cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
     }
-    send_folder_refactor_progress(tx, label, "Checking tag index for changes", None);
+    send_folder_refactor_progress(tx, kind, label, "Checking tag index for changes", None);
     let mut index = existing
         .or_else(|| {
             game.and_then(|game| {
@@ -700,6 +797,7 @@ pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
                     };
                     send_folder_refactor_progress(
                         tx,
+                        kind,
                         label,
                         &phase,
                         (progress.total > 0)
@@ -712,7 +810,7 @@ pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
         .map_err(|error| format!("Could not verify the tag index: {error}"))?;
         changes
             .touched
-            .extend(refresh.touched.iter().map(|entry| entry.key.clone()));
+            .extend(refresh.touched_entries().map(|entry| entry.key.clone()));
         changes.removed = refresh.removed_keys;
         refresh.entries
     } else {
@@ -778,6 +876,7 @@ pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
         if number % 50 == 0 {
             send_folder_refactor_progress(
                 tx,
+                kind,
                 label,
                 &format!(
                     "Refreshing dependency records {}/{}",
@@ -819,6 +918,12 @@ pub(in crate::app) fn persist_refactor_indexes(
         if let Some(index) = index
             && crate::core::source::patch_refactor_indexes(game.as_str(), root, &changes.removed, &changed, index)?
         { return Ok(()); }
+        // No entry list means a kit whose tags were never all listed, not a
+        // kit with no tags. Saved, an empty list would load back as a
+        // complete index of nothing.
+        if entries.is_empty() {
+            return Ok(());
+        }
         crate::core::source::save_entry_index(game.as_str(), root, entries)?;
         if let Some(index) = index {
             crate::core::source::save_reverse_dependency_index(game.as_str(), root, index)?;
@@ -830,56 +935,49 @@ pub(in crate::app) fn persist_refactor_indexes(
     }
 }
 
-#[cfg(test)]
-pub(in crate::app) fn run_folder_refactor_job(
-    root: PathBuf,
-    rel_path: PathBuf,
-    destination_parent: PathBuf,
-    new_name: Option<String>,
-    move_folder: bool,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    existing_all_entries: Vec<TagEntry>,
-    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
-    tx: &Sender<WorkerMessage>,
-) -> Result<FolderRefactorFinished, String> {
-    run_folder_refactor_job_inner(root, rel_path, destination_parent, new_name, move_folder, label, names, game, existing_all_entries, existing_reverse_dependencies, None, tx)
-}
-
 pub(in crate::app) fn run_folder_refactor_job_inner(
-    root: PathBuf,
-    rel_path: PathBuf,
-    destination_parent: PathBuf,
-    new_name: Option<String>,
-    move_folder: bool,
-    label: String,
-    names: TagNameIndex,
-    game: Option<GameId>,
-    existing_all_entries: Vec<TagEntry>,
-    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
+    snapshot: RefactorSnapshot<'_>,
+    folder: FolderMove<'_>,
+    label: &str,
     merge_context: Option<super::folder_merge_ops::MergeContext>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    send_folder_refactor_progress(tx, &label, "Preparing", None);
-    let root = lexical_normalize_path(&root);
-    let source_rel = validate_relative_folder_path(&rel_path)?;
-    let source = lexical_normalize_path(&root.join(&source_rel));
+    // A folder job, whichever way it was asked for.
+    let kind = LockKind::Folder;
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: existing_all_entries,
+        reverse_dependencies: existing_reverse_dependencies,
+    } = snapshot;
+    let FolderMove { rel_path, destination_parent, new_name, move_folder } = folder;
+    send_folder_refactor_progress(tx, kind, label, "Preparing", None);
+    // The root as the kit spells it, never normalized: every key this job
+    // hands back is built from it, and has to be the key the next scan makes
+    // (see `core::tag_key`). Only the relative parts are normalized.
+    let root = root.to_path_buf();
+    let source_rel = lexical_normalize_path(&validate_relative_folder_path(rel_path)?);
+    let source = root.join(&source_rel);
     if !source.is_dir() {
         return Err(format!("Folder not found: {}", source.display()));
     }
-    let destination_parent = lexical_normalize_path(&destination_parent);
-    if !destination_parent.starts_with(&root) {
-        return Err("Choose a destination inside the loaded tags folder".to_owned());
-    }
+    // Rebased onto the root as stored, so a picker that spelled the kit's
+    // folder in another letter case still compares equal to `source` below.
+    let destination_parent = crate::core::tag_key::path_relative_to(
+        &lexical_normalize_path(destination_parent),
+        &lexical_normalize_path(&root),
+    )
+        .map(|relative| root.join(relative))
+        .ok_or_else(|| "Choose a destination inside the loaded tags folder".to_owned())?;
     let folder_name = source
         .file_name()
         .ok_or_else(|| "Cannot move/copy the tags root itself".to_owned())?;
-    let folder_name = match new_name.as_deref() {
+    let folder_name = match new_name {
         Some(name) => std::ffi::OsStr::new(name),
         None => folder_name,
     };
-    let destination = lexical_normalize_path(&destination_parent.join(folder_name));
+    let destination = destination_parent.join(folder_name);
     if destination == source {
         return Err("Source and destination are the same folder".to_owned());
     }
@@ -913,17 +1011,18 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             }
             let context = merge_context.ok_or("Folder merging requires an interactive review")?;
             return super::folder_merge_ops::run(
-                root,
+                RefactorSnapshot {
+                    root: &root,
+                    names,
+                    game,
+                    all_entries: existing_all_entries,
+                    reverse_dependencies: existing_reverse_dependencies,
+                },
                 source,
                 actual_destination,
                 move_folder,
-                label,
-                names,
-                game,
-                existing_all_entries,
-                existing_reverse_dependencies,
-                context,
-                tx,
+                FolderJobProgress { tx, kind, label },
+                &context,
             );
         }
     }
@@ -937,7 +1036,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             ));
         }
         if new_name.is_some()
-            && scan_folder_subtree_entries(&root, &source_rel, &names)
+            && scan_folder_subtree_entries(&root, &source_rel, names)
                 .map_err(|e| e.to_string())?
                 .is_empty()
         {
@@ -948,24 +1047,18 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         let context =
             merge_context.unwrap_or_else(super::folder_merge_ops::MergeContext::unreviewed);
         return super::folder_merge_ops::run_reviewed_move(
-            root,
+            RefactorSnapshot {
+                root: &root,
+                names,
+                game,
+                all_entries: existing_all_entries,
+                reverse_dependencies: existing_reverse_dependencies,
+            },
             source,
             destination,
-            label,
-            names,
-            game,
-            existing_all_entries,
-            existing_reverse_dependencies,
-            context,
-            tx,
+            FolderJobProgress { tx, kind, label },
+            &context,
         );
-    }
-    // The established no-conflict copy has no review. Applying begins now.
-    if let Some(context) = &merge_context {
-        if context.control.cancelled() {
-            return Err("Folder operation cancelled; no files changed".into());
-        }
-        context.control.begin_apply()?;
     }
     if crate::core::folder_merge::matching_path(&destination)?.is_some() {
         return Err(format!(
@@ -973,59 +1066,128 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             destination.display()
         ));
     }
+    // The established no-conflict copy has no review. Applying begins now,
+    // after the last refusal, so a refused copy reads as having changed
+    // nothing.
+    if let Some(context) = &merge_context {
+        if context.control.cancelled() {
+            return Err("Folder operation cancelled; no files changed".into());
+        }
+        context.control.begin_apply()?;
+    }
 
     // A copy leaves the originals alone: a reference left unrewritten in a
     // copied tag still names the original, which still exists.
-    send_folder_refactor_progress(tx, &label, "Scanning selected folder", None);
+    send_folder_refactor_progress(tx, kind, label, "Scanning selected folder", None);
     let old_entries =
-        scan_folder_subtree_entries(&root, &source_rel, &names).map_err(|e| e.to_string())?;
+        scan_folder_subtree_entries(&root, &source_rel, names).map_err(|e| e.to_string())?;
     let rewrites =
-        build_folder_reference_rewrites(&root, &source, &destination, &old_entries, &names);
-    let mut reverse_dependencies = existing_reverse_dependencies.or_else(|| {
-        game.and_then(|game| {
-            crate::core::source::load_reverse_dependency_index(game.as_str(), &root)
-        })
-    });
-    let dependency_schema_path = game
-        .map(|game| {
-            locate_definitions_root()
-                .join(game.as_str())
-                .join("tag_dependency_list.json")
-        })
-        .filter(|path| path.is_file());
-    let rewrite_source = TagSource::LooseFolder {
-        root: root.clone(),
-        game,
-        definitions_root: locate_definitions_root(),
-    };
-
+        build_folder_reference_rewrites(&root, &source, &destination, &old_entries, names);
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     }
     let new_entries = transform_folder_entries(&root, &source, &old_entries, &destination);
-    copy_folder_recursive_progress(&source, &destination, &label, tx)?;
-    send_folder_refactor_progress(tx, &label, "Rewriting copied references", None);
+    copy_new_folder_progress(&source, &destination, label, tx)?;
+    // The destination did not exist before the copy, so removing it takes
+    // back everything after this point too.
+    let made = [destination.clone()];
+    let lines = vec![format!(
+        "Copied folder: {} -> {}",
+        tag_path::relative_tag_path(source.strip_prefix(&root).unwrap_or(&source)),
+        tag_path::relative_tag_path(destination.strip_prefix(&root).unwrap_or(&destination)),
+    )];
+    finish_copy(
+        CopyFinish {
+            root: &root,
+            game,
+            label,
+            rewrites: &rewrites,
+            old_entries,
+            new_entries,
+            existing_entries: existing_all_entries,
+            existing_index: existing_reverse_dependencies,
+            lines,
+        },
+        &made,
+        tx,
+    )
+}
+
+/// What a copy hands [`finish_copy`] once its files are in place.
+struct CopyFinish<'a> {
+    root: &'a Path,
+    game: Option<GameId>,
+    label: &'a str,
+    /// Each copied tag's old reference path to its copy's.
+    rewrites: &'a HashMap<(u32, String), String>,
+    /// The copied tags, and their copies, in the same order.
+    old_entries: Vec<TagEntry>,
+    new_entries: Vec<TagEntry>,
+    /// The kit's entries and reverse-dependency index as the job started.
+    existing_entries: Arc<Vec<TagEntry>>,
+    existing_index: Option<ReverseDependencyIndex>,
+    /// What was copied where, ahead of the counts in the terminal.
+    lines: Vec<String>,
+}
+
+/// The second half of every loose copy, once its files are in place: point
+/// the copies at each other, rebuild the tree, add the copies to the entry
+/// list and the reverse-dependency index, persist both, and report.
+///
+/// A failure removes `made` (what the copy created) and says whether
+/// anything was left: only the copies were written, so taking them away
+/// undoes it all. With no index in memory the one on disk is loaded, as the
+/// kit load does; an empty entry list stays empty rather than becoming a
+/// list of the copies alone.
+fn finish_copy(
+    copy: CopyFinish<'_>,
+    made: &[PathBuf],
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    let CopyFinish {
+        root,
+        game,
+        label,
+        rewrites,
+        old_entries,
+        new_entries,
+        existing_entries,
+        existing_index,
+        mut lines,
+    } = copy;
+    let undo = |error: String| take_back_copy(&error, made);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Rewriting copied references", None);
+    let definitions_root = locate_definitions_root();
+    let dependency_schema_path = game
+        .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
+        .filter(|path| path.is_file());
+    let rewrite_source = TagSource::LooseFolder {
+        root: root.to_owned(),
+        game,
+        definitions_root,
+    };
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
         &new_entries,
-        &rewrites,
-        &label,
+        rewrites,
+        LockKind::Folder,
+        label,
         tx,
         dependency_schema_path.as_deref(),
-    )?;
-    let references_changed = rewrite_result.references_changed;
-    let tags_changed = rewrite_result.tags_changed;
-    let failed = rewrite_result.failed.clone();
+    )
+    .map_err(undo)?;
 
-    send_folder_refactor_progress(tx, &label, "Refreshing browser", None);
-    let tree =
-        crate::core::source::build_folder_directory_tree(&root).map_err(|e| e.to_string())?;
-    let all_entries = if existing_all_entries.is_empty() {
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Refreshing browser", None);
+    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
+    let all_entries = if existing_entries.is_empty() {
         Vec::new()
     } else {
-        merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false)
+        merge_refactored_entries(existing_entries, &old_entries, &new_entries, false)
     };
+    let mut reverse_dependencies = existing_index.or_else(|| {
+        game.and_then(|game| crate::core::source::load_reverse_dependency_index(game.as_str(), root))
+    });
     if let Some(index) = reverse_dependencies.as_mut() {
         refresh_reverse_dependency_index_after_refactor(
             index,
@@ -1038,46 +1200,21 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         );
     }
     let mut index_changes = RefactorIndexChanges::default();
-    index_changes
-        .touched
-        .extend(new_entries.iter().map(|entry| entry.key.clone()));
-    index_changes
-        .touched
-        .extend(rewrite_result.changed_keys.iter().cloned());
-    persist_refactor_indexes(
-        &root,
-        game,
-        &all_entries,
-        reverse_dependencies.as_ref(),
-        &index_changes,
-        tx,
-    );
+    index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
+    index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
+    persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
 
+    let ReferenceRewriteResult { references_changed, tags_changed, failed, .. } = rewrite_result;
     let mut status = format!(
-        "Copied {} tag(s), updated {} reference(s) in {} tag(s)",
-        old_entries.len(),
-        references_changed,
-        tags_changed
+        "Copied {} tag(s), updated {references_changed} reference(s) in {tags_changed} tag(s)",
+        new_entries.len(),
     );
     if !failed.is_empty() {
-        status.push_str(&format!(
-            "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
-            failed.len()
-        ));
+        let _ = write!(status, "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
+            failed.len());
     }
-    let mut lines = vec![format!(
-        "Copied folder: {} -> {}",
-        source.strip_prefix(&root).unwrap_or(&source).display(),
-        destination
-            .strip_prefix(&root)
-            .unwrap_or(&destination)
-            .display()
-    )];
-    lines.push(format!(
-        "Updated {references_changed} reference(s) in {tags_changed} tag(s)"
-    ));
+    lines.push(format!("Updated {references_changed} reference(s) in {tags_changed} tag(s)"));
     lines.extend(rewrite_failure_lines(&failed));
-
     Ok(FolderRefactorFinished {
         status,
         lines,
@@ -1098,31 +1235,46 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
 /// other are repointed at each other; a reference to anything else still
 /// names the original, which stays. `None` when a target is taken (or a
 /// tag isn't known), for the reviewed copy to handle.
-pub(in crate::app) fn copy_items_to_free_targets(
-    root: &Path,
+///
+/// The snapshot's entries and index are taken only once the quick copy goes
+/// ahead, so a `None` leaves them in `snapshot` for the reviewed copy.
+pub(in crate::app) fn copy_items_to_free_targets_in(
+    snapshot: &mut RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    // Taken only once the quick copy goes ahead, so a `None` leaves them
-    // for the reviewed copy.
-    existing_all_entries: &mut Vec<TagEntry>,
-    existing_reverse_dependencies: &mut Option<ReverseDependencyIndex>,
     context: &super::folder_merge_ops::MergeContext,
     label: &str,
     tx: &Sender<WorkerMessage>,
 ) -> Result<Option<FolderRefactorFinished>, String> {
+    let (root, names, game) = (snapshot.root, snapshot.names, snapshot.game);
+    let existing_all_entries = &mut snapshot.all_entries;
+    let existing_reverse_dependencies = &mut snapshot.reverse_dependencies;
     if existing_all_entries.is_empty() {
         return Ok(None);
     }
+    // One listing per destination folder, however many items go into it.
+    let mut listings = crate::core::folder_merge::FolderListings::default();
     for (_, target) in roots {
-        if crate::core::folder_merge::matching_path(target)?.is_some() {
+        if listings.matching_path(target)?.is_some() {
             return Ok(None);
         }
     }
-    send_folder_refactor_progress(tx, label, "Reading the selected items", None);
-    let known: HashMap<_, _> = existing_all_entries
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Reading the selected items", None);
+    // Only the selected files are looked up. An identity keeps its key's
+    // length, so entries of any other length are passed over without
+    // spelling out an identity for every tag in the kit.
+    let wanted: HashSet<String> = roots
         .iter()
-        .map(|entry| (crate::core::tag_key::key_identity(&entry.key), entry))
+        .filter(|(source, _)| !source.is_dir())
+        .map(|(source, _)| crate::core::tag_key::key_identity(&file_entry_key(source)))
+        .collect();
+    let wanted_lengths: HashSet<usize> = wanted.iter().map(String::len).collect();
+    let known: HashMap<String, &TagEntry> = existing_all_entries
+        .iter()
+        .filter(|entry| wanted_lengths.contains(&entry.key.len()))
+        .filter_map(|entry| {
+            let identity = crate::core::tag_key::key_identity(&entry.key);
+            wanted.contains(&identity).then_some((identity, entry))
+        })
         .collect();
     // Each copied tag and where its copy goes.
     let mut copied: Vec<(TagEntry, PathBuf)> = Vec::new();
@@ -1157,7 +1309,6 @@ pub(in crate::app) fn copy_items_to_free_targets(
     drop(known);
     let existing_all_entries = std::mem::take(existing_all_entries);
     let existing_reverse_dependencies = existing_reverse_dependencies.take();
-    let old_entries: Vec<_> = copied.iter().map(|(entry, _)| entry.clone()).collect();
     let new_entries: Vec<_> = copied
         .iter()
         .map(|(entry, new_path)| TagEntry {
@@ -1168,12 +1319,14 @@ pub(in crate::app) fn copy_items_to_free_targets(
             location: TagEntryLocation::LooseFile(new_path.clone()),
         })
         .collect();
+    // The copied entries themselves, moved out rather than copied again.
+    let old_entries: Vec<TagEntry> = copied.into_iter().map(|(entry, _)| entry).collect();
 
     if context.control.cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
     }
     context.control.begin_apply()?;
-    send_folder_refactor_progress(tx, label, "Copying items", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Copying items", None);
     // What this copy made, folders it had to create included, removed
     // again if anything after fails.
     let mut made: Vec<PathBuf> = Vec::new();
@@ -1199,68 +1352,10 @@ pub(in crate::app) fn copy_items_to_free_targets(
         }
         Ok(())
     })();
-    let undo = |error: String| {
-        for path in made.iter().rev() {
-            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-        }
-        format!("{error}; no files changed")
-    };
     if let Err(error) = copy_all {
-        return Err(undo(error));
+        return Err(take_back_copy(&error, &made));
     }
-    send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
-    let rewrite_source = TagSource::LooseFolder {
-        root: root.to_owned(),
-        game,
-        definitions_root: locate_definitions_root(),
-    };
-    let dependency_schema_path = game
-        .map(|game| locate_definitions_root().join(game.as_str()).join("tag_dependency_list.json"))
-        .filter(|path| path.is_file());
-    let rewrite_result = rewrite_references_in_entries(
-        &rewrite_source,
-        &new_entries,
-        &rewrites,
-        label,
-        tx,
-        dependency_schema_path.as_deref(),
-    )
-    // Only the copies were rewritten, so taking them away undoes it all.
-    .map_err(undo)?;
-
-    send_folder_refactor_progress(tx, label, "Refreshing browser", None);
-    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
-    let all_entries = merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false);
-    let mut reverse_dependencies = existing_reverse_dependencies;
-    if let Some(index) = reverse_dependencies.as_mut() {
-        refresh_reverse_dependency_index_after_refactor(
-            index,
-            &rewrite_source,
-            false,
-            &old_entries,
-            &new_entries,
-            &rewrite_result.changed_keys,
-            &all_entries,
-        );
-    }
-    let mut index_changes = RefactorIndexChanges::default();
-    index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
-    index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
-    persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
-
-    let mut status = format!(
-        "Copied {} tag(s), updated {} reference(s) in {} tag(s)",
-        new_entries.len(),
-        rewrite_result.references_changed,
-        rewrite_result.tags_changed
-    );
-    if !rewrite_result.failed.is_empty() {
-        status.push_str(&format!(
-            "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
-            rewrite_result.failed.len()
-        ));
-    }
-    let mut lines: Vec<_> = roots
+    let lines = roots
         .iter()
         .map(|(source, target)| {
             format!(
@@ -1270,28 +1365,43 @@ pub(in crate::app) fn copy_items_to_free_targets(
             )
         })
         .collect();
-    lines.extend(rewrite_failure_lines(&rewrite_result.failed));
-    Ok(Some(FolderRefactorFinished {
-        status,
-        lines,
-        tree,
-        all_entries,
-        reverse_dependencies,
-        old_to_new_keys: HashMap::new(),
-        moved: false,
-        moved_folders: Vec::new(),
-        moved_folder: None,
-    }))
+    finish_copy(
+        CopyFinish {
+            root,
+            game,
+            label,
+            rewrites: &rewrites,
+            old_entries,
+            new_entries,
+            existing_entries: existing_all_entries,
+            existing_index: existing_reverse_dependencies,
+            lines,
+        },
+        &made,
+        tx,
+    )
+    .map(Some)
+}
+
+/// Where a folder job reports its progress: the worker channel, the kind of
+/// lock the job holds, and the label its overlay shows.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FolderJobProgress<'a> {
+    pub(in crate::app) tx: &'a Sender<WorkerMessage>,
+    pub(in crate::app) kind: LockKind,
+    pub(in crate::app) label: &'a str,
 }
 
 pub(in crate::app) fn send_folder_refactor_progress(
     tx: &Sender<WorkerMessage>,
+    kind: LockKind,
     label: &str,
     phase: &str,
     progress: Option<f32>,
 ) {
     let _ = tx.send(WorkerMessage::FolderRefactorProgress(
         FolderRefactorProgress {
+            kind,
             label: label.to_owned(),
             phase: phase.to_owned(),
             progress,
@@ -1312,6 +1422,34 @@ pub(in crate::app) fn validate_relative_folder_path(path: &Path) -> Result<PathB
         return Err("Folder path cannot contain .. or a drive prefix".to_owned());
     }
     Ok(path.to_path_buf())
+}
+
+/// Copy `source` to `destination`, which must not exist yet, and remove what
+/// was copied if the copy fails part-way.
+///
+/// Left behind, a partial tree made a retry fail with "Destination already
+/// exists", with nothing saying why. Removing it is safe because the
+/// destination did not exist before this started. The error says whether
+/// anything was left.
+pub(in crate::app) fn copy_new_folder_progress(
+    source: &Path,
+    destination: &Path,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+) -> Result<(), String> {
+    let Err(error) = copy_folder_recursive_progress(source, destination, label, tx) else {
+        return Ok(());
+    };
+    match fs::remove_dir_all(destination) {
+        Ok(()) => Err(format!("{error}. Nothing was left at {}", destination.display())),
+        Err(_) if !destination.exists() => {
+            Err(format!("{error}. Nothing was left at {}", destination.display()))
+        }
+        Err(cleanup) => Err(format!(
+            "{error}. The partial copy at {} could not be removed: {cleanup}",
+            destination.display()
+        )),
+    }
 }
 
 pub(in crate::app) fn copy_folder_recursive_progress(
@@ -1352,7 +1490,7 @@ pub(in crate::app) fn copy_folder_recursive_progress(
                 )
             })?;
             copied += 1;
-            if copied == 1 || copied % 25 == 0 || copied == file_total {
+            if copied == 1 || copied.is_multiple_of(25) || copied == file_total {
                 let progress = if file_total == 0 {
                     None
                 } else {
@@ -1360,6 +1498,7 @@ pub(in crate::app) fn copy_folder_recursive_progress(
                 };
                 send_folder_refactor_progress(
                     tx,
+                    LockKind::Folder,
                     label,
                     &format!("Copying files {copied}/{file_total}"),
                     progress,
@@ -1401,6 +1540,18 @@ pub(in crate::app) fn build_folder_reference_rewrites(
     rewrites
 }
 
+/// The display path of a loose tag moved or copied to `physical` (its new
+/// file path under the tags folder, as a tag path), given the display path it
+/// was listed with. The scan names a loose tag by its group, not by the
+/// file's own extension (`Crate.MODEL` reads `crate.model`), so the new path
+/// keeps the extension its original was listed with.
+pub(in crate::app) fn moved_display_path(old_display: &str, physical: &str) -> String {
+    match tag_path::split_extension(old_display) {
+        Some((_, friendly)) => format!("{}.{friendly}", tag_path::without_extension(physical)),
+        None => physical.to_owned(),
+    }
+}
+
 pub(in crate::app) fn transform_folder_entries(
     tags_root: &Path,
     source: &Path,
@@ -1415,8 +1566,10 @@ pub(in crate::app) fn transform_folder_entries(
             };
             let inner_rel = old_path.strip_prefix(source).ok()?;
             let new_path = destination.join(inner_rel);
-            let display_path =
-                tag_path::relative_tag_path(new_path.strip_prefix(tags_root).unwrap_or(&new_path));
+            let display_path = moved_display_path(
+                &entry.display_path,
+                &tag_path::relative_tag_path(new_path.strip_prefix(tags_root).unwrap_or(&new_path)),
+            );
             Some(TagEntry {
                 key: file_entry_key(&new_path),
                 display_path,
@@ -1429,29 +1582,32 @@ pub(in crate::app) fn transform_folder_entries(
 }
 
 pub(in crate::app) fn merge_refactored_entries(
-    mut all_entries: Vec<TagEntry>,
+    all_entries: Arc<Vec<TagEntry>>,
     old_entries: &[TagEntry],
     new_entries: &[TagEntry],
     moved: bool,
 ) -> Vec<TagEntry> {
-    let old_keys = old_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect::<HashSet<_>>();
+    // The source's own list while the source still holds it: copied here, on
+    // the worker, rather than on the UI thread when the job started.
+    let mut all_entries = Arc::unwrap_or_clone(all_entries);
+    // Borrowed keys: the sets only answer membership, and cloning every key
+    // in the kit into them cost two copies per entry.
     if moved {
-        all_entries.retain(|entry| !old_keys.contains(&entry.key));
+        let old_keys = old_entries.iter().map(|entry| entry.key.as_str()).collect::<HashSet<_>>();
+        all_entries.retain(|entry| !old_keys.contains(entry.key.as_str()));
     }
-    let existing = all_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect::<HashSet<_>>();
-    all_entries.extend(
+    let added: Vec<TagEntry> = {
+        let existing = all_entries.iter().map(|entry| entry.key.as_str()).collect::<HashSet<_>>();
         new_entries
             .iter()
-            .filter(|entry| !existing.contains(&entry.key))
-            .cloned(),
-    );
-    all_entries.sort_by(|a, b| a.display_path.cmp(&b.display_path));
+            .filter(|entry| !existing.contains(entry.key.as_str()))
+            .cloned()
+            .collect()
+    };
+    all_entries.extend(added);
+    // Every source keeps its entries in `natural_key` order, which later
+    // sorted inserts and the browser's natural sort rely on.
+    all_entries.sort_by_cached_key(|entry| crate::core::source::natural_key(&entry.display_path));
     all_entries
 }
 
@@ -1484,7 +1640,7 @@ pub(in crate::app) fn affected_move_rewrite_entries(
         affected.extend(all_entries.iter().filter(|entry|
             !old_keys.contains(entry.key.as_str()) && !index.contains_tag(&entry.key)
         ).map(|entry| entry.key.clone()));
-        for ((group_tag, old_ref), _) in rewrites {
+        for (group_tag, old_ref) in rewrites.keys() {
             for dependent_key in index.dependents_for(*group_tag, old_ref) {
                 if !old_keys.contains(dependent_key.as_str()) {
                     affected.insert(dependent_key.clone());
@@ -1507,6 +1663,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
     source: &TagSource,
     entries: &[TagEntry],
     rewrites: &HashMap<(u32, String), String>,
+    kind: LockKind,
     label: &str,
     tx: &Sender<WorkerMessage>,
     dependency_schema_path: Option<&Path>,
@@ -1516,6 +1673,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
     if needles.is_empty() {
         return Ok(result);
     }
+    let needles = ReferenceNeedles::new(&needles);
     let total = entries.len();
     for (index, entry) in entries.iter().enumerate() {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
@@ -1529,6 +1687,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
             };
             send_folder_refactor_progress(
                 tx,
+                kind,
                 label,
                 &format!("Rewriting affected references {}/{}", index + 1, total),
                 progress,
@@ -1548,11 +1707,12 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 continue;
             }
         };
-        if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
+        if !needles.found_in(&bytes) {
             continue;
         }
         send_folder_refactor_progress(
             tx,
+            kind,
             label,
             &format!(
                 "Rewriting {}",
@@ -1572,14 +1732,18 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 continue;
             }
         };
-        let changed = rewrite_references_in_tag(&mut tag, rewrites);
+        let (changed, rebuild_error) =
+            match rewrite_references_and_dependencies(&mut tag, rewrites, dependency_schema_path) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    result.failed.push((entry.display_path.clone(), error));
+                    continue;
+                }
+            };
         if changed == 0 {
             continue;
         }
-        if tag.classic_engine().is_none()
-            && let Some(schema_path) = dependency_schema_path
-            && let Err(error) = tag.rebuild_dependency_list(schema_path)
-        {
+        if let Some(error) = rebuild_error {
             let _ = tx.send(WorkerMessage::TerminalLine(format!(
                 "Warning: could not rebuild dependency list for {}: {error}",
                 entry.display_path
@@ -1646,31 +1810,61 @@ pub(in crate::app) fn rewrite_reference_needles(rewrites: &HashMap<(u32, String)
         .collect()
 }
 
-pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
-    if needles.is_empty() || bytes.is_empty() {
-        return false;
+/// Lowercase reference paths to look for in tags' raw bytes, each with its
+/// searcher built once for a whole job.
+///
+/// A folder move searches every candidate tag for one needle per moved tag.
+/// Built per call, and scanned window by window, that was the bulk of a large
+/// move's time; a prebuilt `memmem` searcher per needle scans each tag at
+/// memory speed instead.
+pub(in crate::app) struct ReferenceNeedles {
+    finders: Vec<memchr::memmem::Finder<'static>>,
+}
+
+impl ReferenceNeedles {
+    /// `needles` must already be lowercase, as `rewrite_reference_needles`
+    /// and the move's own needles are.
+    pub(in crate::app) fn new(needles: &[Vec<u8>]) -> Self {
+        Self {
+            finders: needles
+                .iter()
+                .filter(|needle| !needle.is_empty())
+                .map(|needle| memchr::memmem::Finder::new(needle).into_owned())
+                .collect(),
+        }
     }
-    let lowered = bytes.to_ascii_lowercase();
-    needles
-        .iter()
-        .any(|needle| contains_subslice(&lowered, needle.as_slice()))
+
+    /// Whether `bytes`, compared without ASCII case, hold any of the needles.
+    pub(in crate::app) fn found_in(&self, bytes: &[u8]) -> bool {
+        if self.finders.is_empty() || bytes.is_empty() {
+            return false;
+        }
+        let lowered = bytes.to_ascii_lowercase();
+        self.finders
+            .iter()
+            .any(|finder| finder.find(&lowered).is_some())
+    }
 }
 
-pub(in crate::app) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && needle.len() <= haystack.len()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+/// One-off form of [`ReferenceNeedles::found_in`]. A caller searching many
+/// tags for the same needles builds a [`ReferenceNeedles`] once instead.
+#[cfg(test)]
+pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
+    ReferenceNeedles::new(needles).found_in(bytes)
 }
 
+/// Point every reference in `tag` named by `rewrites` at its new path, and
+/// count those changed. A reference that cannot be reached or set is an
+/// error rather than a skip: writing the tag with the others rewritten would
+/// report a rewrite as done while one reference still names the old path.
 pub(in crate::app) fn rewrite_references_in_tag(
     tag: &mut TagFile,
     rewrites: &HashMap<(u32, String), String>,
-) -> usize {
+) -> Result<usize, String> {
     let mut refs = Vec::new();
     collect_tag_references(tag.root(), "", &mut refs);
     let mut changed = 0usize;
+    let mut refused = Vec::new();
     for reference in refs {
         let key = (reference.group_tag, reference.rel_path.to_ascii_lowercase());
         let Some(new_path) = rewrites.get(&key) else {
@@ -1681,22 +1875,231 @@ pub(in crate::app) fn rewrite_references_in_tag(
         }
         let mut root = tag.root_mut();
         let Some(mut field) = root.field_path_mut(&reference.field_path) else {
+            refused.push(format!("{} (field not found)", reference.field_path));
             continue;
         };
-        if field
-            .set(TagFieldData::TagReference(TagReferenceData {
-                group_tag_and_name: Some((reference.group_tag, new_path.clone())),
-            }))
-            .is_ok()
-        {
-            changed += 1;
+        match field.set(TagFieldData::TagReference(TagReferenceData {
+            group_tag_and_name: Some((reference.group_tag, new_path.clone())),
+        })) {
+            Ok(_) => changed += 1,
+            Err(error) => refused.push(format!("{} ({error})", reference.field_path)),
         }
     }
-    changed
+    if refused.is_empty() {
+        Ok(changed)
+    } else {
+        Err(format!("could not rewrite the reference at {}", refused.join(", ")))
+    }
+}
+
+/// [`rewrite_references_in_tag`], then — when anything changed and `tag` is not
+/// a classic tag — rebuild its dependency list against `schema`.
+///
+/// Returns how many references changed and the rebuild's error, if it failed.
+/// The rebuild error is handed back rather than returned as `Err` because the
+/// callers disagree on it: a refactor warns and still writes the tag, a merge
+/// or import fails. A rewrite error is always `Err`.
+pub(in crate::app) fn rewrite_references_and_dependencies(
+    tag: &mut TagFile,
+    rewrites: &HashMap<(u32, String), String>,
+    schema: Option<&Path>,
+) -> Result<(usize, Option<String>), String> {
+    let changed = rewrite_references_in_tag(tag, rewrites)?;
+    if changed == 0 || tag.classic_engine().is_some() {
+        return Ok((changed, None));
+    }
+    let rebuild_error = schema
+        .and_then(|schema| tag.rebuild_dependency_list(schema).err())
+        .map(|error| error.to_string());
+    Ok((changed, rebuild_error))
+}
+
+/// Remove what a failed copy made and say so after `error`: "no files
+/// changed", or the paths that could not be removed.
+fn take_back_copy(error: &str, made: &[PathBuf]) -> String {
+    let left = remove_made_paths(made);
+    if left.is_empty() {
+        format!("{error}; no files changed")
+    } else {
+        format!("{error}; could not remove: {}", left.join(", "))
+    }
+}
+
+/// Remove what a failed copy made, newest first, and name what could not be
+/// removed (a file locked by a virus scan, say): "no files changed" would
+/// otherwise be said over files left behind. A path already gone with the
+/// folder it was in is not a failure.
+fn remove_made_paths(made: &[PathBuf]) -> Vec<String> {
+    let mut left = Vec::new();
+    for path in made.iter().rev() {
+        let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        // A path that is not there is not left behind, whatever the error
+        // says: a folder whose making failed under a file in the way answers
+        // "not a directory", not "not found".
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+            && path.symlink_metadata().is_ok()
+        {
+            left.push(path.display().to_string());
+        }
+    }
+    left
+}
+
+impl Baboon {
+    /// Applies `WorkerMessage::FolderRefactorProgress` to the visible refactor state.
+    pub(in crate::app) fn handle_folder_refactor_progress(
+        &mut self,
+        progress: FolderRefactorProgress,
+    ) {
+        self.model.info(format!("{}: {}", progress.label, progress.phase));
+        self.tag_ops.folder_refactor = Some(progress);
+    }
+
+    /// Applies `WorkerMessage::FolderRefactorFinished` and remaps open state after moves.
+    ///
+    /// Everything here lands on the kit the refactor was started in. It used to
+    /// land on the active kit, so a move that finished after the user switched
+    /// workspaces rebuilt the *other* game's browser from these results and
+    /// dropped its open documents and unsaved edit buffers along the way.
+    pub(in crate::app) fn handle_folder_refactor_finished(
+        &mut self,
+        stamp: KitStamp,
+        result: Result<FolderRefactorFinished, String>,
+        ctx: &egui::Context,
+    ) {
+        self.tag_ops.folder_refactor = None;
+        self.tag_ops.folder_merge = None;
+        // Whatever the outcome, a job that began changing files may have
+        // changed some, and undoing the import afterwards could take part of
+        // that back too. One refused before that changed nothing.
+        if self.tag_ops.refactor_apply.take().is_some_and(|control| control.is_applying()) {
+            self.forget_import_undo();
+        }
+        let done = match result {
+            Ok(done) => done,
+            Err(error) => {
+                // A failure straight out of a review window is easy to miss in
+                // the status line, so it gets a window of its own. Cancelling
+                // is the user's own doing and needs no notice.
+                if !error.contains("cancelled") {
+                    self.dialogs.open(crate::app::shell::OperationNotice {
+                        title: "File Operation Stopped".to_owned(),
+                        message: error.clone(),
+                        // A loose-folder refactor that stops may have moved
+                        // files, or failed to put them back; the message says
+                        // which, and a fixed "nothing changed" would contradict it.
+                        failure_note: None,
+                    });
+                }
+                self.model.error(error);
+                return;
+            }
+        };
+        // The kit was closed or reloaded while the job ran: the work on disk is
+        // done, but there is no longer anything here to apply it to.
+        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+            self.model.info(done.status);
+            return;
+        };
+        if let Some(source) = self.model.kits[kit_index].source.as_mut() {
+            source.entries.clear();
+            source.all_entries = done.all_entries.into();
+            source.tree = done.tree;
+            source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
+            source.reverse_dependencies = done.reverse_dependencies.map(Arc::new);
+            // The worker already persisted changed rows. Saving full indexes
+            // here would repeat O(all tags) work while blocking the UI.
+        }
+        if done.moved {
+            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {
+                done.moved_folder.iter().collect()
+            } else {
+                done.moved_folders.iter().collect()
+            };
+            self.remap_favorites_for_folders(
+                kit_index,
+                &done.old_to_new_keys,
+                &moved_folders
+                    .iter()
+                    .map(|(from, to)| (from.as_path(), to.as_path()))
+                    .collect::<Vec<_>>(),
+            );
+            let kit_id = self.model.kits[kit_index].id;
+            for (from, to) in &moved_folders {
+                self.views[kit_id].browser.remap_folder_browser_paths(from, to);
+            }
+            self.kit_and_view(kit_index).remap_tag_keys(&done.old_to_new_keys);
+            // Keywords are filed by tag key: they move with the tags, and a
+            // folder's with the folder.
+            let root = self.model.loaded_tags_root_for(kit_index);
+            let keywords = &mut self.model.kits[kit_index].keywords;
+            keywords.rekey_tags(
+                done.old_to_new_keys
+                    .iter()
+                    .map(|(old, new)| (old.as_str(), new.as_str())),
+            );
+            if let Some(root) = root {
+                for (from, to) in &moved_folders {
+                    keywords.rekey_folder(
+                        &crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(from)),
+                        &crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(to)),
+                    );
+                }
+            }
+            keywords.save_if_dirty();
+        }
+        let kit = &mut self.model.kits[kit_index];
+        let view = &mut self.views[kit.id];
+        // Keep the last rendered documents until replacement reads finish.
+        // Clearing them first collapses every pane to a one-line placeholder,
+        // clamps its scroll offset, and never starts a new load.
+        let parsed = std::mem::take(&mut kit.parsed_tags);
+        kit.parsed_tags = parsed.into_iter().map(|(key, document)| {
+            let key = done.old_to_new_keys.get(&key).cloned().unwrap_or(key);
+            (key, document)
+        }).filter(|(key, _)| kit.open_tabs.contains(key)).collect();
+        kit.loading_tags.clear();
+        kit.tag_load_epoch = kit.tag_load_epoch.wrapping_add(1);
+        view.caches.bitmap_previews.clear();
+        view.caches.model_previews.clear();
+        view.caches.shader_models.clear();
+        view.edit_buffers.clear();
+        view.find_filter_applied.clear();
+        kit.generation = kit.generation.wrapping_add(1);
+        // Every tree and search result names paths that just moved.
+        view.browser.filter_cache = FilterCache::default();
+        for pane in view.browser.folder_browsers.values_mut() {
+            pane.cached_generation = u64::MAX;
+            pane.cached_source_len = usize::MAX;
+            pane.tree = TagTree::default();
+            pane.group_tree = TagTree::default();
+            pane.group_tree_for = None;
+            pane.filter_cache = FilterCache::default();
+            pane.date_cache = FolderDateCache::default();
+        }
+        let open_tags: Vec<_> = kit
+            .open_tabs
+            .iter()
+            .filter(|key| {
+                kit.source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(key).is_some())
+            })
+            .cloned()
+            .collect();
+        for key in open_tags {
+            self.load_tag_in(kit_index, key, &ctx.clone(), true);
+        }
+        let kit = self.model.kits[kit_index].id;
+        self.push_terminal_lines_in(kit, done.lines);
+        self.model.info(done.status);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+
     //! Characterization of the loose-kit refactors -- tag rename and move,
     //! folder rename, move and copy, duplicate, delete -- run to completion on a
     //! temporary tree whose tags reference each other.
@@ -1709,7 +2112,128 @@ mod tests {
 
     use crate::app::loose_fixture::*;
     use super::*;
-    use crate::app::browser::BrowserAction;
+    use crate::app::browser::{BrowserAction, BrowserSearchScope, folder_pane_key};
+    use crate::app::references::dependencies::tests::entry;
+
+    /// A quick copy that fails part way takes back what it made: the first
+    /// item's copy and the folder made for it go, and the error says nothing
+    /// changed.
+    #[test]
+    fn a_quick_copy_that_fails_part_way_removes_what_it_made() {
+        let kit = LooseKit::new("quick-copy-rollback", "halo3_mcc");
+        let first = kit.write_mcc("objects\\a", "model", |_| {});
+        let second = kit.write_mcc("objects\\b", "model", |_| {});
+        // A file where the second copy needs a folder.
+        let blocker = kit.root.join("blocker");
+        fs::write(&blocker, b"not a folder").unwrap();
+        let made = kit.root.join("copies");
+        let roots = vec![
+            (first.clone(), made.join("a.model")),
+            (second.clone(), blocker.join("inner").join("b.model")),
+        ];
+        let names = kit.names();
+        let mut snapshot = RefactorSnapshot {
+            root: &kit.root,
+            names: &names,
+            game: Some(GameId::Halo3),
+            all_entries: kit.entries().into(),
+            reverse_dependencies: None,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = copy_items_to_free_targets_in(
+            &mut snapshot,
+            &roots,
+            &super::super::folder_merge_ops::MergeContext::unreviewed(),
+            "Copying",
+            &tx,
+        );
+        let Err(error) = result else {
+            panic!("the second copy cannot make its folder");
+        };
+        assert!(error.ends_with("no files changed"), "{error}");
+        assert!(!made.exists(), "the first copy and the folder made for it are gone");
+        assert!(blocker.is_file() && first.is_file() && second.is_file(), "nothing else is touched");
+    }
+
+    /// A quick copy finishes as a folder copy does (both go through
+    /// `finish_copy`): its terminal lines count the references it updated.
+    #[test]
+    fn a_quick_copy_reports_its_references_like_a_folder_copy() {
+        let kit = LooseKit::new("quick-copy-finish", "halo3_mcc");
+        let first = kit.write_mcc("objects\\a", "model", |_| {});
+        let roots = vec![(first.clone(), kit.root.join("copies").join("a.model"))];
+        let names = kit.names();
+        let mut snapshot = RefactorSnapshot {
+            root: &kit.root,
+            names: &names,
+            game: Some(GameId::Halo3),
+            all_entries: kit.entries().into(),
+            reverse_dependencies: None,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let finished = copy_items_to_free_targets_in(
+            &mut snapshot,
+            &roots,
+            &super::super::folder_merge_ops::MergeContext::unreviewed(),
+            "Copying",
+            &tx,
+        )
+        .expect("the copy succeeds")
+        .expect("nothing is in the way, so the quick copy runs");
+        assert!(
+            finished.lines.iter().any(|line| line.starts_with("Updated ") && line.contains("reference(s)")),
+            "{:?}",
+            finished.lines
+        );
+        assert!(roots[0].1.is_file() && first.is_file());
+    }
+
+    /// A copy's rollback names what it could not remove, and treats a path
+    /// that went with its folder as removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_names_what_it_could_not_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::core::test_kits::unique_temp_dir("copy-rollback");
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        let stuck = locked.join("a.model");
+        fs::write(&stuck, b"tag").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let left = remove_made_paths(&[stuck.clone(), dir.join("never-made")]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        if left.is_empty() {
+            eprintln!("skipping: this user can remove files from a read-only folder");
+            return;
+        }
+        assert_eq!(left, vec![stuck.display().to_string()]);
+    }
+
+    /// Merged entries come back in the order every source keeps them in:
+    /// without case, and with a folder's tags ahead of a sibling sharing its
+    /// name's start.
+    #[test]
+    fn merged_refactor_entries_keep_the_natural_tag_order() {
+        let entry = |path: &str| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let merged = merge_refactored_entries(
+            vec![entry("objects\\Zeta"), entry("objects\\alpha")].into(),
+            &[],
+            &[entry("objects\\a\\crate"), entry("objects\\a_b")],
+            false,
+        );
+        let paths: Vec<&str> = merged.iter().map(|entry| entry.display_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["objects\\a\\crate", "objects\\a_b", "objects\\alpha", "objects\\Zeta"]
+        );
+    }
 
     const RENDER: &str = "objects\\props\\crate.render_model";
     const MODEL: &str = "objects\\props\\crate.model";
@@ -1733,6 +2257,47 @@ mod tests {
         kit
     }
 
+    /// A read-only kit refuses a folder move or copy, and a tag move, before
+    /// anything else is asked: not even "save first", since nothing may be
+    /// written. Rename, Duplicate and folder Rename refused; these went on.
+    #[test]
+    fn a_read_only_kit_refuses_moves_and_folder_copies() {
+        let kit = kit("read-only-moves");
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, BARREL);
+        edit_field(&mut app, &key, "disappear distance", "4");
+        let profile = crate::app::prefs::state::CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: true,
+            git_tracked: false,
+            id: "protected".to_owned(),
+            name: "Protected".to_owned(),
+            game: GameId::Halo3,
+            root: kit.root.clone(),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        app.model.kits[0].profile = Some(crate::app::prefs::state::EditingKitProfileIdentity {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+        });
+        app.model.prefs.custom_editing_kit_profiles = vec![profile];
+        let before = tree(&kit);
+        app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), true);
+        assert!(app.model.status.text().contains("read-only"), "folder move: {}", app.model.status);
+        app.model.clear_status();
+        app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), false);
+        assert!(app.model.status.text().contains("read-only"), "folder copy: {}", app.model.status);
+        app.model.clear_status();
+        app.begin_move_tag(&key);
+        assert!(app.model.status.text().contains("read-only"), "tag move: {}", app.model.status);
+        assert!(app.dialogs.get_mut::<super::super::folder_merge_review::SaveBeforeFolderOperation>().is_none());
+        assert!(app.tag_ops.folder_refactor.is_none());
+        assert_eq!(tree(&kit), before);
+    }
+
     fn render_reference(kit: &LooseKit, rel: &str) -> Option<String> {
         let tag = TagFile::read(kit.path(rel)).expect("the referrer reads");
         reference_of(&tag, "render model")
@@ -1740,7 +2305,7 @@ mod tests {
 
     /// The terminal's text, one line each.
     fn terminal(app: &Baboon) -> Vec<String> {
-        app.kit_tools.terminal.lines.iter().map(|line| line.text.clone()).collect()
+        app.terminal().lines.iter().map(|line| line.text.clone()).collect()
     }
 
     fn settle(app: &mut Baboon, what: &str) {
@@ -1833,15 +2398,12 @@ mod tests {
         crate::core::source::ENTRY_REFRESH_FILE_CHECKS
             .with(|hook| *hook.borrow_mut() = Some(checks.clone()));
         let (tx, _rx) = mpsc::channel();
-        let result = prepare_tag_refactor_index_cancellable(
-            &kit.root,
+        let result = prepare_refactor_index(
             &kit.source().source,
-            Some(GameId::Halo2),
             &kit.names(),
             &entries,
             Some(index),
-            "Merging hud",
-            &tx,
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Merging hud" },
             &|| checks.load(std::sync::atomic::Ordering::Relaxed) > 0,
         );
         crate::core::source::ENTRY_REFRESH_FILE_CHECKS.with(|hook| *hook.borrow_mut() = None);
@@ -1858,6 +2420,37 @@ mod tests {
         );
     }
 
+    /// Save As is refused for a loose tag, whose only route is the loose
+    /// rename that moves the file.
+    #[test]
+    fn save_as_is_refused_for_a_loose_tag() {
+        let kit = LooseKit::new("save-as-loose", "halo2_mcc");
+        kit.write_mcc("hud/example", "new_hud_definition", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.key("hud\\example.new_hud_definition");
+        app.open_name_operation(&key, TagNameOperation::SaveAsOverlay);
+        assert!(app.dialogs.get::<RenameTagState>().is_none());
+        assert_eq!(app.model.status, "Save As is only available for writable tag sources");
+    }
+
+    /// A copied folder's tags keep the display extension their originals were
+    /// listed with (the group's name), not the file's own spelling of it.
+    #[test]
+    fn a_copied_tag_keeps_its_friendly_display_extension() {
+        let root = PathBuf::from("tags");
+        let source = root.join("props");
+        let old = TagEntry {
+            key: "file:tags/props/Crate.MODEL".to_owned(),
+            display_path: "props\\Crate.model".to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            group_name: Some("model".into()),
+            location: TagEntryLocation::LooseFile(source.join("Crate.MODEL")),
+        };
+        let copied = transform_folder_entries(&root, &source, &[old], &root.join("copy"));
+        assert_eq!(copied[0].display_path, "copy\\Crate.model");
+    }
+
     #[test]
     fn catalog_refresh_waits_for_the_open_tag_move_to_finish() {
         let kit = LooseKit::new("move-hud-refresh-gate", "halo2_mcc");
@@ -1865,17 +2458,18 @@ mod tests {
         let mut app = app();
         kit.install_indexed(&mut app);
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Move,
             label: "Moving tag".into(),
             phase: "Moving files".into(),
             progress: None,
         });
         app.model.kits[0].index_jobs.next_refresh_at = 0.0;
-        app.maybe_refresh_entry_index(ctx());
+        app.maybe_refresh_entry_index(&ctx());
         assert!(
             !app.model.kits[0].index_jobs.refreshing,
             "periodic refresh must wait for the move"
         );
-        app.begin_refresh_entry_index(ctx());
+        app.begin_refresh_entry_index(&ctx());
         assert!(
             !app.model.kits[0].index_jobs.refreshing,
             "a queued manual refresh must wait too"
@@ -1901,20 +2495,25 @@ mod tests {
             .unwrap();
         let entry = app.model.entry_for_key(&old_key).unwrap().clone();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Move,
             label: "Moving tag".into(),
             phase: "Moving files".into(),
             progress: None,
         });
         let (tx, _rx) = mpsc::channel();
-        let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "testing\\example".into(),
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            None,
+            &entry,
+            "testing\\example",
+            LockKind::Move,
             "Moving tag".into(),
-            kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
             &tx,
         )
         .unwrap();
@@ -1925,15 +2524,10 @@ mod tests {
             WorkerMessage::EntryIndexRefreshed {
                 stamp,
                 result: Ok(EntryIndexRefresh {
-                    entries: done.all_entries.clone(),
-                    changed: true,
                     added: 1,
-                    updated: 0,
                     removed: 1,
-                    touched: done.all_entries.clone(),
                     removed_keys: vec![old_key.clone()],
-                    touched_dependencies: Vec::new(),
-                    errors: Vec::new(),
+                    ..EntryIndexRefresh::all_touched(done.all_entries.clone())
                 }),
             },
             &ctx(),
@@ -2018,6 +2612,7 @@ mod tests {
                 kit.root.clone(),
                 entry,
                 tag_path::from_input(destination_ref),
+                LockKind::Move,
                 "Moving tag",
             );
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2129,7 +2724,7 @@ mod tests {
         assert!(app.model.kits[0].parsed_tags.contains_key(&new_key));
         assert!(app.model.kits[0].parsed_tags.contains_key(&model_key));
         pump_until(&mut app, "open referrers to reload", |app| app.model.kits[0].loading_tags.is_empty());
-        assert_eq!(reference_of(&app.model.kits[0].parsed_tags[&model_key].tag, "render model").as_deref(), Some("objects\\props\\crate_renamed"));
+        assert_eq!(reference_of(app.model.kits[0].parsed_tags[&model_key].tag(), "render model").as_deref(), Some("objects\\props\\crate_renamed"));
         assert_ne!(app.model.kits[0].generation, generation);
         // Favorites follow it too.
         assert_eq!(
@@ -2142,10 +2737,7 @@ mod tests {
         assert!(!source.all_entries.iter().any(|entry| entry.key == old_key));
         let index = source.reverse_dependencies.as_ref().expect("the index survives");
         let mut dependents = index
-            .dependents_for(group_tag("halo3_mcc", "render_model"), "objects\\props\\crate_renamed")
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+            .dependents_for(group_tag("halo3_mcc", "render_model"), "objects\\props\\crate_renamed").to_vec();
         dependents.sort();
         let mut expected = vec![kit.key(MODEL), kit.key(USER)];
         expected.sort();
@@ -2170,8 +2762,21 @@ mod tests {
         crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
         crate::core::source::ENTRY_INDEX_WRITES.with(|writes| *writes.borrow_mut() = Some(Vec::new()));
         let start = std::time::Instant::now();
-        let result = run_tag_rename_job(kit.root.clone(), entry, "objects\\props\\renamed".into(),
-            "Renaming tag".into(), kit.source().names, GameId::from_id(kit.game), entries, Some(index), &tx);
+        let result = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.source().names,
+                game: Some(kit.game_id()),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "objects\\props\\renamed",
+            LockKind::Rename,
+            "Renaming tag".into(),
+            &tx,
+        );
         let done = result.unwrap();
         assert_eq!(done.status, "Renamed tag, updated 2 reference(s) in 2 tag(s)");
         let mut app = app();
@@ -2218,8 +2823,21 @@ mod tests {
                     let (tx, _rx) = std::sync::mpsc::channel();
                     crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
                     crate::core::source::ENTRY_INDEX_WRITES.with(|writes| *writes.borrow_mut() = Some(Vec::new()));
-                    let done = run_tag_rename_job(kit.root.clone(), entry, new_rel.clone(),
-                        if moving { "Moving tag" } else { "Renaming tag" }.into(), kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
+                    let done = run_tag_rename_job_in(
+                        RefactorSnapshot {
+                            root: &kit.root.clone(),
+                            names: &kit.names(),
+                            game: Some(GameId::Halo3),
+                            all_entries: entries.into(),
+                            reverse_dependencies: Some(index),
+                        },
+                        None,
+                        &entry,
+                        &new_rel,
+                        if moving { LockKind::Move } else { LockKind::Rename },
+                        if moving { "Moving tag" } else { "Renaming tag" }.into(),
+                        &tx,
+                    ).unwrap();
                     let reads = crate::app::references::DEPENDENCY_READS.with(|reads| reads.borrow_mut().take().unwrap());
                     let writes = crate::core::source::ENTRY_INDEX_WRITES.with(|writes| writes.borrow_mut().take().unwrap());
                     assert_eq!(reads.len(), referrers + 1, "only moved and rewritten tags are reread");
@@ -2262,7 +2880,21 @@ mod tests {
         fs::remove_file(kit.path(USER)).unwrap();
         let entry = entries.iter().find(|entry| entry.key == kit.key(RENDER)).unwrap().clone();
         let (tx, _rx) = std::sync::mpsc::channel();
-        let done = run_tag_rename_job(kit.root.clone(), entry, "moved\\crate".into(), "Moving tag".into(), kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "moved\\crate",
+            LockKind::Move,
+            "Moving tag".into(),
+            &tx,
+        ).unwrap();
         assert_eq!(done.status, "Moved tag, updated 3 reference(s) in 3 tag(s)");
         for rel in [MODEL, BARREL, "external\\new_parent.model"] {
             assert_eq!(render_reference(&kit, rel).as_deref(), Some("moved\\crate"));
@@ -2274,6 +2906,71 @@ mod tests {
         crate::core::source::remove_test_index_source(kit.game, &kit.root);
     }
 
+    /// A needle set built once finds its paths in any letter case, across many
+    /// tags, and finds nothing in a tag that does not hold them.
+    #[test]
+    fn prebuilt_reference_needles_match_without_case_across_tags() {
+        let needles = ReferenceNeedles::new(&[
+            b"objects\\props\\crate".to_vec(),
+            b"levels\\test\\user".to_vec(),
+        ]);
+        assert!(needles.found_in(b"..OBJECTS\\Props\\Crate.."));
+        assert!(needles.found_in(b"xx levels\\test\\user"));
+        assert!(!needles.found_in(b"objects\\props\\barrel"));
+        assert!(!needles.found_in(b""));
+        assert!(!ReferenceNeedles::new(&[Vec::new()]).found_in(b"anything"));
+    }
+
+    /// With no entry list to save, nothing is saved: an empty list would load
+    /// back as a complete index of a kit with no tags.
+    #[test]
+    fn a_refactor_with_no_entry_list_leaves_no_empty_entry_cache() {
+        let root = crate::core::test_kits::unique_temp_dir("refactor-no-entry-list");
+        fs::create_dir_all(&root).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        persist_refactor_indexes(
+            &root,
+            Some(GameId::Halo3),
+            &[],
+            None,
+            &RefactorIndexChanges::default(),
+            &tx,
+        );
+        assert!(crate::core::source::load_entry_index(GameId::Halo3.as_str(), &root).is_none());
+        crate::core::source::remove_test_index_source(GameId::Halo3.as_str(), &root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A copy that fails part-way takes back what it copied, so a retry does not
+    /// meet a destination that already exists.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_copy_that_fails_part_way_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::core::test_kits::unique_temp_dir("refactor-copy-cleanup");
+        let source = base.join("source");
+        fs::create_dir_all(source.join("inner")).unwrap();
+        fs::write(source.join("a.model"), b"a").unwrap();
+        let locked = source.join("inner").join("b.model");
+        fs::write(&locked, b"b").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            eprintln!("skipping: this user can read a file with no permissions");
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+            let _ = fs::remove_dir_all(&base);
+            return;
+        }
+        let destination = base.join("copy");
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let error = copy_new_folder_progress(&source, &destination, "Copying", &tx).unwrap_err();
+
+        assert!(!destination.exists(), "the partial copy was removed");
+        assert!(error.contains("Nothing was left"), "{error}");
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_failed_post_refactor_dependency_read_does_not_keep_stale_references() {
         let kit = kit("refactor-index-read-failure");
@@ -2282,7 +2979,7 @@ mod tests {
         let key = kit.key(MODEL);
         fs::remove_file(kit.path(MODEL)).unwrap();
         refresh_reverse_dependency_index_after_refactor(&mut index, &kit.source().source,
-            false, &[], &[], &[key.clone()], &entries);
+            false, &[], &[], std::slice::from_ref(&key), &entries);
         assert!(!index.contains_tag(&key), "failed reads must be retried rather than recorded as current");
     }
 
@@ -2309,6 +3006,7 @@ mod tests {
 
         app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.clear();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
             phase: "Preparing".to_owned(),
             progress: None,
@@ -2316,8 +3014,8 @@ mod tests {
         app.begin_rename_tag(&ctx());
         assert_eq!(app.model.status, "A move/rename is already running");
 
-        // The name itself is checked before either.
-        app.tag_ops.folder_refactor = None;
+        // The name itself is checked before either: with the move still
+        // running, each name is refused for itself, not for the move.
         for (input, refusal) in [
             ("", "Enter a new tag name"),
             ("sub/keg", "Enter a name only; use Move to choose a folder"),
@@ -2333,6 +3031,72 @@ mod tests {
         }
     }
 
+    /// A refactor keys what it moved the way the next scan will: from the
+    /// kit's root as given, never its lexical normalization. A root holding a
+    /// `.` (or, on Windows, typed with `/`) used to come back as keys no scan
+    /// produces, and the moved tag read as "no longer in the source".
+    #[test]
+    fn a_moved_tag_keeps_the_roots_spelling_in_its_key() {
+        let kit = kit("refactor-root-as-given");
+        let root = kit.root.join(".").join("objects").join("..");
+        let names = kit.names();
+        let scan = |rel: &str| {
+            crate::core::source::scan_folder_subtree_entries(&root, Path::new(rel), &names).unwrap()
+        };
+        let entry = scan("objects")
+            .into_iter()
+            .find(|entry| entry.display_path == RENDER)
+            .expect("the crate is scanned under the dotted root");
+        assert!(entry.key.contains(".."), "the premise: the scan keeps the root's spelling: {}", entry.key);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: Vec::new().into(),
+                reverse_dependencies: None,
+            },
+            None,
+            &entry,
+            "objects\\moved\\crate",
+            LockKind::Move,
+            "Moving tag".to_owned(),
+            &tx,
+        )
+        .expect("the move runs");
+        let rescanned = scan("objects")
+            .into_iter()
+            .find(|entry| entry.display_path == "objects\\moved\\crate.render_model")
+            .expect("the moved crate is scanned");
+        assert_eq!(done.old_to_new_keys.get(&entry.key), Some(&rescanned.key));
+    }
+
+    /// A tag move refused by its checks changed nothing, so the last import
+    /// stays undoable; one that goes ahead takes the undo away, since
+    /// undoing the import afterwards could take part of the move back.
+    #[test]
+    fn a_refused_tag_move_keeps_the_last_imports_undo() {
+        let kit = kit("refactor-keeps-import-undo");
+        let mut app = app();
+        kit.install(&mut app);
+        let entry = kit.entries().into_iter().find(|entry| entry.display_path == RENDER).unwrap();
+        app.import.undo_lost = false;
+
+        // The destination is taken by another tag: refused before any write.
+        let destination = kit.path("objects\\props\\taken.render_model");
+        fs::copy(kit.path(RENDER), &destination).unwrap();
+        app.start_tag_rename_job(kit.root.clone(), entry.clone(), "objects\\props\\taken".to_owned(), LockKind::Move, "Moving tag");
+        settle(&mut app, "the refused move");
+        assert!(!app.import.undo_lost, "a refused move keeps the import's undo");
+        fs::remove_file(&destination).unwrap();
+
+        app.start_tag_rename_job(kit.root.clone(), entry, "objects\\moved\\crate".to_owned(), LockKind::Move, "Moving tag");
+        settle(&mut app, "the move");
+        assert!(kit.path("objects\\moved\\crate.render_model").is_file());
+        assert!(app.import.undo_lost, "a move that went ahead takes the undo away");
+    }
+
     /// Moving a tag is the rename job with a new folder: the file lands there and
     /// the referrers follow.
     #[test]
@@ -2346,15 +3110,19 @@ mod tests {
             .clone();
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\moved\\crate".to_owned(),
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.clone().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            None,
+            &entry,
+            "objects\\moved\\crate",
+            LockKind::Move,
             "Moving tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries.clone(),
-            Some(kit.index()),
             &tx,
         )
         .expect("the move runs");
@@ -2394,15 +3162,19 @@ mod tests {
             .clone();
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\Crate".to_owned(),
+        let result = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            None,
+            &entry,
+            "objects\\props\\Crate",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(kit.index()),
             &tx,
         );
 
@@ -2445,15 +3217,19 @@ mod tests {
         let entry = entries.iter().find(|entry| entry.display_path == RENDER).unwrap().clone();
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+        let result = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(index),
             &tx,
         );
         #[allow(clippy::permissions_set_readonly_false)]
@@ -2493,15 +3269,19 @@ mod tests {
             .clone();
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let error = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+        let error = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(index),
             &tx,
         )
         .err()
@@ -2538,15 +3318,19 @@ mod tests {
             .clone();
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let error = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+        let error = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(index),
             &tx,
         )
         .err()
@@ -2588,15 +3372,19 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
 
-        let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+        let result = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            None,
+            &entry,
+            "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(index),
             &tx,
         );
 
@@ -2663,8 +3451,8 @@ mod tests {
         assert!(app.tag_ops.folder_refactor.is_some());
         settle(&mut app, "the folder rename");
 
-        assert!(app.model.status.starts_with("Renamed"), "{}", app.model.status);
-        assert!(!app.model.status.contains("NOT"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Renamed"), "{}", app.model.status);
+        assert!(!app.model.status.text().contains("NOT"), "{}", app.model.status);
         assert_eq!(
             tree(&kit),
             vec![
@@ -2702,17 +3490,17 @@ mod tests {
         let kit = kit("refactor-move-folder");
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let done = run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/props"),
-            kit.path("levels"),
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: true },
+            "Moving props",
             None,
-            true,
-            "Moving props".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            kit.entries(),
-            Some(kit.index()),
             &tx,
         )
         .expect("the move runs");
@@ -2744,6 +3532,32 @@ mod tests {
         );
     }
 
+    /// A destination whose kit folder is spelled in another letter case (as a
+    /// folder picker may return it on Windows) is still inside the kit.
+    #[test]
+    fn a_destination_spelling_the_kit_root_in_another_case_is_inside_the_kit() {
+        let kit = kit("refactor-move-folder-case");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let root_name = kit.root.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
+        let picked = kit.root.parent().unwrap().join(root_name).join("levels");
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &picked, new_name: None, move_folder: true },
+            "Moving props",
+            None,
+            &tx,
+        )
+        .expect("the differently spelled destination is inside the kit");
+        assert!(done.moved);
+        assert!(kit.path(r"levels\props").is_dir());
+    }
+
     #[test]
     fn folder_move_refreshes_only_missing_dependency_records() {
         let kit = kit("folder-refactor-index-gap");
@@ -2755,9 +3569,19 @@ mod tests {
         crate::core::source::save_reverse_dependency_index(kit.game, &kit.root, &index).unwrap();
         crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
         let (tx, _rx) = mpsc::channel();
-        let done = run_folder_refactor_job(kit.root.clone(), PathBuf::from("objects/props"),
-            kit.path("levels"), None, true, "Moving props".into(), kit.names(),
-            Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries.into(),
+                reverse_dependencies: Some(index),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: true },
+            "Moving props",
+            None,
+            &tx,
+        ).unwrap();
         let reads = crate::app::references::DEPENDENCY_READS.with(|reads| reads.borrow_mut().take().unwrap());
         assert_eq!(reads.len(), 5, "one missing dependency read plus four moved/rewritten tags: {reads:?}");
         assert!(!done.status.contains("NOT"), "{}", done.status);
@@ -2772,23 +3596,23 @@ mod tests {
         let kit = kit("refactor-copy-folder");
         let (tx, _rx) = std::sync::mpsc::channel();
 
-        let done = run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/props"),
-            kit.path("levels"),
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries().into(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: false },
+            "Copying props",
             None,
-            false,
-            "Copying props".to_owned(),
-            kit.names(),
-            Some(GameId::Halo3),
-            kit.entries(),
-            Some(kit.index()),
             &tx,
         )
         .expect("the copy runs");
 
         assert!(!done.moved);
-        assert!(done.old_to_new_keys.is_empty() || !done.moved);
+        assert!(done.old_to_new_keys.is_empty());
         assert_eq!(
             tree(&kit),
             vec![
@@ -2815,6 +3639,23 @@ mod tests {
             Some("levels\\props\\crate")
         );
         assert_eq!(done.all_entries.len(), 7);
+    }
+
+    /// A duplicate does not start while an in-place rename is running in the
+    /// same workspace: the three container writers exclude one another in
+    /// every direction, not only from the rename's side.
+    #[test]
+    fn a_duplicate_waits_for_a_running_in_place_rename() {
+        let kit = kit("refactor-duplicate-during-rename");
+        let mut app = app();
+        kit.install(&mut app);
+        let id = app.model.active_kit_id();
+        app.tag_ops.container_rename_running.insert(id);
+        app.handle_browser_action(BrowserAction::DuplicateTag(kit.key(MODEL)), ctx());
+        assert!(app.dialogs.get::<RenameTagState>().is_none());
+        app.tag_ops.container_rename_running.remove(&id);
+        app.handle_browser_action(BrowserAction::DuplicateTag(kit.key(MODEL)), ctx());
+        assert!(app.dialogs.get::<RenameTagState>().is_some(), "and opens once it is done");
     }
 
     #[test]
@@ -2845,7 +3686,7 @@ mod tests {
 
         // A name already taken is refused, and nothing is written.
         let barrel = fs::read(kit.path(BARREL)).unwrap();
-        app.handle_browser_action(BrowserAction::DuplicateTag(key.clone()), ctx());
+        app.handle_browser_action(BrowserAction::DuplicateTag(key), ctx());
         app.dialogs
             .get_mut::<RenameTagState>()
             .unwrap()
@@ -2885,33 +3726,41 @@ mod tests {
     #[test]
     fn deleting_a_tag_moves_it_to_the_trash_and_forgets_it() {
         let kit = kit("refactor-delete");
-        // A leaf no other test deletes: the trash is shared by the test process
-        // and keyed by the second.
         let doomed = "objects\\props\\doomed_by_delete_test.model";
         kit.write_mcc("objects\\props\\doomed_by_delete_test", "model", |_| {});
         let bytes = fs::read(kit.path(doomed)).unwrap();
         let mut app = app();
         kit.install(&mut app);
+        // Recovered inside the fixture, which goes with it, rather than into
+        // the developer's own application-support folder.
+        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, &kit.base);
         let key = kit.open(&mut app, doomed);
         let generation = app.model.kits[0].generation;
+        app.toggle_favorite(&key);
+        let favourite = |app: &Baboon| {
+            app.model.kits[0]
+                .active_favorite_entries
+                .iter()
+                .any(|entry| entry.display_path.eq_ignore_ascii_case(doomed))
+        };
+        assert!(favourite(&app), "listed as a favourite before the delete");
 
         app.handle_browser_action(BrowserAction::DeleteTag(key.clone()), ctx());
         assert!(app.dialogs.get::<DeleteConfirm>().is_some());
-        app.begin_delete_tag(ctx());
+        app.begin_delete_tag(&ctx());
 
         assert!(!kit.path(doomed).exists());
         let destination = app
             .model.status
+            .text()
             .strip_prefix(&format!("Deleted {doomed} — moved to "))
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("{}", app.model.status));
         assert_eq!(fs::read(&destination).unwrap(), bytes, "moved, not destroyed");
         assert!(destination.ends_with(tag_path::to_relative(doomed)));
         assert!(
-            destination
-                .components()
-                .any(|part| part.as_os_str() == "halo3_mcc"),
-            "{}",
+            destination.starts_with(recovery.canonicalize().unwrap()),
+            "not in the kit's recovery folder: {}",
             destination.display()
         );
         assert!(app.model.entry_for_key(&key).is_none());
@@ -2919,6 +3768,216 @@ mod tests {
         assert_eq!(app.model.kits[0].selected_key, None);
         assert_ne!(app.model.kits[0].generation, generation);
         assert!(app.dialogs.get::<DeleteConfirm>().is_none());
-        let _ = fs::remove_file(destination);
+        assert!(!favourite(&app), "a deleted favourite is no longer listed");
+    }
+
+    /// A folder renamed while docked browsers show it, or folders inside
+    /// it: the panes follow with their view choices, the tags' keywords move
+    /// with them, and another workspace's keywords are left alone.
+    #[test]
+    fn folder_rename_preserves_views_and_keywords_in_the_originating_workspace() {
+        let mut app = Baboon::for_test();
+        let root = PathBuf::from("C:/test-tags");
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".into(),
+            ..LoadedSourceData::for_test(
+                TagSource::LooseFolder {
+                    root: root.clone(),
+                    game: None,
+                    definitions_root: locate_definitions_root(),
+                },
+                Vec::new(),
+            )
+        });
+        for path in [
+            "objects/brute",
+            "objects/brute/bitmaps",
+            "objects/brute_other",
+        ] {
+            app.handle_browser_action(
+                BrowserAction::OpenFolderBrowser {
+                    rel_path: path.into(),
+                    label: path.rsplit('/').next().unwrap().into(),
+                    open_in_new_tab: true,
+                },
+                egui::Context::default(),
+            );
+        }
+        let pane_key = folder_pane_key(Path::new("objects/brute"));
+        let kit0 = app.model.kits[0].id;
+        let pane = app.views[kit0].browser.folder_browsers.get_mut(&pane_key).unwrap();
+        pane.assets_view = true;
+        pane.asset_bitmaps = false;
+        pane.filter = "armor".into();
+        pane.search_scope = BrowserSearchScope {
+            tags: true,
+            folders: false,
+            keywords: true,
+        };
+        let old_key = format!("file:{}", root.join("objects/brute/armor.bitmap").display());
+        let new_key = format!("file:{}", root.join("objects/elite/armor.bitmap").display());
+        app.model.kits[0].keywords.add(&old_key, "wip");
+        let folder_key = |path: &str| {
+            crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(Path::new(path)))
+        };
+        app.model.kits[0].keywords.add(&folder_key("objects/brute"), "covenant");
+        app.model.kits[0].keywords.add(&folder_key("objects/brute/bitmaps"), "textures");
+        app.model.kits[0].keywords.add(&folder_key("objects/brute_other"), "other");
+        app.kit_and_view(0).open_tag_pane(&old_key);
+        let stamp = app.model.kit_stamp();
+        app.add_kit();
+        app.model.kits[1].keywords.add(&old_key, "other kit");
+        app.handle_folder_refactor_finished(
+            stamp,
+            Ok(FolderRefactorFinished {
+                status: "Renamed".into(),
+                lines: Vec::new(),
+                tree: TagTree::default(),
+                all_entries: Vec::new(),
+                reverse_dependencies: None,
+                old_to_new_keys: HashMap::from([(old_key.clone(), new_key.clone())]),
+                moved: true,
+                moved_folder: Some(("objects/brute".into(), "objects/elite".into())),
+                moved_folders: Vec::new(),
+            }),
+            &egui::Context::default(),
+        );
+        assert_eq!(app.model.active, 1);
+        let kit = &app.model.kits[0];
+        let view = &app.views[kit0];
+        let pane = &view.browser.folder_browsers[&pane_key];
+        assert_eq!(pane.rel_path, Path::new("objects/elite"));
+        assert_eq!(pane.label, "elite");
+        assert!(pane.assets_view && !pane.asset_bitmaps);
+        assert_eq!(pane.filter, "armor");
+        assert!(pane.search_scope.keywords);
+        assert_eq!(pane.cached_generation, u64::MAX);
+        assert!(kit.open_tabs.contains(&pane_key));
+        assert!(kit.open_tabs.contains(&new_key));
+        assert_eq!(kit.keywords.keywords(&new_key), &["wip"]);
+        assert!(kit.keywords.keywords(&old_key).is_empty());
+        // The folder's keywords, and its folders', follow it; a sibling
+        // whose name only starts the same keeps its own.
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/elite")), &["covenant"]);
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/elite/bitmaps")), &["textures"]);
+        assert!(kit.keywords.keywords(&folder_key("objects/brute")).is_empty());
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/brute_other")), &["other"]);
+        assert_eq!(
+            view.browser.folder_browsers[&folder_pane_key(Path::new("objects/brute/bitmaps"))].rel_path,
+            Path::new("objects/elite/bitmaps")
+        );
+        assert_eq!(
+            view.browser.folder_browsers[&folder_pane_key(Path::new("objects/brute_other"))].rel_path,
+            Path::new("objects/brute_other")
+        );
+        assert_eq!(app.model.kits[1].keywords.keywords(&old_key), &["other kit"]);
+    }
+
+    fn abs_entry(root: &Path, display_path: &str, group_tag: u32) -> TagEntry {
+        TagEntry {
+            key: file_entry_key(&root.join(tag_path::to_relative(display_path))),
+            display_path: display_path.to_owned(),
+            group_tag,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(root.join(tag_path::to_relative(display_path))),
+        }
+    }
+
+    #[test]
+    fn folder_reference_rewrites_point_moved_tags_at_new_folder() {
+        let names = TagNameIndex::default();
+        let bitmap = parse_group_tag("bitm").unwrap();
+        let root = Path::new("C:/kit/tags");
+        let source = root.join("objects/old");
+        let destination = root.join("objects/new/old");
+        let entries = vec![abs_entry(
+            root,
+            "objects\\old\\decal_road_1.bitmap.bitmap",
+            bitmap,
+        )];
+
+        let rewrites =
+            build_folder_reference_rewrites(root, &source, &destination, &entries, &names);
+
+        assert_eq!(
+            rewrites
+                .get(&(bitmap, "objects\\old\\decal_road_1.bitmap".to_owned()))
+                .cloned(),
+            Some("objects\\new\\old\\decal_road_1.bitmap".to_owned())
+        );
+    }
+
+    #[test]
+    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
+            "zoeph_test\\bugger\\bugger".to_owned(),
+        );
+        let needles = rewrite_reference_needles(&rewrites);
+
+        assert!(bytes_contain_any_ascii_case_insensitive(
+            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
+            &needles
+        ));
+        assert!(!bytes_contain_any_ascii_case_insensitive(
+            b"objects\\characters\\dervish\\dervish",
+            &needles
+        ));
+    }
+
+    #[test]
+    fn affected_move_entries_include_moved_tags_and_external_dependents() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let model = parse_group_tag("hlmt").unwrap();
+        let old_shader = entry("objects\\characters\\jackal\\jackal.shader", shader);
+        let new_shader = entry("zoeph_test\\jackal\\jackal.shader", shader);
+        let outside_model = entry("objects\\characters\\shared\\shared.model", model);
+        let unrelated = entry("objects\\characters\\brute\\brute.model", model);
+        let all_entries = vec![old_shader.clone(), outside_model.clone(), unrelated.clone()];
+        let old_entries = vec![old_shader.clone()];
+        let new_entries = vec![new_shader.clone()];
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\jackal\\jackal".to_owned()),
+            "zoeph_test\\jackal\\jackal".to_owned(),
+        );
+        let mut reverse = ReverseDependencyIndex::default();
+        reverse.set_tag_dependencies(
+            outside_model.key.clone(),
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(
+            old_shader.key,
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(unrelated.key.clone(), Vec::new());
+
+        let affected = affected_move_rewrite_entries(
+            &all_entries,
+            &old_entries,
+            &new_entries,
+            &rewrites,
+            Some(&reverse),
+        );
+        let affected_keys = affected
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect::<HashSet<_>>();
+
+        assert_eq!(affected_keys.len(), 2);
+        assert!(affected_keys.contains(&new_shader.key));
+        assert!(affected_keys.contains(&outside_model.key));
+        reverse.clear_tag(&unrelated.key);
+        let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
+        assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
+        assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
     }
 }

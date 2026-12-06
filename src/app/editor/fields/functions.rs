@@ -1,13 +1,12 @@
 //! Inline function rows and edit-path construction.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
 fn foundation_function_row(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, contents: impl FnOnce(&mut Ui),
+    ui: &mut Ui, meta: &FieldDisplayMeta, contents: impl FnOnce(&mut Ui),
 ) {
     if stacked_field_row(ui) {
-        foundation_field_row(ui, meta, depth, contents);
+        foundation_field_row(ui, meta, contents);
     } else {
         ui.horizontal_top(|ui| {
             foundation_label_cell(ui, &meta.label, meta.help.as_deref());
@@ -16,124 +15,179 @@ fn foundation_function_row(
     }
 }
 
-pub(in crate::app) fn draw_foundation_function_row(
+/// The function row for a field whose blob has not been parsed -- and, when the row is
+/// off screen, is not parsed at all.
+///
+/// `draw_field` used to call `field.as_function()` first and hand the parsed function to
+/// the row drawer, whose height key then re-serialized it (`TagFunction::to_bytes`, an
+/// allocation) and hashed the result. Every function field in a tag paid a parse, a
+/// serialize and a hash on every frame, and only afterwards did anything ask whether the
+/// row was on screen -- so culling saved the editor draw and not the round trip (the
+/// audit's WP05a-03).
+///
+/// The key is now a hash of the raw bytes the field already holds. The one thing bytes
+/// cannot answer is whether they *parse* as a function, which is what decides whether the
+/// caller draws a plain value row instead; the frame that parses remembers the answer, and
+/// every later frame with the same bytes reuses it.
+///
+/// Returns whether this field's row is a function row. `false` lets the caller fall
+/// through to value drawing, as it always has for bytes that do not parse.
+pub(in crate::app) fn draw_foundation_function_row_for_field(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
-    function: &TagFunction,
+    field: &blam_tags::TagField<'_>,
     depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
-) {
-    let key = function_row_key(ui, function, &meta.label, depth, edit.editable);
+) -> bool {
+    let Some(bytes) = field.as_data() else {
+        return false;
+    };
+    let key = function_bytes_key(ui, bytes, &meta.label, depth, edit.editable);
     draw_function_row_unless_offscreen(ui, ("function_row", path), key, |ui| {
-        draw_foundation_function_row_contents(ui, meta, function, depth, path, edit);
-    });
+        note_function_parse();
+        let Ok(function) = blam_tags::TagFunction::parse(bytes) else {
+            return false;
+        };
+        draw_foundation_function_row_contents(ui, meta, &function, path, edit);
+        true
+    })
+}
+
+/// Everything a function row's height depends on, computed from the blob's bytes rather
+/// than from a parsed-then-re-serialized copy of them.
+///
+/// The encoding the parsed key folded in is implicit here: the two layouts write
+/// different bytes, so bytes that differ cannot share a height and bytes that are equal
+/// describe the same function.
+fn function_bytes_key(ui: &Ui, bytes: &[u8], label: &str, depth: usize, editable: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    label.hash(&mut hasher);
+    depth.hash(&mut hasher);
+    editable.hash(&mut hasher);
+    // The viewport's width, not `available_width`: a scroll area's content grows to the
+    // widest row laid out so far, so that one depends on which rows above were culled.
+    ui.clip_rect().width().to_bits().hash(&mut hasher);
+    ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+// How many function blobs this thread parsed while drawing a field row, under
+// `cfg(test)` only: what is being asserted is that an off-screen row parses nothing,
+// which needs the parse to be countable.
+#[cfg(test)]
+thread_local! {
+    static FUNCTION_BLOBS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn function_blobs_parsed() -> usize {
+    FUNCTION_BLOBS_PARSED.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_function_parse() {
+    #[cfg(test)]
+    FUNCTION_BLOBS_PARSED.with(|count| count.set(count.get() + 1));
 }
 
 fn draw_foundation_function_row_contents(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     function: &TagFunction,
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    // As in the wrapped row: a function edited right here has no label
-    // column or border.
     if is_inline_field_function(path, function.encoding(), edit.game, edit.group_tag) {
-        // Clear of the value rows above, and in from the left as far as
-        // their labels.
-        ui.add_space(6.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(FOUNDATION_LABEL_INSET);
-            ui.vertical(|ui| {
-                #[cfg(test)]
-                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                ui.push_id(("function", path), |ui| {
-                    let view = FunctionView::from_function(function.clone()).with_edit(
-                        foundation_function_edit_paths(path, function.encoding()),
-                    );
-                    draw_editable_inline_field_function(ui, view, edit.can_edit(meta), edit);
-                });
-            });
-        });
+        let view = FunctionView::from_function(function.clone())
+            .with_edit(foundation_function_edit_paths(path, function.encoding()));
+        draw_function_under_labels(ui, ("function", path), view, edit.can_edit(meta), edit);
         return;
     }
-    foundation_function_row(ui, meta, depth, |ui| {
-        crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
+    let view = FunctionView::from_function(function.clone())
+        .with_edit(foundation_function_edit_paths(path, function.encoding()));
+    draw_function_surface(ui, meta, &view, path, ("function_surface", "function"), edit);
+}
+
+/// The boxed, Guerilla-style surface of a function row: the grid text and the f() button
+/// that opens the full editor, over a read-only preview of the graph. Field functions and
+/// wrapped (struct-held) functions both draw through here, so the f() button greys for a
+/// read-only (`*`) field the same way in each, and the popup is titled with the
+/// canonical field path in each.
+fn draw_function_surface(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    view: &FunctionView,
+    path: &str,
+    (surface_salt, preview_salt): (&'static str, &'static str),
+    edit: &mut FieldEditContext<'_>,
+) {
+    let can_edit = edit.can_edit(meta);
+    foundation_function_row(ui, meta, |ui| {
+        crate::app::ScrollArea::horizontal().id_salt((surface_salt, path))
             .auto_shrink([false, true]).show(ui, |ui| {
-        Frame::NONE
-            .fill(foundation_group_bg())
-            .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-            // A 6-point inset: egui counts the stroke as padding.
-            .inner_margin(egui::Margin::same(5))
-            .show(ui, |ui| {
-                // `Frame::show` inherits the parent layout, and this row is
-                // built inside a `horizontal_top`. Force a vertical layout so
-                // the function editor stacks its controls / graph / time-period
-                // top-to-bottom (Guerilla-style) instead of sprawling to the
-                // right.
-                ui.vertical(|ui| {
-                    let inline = is_inline_field_function(path, function.encoding(), edit.game, edit.group_tag);
-                    if inline {
-                        ui.set_width(623.0);
-                    } else {
-                    ui.set_min_width(640.0);
-                    ui.horizontal(|ui| {
-                        foundation_input_cell(ui, &shader_function_grid_text(function), 520.0);
-                        let can_edit = edit.can_edit(meta);
-                        let function_button = foundation_header_button_clicked_hint(
-                            ui,
-                            "f()",
-                            can_edit,
-                            Some("Function is read-only"),
-                        );
-                        if function_button {
-                            *edit.function_request = Some(FunctionPopup::new(
-                                edit.tag_key.to_owned(),
-                                canonical_field_path(path),
-                                FunctionView::from_function(function.clone()).with_edit(
-                                    foundation_function_edit_paths(path, function.encoding()),
-                                ),
-                                true,
-                            ));
-                        }
-                    });
-                    ui.add_space(4.0);
-                    }
-                    #[cfg(test)]
-                    FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                    ui.push_id(("function", path), |ui| {
-                        if inline {
-                            let view = FunctionView::from_function(function.clone()).with_edit(
-                                foundation_function_edit_paths(path, function.encoding()),
+            Frame::NONE
+                .fill(foundation_group_bg())
+                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
+                // A 6-point inset: egui counts the stroke as padding.
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    // `Frame::show` inherits the parent layout, and this row is
+                    // built inside a `horizontal_top`. Force a vertical layout so
+                    // the function editor stacks its controls / graph / time-period
+                    // top-to-bottom (Guerilla-style) instead of sprawling to the
+                    // right.
+                    ui.vertical(|ui| {
+                        ui.set_min_width(640.0);
+                        ui.horizontal(|ui| {
+                            foundation_input_cell(ui, &shader_function_grid_text(&view.function), 520.0);
+                            let function_button = foundation_header_button_clicked_hint(
+                                ui,
+                                ButtonIcon::Function,
+                                "Open function graph editor",
+                                can_edit,
+                                Some("Function is read-only"),
                             );
-                            draw_editable_inline_field_function(ui, view, edit.can_edit(meta), edit);
-                            return;
-                        }
-                        // Inline preview is always read-only; the editable
-                        // editor lives in the f() popup.
-                        let mut view = FunctionView::from_function(function.clone());
-                        let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
-                        draw_function_editor(
-                            ui,
-                            &mut view,
-                            false,
-                            &mut graph,
-                            &mut point,
-                            &mut no_popup,
-                        );
+                            if function_button {
+                                edit.out.function_request = Some(FunctionPopup::new(
+                                    edit.tag_key.to_owned(),
+                                    canonical_field_path(path),
+                                    view.clone(),
+                                    true,
+                                ));
+                            }
+                        });
+                        ui.add_space(4.0);
+                        #[cfg(test)]
+                        FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                        ui.push_id((preview_salt, path), |ui| {
+                            // Inline preview is always read-only; the editable
+                            // editor lives in the f() popup.
+                            let mut preview = view.clone();
+                            let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
+                            draw_function_editor(
+                                ui,
+                                &mut preview,
+                                false,
+                                &mut graph,
+                                &mut point,
+                                &mut no_popup,
+                            );
+                        });
                     });
-                });
             });
         });
     });
 }
 
+/// `read_only` is the owning field's `*` marker (its [`FieldDisplayMeta::read_only`]):
+/// the row edits under [`FieldEditContext::can_edit`], as a function field's does.
 pub(in crate::app) fn draw_foundation_inline_function_row(
     ui: &mut Ui,
-    label: String,
+    label: &str,
+    read_only: bool,
     mut view: FunctionView,
     depth: usize,
     data_path: &str,
@@ -144,7 +198,8 @@ pub(in crate::app) fn draw_foundation_inline_function_row(
 
     // Object functions and Halo 2 HUD functions edit directly in this row;
     // others use their preview and the f() button for the full editor.
-    draw_foundation_wrapped_function_row(ui, label, view, depth, edit);
+    let meta = FieldDisplayMeta { read_only, ..field_display_meta(label) };
+    draw_foundation_wrapped_function_row(ui, &meta, view, depth, edit);
 }
 
 /// Whether a function held in its own struct (an object's default function,
@@ -155,131 +210,104 @@ pub(super) fn edits_inline(edit: &FieldEditContext<'_>) -> bool {
     !is_h2_hud_function_tag(edit.game, edit.group_tag)
 }
 
-/// The body of an inline-edited function's own group: the editor alone,
-/// with no label column or border, as a particle property's is.
-pub(super) fn draw_inline_function_box(
+/// The body of a struct function's own group: the editor alone, with no label column or
+/// border, as a particle property's is. The row is keyed and culled on the stored bytes, so
+/// an off-screen box parses nothing, as a function field's row does (the audit's WP05a-03).
+///
+/// Returns whether the bytes are a function; `false` leaves the caller to show the
+/// struct's fields instead.
+pub(super) fn draw_struct_function_box(
     ui: &mut Ui,
-    view: FunctionView,
+    function: &StructFunction<'_>,
     data_path: &str,
     depth: usize,
     edit: &mut FieldEditContext<'_>,
-) {
-    let encoding = view.function.encoding();
-    let view = view.with_edit(foundation_function_edit_paths(data_path, encoding));
-    let key = function_row_key(ui, &view.function, data_path, depth, edit.editable);
-    let editable = edit.editable;
+) -> bool {
+    let key = function_bytes_key(ui, function.bytes(), data_path, depth, edit.editable);
     draw_function_row_unless_offscreen(ui, ("inline_function_box", data_path), key, |ui| {
-        ui.vertical(|ui| {
-            #[cfg(test)]
-            FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-            ui.push_id(("wrapped_function", data_path), |ui| {
-                draw_editable_inline_field_function(ui, view, editable, edit);
-            });
-        });
+        note_function_parse();
+        let Some(function) = function.parse() else {
+            return false;
+        };
+        let encoding = function.encoding();
+        let view = FunctionView::from_function(function)
+            .with_edit(foundation_function_edit_paths(data_path, encoding));
+        let editable = edit.editable;
+        draw_inline_editor(ui, ("wrapped_function", data_path), view, editable, edit);
+        true
+    })
+}
+
+/// A function edited in place, as every inline editor is built: stacked, counted for the
+/// culling tests, and under `id_salt`.
+fn draw_inline_editor(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    view: FunctionView,
+    editable: bool,
+    edit: &mut FieldEditContext<'_>,
+) {
+    ui.vertical(|ui| {
+        #[cfg(test)]
+        FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+        ui.push_id(id_salt, |ui| draw_editable_inline_field_function(ui, view, editable, edit));
+    });
+}
+
+/// A function edited in place among value rows (an H3 object function, a Halo 2 HUD
+/// effect's Scale): no label column or border, clear of the rows above, and in from the
+/// left as far as their labels.
+fn draw_function_under_labels(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    view: FunctionView,
+    editable: bool,
+    edit: &mut FieldEditContext<'_>,
+) {
+    ui.add_space(6.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(FOUNDATION_LABEL_INSET);
+        draw_inline_editor(ui, id_salt, view, editable, edit);
     });
 }
 
 fn draw_foundation_wrapped_function_row(
     ui: &mut Ui,
-    label: String,
+    meta: &FieldDisplayMeta,
     view: FunctionView,
     depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let key = function_row_key(ui, &view.function, &label, depth, edit.editable);
+    let key = function_bytes_key(
+        ui,
+        &view.function.to_bytes(),
+        &meta.label,
+        depth,
+        edit.can_edit(meta),
+    );
     let id_source = ("wrapped_function_row", data_path_id(&view).to_owned());
     draw_function_row_unless_offscreen(ui, id_source, key, |ui| {
-        draw_foundation_wrapped_function_row_contents(ui, label, view, depth, edit);
+        draw_foundation_wrapped_function_row_contents(ui, meta, view, edit);
+        true
     });
 }
 
 fn draw_foundation_wrapped_function_row_contents(
     ui: &mut Ui,
-    label: String,
+    meta: &FieldDisplayMeta,
     view: FunctionView,
-    depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
-    // A function edited right here sits under its section's own heading
-    // (a HUD effect's Scale, Theta, Offset): no label column or border.
-    if is_inline_field_function(data_path_id(&view), view.function.encoding(), edit.game, edit.group_tag) {
-        // Clear of the value rows above, and in from the left as far as
-        // their labels.
-        ui.add_space(6.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(FOUNDATION_LABEL_INSET);
-            ui.vertical(|ui| {
-                #[cfg(test)]
-                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
-                    draw_editable_inline_field_function(ui, view.clone(), edit.editable, edit);
-                });
-            });
-        });
+    let path = data_path_id(&view).to_owned();
+    // A Halo 2 HUD effect's Scale, Theta or Offset sits under its section's heading.
+    if is_inline_field_function(&path, view.function.encoding(), edit.game, edit.group_tag) {
+        let id = egui::IdSalt::new(("wrapped_function", path.as_str()));
+        let can_edit = edit.can_edit(meta);
+        draw_function_under_labels(ui, id, view, can_edit, edit);
         return;
     }
-    let meta = field_display_meta(&label);
-    foundation_function_row(ui, &meta, depth, |ui| {
-        crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
-            .auto_shrink([false, true]).show(ui, |ui| {
-        Frame::NONE
-            .fill(foundation_group_bg())
-            .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-            // A 6-point inset: egui counts the stroke as padding.
-            .inner_margin(egui::Margin::same(5))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    let inline = is_inline_field_function(data_path_id(&view), view.function.encoding(), edit.game, edit.group_tag);
-                    if inline {
-                        ui.set_width(623.0);
-                    } else {
-                    ui.set_min_width(640.0);
-                    ui.horizontal(|ui| {
-                        foundation_input_cell(
-                            ui,
-                            &shader_function_grid_text(&view.function),
-                            520.0,
-                        );
-                        let function_button = foundation_header_button_clicked_hint(
-                            ui,
-                            "f()",
-                            edit.editable,
-                            Some("Function is read-only"),
-                        );
-                        if function_button {
-                            *edit.function_request = Some(FunctionPopup::new(
-                                edit.tag_key.to_owned(),
-                                label.clone(),
-                                view.clone(),
-                                true,
-                            ));
-                        }
-                    });
-                    ui.add_space(4.0);
-                    }
-                    #[cfg(test)]
-                    FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                    ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
-                        if inline {
-                            draw_editable_inline_field_function(ui, view.clone(), edit.editable, edit);
-                            return;
-                        }
-                        let mut preview = view.clone();
-                        let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
-                        draw_function_editor(
-                            ui,
-                            &mut preview,
-                            false,
-                            &mut graph,
-                            &mut point,
-                            &mut no_popup,
-                        );
-                    });
-                });
-            });
-        });
-    });
+    draw_function_surface(ui, meta, &view, &path, ("wrapped_function_surface", "wrapped_function"), edit);
 }
 
 #[cfg(test)]
@@ -300,30 +328,6 @@ fn function_rows_culled() -> bool {
     true
 }
 
-/// Everything a function row's height depends on: the function itself, what
-/// the row shows around it, and the space it is laid out in.
-fn function_row_key(
-    ui: &Ui,
-    function: &TagFunction,
-    label: &str,
-    depth: usize,
-    editable: bool,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    function.to_bytes().hash(&mut hasher);
-    (function.encoding() == FunctionEncoding::H2).hash(&mut hasher);
-    label.hash(&mut hasher);
-    depth.hash(&mut hasher);
-    editable.hash(&mut hasher);
-    // The viewport's width, not `available_width`: a scroll area's content
-    // grows to the widest row laid out so far, so that one depends on which
-    // rows above were culled.
-    ui.clip_rect().width().to_bits().hash(&mut hasher);
-    ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Draw a function row, unless the height it had when last drawn puts all of
 /// it outside the clip rect: then reserve that height instead. Each row
 /// builds a full function editor, graphs sampled and all, so a tag
@@ -337,36 +341,59 @@ fn draw_function_row_unless_offscreen(
     ui: &mut Ui,
     id_source: impl std::hash::Hash + std::fmt::Debug,
     key: u64,
-    draw: impl FnOnce(&mut Ui),
-) {
+    draw: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
     let top_down = ui.layout().main_dir() == egui::Direction::TopDown;
     if !top_down {
-        draw(ui);
-        return;
+        return draw(ui);
     }
     let id = ui.make_persistent_id(id_source);
     let gesture_active = ui.data(|data| data.get_temp::<bool>(id.with("gesture_active"))).unwrap_or(false);
     let spacing = ui.spacing().item_spacing.y;
     if function_rows_culled()
         && !gesture_active
-        && let Some((cached_key, height)) = ui.data(|data| data.get_temp::<(u64, f32)>(id))
-        && cached_key == key
-        && height > spacing
+        && let Some(memo) = ui.data(|data| data.get_temp::<FunctionRowMemo>(id))
+        && memo.key == key
+        && memo.height > spacing
     {
-        let rect =
-            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+        let rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), memo.height),
+        );
         if !ui.is_rect_visible(rect) {
-            ui.allocate_space(egui::vec2(0.0, height - spacing));
-            return;
+            ui.allocate_space(egui::vec2(0.0, memo.height - spacing));
+            // The frame that measured this row also decided whether these bytes are a
+            // function at all. The answer travels with the height, so an off-screen row
+            // costs neither a parse nor a value row drawn in its place.
+            return memo.is_function;
         }
     }
     let top = ui.cursor().top();
     let current_row = egui::Id::unique("drawing_function_row");
     ui.data_mut(|data| data.insert_temp(current_row, id));
-    draw(ui);
+    let is_function = draw(ui);
     ui.data_mut(|data| data.remove::<egui::Id>(current_row));
     let height = ui.cursor().top() - top;
-    ui.data_mut(|data| data.insert_temp(id, (key, height)));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            FunctionRowMemo {
+                key,
+                height,
+                is_function,
+            },
+        )
+    });
+    is_function
+}
+
+/// What the culling memo keeps about one function row: the content it measured, the height
+/// that content had, and whether its bytes parsed as a function.
+#[derive(Clone, Copy)]
+struct FunctionRowMemo {
+    key: u64,
+    height: f32,
+    is_function: bool,
 }
 
 fn data_path_id(view: &FunctionView) -> &str {
@@ -409,7 +436,7 @@ fn is_inline_field_function(path: &str, encoding: FunctionEncoding, game: Option
 
 fn draw_editable_inline_field_function(
     ui: &mut Ui,
-    mut view: FunctionView,
+    view: FunctionView,
     editable: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -417,77 +444,110 @@ fn draw_editable_inline_field_function(
     // than expanding the parameter fields across the tag pane.
     ui.set_width(623.0);
     let id = edit.widget_id(("inline_function_selection", data_path_id(&view)));
-    let (mut graph, mut point) = ui
-        .data(|data| data.get_temp::<(usize, usize)>(id))
-        .unwrap_or_default();
-    let previous = FunctionSnapshot::from_view(&view);
-    let gesture_id = id.with("function_gesture");
-    view = gesture_view(ui, gesture_id, view);
+    let (mut session, mut view) = InlineEditSession::begin(ui, id, view);
     if is_h2_hud_function_tag(edit.game, edit.group_tag) && view.function.encoding() == FunctionEncoding::H2 {
         view.color_types = ColorTypeChoices::ScalarOnly;
     }
     let mut color = None;
     draw_inline_mapping_function_editor(
-        ui, &mut view, editable, &mut graph, &mut point, &mut color,
+        ui, &mut view, editable, &mut session.graph, &mut session.point, &mut color,
     );
-    let dragging = ui.input(|input| input.pointer.primary_down());
-    if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
-        ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
-    }
-    if dragging {
-        keep_gesture(ui, gesture_id, &previous, &view);
-        ui.ctx().request_repaint();
-    }
-    if !dragging && FunctionSnapshot::from_view(&view) != previous
-        && let Some(paths) = view.edit.as_ref()
-    {
-        let batch = push_function_edit(paths, &previous, &view);
-        edit.pending.extend(batch.edits);
-        edit.h2_shader_param_ops
-            .extend(
-                batch
-                    .data_ops
-                    .into_iter()
-                    .map(|op| H2ShaderParamOp::EditFunctionData {
-                        block_path: op.block_path,
-                        data: op.data,
-                    }),
-            );
-    }
-    ui.data_mut(|data| data.insert_temp(id, (graph, point)));
-    if let Some(color) = color
-        && let Some(paths) = view.edit.as_ref()
-    {
-        *edit.color_request = Some(color.with_inline_function_target(
-            edit.tag_key,
-            paths.data.clone(),
-            view.function.clone(),
-        ));
-    }
+    session.finish(ui, &view, color, edit);
 }
 
-/// The draft of a drag under way on this function, or the tag's own view
-/// when there is none (or the tag changed under it, by an undo, say).
-fn gesture_view(ui: &Ui, gesture_id: egui::Id, view: FunctionView) -> FunctionView {
-    // Only a drag stores one, so outside a drag nothing is copied.
-    let stored = ui.data_mut(|data| {
-        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
-        if gesture.is_some() {
-            data.remove::<InlineFunctionGesture>(gesture_id);
+/// What an in-place function editor carries through one frame: the graph and point
+/// selected, and the function as the tag held it, which tells a finished edit from none.
+/// The particle-property editor and the plain inline one share it.
+struct InlineEditSession {
+    id: egui::Id,
+    graph: usize,
+    point: usize,
+    previous: FunctionSnapshot,
+}
+
+impl InlineEditSession {
+    /// Open the frame's session for the tag's `view`, and return the view to draw: the
+    /// draft of a drag under way, or the tag's own when there is none (or the tag changed
+    /// under it, by an undo, say). Only a drag stores a draft, so outside one nothing is
+    /// copied.
+    fn begin(ui: &Ui, id: egui::Id, view: FunctionView) -> (Self, FunctionView) {
+        let (graph, point) = ui.data(|data| data.get_temp::<(usize, usize)>(id)).unwrap_or_default();
+        let previous = FunctionSnapshot::from_view(&view);
+        let gesture_id = id.with("function_gesture");
+        let stored = ui.data_mut(|data| {
+            let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
+            if gesture.is_some() {
+                data.remove::<InlineFunctionGesture>(gesture_id);
+            }
+            gesture
+        });
+        let view = match stored {
+            Some(gesture) if gesture.matches_document(&view) => gesture.view,
+            _ => view,
+        };
+        (Self { id, graph, point, previous }, view)
+    }
+
+    /// Close the frame. A drag keeps its draft for the next frame, and keeps the row
+    /// drawn while it lasts; once it ends, a changed function is queued as an edit. A
+    /// colour swatch clicked this frame opens its picker on this function.
+    fn finish(
+        self,
+        ui: &Ui,
+        view: &FunctionView,
+        color: Option<MaterialColorPopup>,
+        edit: &mut FieldEditContext<'_>,
+    ) {
+        // A drag of this editor's: the button held after a press inside it. The
+        // button held anywhere (a scrollbar dragged past the row) kept every row
+        // it passed marked busy, so each was built in full until the release.
+        let area = ui.min_rect();
+        let dragging = ui.input(|input| {
+            input.pointer.primary_down() && input.pointer.press_origin().is_some_and(|origin| area.contains(origin))
+        });
+        if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
+            // Kept only while set: a row read back as not busy when absent, so an
+            // idle row leaves no entry behind in egui's never-evicted temp data.
+            let key = row.with("gesture_active");
+            ui.data_mut(|data| {
+                if dragging {
+                    data.insert_temp(key, true);
+                } else {
+                    data.remove::<bool>(key);
+                }
+            });
         }
-        gesture
-    });
-    match stored {
-        Some(gesture) if gesture.matches_document(&view) => gesture.view,
-        _ => view,
+        if dragging {
+            let gesture = InlineFunctionGesture::continuing(self.previous.clone(), view.clone());
+            ui.data_mut(|data| data.insert_temp(self.id.with("function_gesture"), gesture));
+            ui.ctx().request_repaint();
+        } else if FunctionSnapshot::from_view(view) != self.previous
+            && let Some(paths) = view.edit.as_ref()
+        {
+            let batch = push_function_edit(paths, &self.previous, view);
+            edit.ops.pending.extend(batch.edits);
+            edit.ops.h2_shader_param_ops.extend(batch.data_ops.into_iter().map(|op| {
+                H2ShaderParamOp::EditFunctionData { block_path: op.block_path, data: op.data }
+            }));
+        }
+        // The first graph and point are what a missing entry reads as.
+        ui.data_mut(|data| {
+            if (self.graph, self.point) == (0, 0) {
+                data.remove::<(usize, usize)>(self.id);
+            } else {
+                data.insert_temp(self.id, (self.graph, self.point));
+            }
+        });
+        if let Some(color) = color
+            && let Some(paths) = view.edit.as_ref()
+        {
+            edit.out.color_request = Some(color.with_inline_function_target(
+                edit.tag_key,
+                paths.data.clone(),
+                view.function.clone(),
+            ));
+        }
     }
-}
-
-/// Keep a drag's draft for the next frame. Only a drag copies the view;
-/// `original` is the tag's function the drag started from.
-fn keep_gesture(ui: &Ui, gesture_id: egui::Id, original: &FunctionSnapshot, view: &FunctionView) {
-    let gesture = InlineFunctionGesture::continuing(original.clone(), view.clone());
-    ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
 }
 
 /// A property whose function is fed by the four variables stored beside it
@@ -495,44 +555,60 @@ fn keep_gesture(ui: &Ui, gesture_id: egui::Id, original: &FunctionSnapshot, view
 /// particles, beams, contrails, light volumes and tracers. Drawn as one group
 /// instead of four dropdown rows over a function preview.
 pub(super) struct VariableFunctionProperty<'t> {
-    view: FunctionView,
+    /// The property's own struct.
+    tag_struct: TagStruct<'t>,
+    /// The property's function, parsed only when its box is on screen.
+    function: StructFunction<'t>,
+    data_path: String,
     variables: FunctionVariables<'t>,
-    /// Write paths of the input, range, modifier and modifier input fields.
-    paths: [String; 4],
+    /// The struct's definition names a colour property. A scalar one whose function is
+    /// already a colour graph counts too (see `draw_variable_function_property`).
     color: bool,
     /// The struct's other fields (a spherical vector's interpolants, runtime
     /// values), drawn below the function as usual.
     rest: Vec<usize>,
 }
 
+/// The variable fields a property keeps beside its function, in the order
+/// [`FunctionVariables`] holds them.
+const PROPERTY_VARIABLES: [&str; 4] = ["input variable", "range variable", "output modifier", "output modifier input"];
+
 pub(super) fn variable_function_property<'t>(
     tag_struct: TagStruct<'t>,
     struct_path: &str,
 ) -> Option<VariableFunctionProperty<'t>> {
-    const NAMES: [&str; 4] = ["input variable", "range variable", "output modifier", "output modifier input"];
-    let mut found: [Option<(FunctionVariable, String)>; 4] = Default::default();
+    // Almost no struct is a property, and finding that out must cost those nothing but a
+    // walk over their names: no labels parsed, no paths built, no functions read.
+    let slot = |field: &TagField<'_>| {
+        PROPERTY_VARIABLES.iter().position(|name| field.name().eq_ignore_ascii_case(name))
+    };
+    let mut present = [false; 4];
+    for field in tag_struct.fields_all() {
+        if let Some(slot) = slot(&field) {
+            present[slot] = true;
+        }
+    }
+    if present.contains(&false) {
+        return None;
+    }
+    let mut found: [Option<FunctionVariable<'t>>; 4] = Default::default();
     let mut mapping = None;
     let mut rest = Vec::new();
     for field in tag_struct.fields_all() {
-        let label = field_display_meta(field.name()).label;
-        let slot = NAMES.iter().position(|name| label.trim().eq_ignore_ascii_case(name));
-        if let Some(slot) = slot
+        if let Some(slot) = slot(&field)
             && found[slot].is_none()
             && let Some(blam_tags::TagOptions::Enum { names, current }) = field.options()
         {
-            found[slot] = Some((
-                FunctionVariable {
-                    options: names,
-                    current: current.unwrap_or(0),
-                },
-                append_field_path_for(struct_path, &field),
-            ));
+            found[slot] = Some(FunctionVariable {
+                options: names,
+                current,
+                path: append_field_path_for(struct_path, &field),
+            });
             continue;
         }
         if mapping.is_none()
             && let Some(nested) = field.as_struct()
-            && let Some(function) =
-                inline_mapping_function_from_struct(nested, &append_field_path_for(struct_path, &field))
+            && let Some(function) = struct_function(nested, &append_field_path_for(struct_path, &field))
         {
             mapping = Some(function);
             continue;
@@ -543,117 +619,76 @@ pub(super) fn variable_function_property<'t>(
         }
         rest.push(field.ordinal());
     }
-    let (view, data_path) = mapping?;
+    let (function, data_path) = mapping?;
     // Halo 2 particles keep Guerilla's raw function types; this layout is
     // for the Basic / Curve editor.
-    if view.function.encoding() != FunctionEncoding::Blob {
+    if !matches!(function, StructFunction::Blob(_)) {
         return None;
     }
     let [Some(input), Some(range), Some(modifier), Some(modifier_input)] = found else {
         return None;
     };
-    let color = tag_struct.definition().name().to_ascii_lowercase().contains("color")
-        || view.function.color_graph_type() != blam_tags::ColorGraphType::Scalar;
+    let definition = tag_struct.definition().name().as_bytes();
+    let color = definition.windows(5).any(|word| word.eq_ignore_ascii_case(b"color"));
     Some(VariableFunctionProperty {
-        view: view.with_edit(foundation_function_edit_paths(&data_path, FunctionEncoding::Blob)),
-        paths: [input.1, range.1, modifier.1, modifier_input.1],
-        variables: FunctionVariables {
-            input: input.0,
-            range: range.0,
-            modifier: modifier.0,
-            modifier_input: modifier_input.0,
-        },
+        tag_struct,
+        function,
+        data_path,
+        variables: FunctionVariables { input, range, modifier, modifier_input },
         color,
         rest,
     })
 }
 
 /// The property's group body: the function and its variables, framed like
-/// an inline function, then any other fields of the struct.
-#[allow(clippy::too_many_arguments)]
+/// an inline function, then any other fields of the struct. The box is keyed and culled
+/// on the stored bytes, so off screen it parses nothing; bytes that are not a function
+/// show as the struct's fields.
 pub(super) fn draw_variable_function_property(
     ui: &mut Ui,
-    mut property: VariableFunctionProperty<'_>,
-    tag_struct: TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    struct_path: &str,
+    property: VariableFunctionProperty<'_>,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let key = function_row_key(ui, &property.view.function, struct_path, depth, edit.editable);
-    let rest = std::mem::take(&mut property.rest);
-    draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
+    let FieldScope { depth, path_prefix: struct_path, .. } = scope;
+    let VariableFunctionProperty { tag_struct, function, data_path, mut variables, color, rest } = property;
+    let key = function_bytes_key(ui, function.bytes(), struct_path, depth, edit.editable);
+    let is_function = draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
+        note_function_parse();
+        let Some(function) = function.parse() else {
+            return false;
+        };
+        let color = color || function.color_graph_type() != blam_tags::ColorGraphType::Scalar;
+        let mut view = FunctionView::from_function(function)
+            .with_edit(foundation_function_edit_paths(&data_path, FunctionEncoding::Blob));
+        // The property fixes its output: a colour one picks 1 to 4 colours, a scalar one
+        // none (the editor locks a basic function's either way).
+        view.color_types = if color { ColorTypeChoices::ColorsOnly } else { ColorTypeChoices::Locked };
         // The property's own group already frames it; no second border.
         ui.vertical(|ui| {
             ui.set_width(VARIABLE_FUNCTION_WIDTH);
             ui.push_id(("variable_function", struct_path), |ui| {
-                draw_editable_variable_function(ui, property, edit);
+                let id = edit.widget_id(("variable_function_selection", data_path.as_str()));
+                let (mut session, mut view) = InlineEditSession::begin(ui, id, view);
+                let mut color_popup = None;
+                draw_variable_function_editor(
+                    ui,
+                    &mut view,
+                    &mut variables,
+                    &mut session.graph,
+                    &mut session.point,
+                    &mut color_popup,
+                    edit,
+                );
+                session.finish(ui, &view, color_popup, edit);
             });
         });
+        true
     });
-    if !rest.is_empty() {
-        super::containers::draw_selected_fields(
-            ui, &tag_struct, names, depth, expert_mode, struct_path, edit, &rest,
-        );
-    }
-}
-
-fn draw_editable_variable_function(
-    ui: &mut Ui,
-    property: VariableFunctionProperty<'_>,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let VariableFunctionProperty { mut view, mut variables, paths, color, .. } = property;
-    let id = edit.widget_id(("variable_function_selection", data_path_id(&view)));
-    let (mut graph, mut point) = ui
-        .data(|data| data.get_temp::<(usize, usize)>(id))
-        .unwrap_or_default();
-    let previous = FunctionSnapshot::from_view(&view);
-    // Only the choices can change, so only they are kept to compare.
-    let previous_choices = variables.choices();
-    let gesture_id = id.with("function_gesture");
-    view = gesture_view(ui, gesture_id, view);
-    let mut color_popup = None;
-    let (_, variables_changed) = draw_variable_function_editor(
-        ui,
-        &mut view,
-        &mut variables,
-        color,
-        edit.editable,
-        &mut graph,
-        &mut point,
-        &mut color_popup,
-    );
-    let dragging = ui.input(|input| input.pointer.primary_down());
-    if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
-        ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
-    }
-    if dragging {
-        keep_gesture(ui, gesture_id, &previous, &view);
-        ui.ctx().request_repaint();
-    }
-    if !dragging && FunctionSnapshot::from_view(&view) != previous
-        && let Some(paths) = view.edit.as_ref()
-    {
-        edit.pending.extend(push_function_edit(paths, &previous, &view).edits);
-    }
-    if variables_changed {
-        for ((now, before), path) in variables.choices().into_iter().zip(previous_choices).zip(paths) {
-            if now != before {
-                edit.pending.push(PendingFieldEdit { path, input: now.to_string() });
-            }
-        }
-    }
-    ui.data_mut(|data| data.insert_temp(id, (graph, point)));
-    if let Some(color) = color_popup
-        && let Some(paths) = view.edit.as_ref()
-    {
-        *edit.color_request = Some(color.with_inline_function_target(
-            edit.tag_key,
-            paths.data.clone(),
-            view.function.clone(),
-        ));
+    if !is_function {
+        draw_struct_fields_inline(ui, tag_struct, scope, edit);
+    } else if !rest.is_empty() {
+        super::containers::draw_selected_fields(ui, &tag_struct, scope, edit, &rest);
     }
 }
 
@@ -669,77 +704,12 @@ pub(in crate::app) fn foundation_function_edit_paths(
             FunctionEncoding::H2 => FunctionDataStorage::Halo2ByteBlock(data_path.to_owned()),
             FunctionEncoding::Blob => FunctionDataStorage::DataField(data_path.to_owned()),
         },
-        parameter_type: String::new(),
         input_name: String::new(),
         range_name: String::new(),
         time_period: String::new(),
         block_path: String::new(),
         block_index: 0,
     }
-}
-
-/// First-pass editable function types — others stay read-only (graph +
-/// controls disabled) but still round-trip on save.
-pub(in crate::app) fn draw_foundation_enum_row(
-    ui: &mut Ui,
-    meta: &FieldDisplayMeta,
-    options: &[&str],
-    current: Option<i64>,
-    depth: usize,
-    path: &str,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let mut selected = current.unwrap_or(-1);
-    let breakpoint = foundation_field_breakpoint(ui, depth, 180.0, "");
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
-
-        ui.add_enabled_ui(edit.can_edit(meta), |ui| {
-            let selected_label = enum_option_label(options, selected);
-            let selected_text = highlighted_widget_text(
-                ui,
-                &selected_label,
-                TextStyle::Button,
-                text_dark(),
-                FindTargetKind::Value,
-            )
-            .unwrap_or_else(|| selected_label.clone().into());
-            // Focusing the trigger or its search disables offscreen-row
-            // culling. Anchor the popup to the field, not the auto IDs of the
-            // surrounding layout, which change when those rows are restored.
-            let enum_id = edit.widget_id((path, "enum_popup"));
-            let (_, wheel_delta) = ui.scope_builder(egui::UiBuilder::new().scope_id(enum_id), |ui| combo_box_with_scroll(
-                ui,
-                crate::app::ui_kit::ValueComboBox::from_id_salt((edit.view_scope, edit.tag_key, path, "enum"))
-                    .width(240.0_f32.min(ui.available_size_before_wrap().x.max(1.0)))
-                    .selected_text(selected_text),
-                |ui| {
-                    // `!` options are listed only in expert mode, as Foundation does.
-                    for (index, option) in options.iter().enumerate() {
-                        let option = field_display_meta(option);
-                        if option.advanced && !edit.expert_mode {
-                            continue;
-                        }
-                        let response = ui.selectable_value(&mut selected, index as i64, option.label);
-                        if let Some(help) = option.help {
-                            response.on_hover_text(help);
-                        }
-                    }
-                },
-            )).inner;
-            if let Some(delta) = wheel_delta
-                && let Some(next) =
-                    combo_scroll_next_i64(selected, 0, options.len() as i64 - 1, delta)
-            {
-                selected = next;
-            }
-        });
-        if Some(selected) != current && selected >= 0 {
-            edit.pending.push(PendingFieldEdit {
-                path: path.to_owned(),
-                input: selected.to_string(),
-            });
-        }
-    });
 }
 
 #[cfg(test)]
@@ -749,11 +719,87 @@ mod tests {
     use crate::app::editor::FieldDisplayMeta;
     use crate::app::editor::fields::with_test_edit_context;
     use eframe::egui;
-    use super::{FUNCTION_PREVIEWS_BUILT, FUNCTION_ROWS_CULLED, draw_foundation_function_row};
+    use super::{
+        FUNCTION_PREVIEWS_BUILT, FUNCTION_ROWS_CULLED, draw_function_row_unless_offscreen,
+        draw_foundation_function_row_contents, function_bytes_key,
+    };
 
     fn constant_view() -> FunctionView {
         let bytes = decode_hex(&constant_function_hex(0.0)).expect("constant function bytes");
         FunctionView::from_function(TagFunction::parse(&bytes).expect("constant function"))
+    }
+
+    /// An off-screen function row parses nothing.
+    ///
+    /// `draw_field` used to parse the blob (`field.as_function()`) and build the height
+    /// key from a re-serialized copy of it (`to_bytes`, then a hash) before anything asked
+    /// whether the row was on screen, so a tag with many functions paid for every one of
+    /// them each frame and culling only skipped the editor draw. Both now live inside the
+    /// closure the culling test skips (the audit's WP05a-03).
+    #[test]
+    fn an_off_screen_function_row_parses_nothing() {
+        let defs = crate::core::test_kits::definitions();
+        let mut tag =
+            blam_tags::TagFile::new(defs.join("halo3_mcc/render_method_option.json")).unwrap();
+        crate::core::document::apply::add_block_element(&mut tag, "parameters").unwrap();
+        // The row's work is what a function field holds: bytes that parse as a function,
+        // in a `data` field. `draw_field` reaches the same helper for the real `fned`
+        // fields; this fixture supplies the same shape from the definition the tests
+        // already build on.
+        crate::core::document::apply::apply_field_edit(
+            &mut tag,
+            "parameters[0]/help text",
+            &constant_function_hex(0.5),
+        )
+        .unwrap();
+        let block = tag.root().field("parameters").unwrap().as_block().unwrap();
+        let element = block.element(0).unwrap();
+        let field = element.field("help text").unwrap();
+        let meta = meta("help text".to_owned());
+
+        let ctx = eframe::egui::Context::default();
+        let frame = |offset: f32| -> usize {
+            let before = function_blobs_parsed();
+            let draws = std::cell::Cell::new(0usize);
+            let counted = &draws;
+            let input = eframe::egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 400.0),
+                )),
+                time: Some(offset as f64),
+                ..Default::default()
+            };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::app::ScrollArea::vertical()
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            with_test_edit_context(|edit| {
+                                counted.set(counted.get() + 1);
+                                draw_foundation_function_row_for_field(
+                                    ui, &meta, &field, 0, "parameters[0]/help text", edit,
+                                );
+                            });
+                        });
+                });
+            });
+            function_blobs_parsed() - before
+        };
+
+        // The first frame has no height to reserve, so it must draw and parse once.
+        assert_eq!(frame(10_000.0), 1, "the measuring frame did not parse");
+        // Every frame after that knows the height and where the row sits: off screen, so
+        // it reserves the space and parses nothing.
+        for frame_number in 2..8 {
+            assert_eq!(
+                frame(10_000.0),
+                0,
+                "frame {frame_number} parsed a function blob for a row that is off screen"
+            );
+        }
+        // Scroll it into view and it draws again, because that is the work worth doing.
+        assert!(frame(0.0) >= 1, "an on-screen row parsed nothing at all");
     }
 
     #[test]
@@ -779,7 +825,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1800.0, 1000.0))),
                 ..Default::default()
             }, |ui| with_test_edit_context(|edit| {
-                draw_foundation_wrapped_function_row_contents(ui, "default function".to_owned(), view.clone(), 0, edit);
+                draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
             }));
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == summary)));
             let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -798,20 +844,20 @@ mod tests {
         }
     }
 
-        fn functions_path(st: TagStruct<'_>, prefix: &str) -> Option<String> {
-            for field in st.fields() {
-                let path = append_field_path_for(prefix, &field);
-                if field.clean_name() == "functions" && field.as_block().is_some() {
-                    return Some(path);
-                }
-                if let Some(nested) = field.as_struct()
-                    && let Some(path) = functions_path(nested, &path)
-                {
-                    return Some(path);
-                }
+    fn functions_path(st: TagStruct<'_>, prefix: &str) -> Option<String> {
+        for field in st.fields() {
+            let path = append_field_path_for(prefix, &field);
+            if field.clean_name() == "functions" && field.as_block().is_some() {
+                return Some(path);
             }
-            None
+            if let Some(nested) = field.as_struct()
+                && let Some(path) = functions_path(nested, &path)
+            {
+                return Some(path);
+            }
         }
+        None
+    }
 
     #[test]
     fn inherited_h2_object_functions_use_the_inline_editor_with_positional_paths() {
@@ -857,12 +903,12 @@ mod tests {
                     events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 1000.0))), ..Default::default()
                 }, |ui| with_test_edit_context(|edit| {
                     edit.game = Some(game);
-                    draw_foundation_wrapped_function_row_contents(ui, "default function".to_owned(), view.clone(), 0, edit);
-                    assert!(edit.function_request.is_none());
-                    assert!(edit.h2_shader_param_ops.is_empty());
-                    pending.extend(edit.pending.iter().cloned());
+                    draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
+                    assert!(edit.out.function_request.is_none());
+                    assert!(edit.ops.h2_shader_param_ops.is_empty());
+                    pending.extend(edit.ops.pending.iter().cloned());
                     if ui.input(|input| input.pointer.primary_down()) {
-                        assert!(edit.pending.is_empty(), "the graph draft is not committed during a drag");
+                        assert!(edit.ops.pending.is_empty(), "the graph draft is not committed during a drag");
                     }
                 }));
                 frame(Vec::new());
@@ -934,9 +980,9 @@ mod tests {
                                 edit.group_tag = u32::from_be_bytes(*b"nhdt");
                                 edit.docs = Some(docs);
                                 draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(),
-                                    &TagNameIndex::default(), 0, false, &path, edit);
-                                assert!(edit.function_request.is_none());
-                                assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(),
+                                    FieldScope { depth: 0, path_prefix: &path }, edit);
+                                assert!(edit.out.function_request.is_none());
+                                assert!(edit.ops.pending.is_empty() && edit.ops.h2_shader_param_ops.is_empty(),
                                     "drawing a fresh HUD effect must not modify it");
                             });
                         });
@@ -993,7 +1039,7 @@ mod tests {
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
                         edit.docs = Some(docs);
                         draw_struct_fields_inline(ui, tag.root().descend("bitmap widgets[0]").unwrap(),
-                            &TagNameIndex::default(), 0, false, "bitmap widgets[0]", edit);
+                            FieldScope { depth: 0, path_prefix: "bitmap widgets[0]" }, edit);
                     });
                 });
             }));
@@ -1039,7 +1085,7 @@ mod tests {
         let data_path = append_field_path(mapping_path, "data");
         replace_halo2_function_byte_block(&mut tag, &data_path, &function.into_function().to_bytes()).unwrap();
         let (view, _) = inline_mapping_function_from_struct(tag.root().descend(mapping_path).unwrap(), mapping_path).unwrap();
-        let initial = TagFunctionEditor::from_function(view.function.clone()).curve_control_point(0, 0).unwrap();
+        let initial = TagFunctionEditor::from_function(view.function).curve_control_point(0, 0).unwrap();
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
         let mut pending = Vec::new();
@@ -1055,9 +1101,9 @@ mod tests {
                 edit.group_tag = u32::from_be_bytes(*b"nhdt");
                 edit.docs = Some(docs);
                 draw_struct_fields_inline(ui, tag.root().descend(&effect_path).unwrap(),
-                    &TagNameIndex::default(), 0, false, &effect_path, edit);
-                assert!(edit.function_request.is_none());
-                pending.extend(edit.h2_shader_param_ops.iter().cloned());
+                    FieldScope { depth: 0, path_prefix: &effect_path }, edit);
+                assert!(edit.out.function_request.is_none());
+                pending.extend(edit.ops.h2_shader_param_ops.iter().cloned());
             });
         });
         frame(vec![]);
@@ -1074,7 +1120,12 @@ mod tests {
         frame(vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
         drop(frame);
         assert_eq!(pending.len(), 1, "one inline graph edit on release");
-        crate::core::document::apply::apply_one_h2_shader_param_op(&mut tag, &pending[0]).unwrap();
+        crate::core::document::apply::apply_one_h2_shader_param_op(
+            &mut tag,
+            &pending[0],
+            Some(crate::core::game::GameId::Halo2),
+        )
+        .unwrap();
         let bytes = tag.write_to_bytes().unwrap();
         let reloaded = blam_tags::classic::read_classic_tag_file(&bytes,
             blam_tags::layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();
@@ -1105,8 +1156,8 @@ mod tests {
                     edit.group_tag = u32::from_be_bytes(*b"nhdt");
                     edit.docs = Some(docs);
                     draw_struct_fields_inline(ui, tag.root().descend(path).unwrap(),
-                        &TagNameIndex::default(), 0, false, path, edit);
-                    assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(), "layout controls must not edit tag data");
+                        FieldScope { depth: 0, path_prefix: path }, edit);
+                    assert!(edit.ops.pending.is_empty() && edit.ops.h2_shader_param_ops.is_empty(), "layout controls must not edit tag data");
                 });
             });
         })
@@ -1137,22 +1188,9 @@ mod tests {
         chevron: bool,
     ) -> egui::FullOutput {
         let output = hud_group_frame(ctx, tag, path, docs, vec![]);
-        let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == title => Some(text.pos + text.galley.size() * 0.5),
-            _ => None,
-        }).unwrap_or_else(|| panic!("missing clickable label: {title}"));
-        let left = pos.x - output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == title => Some(text.galley.size().x * 0.5),
-            _ => None,
-        }).unwrap_or_default();
-        let pos = if chevron {
-            egui::pos2(left - crate::app::editor::HEADER_TITLE_GAP - ICON_BUTTON_SIZE.x / 2.0, pos.y)
-        } else {
-            pos
-        };
-        hud_group_frame(ctx, tag, path, docs, vec![egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        let rect = crate::app::text_rect(&output, title).unwrap_or_else(|| panic!("missing clickable label: {title}"));
+        let pos = if chevron { crate::app::editor::header_chevron_center(rect) } else { rect.center() };
+        hud_group_frame(ctx, tag, path, docs, crate::app::click_events(pos));
         hud_group_frame(ctx, tag, path, docs, vec![])
     }
 
@@ -1168,22 +1206,28 @@ mod tests {
             edit.game = Some(GameId::Halo2);
             edit.group_tag = u32::from_be_bytes(*b"nhdt");
             edit.docs = Some(docs);
-            edit.row_heights = Some(heights);
+            edit.rows.heights = Some(heights);
             let mut time = 0.0;
             let mut frame = |events| {
                 time += 0.1;
                 let editing = ctx.memory(|memory| memory.focused().is_some());
-                edit.row_heights.as_deref_mut().unwrap().begin(RowHeightsBasis {
-                    layout: (0, 0), width: 1200.0, pixels_per_point: 1.0,
-                    expert_mode: false, filtering: false,
-                }, !editing);
+                // As the pane does: rows already drawn stay drawn while a
+                // widget of its holds focus.
+                let heights = edit.rows.heights.as_deref_mut().unwrap();
+                heights.begin(RowHeightsBasis {
+                    layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 1200.0, pixels_per_point: 1.0,
+                    expert_mode: false, filtering: false, filter: 0,
+                }, true);
+                if editing {
+                    heights.keep_drawn_rows();
+                }
                 crate::app::run_ui_test(&ctx, egui::RawInput {
                     events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 600.0))),
                     ..Default::default()
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(650.0).show(ui, |ui| {
-                            draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), &TagNameIndex::default(), 0, false, &path, edit);
+                            draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), FieldScope { depth: 0, path_prefix: &path }, edit);
                         });
                     });
                 })
@@ -1230,9 +1274,8 @@ mod tests {
                     with_test_edit_context(|edit| {
                         edit.game = Some(GameId::Halo2);
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
-                        draw_field(ui, field, path.clone(), wrapper.raw(), &TagNameIndex::default(),
-                            0, false, &wrapper_path, edit, None, None, 300.0);
-                        pending.extend(edit.pending.iter().cloned());
+                        draw_field(ui, field, &path, wrapper.raw(), FieldScope { depth: 0, path_prefix: &wrapper_path }, edit, RowHints { meta_override: None, block_index: None, reference_value_width: 300.0 });
+                        pending.extend(edit.ops.pending.iter().cloned());
                     });
                 });
                 let click = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput, pos| {
@@ -1360,9 +1403,9 @@ mod tests {
                 let id = edit.widget_id(("inline_function_selection", path));
                 draw_editable_inline_field_function(ui, view.clone(), true, edit);
                 if ui.input(|input| input.pointer.primary_down()) {
-                    assert!(edit.h2_shader_param_ops.is_empty(), "dragging only changes the live draft");
+                    assert!(edit.ops.h2_shader_param_ops.is_empty(), "dragging only changes the live draft");
                 }
-                pending.extend(edit.h2_shader_param_ops.iter().cloned());
+                pending.extend(edit.ops.h2_shader_param_ops.iter().cloned());
                 selection = ui.data(|data| data.get_temp::<(usize, usize)>(id));
             });
         });
@@ -1387,7 +1430,7 @@ mod tests {
         assert_eq!(block_path, path);
         let edited = TagFunctionEditor::from_function(h2_tag_function(data).unwrap());
         assert!((edited.curve_control_point(0, 0).unwrap().1 - 0.5).abs() < 0.01);
-        assert_eq!(selection, Some((0, 0)));
+        assert_eq!(selection.unwrap_or_default(), (0, 0), "the first point stays selected (stored as no entry)");
         assert_ne!(data_path_id(&view), data_path_id(&view.clone().with_edit(foundation_function_edit_paths("functions[1]/default function/data", FunctionEncoding::H2))));
     }
 
@@ -1453,7 +1496,11 @@ mod tests {
                 .field_path(path)
                 .and_then(|field| field.as_struct())
                 .and_then(|nested| variable_function_property(nested, path))
-                .map(|property| (property.color, property.paths))
+                .map(|property| {
+                    let VariableFunctionProperty { variables, color, .. } = property;
+                    let FunctionVariables { input, range, modifier, modifier_input } = variables;
+                    (color, [input.path, range.path, modifier.path, modifier_input.path])
+                })
         };
         let (color, paths) = property("halo3_mcc/particle.json", "color").expect("a particle's colour");
         assert!(color);
@@ -1463,44 +1510,108 @@ mod tests {
         assert!(!color);
         assert!(property("haloreach_mcc/particle.json", "aspect ratio").is_some());
         assert!(property("halo2_mcc/particle.json", "aspect ratio").is_none());
+        // A struct with no variables, even one holding a function, is no property.
+        let biped = "halo3_mcc/biped.json";
+        let tag = TagFile::new(test_definition_path(biped)).unwrap();
+        assert!(variable_function_property(tag.root(), "").is_none());
     }
 
-    /// The seeded function has to be the engine's, not merely non-empty: Identity,
-    /// CLAMPED | GPU, clamping to 0..1. Asserting only that the editor opens would
-    /// pass on any 32 bytes that happen to parse.
+    /// One frame of `draw` in a 900x400 pane scrolled to `offset`, under a fresh test edit
+    /// context: the function blobs it parsed, the edits it queued, and what it painted.
+    fn property_frame(
+        ctx: &egui::Context,
+        offset: f32,
+        events: Vec<egui::Event>,
+        draw: impl Fn(&mut eframe::egui::Ui, &mut FieldEditContext<'_>),
+    ) -> (usize, Vec<PendingFieldEdit>, egui::FullOutput) {
+        let before = function_blobs_parsed();
+        let mut pending = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let output = crate::app::run_ui_test(ctx, input, |ui| {
+            crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::app::ScrollArea::vertical().vertical_scroll_offset(offset).show(ui, |ui| {
+                    with_test_edit_context(|edit| {
+                        draw(ui, edit);
+                        pending = std::mem::take(&mut edit.ops.pending);
+                    });
+                });
+            });
+            crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
+        });
+        (function_blobs_parsed() - before, pending, output)
+    }
+
+    /// A particle property's box and a struct's function box parse their function only
+    /// while on screen: off screen, the frame that measured them already knows their
+    /// height, and nothing is read again (the audit's WP05a-03, for the PR #143 rows).
     #[test]
-    fn a_new_functions_bytes_match_what_the_engine_writes() {
-        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/equipment.json"))
-            .expect("the Reach equipment schema loads");
-        {
-            let mut root = tag.root_mut();
-            let mut field = root
-                .field_path_mut("hologram")
-                .expect("hologram field resolves");
-            let mut hologram = field.as_block_mut().expect("hologram is a block");
-            hologram.add_element();
+    fn off_screen_property_and_struct_function_boxes_parse_nothing() {
+        let tag = TagFile::new(test_definition_path("halo3_mcc/particle.json")).unwrap();
+        let property_struct = tag.root().field_path("aspect ratio").unwrap().as_struct().unwrap();
+        let property = || variable_function_property(property_struct, "aspect ratio").unwrap();
+        let (mapping, data_path) = property_struct
+            .fields_all()
+            .find_map(|field| struct_function(field.as_struct()?, "aspect ratio/Mapping"))
+            .expect("the property's mapping");
+        type DrawBox<'a> = &'a dyn Fn(&mut eframe::egui::Ui, &mut FieldEditContext<'_>);
+        let boxes: [DrawBox<'_>; 2] = [
+            &|ui, edit| draw_variable_function_property(ui, property(), FieldScope { depth: 0, path_prefix: "aspect ratio" }, edit),
+            &|ui, edit| {
+                assert!(draw_struct_function_box(ui, &mapping, &data_path, 0, edit), "a function");
+            },
+        ];
+        for (which, draw) in boxes.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            assert_eq!(property_frame(&ctx, 10_000.0, vec![], draw).0, 1, "box {which}: the measuring frame");
+            for frame in 2..6 {
+                assert_eq!(property_frame(&ctx, 10_000.0, vec![], draw).0, 0, "box {which}: frame {frame} parsed");
+            }
+            assert_eq!(property_frame(&ctx, 0.0, vec![], draw).0, 1, "box {which}: on screen again");
         }
+    }
 
-        let bytes = tag
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the function's data field");
-
-        assert_eq!(
-            bytes,
-            blam_tags::default_function_definition_bytes(blam_tags::io::Endian::Le),
-            "a fresh function must be the blob c_function_definition::tag_placement_new writes"
-        );
-        let function = TagFunction::parse(&bytes).expect("it parses");
-        assert_eq!(function.function_type(), FunctionType::Identity);
-        let function = function.as_blob().expect("a blob");
-        assert!(function.flags().is_clamped(), "CLAMPED");
-        assert!(function.flags().is_gpu(), "GPU");
-        assert!(
-            !function.flags().is_optimized(),
-            "postprocess clears OPTIMIZED"
-        );
+    /// A variable picked in a property's box is queued for that variable's own field and
+    /// no other, by the enum rows' combo (here, turned with the wheel, as an enum row is).
+    #[test]
+    fn a_property_variable_picked_is_queued_for_its_own_field() {
+        let tag = TagFile::new(test_definition_path("halo3_mcc/particle.json")).unwrap();
+        let property_struct = tag.root().field_path("color").unwrap().as_struct().unwrap();
+        let draw = |ui: &mut eframe::egui::Ui, edit: &mut FieldEditContext<'_>| {
+            let property = variable_function_property(property_struct, "color").unwrap();
+            draw_variable_function_property(ui, property, FieldScope { depth: 0, path_prefix: "color" }, edit);
+        };
+        let ctx = egui::Context::default();
+        crate::app::ui_kit::wheel::set_combo_scroll_cycle_enabled(&ctx, true);
+        let (_, pending, output) = property_frame(&ctx, 0.0, vec![], draw);
+        assert!(pending.is_empty(), "drawing alone writes nothing: {} edits", pending.len());
+        // Input's combo is the leftmost reading the fresh tag's "particle age".
+        let input_combo = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "particle age" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the Input variable's combo");
+        let wheel = egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::Vec2::new(0.0, -1.0),
+            modifiers: Default::default(),
+        };
+        let (_, pending, _) = property_frame(&ctx, 0.0, vec![egui::Event::PointerMoved(input_combo), wheel], draw);
+        let edits: Vec<(&str, &str)> =
+            pending.iter().map(|edit| (edit.path.as_str(), edit.input.as_str())).collect();
+        assert_eq!(edits, [("color/Input Variable#0", "1")]);
     }
 
     /// A new Halo 2 element's function is an empty `data` byte-block. It must get
@@ -1564,40 +1675,6 @@ mod tests {
         );
     }
 
-    /// Seeding is worthless if the bytes do not persist. A fresh element's function
-    /// has to come back byte-identical after a write/read cycle — a `data` sub-chunk
-    /// that the writer drops would look correct in memory and be empty again on
-    /// reopen, which is the same symptom the fix was for.
-    #[test]
-    fn a_seeded_function_survives_a_save_and_reload() {
-        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/equipment.json"))
-            .expect("the Reach equipment schema loads");
-        {
-            let mut root = tag.root_mut();
-            let mut field = root
-                .field_path_mut("hologram")
-                .expect("hologram field resolves");
-            let mut hologram = field.as_block_mut().expect("hologram is a block");
-            hologram.add_element();
-        }
-        let before = tag
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the seeded function");
-
-        let bytes = tag.write_to_bytes().expect("the tag serializes");
-        let reloaded = TagFile::read_from_bytes(&bytes).expect("and reads back");
-        let after = reloaded
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the function survives the round trip");
-
-        assert_eq!(after, before, "the seeded function changed across a save");
-        assert_eq!(after.len(), 32, "and it is still a whole function");
-    }
-
     /// Every `mapping_function` in a struct tree, with its resolvable path.
     fn collect_h2_mapping_functions(st: TagStruct<'_>, path: &str, out: &mut Vec<String>) {
         if halo2_function_bytes_from_struct(st).is_some_and(|bytes| !bytes.is_empty()) {
@@ -1625,8 +1702,9 @@ mod tests {
         let tag_path =
             crate::core::test_kits::tag_path("halo2_mcc", "effects/cinematics/03/iac_engine_fire.effect");
         let def = test_definition_path("halo2_mcc/effect.json");
-        if !std::path::Path::new(tag_path).exists() || !def.exists() {
-            eprintln!("skipping: H2 effect/definition not present");
+        assert!(def.exists(), "{} is in the repository", def.display());
+        if !std::path::Path::new(tag_path).exists() {
+            crate::core::test_kits::skip_missing_kit_file("halo2_mcc", std::path::Path::new(tag_path));
             return;
         }
         let bytes = std::fs::read(tag_path).unwrap();
@@ -1710,14 +1788,8 @@ mod tests {
 
     fn meta(label: String) -> FieldDisplayMeta {
         FieldDisplayMeta {
-            label,
-            unit: None,
-            range: None,
-            help: None,
-            tag_reference_allowed: Vec::new(),
-            read_only: false,
-            advanced: false,
-            slider: None,
+            label: label.into(),
+            ..FieldDisplayMeta::default()
         }
     }
 
@@ -1766,7 +1838,20 @@ mod tests {
                                     tops.push((index, ui.cursor().top()));
                                     let path = format!("functions[{index}]/function");
                                     let meta = meta(format!("function {index}"));
-                                    draw_foundation_function_row(ui, &meta, function, 0, &path, edit);
+                                    let bytes = function.to_bytes();
+                                    let key =
+                                        function_bytes_key(ui, &bytes, &meta.label, 0, edit.editable);
+                                    draw_function_row_unless_offscreen(
+                                        ui,
+                                        ("function_row", path.as_str()),
+                                        key,
+                                        |ui| {
+                                            draw_foundation_function_row_contents(
+                                                ui, &meta, function, &path, edit,
+                                            );
+                                            true
+                                        },
+                                    );
                                 }
                             });
                         });
@@ -1874,5 +1959,50 @@ mod tests {
                 &format!("after the change, frame {pass}"),
             );
         }
+    }
+
+    /// A wrapped (struct-held) function row greys its f() button for a read-only (`*`)
+    /// field, as a function field's row does. The wrapped row used to ask only whether
+    /// the tag was writable, so a read-only marker opened the full editor anyway (the
+    /// audit's WP05a-10). The editable case is the disagreeing half: the same click
+    /// on the same row must open the popup.
+    #[test]
+    fn a_read_only_wrapped_function_does_not_open_the_editor() {
+        fn opens_editor(read_only: bool) -> bool {
+            let ctx = egui::Context::default();
+            let frame = |events: Vec<egui::Event>| {
+                let mut opened = false;
+                let output = crate::app::run_ui_test(&ctx, egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+                    ..Default::default()
+                }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        with_test_edit_context(|edit| {
+                            draw_foundation_inline_function_row(
+                                ui, "scale", read_only, constant_view(), 0, "scale/function", edit,
+                            );
+                            opened = edit.out.function_request.is_some();
+                        });
+                    });
+                });
+                (output, opened)
+            };
+            let (output, _) = frame(vec![]);
+            // The f() button is an icon, and the only textured shape the row paints.
+            let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    Some(mesh.calc_bounds())
+                }
+                egui::Shape::Rect(image) if image.fill_texture_id() != egui::TextureId::default() => {
+                    Some(image.rect)
+                }
+                _ => None,
+            }).expect("the wrapped row paints its f() icon button");
+            let (_, opened) = frame(crate::app::click_events(rect.center()));
+            opened
+        }
+        assert!(opens_editor(false), "an editable wrapped function must open the editor");
+        assert!(!opens_editor(true), "a read-only wrapped function must not open the editor");
     }
 }

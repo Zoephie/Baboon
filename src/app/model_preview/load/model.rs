@@ -1,10 +1,10 @@
 //! Model tags: the render model a `.model` names, its variants and instance groups, and its overlay shaders.
 
-use super::super::{
-    ModelPreviewData, RenderModelPreview, TagEntry, TagEntryLocation, TagFile, TagNameIndex,
-    TagSource, file_entry_key, group_tag_to_extension, model_preview_data, read_entry,
-    resolve_tag_path,
+use crate::app::{
+    model_preview::data::{ModelPreviewData, RenderModelPreview, model_preview_data}, TagEntry,
+    TagEntryLocation, TagNameIndex, file_entry_key, read_entry,
 };
+use blam_tags::{TagFile, paths::{group_tag_to_extension, resolve_tag_path}};
 use super::render_model::build_render_preview_at;
 use super::variants::{read_model_variants, read_variant_instances};
 use super::{TagReader, add_overlay_shaders, feature_into};
@@ -20,7 +20,8 @@ pub(super) fn load_model(
     detail_level: Option<usize>,
 ) -> Result<ModelPreviewData, String> {
     let (render_entry, normalized, render_tag) = read_model_render(model_tag, names, reader)?;
-    let mut preview = build_render_preview_at(&render_tag, detail_level)?;
+    let game = reader.and_then(|reader| reader.source.game());
+    let mut preview = build_render_preview_at(&render_tag, game, detail_level)?;
     if preview.batches.is_empty() {
         return Err("Referenced render_model has no previewable draw batches.".to_owned());
     }
@@ -49,7 +50,7 @@ pub(super) fn load_model(
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {
-            super::super::weapons::variants::attach_variant_objects(
+            crate::app::model_preview::weapons::variants::attach_variant_objects(
                 reader, model_tag, variants, preview,
             )
         };
@@ -77,14 +78,16 @@ pub(super) fn read_model_render(
     if rel_path.trim().is_empty() {
         return Err("This model tag has an empty render model reference.".to_owned());
     }
-    let Some(TagSource::LooseFolder { root, .. }) = reader.map(|reader| &reader.source) else {
+    let Some((reader, root)) =
+        reader.and_then(|reader| Some((reader, reader.source.loose_root()?)))
+    else {
         return Err("Render model preview requires a loaded loose-folder editing kit.".to_owned());
     };
     let extension = names
         .name_for(group_tag)
         .or_else(|| group_tag_to_extension(group_tag))
         .unwrap_or("render_model");
-    let mut normalized = rel_path.to_owned();
+    let mut normalized = rel_path;
     if let Some(stripped) = normalized.strip_suffix(&format!(".{extension}")) {
         normalized = stripped.to_owned();
     }
@@ -99,10 +102,10 @@ pub(super) fn read_model_render(
         key: file_entry_key(&path),
         display_path: format!("{normalized}.{extension}"),
         group_tag,
-        group_name: names.name_for(group_tag).map(str::to_owned),
+        group_name: crate::core::source::indexed_group_name(names, group_tag),
         location: TagEntryLocation::LooseFile(path),
     };
     let render_tag =
-        read_entry(&reader.unwrap().source, &render_entry).map_err(|error| error.to_string())?;
+        read_entry(&reader.source, &render_entry).map_err(|error| error.to_string())?;
     Ok((render_entry, normalized, render_tag))
 }

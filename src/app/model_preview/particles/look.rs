@@ -1,6 +1,6 @@
 //! A particle's look: billboard, albedo and lighting, its frames and mesh, and how it is read.
 
-use super::super::TagReader;
+use crate::app::model_preview::load::TagReader;
 use super::emitter::ParticleTrigger;
 use super::property::ParticleProperty;
 use super::rules::{MOST_FRAMES, ParticleRules, still_particles_move};
@@ -268,7 +268,7 @@ fn read_frames(
 ) -> (Vec<[f32; 4]>, [f32; 4]) {
     let tag = parameter(shader, "base_map")
         .and_then(|base| base.read_tag_ref_path("bitmap"))
-        .and_then(|path| reader.load(&path, "bitmap", b"bitm").ok());
+        .and_then(|path| reader.load(&path, "bitmap", *b"bitm").ok());
     let Some(tag) = tag else {
         return (
             vec![[0.0, 0.0, 1.0, 1.0]],
@@ -276,6 +276,13 @@ fn read_frames(
         );
     };
     plate_frames(&tag, first, offset, start, one_shot)
+}
+
+/// The sprite a starting frame `start` (a fraction of `count`) lands on,
+/// wrapped into `0..len`. A negative start counts back from the end, so it is
+/// wrapped as a signed number rather than cast to a huge index first.
+pub(super) fn starting_sprite(count: usize, start: f32, len: usize) -> usize {
+    ((count as f32 * start).floor() as i64).rem_euclid(len.max(1) as i64) as usize
 }
 
 /// [`read_frames`] from the plate itself.
@@ -297,7 +304,7 @@ pub(in crate::app::model_preview) fn plate_frames(
             sprites.len()
         };
         if count > 0 {
-            let sprite = &sprites[(count as f32 * start).floor() as i32 as usize % sprites.len()];
+            let sprite = &sprites[starting_sprite(count, start, sprites.len())];
             rect = sprite.rect();
             center = sprite.registration_point;
         }
@@ -335,13 +342,16 @@ pub(in crate::app::model_preview) fn plate_aspect(plate: &BitmapDefinition) -> f
     })
 }
 
-/// A `particle_model`'s meshes, each a triangle list.
+/// A `particle_model`'s meshes, each a triangle list, or why there are none.
 fn read_particle_mesh(
     reader: &TagReader,
     path: &str,
-) -> Option<Vec<Vec<blam_tags::ParticleVertex>>> {
-    let tag = reader.load(path, "particle_model", b"pmdf").ok()?;
-    let meshes = blam_tags::particle_model_meshes(&tag, "particle_model").ok()?;
+) -> Result<Vec<Vec<blam_tags::ParticleVertex>>, String> {
+    let tag = reader
+        .load(path, "particle_model", *b"pmdf")
+        .map_err(|error| error.to_string())?;
+    let meshes =
+        blam_tags::particle_model_meshes(&tag, "particle_model").map_err(|error| error.to_string())?;
     let triangles = |mesh: &blam_tags::ParticleObjectMesh| {
         mesh.indices
             .iter()
@@ -353,34 +363,61 @@ fn read_particle_mesh(
         .map(triangles)
         .filter(|mesh: &Vec<_>| !mesh.is_empty())
         .collect();
-    (!meshes.is_empty()).then_some(meshes)
+    if meshes.is_empty() {
+        return Err("it has no triangles".to_owned());
+    }
+    Ok(meshes)
 }
 
 pub(super) fn read_look(reader: &TagReader, path: &str) -> Option<ParticleLook> {
-    let tag = reader.load(path, "particle", b"prt3").ok()?;
+    let tag = reader.load(path, "particle", *b"prt3").ok()?;
     let root = tag.root();
-    let model = match root
+    // A model that will not read draws the particle as quads, said in the
+    // panel's notes rather than dropping the system unexplained.
+    let model_path = root
         .read_tag_ref_path("Model")
-        .filter(|model| !model.is_empty())
-    {
-        Some(model) => Some(read_particle_mesh(reader, &model)?),
-        None => None,
-    };
+        .filter(|model| !model.is_empty());
+    let model = model_path.as_deref().and_then(|model| {
+        read_particle_mesh(reader, model)
+            .map_err(|error| {
+                reader.note(format!(
+                    "particle {path}: model {model} not read, drawn as quads: {error}"
+                ))
+            })
+            .ok()
+    });
     let rules = ParticleRules::of(reader.source.game());
     let material = match rules.read_material {
         Some(read_material) => {
-            // The GPU draws a model's strip whole, variant by variant.
-            let strip = match root
-                .read_tag_ref_path("Model")
-                .filter(|model| !model.is_empty())
-            {
-                Some(path) => {
-                    let tag = reader.load(&path, "particle_model", b"pmdf").ok()?;
-                    Some(blam_tags::particle_model_strip(&tag).ok()?)
+            // The GPU draws a model's strip whole, variant by variant; a
+            // model that did not read draws as quads, with no strip.
+            let strip = match model_path.as_deref().filter(|_| model.is_some()) {
+                Some(model_path) => {
+                    let strip = reader
+                        .load(model_path, "particle_model", *b"pmdf")
+                        .map_err(|error| error.to_string())
+                        .and_then(|tag| {
+                            blam_tags::particle_model_strip(&tag).map_err(|error| error.to_string())
+                        });
+                    match strip {
+                        Ok(strip) => Some(strip),
+                        Err(error) => {
+                            reader.note(format!(
+                                "particle {path}: model {model_path}'s strip not read: {error}"
+                            ));
+                            return None;
+                        }
+                    }
                 }
                 None => None,
             };
-            Some(read_material(reader, root, strip.as_ref()).ok()?)
+            match read_material(reader, root, strip.as_ref()) {
+                Ok(material) => Some(material),
+                Err(error) => {
+                    reader.note(format!("particle {path}: material not drawn: {error}"));
+                    return None;
+                }
+            }
         }
         None => None,
     };
@@ -521,4 +558,54 @@ pub(super) fn used_states_of(properties: &[ParticleProperty]) -> u32 {
     properties
         .iter()
         .fold(0, |used, property| used | property.used_states())
+}
+
+#[cfg(test)]
+impl ParticleLook {
+    /// A `.particle` with nothing configured: enough for a test that steps a system and asks
+    /// what the frame's function values did to it, and nothing else -- it draws no quad, has
+    /// no bitmap and reads no property beyond a constant. There is no such thing as a default
+    /// look in a real tag, which is why this is `for_test` rather than `Default`.
+    pub(crate) fn for_test() -> Self {
+        let property = || ParticleProperty::fixed(1.0).expect("a constant property");
+        Self {
+            dies_at_rest: false,
+            still_moves: false,
+            billboard: Billboard::ScreenFacing,
+            flip_u: false,
+            flip_v: false,
+            random_rotation: false,
+            intensity_fades: false,
+            one_shot: false,
+            backwards: false,
+            attachments: Vec::new(),
+            any_attachments: false,
+            carried_systems: None,
+            death_scaled_by_speed: false,
+            model: None,
+            vertical: false,
+            dies_on_ground: false,
+            tint_from_lightmap: false,
+            double_sided: false,
+            edge_fade: None,
+            blur_aspect: None,
+            curvature: 1.0,
+            corner: [0.0; 4],
+            frames: Vec::new(),
+            sequences: Vec::new(),
+            aspect: property(),
+            color: property(),
+            intensity: property(),
+            alpha: property(),
+            frame: property(),
+            rate: property(),
+            palette: property(),
+            shader: Arc::new(SpriteShader::blank()),
+            material: None,
+            exposed: false,
+            later_look: false,
+            cheap: false,
+            used_states: 0,
+        }
+    }
 }

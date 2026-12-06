@@ -1,10 +1,12 @@
 //! The model shaders' passes (`soso`, `senv`).
 
-use super::animation::{CeModelAnimation, DETAIL_FUNCTIONS, color_channel, read_model_animation};
+use super::animation::{CeModelAnimation, color_channel, read_model_animation};
+use super::options::{CeDetailFunction, CeDetailMask};
+use crate::app::model_preview::ce::options::CeOption;
 use super::base::{
     ALPHA_REFERENCE, AMBIENT, COMMON_FILE, FIRST_LIGHT_COLOR, FIRST_LIGHT_DIRECTION, GREY,
     REFLECTION_TINT, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, WHITE, flat,
-    option_index, read_shader_source, shader_directory, source_error, texture,
+    read_shader_source, shader_directory, source_error, texture,
 };
 use super::transparent::MODEL_DECAL_DEPTH_BIAS;
 use super::{
@@ -12,13 +14,15 @@ use super::{
     Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION, PassAnimation, SamplerKind, TagReader,
     TranslatedFxShader, translate_fx,
 };
+use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
-/// `model_common.h` translated, or `None` where the kit has no shaders.
+/// `model_common.h` translated.
 pub(in crate::app::model_preview) type CeModelCommon = Arc<TranslatedFxShader>;
 
-/// The kit's `shaders/fx` folder, beside `tags`.
+/// `model_common.h` from the kit's `shaders\fx` folder, under the kit root,
+/// or why it can't be.
 pub(super) fn read_common(reader: &TagReader) -> Result<CeModelCommon, String> {
     let directory = shader_directory(reader)
         .ok_or_else(|| "the shader source is read from an editing kit's folder".to_owned())?;
@@ -37,8 +41,8 @@ struct ReflectionColor {
 /// What `ShaderModel` is called with and fed, whichever group asked.
 struct ModelPass<'a> {
     environment: bool,
-    detail_mask: i32,
-    detail_function: i32,
+    detail_mask: CeDetailMask,
+    detail_function: CeDetailFunction,
     detail_before_reflection: bool,
     alpha_test: bool,
     decal: bool,
@@ -74,8 +78,8 @@ fn build_passes(pass: ModelPass<'_>) -> Vec<Dx9DrawPass> {
     let fragment = common.entry(&format!(
         "ShaderModel(i, {}, {}, {}, {}, false)",
         i32::from(pass.environment),
-        pass.detail_mask,
-        pass.detail_function,
+        pass.detail_mask.number(),
+        pass.detail_function.number(),
         pass.detail_before_reflection,
     ));
     let depth = Dx9Depth {
@@ -185,44 +189,47 @@ pub(super) const LAYER_GROUPS: [(&str, &[u8; 4]); 3] = [
     ("shader_transparent_chicago_extended", b"scex"),
 ];
 
+/// The transparent shaders drawn alone, with no extra layers of their own.
+pub(super) const SINGLE_GROUPS: [(&str, &[u8; 4]); 4] = [
+    ("shader_transparent_glass", b"sgla"),
+    ("shader_transparent_meter", b"smet"),
+    ("shader_transparent_water", b"swat"),
+    ("shader_transparent_plasma", b"spla"),
+];
+
+/// The extension of a transparent shader group an extra layer can name, or
+/// none for a group the preview does not draw as a layer.
+pub(super) fn layer_extension(group: [u8; 4]) -> Option<&'static str> {
+    LAYER_GROUPS
+        .iter()
+        .chain(&SINGLE_GROUPS)
+        .find(|(_, known)| **known == group)
+        .map(|(extension, _)| *extension)
+}
+
 /// The passes of a `shader_model` or `shader_environment`, empty for any other
 /// group and where the kit has no shaders, which keeps the slots drawing.
 pub(in crate::app::model_preview) fn ce_model_passes(
     reader: &TagReader,
     root: TagStruct<'_>,
-    group: &[u8; 4],
+    group: [u8; 4],
     flags: &ShaderFlags<'_>,
     common: &mut Option<Result<CeModelCommon, String>>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    if !matches!(group, b"soso" | b"senv") {
+    if !matches!(&group, b"soso" | b"senv") {
         return Ok(Vec::new());
     }
     let common = common.get_or_insert_with(|| read_common(reader)).clone()?;
     let has = |flag: &str| flags.has(flag);
-    let factor = |value: Option<f32>| value.filter(|v| v.is_finite() && *v != 0.0).unwrap_or(1.0);
-    let mut map = |name: &str, kind| {
-        root.read_tag_ref_path(name)
-            .filter(|path| !path.is_empty())
-            .and_then(|path| bitmap(&path, kind))
-    };
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-    let rgb = |name: &str| {
-        let color = root.read_rgb(name);
-        [color.red, color.green, color.blue]
-    };
-    let pass = if group == b"soso" {
-        let detail_mask = option_index(
-            root,
-            "detail mask",
-            &super::super::super::ce::shaders::resolve::CE_DETAIL_MASKS,
-        );
+    let mut map = |name: &str, kind| fields::ref_path(root, name).and_then(|path| bitmap(&path, kind));
+    let real = |name: &str| fields::real_or(root, name, 0.0);
+    let rgb = |name: &str| fields::rgb(root, name);
+    let pass = if &group == b"soso" {
+        let detail_mask = CeDetailMask::read(root, "detail mask").unwrap_or_default();
         let decal = has("alpha-blended decal");
-        let scale = factor(root.read_real("detail map scale"));
-        let base_scale = [
-            factor(root.read_real("map u-scale")),
-            factor(root.read_real("map v-scale")),
-        ];
+        let scales = super::resolve::SosoScales::of(root);
+        let base_scale = scales.map;
         let xbox_order = if has("multipurpose map uses OG Xbox channel order") {
             1.0
         } else {
@@ -231,7 +238,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         ModelPass {
             environment: false,
             detail_mask,
-            detail_function: option_index(root, "detail function", &DETAIL_FUNCTIONS),
+            detail_function: CeDetailFunction::read(root, "detail function").unwrap_or_default(),
             detail_before_reflection: !has("detail after reflection"),
             alpha_test: !decal && !has("not alpha-tested"),
             decal,
@@ -241,7 +248,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
             multipurpose: map("multipurpose map", SamplerKind::Texture2D),
             reflection: map("reflection cube map", SamplerKind::Cube),
             base_scale,
-            detail_scale: [scale, scale * factor(root.read_real("detail map v-scale"))],
+            detail_scale: [scales.detail, scales.detail * scales.detail_v],
             self_illumination: [0.0, 0.0, 0.0, xbox_order],
             change_color: color_channel(root, "change color source"),
             animation: Some(read_model_animation(root, base_scale, detail_mask)),
@@ -262,11 +269,12 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         }
     } else {
         let alpha_tested = has("alpha-tested");
-        let scale = factor(root.read_real("primary detail map scale"));
+        let scale = fields::scale_or_one(root.read_real("primary detail map scale"));
         ModelPass {
             environment: true,
-            detail_mask: 0,
-            detail_function: option_index(root, "detail map function", &DETAIL_FUNCTIONS),
+            detail_mask: CeDetailMask::None,
+            detail_function: CeDetailFunction::read(root, "detail map function")
+                .unwrap_or_default(),
             detail_before_reflection: true,
             alpha_test: alpha_tested,
             decal: false,

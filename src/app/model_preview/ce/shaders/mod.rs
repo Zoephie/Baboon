@@ -8,18 +8,18 @@
 
 use crate::app::model_preview::load::TagReader;
 
-use super::super::common::fields::{argb, has_flag, has_flag_in_any};
-use super::super::common::image::Image;
-use super::super::dx9::passes::PassAnimation;
-use super::super::dx9::passes::{
+use crate::app::model_preview::common::fields::{argb, has_flag, has_flag_in_any};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::dx9::passes::PassAnimation;
+use crate::app::model_preview::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture, PASS_GLSL_VERSION,
+    Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
 };
-use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-use crate::app::model_preview::ce::blend::{FADE_MODES, FramebufferBlend};
+use crate::app::model_preview::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
+use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
-use crate::core::ce_pixel_shader::{TranslatedFxShader, translate_fx};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
+use crate::core::shader_translate::SamplerKind;
 
 mod base;
 pub(in crate::app::model_preview) mod resolve;
@@ -34,6 +34,7 @@ mod transparent;
 pub(in crate::app::model_preview) use transparent::*;
 mod camo;
 mod numeric;
+pub(in crate::app::model_preview) mod options;
 pub(in crate::app::model_preview) use numeric::*;
 mod glass;
 mod special;

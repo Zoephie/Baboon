@@ -1,20 +1,60 @@
 //! The preview and overlay workers: the requests the UI starts and the handlers for what they send back.
 
-use super::super::super::Baboon;
-use super::super::{
-    KitStamp, ModelPreviewData, ModelPreviewState, ModelTagPanelTab, NEXT_MODEL_GEOMETRY_ID,
-    PreviewAnimationPlayback, RenderModelPreview, TagEntry, TagFile, TagSource, WorkerMessage,
-    compute_variant_selection, default_variant_index, egui, is_object_family_group, read_entry,
-    reset_model_preview_selection, spawn_worker,
+use crate::app::Baboon;
+use crate::app::{
+    kits::KitStamp,
+    model_preview::{data::{ModelPreviewData, NEXT_MODEL_GEOMETRY_ID, RenderModelPreview}, state::{ModelPreviewState, ModelTagPanelTab}, animation::PreviewAnimationPlayback, selection::{compute_variant_selection, default_variant_index, reset_model_preview_selection}},
+    TagEntry, TagSource, shell::{WorkerMessage, spawn_worker}, editor::is_object_family_group,
+    read_entry,
 };
+use blam_tags::TagFile;
+use eframe::egui;
 use super::load_model_preview;
 use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
-use super::overlays::{Overlay, hlmt_collision_overlay, hlmt_physics_overlay};
+use crate::app::model_preview::materials::{MaterialTextures, resolve_model_textures};
+use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+/// A preview with its collision and physics overlays merged in, by the
+/// worker that built them, and the preview it merged them into.
+pub(in crate::app) struct MergedOverlays {
+    pub(in crate::app) base: Arc<RenderModelPreview>,
+    pub(in crate::app) merged: Arc<RenderModelPreview>,
+}
+
+#[cfg(test)]
+impl MergedOverlays {
+    /// What the worker sends for overlays built against `base`.
+    pub(in crate::app::model_preview) fn for_test(
+        base: &Arc<RenderModelPreview>,
+        collision: Option<&RenderModelPreview>,
+        physics: Option<&RenderModelPreview>,
+    ) -> Self {
+        Self { base: Arc::clone(base), merged: Arc::new(merge_overlays(base, collision, physics)) }
+    }
+}
+
+/// `preview` with `collision` and `physics` appended, and the physics model's
+/// joint limits: what the worker merges.
+fn merge_overlays(
+    preview: &RenderModelPreview,
+    collision: Option<&RenderModelPreview>,
+    physics: Option<&RenderModelPreview>,
+) -> RenderModelPreview {
+    let mut merged = preview.clone();
+    if let Some(overlay) = collision {
+        merge_preview_append(&mut merged, overlay);
+    }
+    if let Some(overlay) = physics {
+        merge_preview_append(&mut merged, overlay);
+        merged.joint_limits.clone_from(&overlay.joint_limits);
+    }
+    merged
+}
 
 impl Baboon {
     /// Start building a loaded `.model` preview's collision/physics overlays
@@ -38,13 +78,16 @@ impl Baboon {
         let Some(state) = view.caches.model_previews.get(key) else {
             return false;
         };
-        if state.overlays_loaded || state.overlays_pending {
+        if state.overlays_loaded || state.overlays_pending.is_some() {
             return false;
         }
         let Some(Ok(data)) = state.data.as_ref() else {
             return false;
         };
         let geometry_id = data.geometry_id;
+        // Merged on the worker: a deep copy of a big model is a hitch on the
+        // UI thread, which then only swaps the result in.
+        let base = Arc::clone(&data.preview);
         let Some(entry) = kit.entry_for_key(key).cloned() else {
             return false;
         };
@@ -60,7 +103,7 @@ impl Baboon {
             return false;
         };
         // Read as the base load reads it, unsaved edits and all.
-        let edits = super::super::load::snapshot_edits(kit.parsed_tags.get(key));
+        let edits = crate::app::model_preview::load::opened_tag(kit.parsed_tags.get(key));
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -70,39 +113,51 @@ impl Baboon {
             .model_previews
             .get_mut(key)
         {
-            state.overlays_pending = true;
+            state.overlays_pending = Some(geometry_id);
         }
 
         // Through `spawn_worker` like every preview worker: a panicking tag
         // must still send its message or the pending flag sticks and the
         // overlays never arrive.
-        let reads = self.model_preview_reads(kit_index, &key);
+        let reads = self.model_preview_reads(kit_index, key);
         let (key, panic_key) = (key.to_owned(), key.to_owned());
-        let build = move || -> Option<(Overlay, Overlay)> {
-            let model = super::super::load::read_opened_tag(&source, &entry, edits).ok()?;
+        // A model that will not read again (changed since the base load) is
+        // a note, not silently no overlays.
+        let build = move || -> Result<Option<(Overlay, Overlay)>, String> {
+            let model = crate::app::model_preview::load::read_opened_tag(&source, &entry, edits)
+                .map_err(|error| format!("the collision and physics overlays: {error}"))?;
             // The overlays are a load of their own.
-            let reader = super::super::load::TagReader::new(&source);
+            let reader = crate::app::model_preview::load::TagReader::new(&source);
             if let Some(overlays) = super::games::own_object_overlays(&model, &reader) {
-                return Some(overlays);
+                return Ok(Some(overlays));
             }
-            let model = super::super::load::preview_model_tag(&source, &model)
-                .ok()?
-                .unwrap_or(model);
+            let model = crate::app::model_preview::load::preview_model_tag(&source, &model)
+                .map_err(|error| format!("the collision and physics overlays: {error}"))?
+                .map_or(model, Arc::new);
             // Classic models only: a Campaign Evolved hlmt previews
             // through Unreal geometry and hides the overlay toggles.
-            model.root().read_tag_ref_with_group("render model")?;
-            Some((
-                hlmt_collision_overlay(&model, &reader),
-                hlmt_physics_overlay(&model, &reader),
-            ))
+            if model.root().read_tag_ref_with_group("render model").is_none() {
+                return Ok(None);
+            }
+            let skeleton = OverlaySkeleton::new();
+            Ok(Some((
+                hlmt_collision_overlay(&model, &reader, &skeleton),
+                hlmt_physics_overlay(&model, &reader, &skeleton),
+            )))
         };
         spawn_worker(
             &self.tx,
             ctx,
             move || {
                 let _recording = crate::core::source::reads::record_reads(&reads);
-                let (collision, physics) = build().unwrap_or((Ok(None), Ok(None)));
                 let mut notes = Vec::new();
+                let (collision, physics) = match build() {
+                    Ok(overlays) => overlays.unwrap_or((Ok(None), Ok(None))),
+                    Err(error) => {
+                        notes.push(error);
+                        (Ok(None), Ok(None))
+                    }
+                };
                 let mut kept = |overlay: Overlay| {
                     overlay.unwrap_or_else(|error| {
                         notes.push(error);
@@ -110,22 +165,26 @@ impl Baboon {
                     })
                 };
                 let (collision, physics) = (kept(collision), kept(physics));
+                let merged = (collision.is_some() || physics.is_some()).then(|| {
+                    let merged = merge_overlays(&base, collision.as_ref(), physics.as_ref());
+                    MergedOverlays { base, merged: Arc::new(merged) }
+                });
                 WorkerMessage::ModelOverlaysBuilt {
                     stamp,
                     key,
                     geometry_id,
-                    collision,
-                    physics,
                     notes,
+                    merged: merged.map(Box::new),
                 }
             },
-            move |_| WorkerMessage::ModelOverlaysBuilt {
+            move |panic| WorkerMessage::ModelOverlaysBuilt {
                 stamp,
                 key: panic_key,
                 geometry_id,
-                collision: None,
-                physics: None,
-                notes: vec!["the collision and physics overlays: the builder crashed".to_owned()],
+                notes: vec![format!(
+                    "the collision and physics overlays: the builder crashed ({panic})"
+                )],
+                merged: None,
             },
         );
         true
@@ -240,70 +299,124 @@ impl Baboon {
 
     /// The list a preview's jobs note their reads in. Each job turns it on
     /// for its own thread, so a save of any tag they read reloads the model.
+    /// The files the load took from open documents are taken from them again,
+    /// as they stand now (shared, not copied): the job drops them when done.
     pub(in crate::app) fn model_preview_reads(
         &self,
         kit_index: usize,
         key: &str,
     ) -> crate::core::source::reads::ReadFiles {
-        self.views[self.model.kits[kit_index].id]
+        let kit = &self.model.kits[kit_index];
+        let Some(state) = self.views[kit.id].caches.model_previews.get(key) else {
+            return Default::default();
+        };
+        let open: HashMap<String, &crate::app::TagDocument> = kit
+            .parsed_tags
+            .iter()
+            .filter_map(|(key, document)| match &kit.entry_for_key(key)?.location {
+                TagEntryLocation::LooseFile(path) => Some((crate::core::source::reads::file_key(path), document)),
+                _ => None,
+            })
+            .collect();
+        state.reads.with_tags_from(|file, taken| {
+            use crate::core::source::reads::OpenTagState;
+            let document = open.get(file)?;
+            // A file the load read as a clean document is not read from
+            // edits made since unless the load would have read them.
+            match taken {
+                OpenTagState::Clean(_) if document.dirty.is_set() => None,
+                _ => open_tag(document),
+            }
+        })
+    }
+
+    /// The preview a worker's reply for `key` under `stamp` is for, and
+    /// whether the reply is stale (its kit's generation moved on); none once
+    /// the kit or the preview is gone. Every reply handler starts here.
+    pub(in crate::app) fn model_preview_reply(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+    ) -> Option<(&mut ModelPreviewState, bool)> {
+        let kit_index = self.model.resolve_kit(stamp.kit)?;
+        let stale = self.model.resolve_stamp(stamp).is_none();
+        let state = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get(key)
-            .map(|state| state.reads.clone())
-            .unwrap_or_default()
+            .get_mut(key)?;
+        Some((state, stale))
+    }
+
+    /// The loaded preview a worker's result lands in: `clear` takes the
+    /// in-flight marker off its state first, even when the result is stale,
+    /// so the request can be made again rather than waited on for good.
+    /// `None` when the kit or preview is gone, the result is stale, or the
+    /// preview holds no loaded model.
+    fn landed_preview_result(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        clear: impl FnOnce(&mut ModelPreviewState),
+    ) -> Option<&mut ModelPreviewData> {
+        let (state, stale) = self.model_preview_reply(stamp, key)?;
+        clear(state);
+        if stale {
+            return None;
+        }
+        state.data.as_mut()?.as_mut().ok()
     }
 
     /// Merge a worker's overlay geometry into the preview it was built for.
     pub(in crate::app) fn handle_model_overlays_built(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
-        collision: Option<RenderModelPreview>,
-        physics: Option<RenderModelPreview>,
         notes: Vec<String>,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(&key)
-        else {
-            return true;
+        merged: Option<MergedOverlays>,
+    ) {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
+            return;
         };
         // The in-flight marker is cleared before the staleness check, so a
         // result dropped for a generation bump still lets the overlays be
-        // asked for again rather than waited on for good.
-        state.overlays_pending = false;
+        // asked for again rather than waited on for good. A reply for other
+        // geometry leaves a newer load's request alone: clearing it would
+        // start a second build for that load while its first still runs, and
+        // both would merge.
+        if stale || state.overlays_pending == Some(geometry_id) {
+            state.overlays_pending = None;
+        }
         if stale {
-            return true;
+            return;
         }
         {
             let Some(Ok(data)) = state.data.as_mut() else {
-                return true;
+                return;
             };
             if data.geometry_id != geometry_id {
                 // The preview reloaded while this built; the reload re-armed
                 // the request, so a fresh build is already on its way.
-                return true;
+                return;
+            }
+            // Merged once already: a second merge would draw every overlay
+            // face twice and count its notes twice.
+            if state.overlays_loaded {
+                return;
+            }
+            // The worker merged into the preview shown when it started; one
+            // replaced since (same load, new geometry) would lose what replaced
+            // it, so the overlays are asked for again instead.
+            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.preview)) {
+                return;
             }
             state.overlays_loaded = true;
             data.notes.extend(notes);
-            if collision.is_none() && physics.is_none() {
-                return false;
-            }
-            let mut merged = (*data.preview).clone();
-            if let Some(overlay) = &collision {
-                merge_preview_append(&mut merged, overlay);
-            }
-            if let Some(overlay) = &physics {
-                merge_preview_append(&mut merged, overlay);
-                merged.joint_limits = overlay.joint_limits.clone();
-            }
-            data.preview = Arc::new(merged);
+            // `None`: nothing built, so nothing to merge.
+            let Some(merged) = merged else {
+                return;
+            };
+            data.preview = merged.merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
         }
         // The layer filter also consults region selection, so collision-only
@@ -316,7 +429,6 @@ impl Baboon {
         }
         // Textures are keyed by `textures_id`, which the merge leaves alone:
         // a resolve in flight still lands, and resolved ones stay uploaded.
-        false
     }
 }
 
@@ -325,16 +437,16 @@ impl Baboon {
 #[derive(Clone)]
 pub(in crate::app::model_preview) struct PreviewLoadSettings {
     pub(in crate::app::model_preview) campaign_evolved:
-        super::super::campaign_evolved::CampaignEvolvedLoad,
+        crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad,
     pub(in crate::app::model_preview) scenario_selection: std::collections::BTreeSet<usize>,
     /// The weapon a unit holds, by path.
     pub(in crate::app::model_preview) weapon: Option<String>,
     /// Halo CE's.
-    pub(in crate::app::model_preview) ce: super::super::ce::weapons::CeLoadSettings,
+    pub(in crate::app::model_preview) ce: crate::app::model_preview::ce::weapons::CeLoadSettings,
     /// Halo 2 and later units: what the left hand holds, by path.
     pub(in crate::app::model_preview) secondary_weapon: Option<String>,
     /// Halo 2 and later units: their weapons, when an earlier load found them.
-    pub(in crate::app::model_preview) equippable: Option<Vec<super::super::weapons::Equippable>>,
+    pub(in crate::app::model_preview) equippable: Option<Vec<crate::app::model_preview::weapons::Equippable>>,
     /// What the load reads for: [`super::TagReader::game_shaders`].
     pub(in crate::app::model_preview) game_shaders: bool,
     /// The editing kit's root folder, as the kit names it: where Halo CE's
@@ -345,7 +457,7 @@ pub(in crate::app::model_preview) struct PreviewLoadSettings {
     /// highest.
     pub(in crate::app::model_preview) detail_level: Option<usize>,
     /// A decorator set's patch (`model_preview::decorators`).
-    pub(in crate::app::model_preview) decorator_layout: super::super::decorators::Layout,
+    pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
 }
 
 /// A load of everything, Game Shaders' share too, as a test reads it.
@@ -368,24 +480,29 @@ impl Default for PreviewLoadSettings {
 
 impl PreviewLoadSettings {
     fn of(state: &ModelPreviewState) -> Self {
+        // A unit's weapon list is read from its graph and every weapon in the
+        // kit, so a reload a change to one of those caused lists them again:
+        // the picker asks afresh, and the listing's files are watched anew.
+        let relist = state.reads_changed;
+        let mut ce = crate::app::model_preview::ce::weapons::CeLoadSettings::of(state.data.as_ref(), &state.region_selections);
+        if relist {
+            ce.equippable = None;
+        }
         Self {
-            campaign_evolved: super::super::campaign_evolved::CampaignEvolvedLoad::of(
-                &state.campaign_evolved,
+            campaign_evolved: crate::app::model_preview::campaign_evolved::CampaignEvolvedLoad::of(
+                state.campaign_evolved,
             ),
             scenario_selection: state.scenario_bsp_selection.clone(),
             weapon: state.weapon.clone(),
             secondary_weapon: state.secondary_weapon.clone(),
             equippable: match &state.data {
-                Some(Ok(data)) => data
+                Some(Ok(data)) if !relist => data
                     .weapons
                     .as_ref()
                     .and_then(|weapons| weapons.equippable.clone()),
                 _ => None,
             },
-            ce: super::super::ce::weapons::CeLoadSettings::of(
-                state.data.as_ref(),
-                &state.region_selections,
-            ),
+            ce,
             game_shaders: state.game_shaders,
             kit_root: None,
             detail_level: state.detail_level,
@@ -428,20 +545,19 @@ impl Baboon {
         let Some(source) = kit.source.as_ref().map(|source| source.source.clone()) else {
             return false;
         };
-        let edits = snapshot_edits(kit.parsed_tags.get(key));
+        let edits = opened_tag(kit.parsed_tags.get(key));
         // View > Show Unsaved Edits: other open tags' edits stand in for
-        // their files.
-        let mut unsaved = if state.show_unsaved_edits {
-            open_tag_edits(kit, key, &state.reads)
-        } else {
-            Default::default()
-        };
+        // their files. Clean open tags stand in for theirs either way,
+        // shared rather than read and parsed again.
+        let mut unsaved = other_open_tags(kit, key, &state.reads, state.show_unsaved_edits);
         // The preview's own Material Editor's shaders, whatever that says:
         // a load (Refresh Model, a weapon, Game Shaders) never drops them.
-        unsaved.extend(held_tag_edits(kit, key));
+        unsaved.extend(held_open_tags(kit, key));
         // Which the load draws as they are now, and which the preview keeps
         // up to date itself from then on.
-        let held: Vec<(String, Option<(u64, u64)>, Option<std::path::PathBuf>)> = kit
+        // Each held document's key, content stamp, and loose file.
+        type HeldDocument = (String, Option<crate::core::document::ContentStamp>, Option<std::path::PathBuf>);
+        let held: Vec<HeldDocument> = kit
             .held_documents
             .iter()
             .filter(|(_, holders)| holders.contains(key))
@@ -477,15 +593,19 @@ impl Baboon {
         settings
             .campaign_evolved
             .loading_into(&mut state.campaign_evolved);
-        state.loaded_scenario_selection = settings.scenario_selection.clone();
-        state.loaded_weapon = settings.weapon.clone();
-        state.loaded_secondary_weapon = settings.secondary_weapon.clone();
-        state.loaded_game_shaders = settings.game_shaders;
-        state.loaded_detail_level = settings.detail_level;
+        state.loaded.scenario_selection.clone_from(&settings.scenario_selection);
+        state.loaded.weapon.clone_from(&settings.weapon);
+        state.loaded.secondary_weapon.clone_from(&settings.secondary_weapon);
+        state.loaded.game_shaders = settings.game_shaders;
+        state.loaded.detail_level = settings.detail_level;
         state.preview_load_id = Some(request_id);
         // What this load reads, from scratch: the last one's list described
         // the model being replaced.
-        state.reads = crate::core::source::reads::ReadFiles::with_edits(unsaved);
+        // The load takes the open documents; the preview keeps only which
+        // files they stand in for, so an edit after the load is not a copy
+        // of a version nothing reads again.
+        let reads = crate::core::source::reads::ReadFiles::with_edits(unsaved);
+        state.reads = reads.without_tags();
         // The shaders the live path keeps up to date; a held render model is
         // read from its edits, and its changes load the preview again.
         let shaders: std::collections::HashSet<&String> =
@@ -501,10 +621,9 @@ impl Baboon {
         state.reads_changed = false;
         state.edits_seen = None;
         state.edits_checked = None;
-        let reads = state.reads.clone();
         state.remember_selection();
         let previous = match state.data.take() {
-            Some(Ok(data)) if same_model => Some(super::super::state::ReloadingPreview {
+            Some(Ok(data)) if same_model => Some(crate::app::model_preview::state::ReloadingPreview {
                 data,
                 animation: state.animation.display_copy(),
             }),
@@ -518,11 +637,10 @@ impl Baboon {
         } else {
             None
         };
-        state.render_model_path = None;
         // A fresh base load orphans any overlay, material, or animation work
         // keyed to the old geometry. Their request hooks re-arm after this
         // worker result is accepted.
-        state.overlays_pending = false;
+        state.overlays_pending = None;
         state.overlays_loaded = false;
         state.textures_pending = false;
         state.weapons_pending = false;
@@ -536,7 +654,6 @@ impl Baboon {
             interpolate: kept.interpolate,
             speed: kept.speed,
             time: kept.time,
-            filter: kept.filter,
             // A clip that was picked is picked again by name; its decode
             // then resumes it as it was.
             resume_on_decode: kept.selected.is_some() || kept.resume_on_decode,
@@ -556,13 +673,15 @@ impl Baboon {
                 stamp,
                 key: worker_key,
                 request_id,
-                result: load(),
+                result: load().map(Box::new),
             },
-            move |_| WorkerMessage::ModelPreviewLoaded {
+            move |panic| WorkerMessage::ModelPreviewLoaded {
                 stamp,
                 key: panic_key,
                 request_id,
-                result: Err("Render model preview crashed while parsing this tag.".to_owned()),
+                result: Err(format!(
+                    "Render model preview crashed while parsing this tag: {panic}"
+                )),
             },
         );
         true
@@ -571,23 +690,15 @@ impl Baboon {
     pub(in crate::app) fn handle_model_preview_loaded(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         request_id: u64,
         result: Result<ModelPreviewData, String>,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(&key)
-        else {
-            return true;
+    ) {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
+            return;
         };
         if state.preview_load_id != Some(request_id) {
-            return true;
+            return;
         }
         // The request is answered before the staleness check, so a result
         // dropped for a generation bump still lets the pane ask again, rather
@@ -595,15 +706,14 @@ impl Baboon {
         // request "in flight" that never lands.
         state.preview_load_id = None;
         if stale {
-            return true;
+            return;
         }
         // The page it stood in for is held until the new one is complete.
         let page = state.reloading.take();
         state.settling = page
             .filter(|_| result.is_ok())
-            .map(|page| super::super::state::SettlingPreview { page, since: None });
+            .map(|page| crate::app::model_preview::state::SettlingPreview { page, since: None });
         if let Ok(data) = &result {
-            state.render_model_path = Some(data.render_model_path.clone());
             // The LOD Model swap only holds while there is one to swap in.
             if !data
                 .preview
@@ -637,14 +747,14 @@ impl Baboon {
                     .carry_function_inputs(geometry_id, data.geometry_id);
                 // Halo 2's, by name. A name only the old weapon had is
                 // carried too, and reads nothing.
-                let carried: Vec<_> = state
-                    .function_inputs
-                    .iter()
-                    .filter(|((id, _), _)| *id == geometry_id)
-                    .map(|((_, name), value)| ((data.geometry_id, name.clone()), *value))
-                    .collect();
-                state.function_inputs.extend(carried);
+                state.function_inputs.carry(geometry_id, data.geometry_id);
             }
+            // Inputs set for earlier loads are read by nothing once carried:
+            // only the new geometry's and the settling page's stay, and the
+            // settling page's go when it does.
+            let settling = state.settling.as_ref().map(|settling| settling.page.data.geometry_id);
+            let live: Vec<u64> = std::iter::once(data.geometry_id).chain(settling).collect();
+            state.forget_function_inputs_except(&live);
             // Halo CE's: the picks its markers were found under, so the
             // panel shows what was loaded and asks for no load again.
             if let Some(picks) = &data.ce.picks {
@@ -656,7 +766,6 @@ impl Baboon {
             }
         }
         state.data = Some(result);
-        false
     }
 }
 
@@ -688,7 +797,7 @@ impl Baboon {
             return false;
         };
         // Read as the base load reads it, unsaved edits and all.
-        let edits = snapshot_edits(kit.parsed_tags.get(key));
+        let edits = opened_tag(kit.parsed_tags.get(key));
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -697,7 +806,7 @@ impl Baboon {
             state.list_weapons = false;
             state.weapons_pending = true;
         }
-        let reads = self.model_preview_reads(kit_index, &key);
+        let reads = self.model_preview_reads(kit_index, key);
         let (key, panic_key) = (key.to_owned(), key.to_owned());
         spawn_worker(
             &self.tx,
@@ -708,7 +817,7 @@ impl Baboon {
                     stamp,
                     key,
                     geometry_id,
-                    listed: Some(super::super::weapons::list_weapons(&source, &entry, edits)),
+                    listed: Some(crate::app::model_preview::weapons::list_weapons(&source, &entry, edits)),
                 }
             },
             // The picker stops waiting, and lists nothing.
@@ -727,34 +836,19 @@ impl Baboon {
     pub(in crate::app) fn handle_unit_weapons_listed(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
-        listed: Option<super::super::weapons::ListedWeapons>,
-    ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(&key)
-        else {
-            return true;
-        };
-        // Answered before the staleness check, so the picker can ask again.
-        state.weapons_pending = false;
-        if stale {
-            return true;
-        }
-        let Some(Ok(data)) = state.data.as_mut() else {
-            return true;
+        listed: Option<crate::app::model_preview::weapons::ListedWeapons>,
+    ) {
+        // Answered even for a stale result, so the picker can ask again.
+        let Some(data) = self.landed_preview_result(stamp, key, |state| state.weapons_pending = false) else {
+            return;
         };
         // The preview reloaded while this ran; its picker asks again.
         if data.geometry_id != geometry_id {
-            return true;
+            return;
         }
-        use super::super::weapons::ListedWeapons;
+        use crate::app::model_preview::weapons::ListedWeapons;
         match listed {
             Some(ListedWeapons::Unit(listed)) => {
                 if let Some(weapons) = data.weapons.as_mut() {
@@ -775,108 +869,465 @@ impl Baboon {
                 }
             }
         }
-        false
+    }
+
+    /// Start resolving a loaded model's materials to textures, if it needs it.
+    ///
+    /// Idempotent and cheap to call every frame: it only spawns when a model is
+    /// loaded, a textured mode is on, it has no textures resolved for Game
+    /// Shaders as they are (`ModelPreviewData::textures_for`), and no job for
+    /// it is already running.
+    pub(in crate::app) fn maybe_request_model_textures(
+        &mut self,
+        kit_index: usize,
+        key: &str,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get(key) else {
+            return false;
+        };
+        if !state.render_mode.uses_textures() || state.textures_pending {
+            return false;
+        }
+        let Some(Ok(data)) = state.data.as_ref() else {
+            return false;
+        };
+        let game_shaders = state.game_shaders;
+        if data.textures_for(game_shaders).is_some() || data.preview.materials.is_empty() {
+            return false;
+        }
+        let Some(source) = self.model.kits[kit_index]
+            .source
+            .as_ref()
+            .map(|source| source.source.clone())
+        else {
+            return false;
+        };
+        let materials = data.preview.materials.clone();
+        let kit_root = self.model.kits[kit_index].source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
+        let textures_id = data.textures_id;
+        let stamp = KitStamp {
+            kit: self.model.kits[kit_index].id,
+            generation: self.model.kits[kit_index].generation,
+        };
+        if let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) {
+            state.textures_pending = true;
+        }
+
+        let reads = self.model_preview_reads(kit_index, key);
+        let (key, panic_key) = (key.to_owned(), key.to_owned());
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let _recording = crate::core::source::reads::record_reads(&reads);
+                WorkerMessage::ModelTexturesResolved {
+                    stamp,
+                    key,
+                    textures_id,
+                    game_shaders,
+                    textures: resolve_model_textures(&source, kit_root, &materials, game_shaders),
+                }
+            },
+            // No textures: the preview draws untextured, and stops waiting.
+            move |_| WorkerMessage::ModelTexturesResolved {
+                stamp,
+                key: panic_key,
+                textures_id,
+                game_shaders,
+                textures: Vec::new(),
+            },
+        );
+        true
+    }
+
+    /// Put a worker's resolved textures in the preview they were resolved
+    /// for, unless the model was reloaded while the worker ran.
+    pub(in crate::app) fn handle_model_textures_resolved(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        textures_id: u64,
+        game_shaders: bool,
+        textures: Vec<MaterialTextures>,
+    ) {
+        // The in-flight marker is cleared even for a stale result: one dropped
+        // for a generation bump used to leave it set, and the preview then
+        // waited for it for good ("Loading shaders…", repainting every frame).
+        let Some(data) = self.landed_preview_result(stamp, key, |state| state.textures_pending = false) else {
+            return;
+        };
+        // The model was reloaded while this ran, and these textures are
+        // indexed against the materials of the old one.
+        if data.textures_id != textures_id {
+            return;
+        }
+        data.set_textures(textures, game_shaders);
     }
 }
 
-/// The opened document's unsaved edits as bytes, taken on the UI thread for a
-/// worker to read with [`read_opened_tag`]; none for a clean document, which
-/// the worker re-reads from disk, so a large BSP does not serialize on the UI
-/// thread merely to hand the same bytes back to the parser.
-pub(in crate::app::model_preview) fn snapshot_edits(
+/// The opened document as a worker reads it with [`read_opened_tag`]: its tag,
+/// shared rather than serialized on the UI thread, when it has unsaved edits
+/// or is a clean loose tag known to match its file; none otherwise, and the
+/// worker reads the tag from its source.
+pub(in crate::app::model_preview) fn opened_tag(
     document: Option<&crate::app::TagDocument>,
-) -> Option<Result<Vec<u8>, String>> {
-    let document = document.filter(|document| document.dirty.is_set())?;
-    Some(
-        document
-            .tag
-            .write_to_bytes()
-            .map_err(|error| format!("Could not snapshot edited model: {error}")),
-    )
+) -> Option<OpenedTag> {
+    let document = document?;
+    if document.dirty.is_set() {
+        return Some(OpenedTag { tag: document.share().0, clean: None });
+    }
+    let disk = document.disk?;
+    Some(OpenedTag { tag: document.share().0, clean: Some(disk) })
 }
 
-/// The unsaved edits of `kit`'s open loose tags other than `own`, by file,
-/// for a preview to read instead of their files. Only those the preview's
-/// last load read are taken, when it has one: serializing every edited
-/// document for each load would cost an open animation graph dearly.
-fn open_tag_edits(
+/// The previewed tag's document as [`opened_tag`] hands it to a worker.
+pub(in crate::app::model_preview) struct OpenedTag {
+    tag: Arc<TagFile>,
+    /// For a clean document, the file as the document last matched it: the
+    /// worker reads the file instead if it no longer looks that way.
+    clean: Option<crate::core::document::disk::DiskStamp>,
+}
+
+/// The open loose tags other than `own` a preview's load reads in place of
+/// their files, by file: clean ones, and with `unsaved` (View > Show Unsaved
+/// Edits) those with unsaved edits too. Only those the preview's last load
+/// read are taken, when it has one.
+fn other_open_tags(
     kit: &crate::app::kits::Kit,
     own: &str,
     previous: &crate::core::source::reads::ReadFiles,
-) -> HashMap<String, crate::core::source::reads::Edited> {
+    unsaved: bool,
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
     let previous: std::collections::HashSet<String> = previous.keys().into_iter().collect();
-    tag_edits(kit, |key, file| key != own && (previous.is_empty() || previous.contains(file)))
+    open_tags(kit, |key, file, document| {
+        key != own && (unsaved || !document.dirty.is_set()) && (previous.is_empty() || previous.contains(file))
+    })
 }
 
-/// The unsaved edits of the documents the preview of `holder` holds: its
-/// Material Editor's shaders.
-pub(in crate::app::model_preview) fn held_tag_edits(
+/// The documents the preview of `holder` holds, its Material Editor's
+/// shaders, edited or not.
+pub(in crate::app::model_preview) fn held_open_tags(
     kit: &crate::app::kits::Kit,
     holder: &str,
-) -> HashMap<String, crate::core::source::reads::Edited> {
-    tag_edits(kit, |key, _| kit.held_documents.get(key).is_some_and(|holders| holders.contains(holder)))
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
+    open_tags(kit, |key, _, _| kit.held_documents.get(key).is_some_and(|holders| holders.contains(holder)))
 }
 
-/// The unsaved edits of `kit`'s open loose tags that `wanted` takes, by key
-/// and file, keyed by file.
-fn tag_edits(
+/// `kit`'s open loose tags that `wanted` takes (by key, file and document),
+/// shared, keyed by file.
+fn open_tags(
     kit: &crate::app::kits::Kit,
-    wanted: impl Fn(&str, &str) -> bool,
-) -> HashMap<String, crate::core::source::reads::Edited> {
-    use crate::core::source::reads::{Edited, file_key};
+    wanted: impl Fn(&str, &str, &crate::app::TagDocument) -> bool,
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
+    use crate::core::source::reads::file_key;
     kit.parsed_tags
         .iter()
-        .filter(|(_, document)| document.dirty.is_set())
         .filter_map(|(key, document)| {
             let TagEntryLocation::LooseFile(path) = &kit.entry_for_key(key)?.location else {
                 return None;
             };
             let file = file_key(path);
-            if !wanted(key, &file) {
+            if !wanted(key, &file, document) {
                 return None;
             }
-            // One that cannot be written out is still noted at its stamp, or
-            // the preview would see edits it never drew and load again
-            // forever.
-            let bytes = document.tag.write_to_bytes().ok();
-            Some((file, Edited { stamp: document.content_stamp(), bytes }))
+            Some((file, open_tag(document)?))
         })
         .collect()
+}
+
+/// An open loose tag's document as work reads it in place of its file: its
+/// unsaved edits (whether or not they would serialize, so a document that
+/// cannot be saved is still drawn as edited, and noted at its stamp either
+/// way), or a clean document known to match its file. None for a clean one
+/// whose file is not known.
+fn open_tag(document: &crate::app::TagDocument) -> Option<crate::core::source::reads::OpenTag> {
+    use crate::core::source::reads::OpenTag;
+    let (tag, stamp) = document.share();
+    if document.dirty.is_set() {
+        Some(OpenTag::edits(tag, stamp))
+    } else {
+        document.disk.map(|disk| OpenTag::clean(tag, disk))
+    }
 }
 
 /// How long open tags' edits must stop changing before a preview showing
 /// them loads again, in seconds: a dragged slider is one change, not fifty.
 const UNSAVED_EDITS_QUIET: f64 = 0.3;
 
-/// The opened tag as the editor holds it: `edits` from [`snapshot_edits`],
-/// or the file when there are none.
+/// The opened tag as the editor holds it: the document from [`opened_tag`],
+/// or the tag read from its source when there is none or the clean
+/// document's file has changed since it matched.
 pub(in crate::app::model_preview) fn read_opened_tag(
     source: &TagSource,
     entry: &TagEntry,
-    edits: Option<Result<Vec<u8>, String>>,
-) -> Result<TagFile, String> {
-    match edits {
-        // Edited bytes re-parse the way the kit reads them from disk: a
-        // classic (H2/CE) tag has no self-describing layout for
-        // `TagFile::read_from_bytes` to find.
-        Some(Ok(bytes)) => {
-            let (game, definitions_root) = match source {
-                TagSource::LooseFolder {
-                    game,
-                    definitions_root,
-                    ..
-                } => (*game, Some(definitions_root.as_path())),
-                _ => (None, None),
-            };
-            crate::core::source::read_tag_from_bytes(
-                &bytes,
-                game,
-                definitions_root,
-                entry.group_tag,
-            )
-            .map_err(|error| error.to_string())
+    opened: Option<OpenedTag>,
+) -> Result<Arc<TagFile>, String> {
+    use crate::core::document::disk::DiskCheck;
+    if let Some(OpenedTag { tag, clean }) = opened {
+        let current = match (clean, &entry.location) {
+            (None, _) => true,
+            (Some(disk), TagEntryLocation::LooseFile(path)) => {
+                let same = disk.check(path) == DiskCheck::Same;
+                // A clean document stands in for its file, so the work is
+                // noted as read from it, as reading the file would note it.
+                if same {
+                    crate::core::source::reads::note_read(path);
+                }
+                same
+            }
+            (Some(_), _) => false,
+        };
+        if current {
+            return Ok(tag);
         }
-        Some(Err(error)) => Err(error),
-        None => read_entry(source, entry).map_err(|error| error.to_string()),
+    }
+    read_entry(source, entry).map(Arc::new).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::data::{ModelPreviewLayer, RenderModelPreviewBatch};
+
+    /// A weapon list is carried into a reload a setting caused, and listed
+    /// again for one a changed file caused: the files it was read from.
+    #[test]
+    fn a_reload_for_a_changed_file_lists_the_weapons_again() {
+        let mut state = ModelPreviewState::loaded_empty_for_test("characters\\cyborg\\cyborg.biped");
+        if let Some(Ok(data)) = state.data.as_mut() {
+            data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
+                equippable: Some(vec![crate::app::model_preview::ce::weapons::CeEquippable::for_test(
+                    "weapons\\rifle\\rifle",
+                )]),
+                hidden_clips: Default::default(),
+            });
+        }
+        assert!(PreviewLoadSettings::of(&state).ce.equippable.is_some(), "a setting's reload keeps the list");
+        state.reads_changed = true;
+        let settings = PreviewLoadSettings::of(&state);
+        assert!(settings.ce.equippable.is_none(), "a read file's reload lists again");
+        assert!(settings.equippable.is_none());
+    }
+
+    /// A reply for geometry a reload replaced leaves the reload's own overlay
+    /// request in flight, and the current geometry's overlays merge once
+    /// however many replies carry its id.
+    #[test]
+    fn an_old_overlay_reply_neither_restarts_the_request_nor_merges_twice() {
+        let kit = crate::app::loose_fixture::LooseKit::new("overlay_replies", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        let key = "objects\\crate.model".to_owned();
+        let active = app.model.active;
+        let (id, stamp) = {
+            let kit = &app.model.kits[active];
+            (kit.id, KitStamp { kit: kit.id, generation: kit.generation })
+        };
+        let state = ModelPreviewState::loaded_empty_for_test(&key);
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        app.views[id].caches.model_previews.insert(key.clone(), state);
+        app.views[id].caches.model_previews.get_mut(&key).unwrap().overlays_pending = Some(current);
+        // One triangle: a batch with no indices is skipped by the merge.
+        let overlay = || RenderModelPreview {
+            vertices: vec![Default::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelPreviewBatch {
+                layer: ModelPreviewLayer::Collision,
+                index_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let built = || Some(MergedOverlays::for_test(&shown, Some(&overlay()), None));
+        app.handle_model_overlays_built(stamp, &key, current.wrapping_add(1_000_000), Vec::new(), built());
+        let state = &app.views[id].caches.model_previews[&key];
+        assert_eq!(state.overlays_pending, Some(current), "the old reply leaves the new request");
+        let batches = |app: &Baboon| {
+            let state = &app.views[id].caches.model_previews[&key];
+            let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+            data.preview.batches.len()
+        };
+        let before = batches(&app);
+        app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), built());
+        assert_eq!(batches(&app), before + 1);
+        app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), built());
+        assert_eq!(batches(&app), before + 1, "merged once");
+    }
+
+    /// The worker's merged preview is swapped in, not merged again on the UI
+    /// thread, while the preview it merged into is still the one shown; one
+    /// replaced since is left alone and the overlays are asked for again.
+    #[test]
+    fn a_worker_merged_preview_is_swapped_in_only_over_the_preview_it_merged_into() {
+        let kit = crate::app::loose_fixture::LooseKit::new("overlay_merged", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        let key = "objects\\crate.model".to_owned();
+        let active = app.model.active;
+        let (id, stamp) = {
+            let kit = &app.model.kits[active];
+            (kit.id, KitStamp { kit: kit.id, generation: kit.generation })
+        };
+        let state = ModelPreviewState::loaded_empty_for_test(&key);
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        app.views[id].caches.model_previews.insert(key.clone(), state);
+        let overlay = RenderModelPreview {
+            vertices: vec![Default::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelPreviewBatch {
+                layer: ModelPreviewLayer::Collision,
+                index_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let merged = MergedOverlays::for_test(&shown, Some(&overlay), None).merged;
+        // Built against a preview that has since been replaced: left alone.
+        let elsewhere = Arc::new((*shown).clone());
+        let stale = MergedOverlays { base: elsewhere, merged: Arc::clone(&merged) };
+        app.handle_model_overlays_built(stamp, &key, current, Vec::new(), Some(stale));
+        let state = &app.views[id].caches.model_previews[&key];
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        assert!(Arc::ptr_eq(&data.preview, &shown), "merged over a preview it was not built from");
+        assert!(!state.overlays_loaded, "the overlays would never be asked for again");
+        // Built against the preview shown: swapped in as it came.
+        let fresh = MergedOverlays { base: shown, merged: Arc::clone(&merged) };
+        app.handle_model_overlays_built(stamp, &key.clone(), current, Vec::new(), Some(fresh));
+        let state = &app.views[id].caches.model_previews[&key];
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        assert!(Arc::ptr_eq(&data.preview, &merged), "the worker's merge was not swapped in");
+        assert!(state.overlays_loaded);
+    }
+
+    /// Collision and physics overlays land while the model's textures are
+    /// still resolving. The merge appends flat-coloured materials after the
+    /// model's own, so the resolve in flight is still the right answer and
+    /// has to be kept, not dropped and run again.
+    #[test]
+    fn an_overlay_merge_keeps_the_texture_resolve_in_flight() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        let key = "file:a.model".to_owned();
+        let preview = RenderModelPreview {
+            materials: vec![Default::default()],
+            ..Default::default()
+        };
+        let data =
+            crate::app::model_preview::data::model_preview_data(key.clone(), key.clone(), preview, Vec::new());
+        let (geometry_id, textures_id) = (data.geometry_id, data.textures_id);
+        let shown = Arc::clone(&data.preview);
+        let state = app.views[app.model.kits[0].id]
+            .caches
+            .model_previews
+            .entry(key.clone())
+            .or_default();
+        state.data = Some(Ok(data));
+        state.textures_pending = true;
+
+        let overlay = RenderModelPreview {
+            materials: vec![Default::default()],
+            ..Default::default()
+        };
+        app.handle_model_overlays_built(
+            stamp,
+            &key,
+            geometry_id,
+            Vec::new(),
+            Some(MergedOverlays::for_test(&shown, Some(&overlay), None)),
+        );
+        let state = &app.views[app.model.kits[0].id].caches.model_previews[&key];
+        assert!(
+            state.textures_pending,
+            "the resolve in flight is still awaited"
+        );
+        let Some(Ok(data)) = state.data.as_ref() else {
+            panic!("preview data");
+        };
+        assert_ne!(data.mesh_id, geometry_id, "the mesh did change");
+        assert_eq!(
+            data.geometry_id, geometry_id,
+            "the effects and inputs keep theirs"
+        );
+
+        app.handle_model_textures_resolved(stamp, &key.clone(), textures_id, false, vec![Default::default()]);
+        let Some(Ok(data)) = app.views[app.model.kits[0].id].caches.model_previews[&key]
+            .data
+            .as_ref()
+        else {
+            panic!("preview data");
+        };
+        assert!(data.textures.is_some(), "and its result is kept");
+    }
+
+    /// A unit's weapons land in the preview whose picker asked for them, and the
+    /// picker stops waiting; ones listed for an earlier load are dropped, which
+    /// still stops it waiting, so it can ask again.
+    #[test]
+    fn listed_weapons_land_in_the_load_that_asked_for_them() {
+        use crate::app::model_preview::weapons::{ListedWeapons, UnitWeapons};
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        let key = "file:a.biped".to_owned();
+        let mut data = crate::app::model_preview::data::model_preview_data(
+            key.clone(),
+            key.clone(),
+            RenderModelPreview::default(),
+            Vec::new(),
+        );
+        data.weapons = Some(UnitWeapons::default());
+        let geometry_id = data.geometry_id;
+        let state = app.views[app.model.kits[0].id]
+            .caches
+            .model_previews
+            .entry(key.clone())
+            .or_default();
+        state.data = Some(Ok(data));
+        let listed = |app: &Baboon| {
+            let state = &app.views[app.model.kits[0].id].caches.model_previews[&key];
+            let Some(Ok(data)) = state.data.as_ref() else {
+                panic!("preview data");
+            };
+            let weapons = data.weapons.as_ref().expect("the unit's weapons");
+            (state.weapons_pending, weapons.equippable.as_ref().map(Vec::len))
+        };
+        let pending = |app: &mut Baboon| {
+            let id = app.model.kits[0].id;
+            app.views[id].caches.model_previews.get_mut(&key).unwrap().weapons_pending = true;
+        };
+
+        pending(&mut app);
+        app.handle_unit_weapons_listed(
+            stamp,
+            &key.clone(),
+            geometry_id + 1,
+            Some(ListedWeapons::Unit(Vec::new())),
+        );
+        assert_eq!(listed(&app), (false, None), "another load's list is dropped");
+
+        pending(&mut app);
+        app.handle_unit_weapons_listed(stamp, &key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
+        assert_eq!(listed(&app), (false, Some(0)), "its own lands");
+    }
+
+    /// A model preview's texture resolve that lands after a generation bump
+    /// still clears `textures_pending`: a stale result left it set, and the
+    /// preview showed "Loading shaders…" and repainted every frame for good.
+    #[test]
+    fn a_stale_texture_resolve_clears_textures_pending() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        let state = app.views[app.model.kits[0].id]
+            .caches.model_previews
+            .entry("file:a.model".to_owned())
+            .or_default();
+        state.textures_pending = true;
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+
+        app.handle_model_textures_resolved(stamp, "file:a.model", 1, false, Vec::new());
+
+        assert!(!app.views[app.model.kits[0].id].caches.model_previews["file:a.model"].textures_pending);
     }
 }

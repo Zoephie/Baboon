@@ -2,14 +2,15 @@
 //! mask, its lights inline and on the screen, its camo, shield, bloom and
 //! composite.
 
-use super::super::gen3::pipeline::FrameValues;
+use crate::app::model_preview::gen3::pipeline::FrameValues;
 use super::lighting::reach_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::gen3_set_cull;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::render::{Gen3Batch, Gen3Game};
+use crate::app::model_preview::common::slots::SlotSurfaces;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::gen3_set_cull;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Game};
 use super::lights::{ReachLitLight, inline_rows};
 
 /// Reach's hooks, and the self shadow mask from its making to the lit pass.
@@ -18,24 +19,54 @@ pub(in crate::app::model_preview) struct ReachGame {
     mask: Option<glow::NativeTexture>,
     /// This frame's lights, from the inline lights to the screen lights.
     lit: Vec<ReachLitLight>,
-    /// The shadow's map and mask, kept between frames, and its apply program.
-    pub(super) shadow: Option<super::shadow_pass::ReachShadowTargets>,
-    pub(super) shadow_program: Option<glow::NativeProgram>,
-    bloom: Option<super::bloom::ReachBloom>,
-    /// The final composite's program.
-    pub(super) composite_program: Option<glow::NativeProgram>,
-    /// `rasterizer_globals`' screen noise, uploaded on first use.
-    pub(super) noise: Option<glow::NativeTexture>,
+    /// The shadow's apply program, its uniforms looked up once.
+    pub(super) shadow_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// The surfaces of the slot drawing now, traded in from `panes` around
+    /// each hook that draws through them.
+    pub(super) pane: ReachPane,
+    /// Each slot's surfaces while another slot draws.
+    panes: SlotSurfaces<ReachPane>,
+    /// The final composite's program, its uniforms looked up once.
+    pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// `rasterizer_globals`' screen noise and the image it was uploaded
+    /// from, so a preview with another image (another kit, or an edited
+    /// `rasterizer_globals`) uploads its own; a failed upload keeps its image
+    /// with no texture, so it is not tried again every frame.
+    pub(super) noise: Option<(
+        std::sync::Arc<crate::app::model_preview::common::image::Image>,
+        Option<glow::NativeTexture>,
+    )>,
     /// The composites drawn, for the noise's frame-to-frame offset.
     pub(super) noise_frame: u32,
+}
+
+/// What Reach keeps for one pane at its size. One `ReachGame` serves every
+/// Reach pane of a GL context, so each slot keeps its own (see
+/// `SlotSurfaces`): two panes of different sizes would otherwise rebuild
+/// them every frame.
+#[derive(Default)]
+pub(in crate::app::model_preview) struct ReachPane {
+    /// The shadow's map and mask, kept between frames.
+    pub(super) shadow: Option<super::shadow_pass::ReachShadowTargets>,
+    bloom: Option<super::bloom::ReachBloom>,
+}
+
+impl ReachGame {
+    /// `draw` with `slot`'s own surfaces in `self.pane`, put back after.
+    fn in_pane<R>(&mut self, slot: usize, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.panes.swap(slot, &mut self.pane);
+        let drawn = draw(self);
+        self.panes.swap(slot, &mut self.pane);
+        drawn
+    }
 }
 
 impl Gen3Game for ReachGame {
     /// Its `shield_impact`'s maps.
     fn shield_textures<'a>(
         &self,
-        frame: &'a super::super::frame::ModelGpuFrame,
-    ) -> Vec<&'a super::super::gen3::shaders::Gen3Texture> {
+        frame: &'a crate::app::model_preview::frame::ModelGpuFrame,
+    ) -> Vec<&'a crate::app::model_preview::gen3::shaders::Gen3Texture> {
         frame
             .preview
             .reach
@@ -45,7 +76,7 @@ impl Gen3Game for ReachGame {
             .collect()
     }
 
-    fn pass_hooks(&self) -> Box<dyn super::super::gen3::pipeline::Gen3PassHooks> {
+    fn pass_hooks(&self) -> Box<dyn crate::app::model_preview::gen3::pipeline::Gen3PassHooks> {
         Box::new(super::pass_hooks::ReachPassHooks)
     }
 
@@ -59,6 +90,23 @@ impl Gen3Game for ReachGame {
         reach_frame_values
     }
 
+    /// The encoded picture. `render_postprocess_blur` (`haloreach.dll`
+    /// 0x18026F2B4) downsamples `display` with `downsample_4x4_block` into
+    /// `aux_depth_of_field_high_rez`, blurs it there and copies it back over
+    /// `display` with `copy_surface` by the blend factor. `display` is the
+    /// swap chain's buffer, its views made with no format of their own
+    /// (0x180266F90), and its surface table entry has no sRGB flag; the swap
+    /// chain the game makes itself is `R8G8B8A8_UNORM` (0x180250C4C). So it
+    /// holds the encoded picture, and every read and the blend take those
+    /// values as they are. `aux_depth_of_field_high_rez` has sRGB views (surface
+    /// table entry 47, 0x180BB9230 + 47 × 88, flag at +40 picks the `_SRGB`
+    /// format in 0x1802669E8), which encode as it is written and decode as
+    /// it is read: what was stored comes back, so the blur itself works on
+    /// the encoded values too.
+    fn blur_space(&self) -> crate::app::model_preview::gen3::pipeline::Gen3BlurSpace {
+        crate::app::model_preview::gen3::pipeline::Gen3BlurSpace::Encoded
+    }
+
     /// `render_fullscreen_shadow_buffer`: the mask, between the albedo and
     /// the static lighting that reads it.
     unsafe fn self_shadow(
@@ -69,7 +117,7 @@ impl Gen3Game for ReachGame {
         _scene: glow::NativeFramebuffer,
     ) {
         self.mask = if cx.frame.self_shadow {
-            unsafe { self.draw_shadow(cx, batches) }
+            self.in_pane(cx.slot, |game| unsafe { game.draw_shadow(cx, batches) })
         } else {
             None
         };
@@ -85,7 +133,7 @@ impl Gen3Game for ReachGame {
         let state = &mut *cx.state;
         if let Some(mask) = self.mask.take() {
             state.shadow_mask = Some(mask);
-            state.pass_values = Some([("shadow_mask_enabled", [1.0; 4])].into_iter().collect());
+            state.pass_values.set([("shadow_mask_enabled", [1.0; 4])]);
         }
     }
 
@@ -93,7 +141,7 @@ impl Gen3Game for ReachGame {
     unsafe fn screen_lights(&mut self, cx: &mut Gen3Cx<'_>, accumulation: glow::NativeFramebuffer) {
         let lit = std::mem::take(&mut self.lit);
         unsafe {
-            self.draw_screen_lights(cx, &lit, accumulation);
+            Self::draw_screen_lights(cx, &lit, accumulation);
             cx.core.bind_slot_vertices(cx.gl, cx.slot);
             gen3_set_cull(cx.gl, cx.frame);
             cx.gl.depth_func(glow::LEQUAL);
@@ -115,7 +163,7 @@ impl Gen3Game for ReachGame {
             ("k_vs_active_camo_factor", draw.factor),
             ("p_lighting_constant_9", draw.factor),
         ];
-        state.pass_values = Some(values.into_iter().collect());
+        state.pass_values.set(values);
         frame.active_camo.then_some(draw.opaque)
     }
 
@@ -130,15 +178,16 @@ impl Gen3Game for ReachGame {
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
-        unsafe {
+        self.in_pane(cx.slot, |game| unsafe {
             let vertices = cx.state.empty_array(cx.gl);
-            if self.bloom.is_none() {
-                self.bloom = super::bloom::ReachBloom::new(cx.gl, cx.core.black_flat);
+            if game.pane.bloom.is_none() {
+                game.pane.bloom = super::bloom::ReachBloom::new(cx.gl, cx.core.black_flat);
             }
-            self.bloom
+            game.pane
+                .bloom
                 .as_mut()?
                 .build(cx.gl, vertices, framebuffer, accumulation, size)
-        }
+        })
     }
 
     unsafe fn composite(

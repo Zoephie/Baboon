@@ -1,12 +1,12 @@
 //! The panel's controls for a Halo CE object's functions and effects.
 
-use super::super::load::{ObjectControls, SectionControls};
-use super::super::panel::{
+use crate::app::model_preview::load::{ObjectControls, SectionControls};
+use crate::app::model_preview::panel::{
     CardRows, carry_through_reload, draw_held_regions, name_cell, name_column_width, play_row,
-    value_slider, weapon_dropdown,
+    value_slider, weapon_dropdown, HandPick,
 };
 use crate::app::ui_kit::button_icons::ButtonIcon;
-use super::super::{ModelPreviewData, ModelPreviewState, frame};
+use crate::app::model_preview::{data::ModelPreviewData, state::ModelPreviewState, frame};
 use crate::app::model_preview::ce::functions::{
     CeEventCounts, CeFunctionInputs, CeObjectFunctions, CeObjectKey, OUTPUTS, object_time,
 };
@@ -46,9 +46,51 @@ impl Default for CePanelState {
     }
 }
 
+/// The names the Effects section's buttons show, made once as the object
+/// loads rather than every frame the panel draws.
+#[derive(Debug, Clone, Default)]
+pub(in crate::app) struct CeEffectLabels {
+    /// Each event effect's index among the preview's effects, and the name
+    /// its Play button shows.
+    events: Vec<(usize, String)>,
+    /// Each firing weapon's Fire buttons' names, a trigger each.
+    fire: Vec<Vec<String>>,
+}
+
+impl CeEffectLabels {
+    /// The names for `effects` and `firing`, each under its object's name
+    /// when `object_name` gives one (it is not the opened one).
+    pub(in crate::app::model_preview) fn of(
+        effects: &[super::effects::CeEffectAt],
+        firing: &[super::firing::CeWeaponFiring],
+        object_name: impl Fn(u8) -> Option<String>,
+    ) -> Self {
+        let named = |object: u8, name: &str| {
+            object_name(object).map_or_else(|| name.to_owned(), |object| format!("{object}: {name}"))
+        };
+        Self {
+            events: effects
+                .iter()
+                .enumerate()
+                .filter_map(|(index, effect)| {
+                    Some((index, named(effect.object, &effect.event.as_ref()?.name)))
+                })
+                .collect(),
+            fire: firing
+                .iter()
+                .map(|weapon| {
+                    (0..weapon.triggers.len())
+                        .zip(["primary trigger", "secondary trigger"])
+                        .map(|(_, label)| format!("Fire {}", named(weapon.object, label)))
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+}
+
 /// What the Effects section plays and fires, and where it keeps track.
 pub(in crate::app::model_preview) struct CeEffectControls<'a> {
-    pub(in crate::app::model_preview) effects: &'a [super::effects::CeEffectAt],
     pub(in crate::app::model_preview) firing: &'a [super::firing::CeWeaponFiring],
     pub(in crate::app::model_preview) geometry: u64,
     pub(in crate::app::model_preview) counts: &'a mut CeEventCounts,
@@ -56,36 +98,24 @@ pub(in crate::app::model_preview) struct CeEffectControls<'a> {
     pub(in crate::app::model_preview) scales: &'a mut [f32; 2],
     /// The preview's clock, which shots are fired at.
     pub(in crate::app::model_preview) time: f32,
+    /// What its buttons are named.
+    pub(in crate::app::model_preview) labels: &'a CeEffectLabels,
 }
 
 /// A Fire button for each trigger of a weapon, and a Play button for each
 /// effect the objects name for their events, each under its object's name
 /// when it is not the opened one's, with the scales they go at.
-pub(in crate::app::model_preview) fn draw_ce_event_effects(
-    ui: &mut Ui,
-    controls: CeEffectControls<'_>,
-    object_name: impl Fn(u8) -> Option<String>,
-) {
+pub(in crate::app::model_preview) fn draw_ce_event_effects(ui: &mut Ui, controls: CeEffectControls<'_>) {
     let CeEffectControls {
-        effects,
         firing,
         geometry,
         counts,
         shots,
         scales,
         time,
+        labels,
     } = controls;
-    let named = |object: u8, name: &str| {
-        object_name(object).map_or_else(|| name.to_owned(), |object| format!("{object}: {name}"))
-    };
-    let events: Vec<(usize, String)> = effects
-        .iter()
-        .enumerate()
-        .filter_map(|(index, effect)| {
-            Some((index, named(effect.object, &effect.event.as_ref()?.name)))
-        })
-        .collect();
-    if events.is_empty() && firing.is_empty() {
+    if labels.events.is_empty() && firing.is_empty() {
         return;
     }
     const SCALES: &str = "What effect_new_from_object is given. A firing effect gets its trigger's \
@@ -102,12 +132,9 @@ pub(in crate::app::model_preview) fn draw_ce_event_effects(
             value_slider(ui, scale, true).on_hover_text(SCALES);
         });
     }
-    for weapon in firing {
-        for (trigger, label) in
-            (0..weapon.triggers.len()).zip(["primary trigger", "secondary trigger"])
-        {
-            let name = format!("Fire {}", named(weapon.object, label));
-            if play_row(ui, &mut rows, ButtonIcon::Play, &name, FIRE) {
+    for (weapon, names) in firing.iter().zip(&labels.fire) {
+        for (trigger, name) in names.iter().enumerate() {
+            if play_row(ui, &mut rows, ButtonIcon::Play, name, FIRE) {
                 let fired = shots.entry((geometry, weapon.object)).or_default();
                 if let Some(effect) = fired.fire(weapon, trigger, scales[0], time) {
                     *counts.entry((geometry, effect)).or_default() += 1;
@@ -116,9 +143,9 @@ pub(in crate::app::model_preview) fn draw_ce_event_effects(
             }
         }
     }
-    for (index, name) in events {
-        if play_row(ui, &mut rows, ButtonIcon::Play, &name, "Play this effect") {
-            *counts.entry((geometry, index)).or_default() += 1;
+    for (index, name) in &labels.events {
+        if play_row(ui, &mut rows, ButtonIcon::Play, name, "Play this effect") {
+            *counts.entry((geometry, *index)).or_default() += 1;
             ui.ctx().request_repaint();
         }
     }
@@ -186,7 +213,8 @@ pub(in crate::app::model_preview) fn draw_ce_function_controls(
         if values != before {
             set.insert(key, values);
         }
-        let time = object_time(ui.input(|input| input.time) as f32, key.1);
+        // The viewport's clock, so the values shown are the ones drawn.
+        let time = object_time(frame::preview_clock(ui), key.1);
         let outputs = functions.outputs(&functions.with_fired(values, fired), time);
         for (index, name) in outputs_named.iter().enumerate() {
             // What the function makes: shown, not set.
@@ -268,20 +296,16 @@ pub(in crate::app::model_preview) fn draw_ce_effects(
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
 ) {
-    let held_name = |object: u8| {
-        let held = usize::from(object).checked_sub(1)?;
-        data.ce.attached.get(held).map(|held| held.name.clone())
-    };
     let controls = CeEffectControls {
-        effects: &data.preview.ce.effects,
         firing: &data.preview.ce.firing,
         geometry: data.geometry_id,
         counts: &mut state.ce.event_counts,
         shots: &mut state.ce.shots,
         scales: &mut state.ce.event_scales,
         time: frame::preview_clock(ui),
+        labels: &data.ce.effect_labels,
     };
-    draw_ce_event_effects(ui, controls, held_name);
+    draw_ce_event_effects(ui, controls);
 }
 
 /// The inputs of the object's functions and of what is attached to it, each marked for the outputs something reads.
@@ -304,7 +328,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
                 }
             }
             let preview = &data.preview;
-            super::lights::mark_outputs_read(&preview.ce.lights, object, &mut read);
+            super::functions::mark_outputs_read(&preview.ce.lights, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.effects, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.contrails, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.particle_systems, object, &mut read);
@@ -357,16 +381,10 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
     let Some(weapons) = data.ce.weapons.as_ref() else {
         return;
     };
-    let options: Option<Vec<_>> = weapons.equippable.as_ref().map(|listed| {
-        listed
-            .iter()
-            .map(|weapon| super::super::weapons::WeaponOption {
-                path: weapon.path.clone(),
-                name: weapon.name.clone(),
-                class: weapon.class.clone(),
-            })
-            .collect()
-    });
+    let options: Option<Vec<_>> = weapons
+        .equippable
+        .as_ref()
+        .map(|listed| listed.iter().map(|weapon| &weapon.option).collect());
     let mut rows = CardRows::default();
     let label_width = name_column_width(ui, ["Weapon"], ui.available_width());
     let salt = ("ce_weapon_picker", data.render_model_path.as_str());
@@ -383,10 +401,10 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
     if pick.opened && options.is_none() {
         state.list_weapons = true;
     }
-    if let Some(choice) = pick.chosen.filter(|choice| *choice != state.weapon) {
+    if let Some(choice) = pick.chosen.map(HandPick::into_path).filter(|choice| *choice != state.weapon) {
         carry_through_reload(data, state);
         state.weapon = choice;
     }
-    let held = state.loaded_weapon.clone();
+    let held = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, held.as_deref());
 }

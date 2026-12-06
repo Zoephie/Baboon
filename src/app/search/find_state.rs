@@ -1,7 +1,7 @@
 //! Find-in-tag state shared by the dialog, matcher, and field renderer.
 
 /// Set of documents searched by the Find dialog.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::app) enum FindWithin {
     #[default]
     CurrentTag,
@@ -21,7 +21,7 @@ impl FindWithin {
 }
 
 /// Which parts of a schema-backed tag participate in Find.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) struct FindLookIn {
     pub(in crate::app) field_names: bool,
     pub(in crate::app) field_values: bool,
@@ -78,6 +78,9 @@ impl FindLookIn {
 pub(in crate::app) enum FindTargetKind {
     Label,
     Value,
+    /// One option of a flags field, by its bit: the label the flags panel
+    /// paints beside that option's checkbox.
+    FlagOption(u32),
     Block,
     Documentation,
     StringId(usize),
@@ -91,9 +94,15 @@ impl FindTargetKind {
             _ => None,
         }
     }
+
+    /// Whether Replace can rewrite a match of this kind: field values,
+    /// string text and string IDs.
+    pub(in crate::app) fn is_replaceable(self) -> bool {
+        matches!(self, Self::Value | Self::StringId(_) | Self::StringText { .. })
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::app) enum StringFindLanguage {
     #[default]
     Current,
@@ -101,7 +110,7 @@ pub(in crate::app) enum StringFindLanguage {
     Language(usize),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) struct StringFindOptions {
     pub(in crate::app) selected_rows: bool,
     pub(in crate::app) ids: bool,
@@ -122,7 +131,7 @@ impl Default for StringFindOptions {
 
 /// The pane that opened string Find. The kit and pane scope prevent identical
 /// tag paths in another workspace or split pane from receiving its navigation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct StringFindContext {
     pub(in crate::app) selected: std::collections::BTreeSet<usize>,
     pub(in crate::app) kit: crate::app::kits::KitId,
@@ -147,6 +156,87 @@ pub(in crate::app) struct FindOccurrence {
     pub(in crate::app) range: std::ops::Range<usize>,
 }
 
+/// Find's matches, with a generation that changes whenever they may have:
+/// any mutable access bumps it. What is drawn from the matches each frame (the
+/// scroll bar's marks) keys its cache on the generation, rather than hashing
+/// every match every frame to learn that nothing changed. Bumping on access,
+/// not on change, means no write can forget to.
+#[derive(Default)]
+pub(in crate::app) struct FindHits {
+    /// Shared with the recent-results cache: a finished search and its recall
+    /// hand the list over rather than copying it (up to 100,000 matches of two
+    /// strings each). Written through [`Self::set`], or copied on a write while
+    /// shared.
+    list: std::sync::Arc<Vec<FindOccurrence>>,
+    generation: u64,
+    /// The kit the matches were searched in. Matches name tags by key alone,
+    /// and two kits in a split view can show the same key, so whatever is
+    /// drawn from them (the scroll bar's marks) checks the pane's kit first.
+    kit: Option<crate::app::kits::KitId>,
+}
+
+fn next_find_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl FindHits {
+    /// Changes whenever the matches may have; never repeats in a run, so a key
+    /// holding one cannot match a later list by chance.
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The kit the matches were searched in, if any.
+    pub(in crate::app) fn kit(&self) -> Option<crate::app::kits::KitId> {
+        self.kit
+    }
+
+    /// Whether the matches are for `kit`'s tags.
+    pub(in crate::app) fn are_for(&self, kit: crate::app::kits::KitId) -> bool {
+        self.kit == Some(kit)
+    }
+
+    /// The matches searched in `kit`, replaced wholesale: no copy of the old
+    /// list is made.
+    pub(in crate::app) fn set(
+        &mut self,
+        kit: Option<crate::app::kits::KitId>,
+        list: impl Into<std::sync::Arc<Vec<FindOccurrence>>>,
+    ) {
+        self.list = list.into();
+        self.generation = next_find_generation();
+        self.kit = kit;
+    }
+
+    /// The matches, shared rather than copied: a snapshot that holds them
+    /// while they stay unchanged costs no copy, and a later write through
+    /// [`std::ops::DerefMut`] copies them once, for the writer, if this is
+    /// still held.
+    pub(in crate::app) fn shared(&self) -> std::sync::Arc<Vec<FindOccurrence>> {
+        self.list.clone()
+    }
+
+    /// No matches; the old list is dropped, not copied to be emptied.
+    pub(in crate::app) fn clear(&mut self) {
+        self.set(None, Vec::new());
+    }
+}
+
+impl std::ops::Deref for FindHits {
+    type Target = Vec<FindOccurrence>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for FindHits {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.generation = next_find_generation();
+        std::sync::Arc::make_mut(&mut self.list)
+    }
+}
+
 /// Persistent state for the modeless Ctrl+F window.
 #[derive(Default)]
 pub(in crate::app) struct FindDialogState {
@@ -158,35 +248,58 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) all_requested: bool,
     pub(in crate::app) selection_run: Option<StringSelectionRun>,
     pub(in crate::app) open: bool,
-    pub(in crate::app) query: String,
-    pub(in crate::app) within: FindWithin,
-    pub(in crate::app) look_in: FindLookIn,
-    pub(in crate::app) strings: Option<StringFindOptions>,
-    pub(in crate::app) string_context: Option<StringFindContext>,
-    pub(in crate::app) match_case: bool,
-    pub(in crate::app) whole_word: bool,
+    /// What Find searches for, as the window edits it: held whole, so a
+    /// run, capture or filter compares against it in place.
+    pub(in crate::app) query: FindQuery,
+    pub(in crate::app) string_context: Option<std::sync::Arc<StringFindContext>>,
     pub(in crate::app) filter_results: bool,
     pub(in crate::app) filter_run: Option<FindFilterRun>,
-    pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    pub(in crate::app) occurrences: FindHits,
     pub(in crate::app) active: Option<usize>,
     /// History restoration has no egui context; reveal its active row on the
     /// next refresh, through the same navigation used by Find Next.
     pub(in crate::app) reveal_restored_active: bool,
     pub(in crate::app) all_request_id: u64,
-    pub(in crate::app) all_signature: Option<String>,
+    pub(in crate::app) all_signature: Option<u64>,
+    /// Every tag's matches as read from disk by the last All Tags worker
+    /// search. Open tags are answered from their documents instead, so a tab
+    /// opening or closing needs no new read of the kit.
     pub(in crate::app) all_closed_occurrences: Vec<FindOccurrence>,
     pub(in crate::app) all_order: Vec<String>,
-    pub(in crate::app) searching: bool,
-    pub(in crate::app) progress: Option<(usize, usize)>,
-    pub(in crate::app) unreadable: usize,
+    /// The search under way and how it stands: reset together by
+    /// [`FindProgress::stop`].
+    pub(in crate::app) progress: FindProgress,
     /// Inputs `occurrences` was last computed from. Find refreshes every frame,
     /// and walking a large scenario takes far longer than a frame, so the walk
     /// runs only when this changes.
-    pub(in crate::app) results_key: Option<String>,
+    pub(in crate::app) results_key: Option<FindResultsKey>,
     /// Render lookup built from `occurrences`, shared by every field widget.
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
-    /// A Current Tag or Open Tags search under way. `occurrences` keeps the
-    /// last results until it finishes.
+    /// Find was pressed in Replace mode and `run` is walking the tags for
+    /// it: the results are captured for replacing once it finishes. The key
+    /// is the one it was pressed for; the search is dropped if that changes.
+    pub(in crate::app) replace_pending: Option<FindResultsKey>,
+    /// The slice and typing limit, shortened by tests; production always
+    /// uses the defaults, so there are no knobs here outside tests.
+    #[cfg(test)]
+    pub(in crate::app) tuning: FindTuning,
+}
+
+/// Where Find's search stands: the walk under way (or the All Tags worker),
+/// what it has counted, and what typing and stepping asked of it. Held
+/// together so every place that drops a search (closing Find, a new query,
+/// another mode, another string context) resets all of it with
+/// [`Self::stop`], rather than each its own subset.
+#[derive(Default)]
+pub(in crate::app) struct FindProgress {
+    /// The All Tags worker is reading tags.
+    pub(in crate::app) searching: bool,
+    /// The worker's tags read, of how many.
+    pub(in crate::app) counts: Option<(usize, usize)>,
+    /// A Current Tag or Open Tags search under way. After an edit to the
+    /// searched tags, the matches shown stay the last results until it
+    /// finishes; a change of query clears them first (`FindChanged`), so
+    /// highlights stay blank while a slow run for the new query walks.
     pub(in crate::app) run: Option<FindRun>,
     /// The last such search took more than one slice: the next waits for a
     /// pause in typing before it starts.
@@ -194,35 +307,74 @@ pub(in crate::app) struct FindDialogState {
     /// Reveal the first match once the search under way finishes, as typing
     /// a query does when its results come at once.
     pub(in crate::app) jump_on_results: bool,
-    /// How long a frame spends on such a search, when not the usual: tests
-    /// set none at all, so a search stops at every chance on any machine.
-    pub(in crate::app) slice: Option<std::time::Duration>,
     /// The latest Current Tag and Open Tags results, oldest first, so going
     /// back over typed letters, or typing more, needs no new walk.
     pub(in crate::app) recent: Vec<FindRecent>,
-    /// `occurrences` stops at [`super::FIND_TYPING_LIMIT`] matches: the
-    /// counter shows a `+`.
+    /// The matches stop at [`super::FIND_TYPING_LIMIT`]: the counter shows
+    /// a `+`.
     pub(in crate::app) capped: bool,
     /// Search for every match even while typing: set by stepping through
     /// capped results, until the query changes.
     pub(in crate::app) full_results: bool,
-    /// The typing limit, when not [`super::FIND_TYPING_LIMIT`] (tests).
+    /// A step through capped results that would wrap past either end, waiting
+    /// for every match: only then is the last match (or the one after the
+    /// cap) known.
+    pub(in crate::app) step_when_complete: Option<isize>,
+}
+
+impl FindProgress {
+    /// Drop the search under way and what it counted, as a new query or
+    /// scope needs. The remembered results (`recent`) and whether searches
+    /// here are slow are kept: they still hold for the tags searched.
+    pub(in crate::app) fn stop(&mut self) {
+        self.searching = false;
+        self.counts = None;
+        self.run = None;
+        self.jump_on_results = false;
+        self.capped = false;
+        self.full_results = false;
+        self.step_when_complete = None;
+    }
+}
+
+/// Find's knobs that tests turn: how long a frame spends on a slow search
+/// (none at all, so a search stops at every chance on any machine), and the
+/// typing limit, when not [`super::FIND_TYPING_LIMIT`].
+#[cfg(test)]
+#[derive(Default)]
+pub(in crate::app) struct FindTuning {
+    pub(in crate::app) slice: Option<std::time::Duration>,
     pub(in crate::app) typing_limit: Option<usize>,
+}
+
+/// What a set of Find results was computed from: a hash of everything but
+/// the query (kit, options, the searched documents and their revisions), and
+/// the query itself, kept apart so that searches of the same tags with other
+/// queries can be told apart from the rest. Find compares it every frame;
+/// it used to be one formatted string of all of that, rebuilt each time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) struct FindResultsKey {
+    pub(in crate::app) base: u64,
+    pub(in crate::app) query: String,
 }
 
 /// One remembered set of Find results and the results key they are for.
 pub(in crate::app) struct FindRecent {
-    pub(in crate::app) key: String,
-    pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    pub(in crate::app) key: FindResultsKey,
+    /// Shared with the results shown, when they are these.
+    pub(in crate::app) occurrences: std::sync::Arc<Vec<FindOccurrence>>,
     /// Every match, not just the first [`super::FIND_TYPING_LIMIT`].
     pub(in crate::app) complete: bool,
 }
 
-/// A Current Tag or Open Tags search, walked a slice each frame so that a
-/// large tag never holds up a frame for the whole of it.
+/// A search over open documents (Current Tag, Open Tags, the open half of
+/// All Tags, or a Replace pass). Its first slice is walked in the frame that
+/// starts it, so a small tag answers at once; a walk that outgrows it goes on
+/// on a worker over the documents shared (see [`FindRunWorker`]), so a large
+/// tag never holds up a frame.
 pub(in crate::app) struct FindRun {
     /// The results key it is for: a different one starts a new search.
-    pub(in crate::app) key: String,
+    pub(in crate::app) key: FindResultsKey,
     /// The most matches it keeps, if not all.
     pub(in crate::app) limit: Option<usize>,
     /// When it may start, in egui time.
@@ -231,24 +383,124 @@ pub(in crate::app) struct FindRun {
     pub(in crate::app) tags: Vec<String>,
     pub(in crate::app) tag: usize,
     pub(in crate::app) cursor: super::FindCursor,
+    /// The struct plans the tag under way has needed so far, kept between
+    /// slices so each definition is planned once a run, not once a slice.
+    pub(in crate::app) plans: super::find::FindPlanCache,
     /// Frames it has walked in.
     pub(in crate::app) slices: usize,
     pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    /// Set once the walk outgrew its first frame's slice: the rest runs on
+    /// a worker over the documents shared, and this waits for its answer.
+    pub(in crate::app) worker: Option<FindRunWorker>,
 }
 
-pub(in crate::app) type FindMatchingCells =
-    std::collections::HashSet<(String, String, FindTargetKind)>;
+/// The worker half of a [`FindRun`]: which hand-off it is (an answer from
+/// an earlier run with the same key is not this one's), its answer once in,
+/// and the flag that stops it when the run is dropped, so the worker lets go
+/// of the documents it shares instead of walking on for nobody.
+pub(in crate::app) struct FindRunWorker {
+    pub(in crate::app) id: u64,
+    pub(in crate::app) done: Option<(Vec<FindOccurrence>, bool)>,
+    pub(in crate::app) _cancel: FindRunCancel,
+}
+
+/// Raised when dropped; see [`FindRunWorker`].
+pub(in crate::app) struct FindRunCancel(pub(in crate::app) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for FindRunCancel {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The fields Find has matches in: tag key, then field path, then the
+/// surfaces matched there. Nested by key and path so every drawn field can ask
+/// with the borrowed names it already has; a set of owned tuples needed two
+/// fresh `String`s per probe, per field, per frame.
+#[derive(Clone, Debug, Default)]
+pub(in crate::app) struct FindMatchingCells {
+    by_tag: std::collections::HashMap<String, std::collections::HashMap<String, Vec<FindTargetKind>>>,
+    len: usize,
+}
+
+impl FindMatchingCells {
+    pub(in crate::app) fn contains(&self, tag_key: &str, field_path: &str, kind: FindTargetKind) -> bool {
+        self.by_tag
+            .get(tag_key)
+            .and_then(|paths| paths.get(field_path))
+            .is_some_and(|kinds| kinds.contains(&kind))
+    }
+
+    /// Add one cell; `false` when it was already there.
+    pub(in crate::app) fn insert(&mut self, tag_key: String, field_path: String, kind: FindTargetKind) -> bool {
+        let kinds = self.by_tag.entry(tag_key).or_default().entry(field_path).or_default();
+        if kinds.contains(&kind) {
+            return false;
+        }
+        kinds.push(kind);
+        self.len += 1;
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(in crate::app) fn iter(&self) -> impl Iterator<Item = (&str, &str, FindTargetKind)> + '_ {
+        self.by_tag.iter().flat_map(|(tag_key, paths)| {
+            paths.iter().flat_map(move |(field_path, kinds)| {
+                kinds.iter().map(move |&kind| (tag_key.as_str(), field_path.as_str(), kind))
+            })
+        })
+    }
+}
+
+impl<'a> IntoIterator for &'a FindMatchingCells {
+    type Item = (&'a str, &'a str, FindTargetKind);
+    type IntoIter = Box<dyn Iterator<Item = (&'a str, &'a str, FindTargetKind)> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+/// The same cells, in whatever order they were added.
+impl PartialEq for FindMatchingCells {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self
+                .iter()
+                .all(|(tag_key, field_path, kind)| other.contains(tag_key, field_path, kind))
+    }
+}
+
+impl Eq for FindMatchingCells {}
+
+impl FromIterator<(String, String, FindTargetKind)> for FindMatchingCells {
+    fn from_iter<I: IntoIterator<Item = (String, String, FindTargetKind)>>(iter: I) -> Self {
+        let mut cells = Self::default();
+        for (tag_key, field_path, kind) in iter {
+            cells.insert(tag_key, field_path, kind);
+        }
+        cells
+    }
+}
 
 pub(in crate::app) struct FindFilterRun {
     pub(in crate::app) query: FindQuery,
     pub(in crate::app) kit: crate::app::kits::KitId,
     pub(in crate::app) selected_tag: Option<String>,
     pub(in crate::app) cells: std::sync::Arc<FindMatchingCells>,
-    pub(in crate::app) context: Option<StringFindContext>,
+    pub(in crate::app) context: Option<std::sync::Arc<StringFindContext>>,
 }
 
 /// What Find searches for, as the Find window edits it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::app) struct FindQuery {
     pub(in crate::app) text: String,
     pub(in crate::app) within: FindWithin,
@@ -258,13 +510,36 @@ pub(in crate::app) struct FindQuery {
     pub(in crate::app) strings: Option<StringFindOptions>,
 }
 
+impl FindQuery {
+    /// Whether this query runs only when asked (the Find button or Enter)
+    /// rather than as it is typed: in Replace, over all tags, or over the
+    /// selected string rows.
+    pub(in crate::app) fn is_explicit(&self, replace_mode: bool) -> bool {
+        replace_mode
+            || self.within == FindWithin::AllTags
+            || self.strings.as_ref().is_some_and(|options| options.selected_rows)
+    }
+}
+
 pub(in crate::app) struct StringSelectionRun {
     pub(in crate::app) query: FindQuery,
-    pub(in crate::app) context: StringFindContext,
-    pub(in crate::app) document_stamp: String,
+    pub(in crate::app) context: std::sync::Arc<StringFindContext>,
+    /// The document's content stamp when the rows were read.
+    pub(in crate::app) document_stamp: crate::core::document::ContentStamp,
     pub(in crate::app) document_id: u64,
     pub(in crate::app) rows: Vec<blam_tags::string_list::StringEntry>,
     pub(in crate::app) changed: bool,
+}
+
+/// One open document a Replace capture holds, with the stamps it had when
+/// they were last taken: compared as numbers, not as their `Debug` text.
+pub(in crate::app) struct CapturedDocument {
+    pub(in crate::app) key: String,
+    pub(in crate::app) id: u64,
+    /// [`TagDocument::layout_stamp`](crate::core::document::TagDocument::layout_stamp).
+    pub(in crate::app) layout: crate::core::document::LayoutStamp,
+    /// [`TagDocument::content_stamp`](crate::core::document::TagDocument::content_stamp).
+    pub(in crate::app) content: crate::core::document::ContentStamp,
 }
 
 /// Membership stays fixed until the next explicit Find. Content stamps
@@ -273,25 +548,45 @@ pub(in crate::app) struct ReplaceRun {
     pub(in crate::app) query: FindQuery,
     pub(in crate::app) kit: crate::app::kits::KitId,
     pub(in crate::app) selected_tag: Option<String>,
-    pub(in crate::app) documents: Vec<(String, u64, String, String)>,
+    pub(in crate::app) documents: Vec<CapturedDocument>,
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
     pub(in crate::app) changed: bool,
 }
 
 impl FindDialogState {
+    /// How long a frame spends on a search that takes more than one.
+    pub(in crate::app) fn slice(&self) -> std::time::Duration {
+        // A test's search finishes in its first slice unless the test asks
+        // for the worker (a zero slice): the 8 ms a frame gives sent small
+        // tags to a worker whenever tests ran beside other work, and results
+        // a test read straight after were not there yet.
+        #[cfg(test)]
+        return self.tuning.slice.unwrap_or(std::time::Duration::from_secs(60));
+        #[cfg(not(test))]
+        super::find::FIND_SLICE
+    }
+
+    /// How many matches a search while typing stops at.
+    pub(in crate::app) fn typing_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.tuning.typing_limit {
+            return limit;
+        }
+        super::FIND_TYPING_LIMIT
+    }
+
     /// Whether a search is still on its way to `occurrences`.
     pub(in crate::app) fn busy(&self) -> bool {
-        self.searching || self.run.is_some()
+        self.progress.searching || self.progress.run.is_some()
     }
 
     pub(in crate::app) fn explicit_find(&self) -> bool {
-        self.replace_mode || self.within == FindWithin::AllTags
-            || self.strings.as_ref().is_some_and(|options| options.selected_rows)
+        self.query.is_explicit(self.replace_mode)
     }
 
     pub(in crate::app) fn replace_needs_refresh(&self) -> bool {
-        self.replace_run.as_ref().is_none_or(|run| run.changed || run.query != self.query())
-            || self.strings.as_ref().is_some_and(|options| {
+        self.replace_run.as_ref().is_none_or(|run| run.changed || !self.query_is(&run.query))
+            || self.query.strings.as_ref().is_some_and(|options| {
                 self.selection_run.as_ref().is_none_or(|run| self.string_context.as_ref().is_none_or(|context|
                     context.kit != run.context.kit || context.tag_key != run.context.tag_key || context.scope != run.context.scope
                     || (options.selected_rows && context.selected != run.context.selected)
@@ -300,32 +595,25 @@ impl FindDialogState {
     }
     pub(in crate::app) fn selection_needs_refresh(&self) -> bool {
         self.selection_run.as_ref().is_none_or(|run| {
-            run.changed || run.query != self.query() || self.string_context.as_ref().is_none_or(|context|
+            run.changed || !self.query_is(&run.query) || self.string_context.as_ref().is_none_or(|context|
                 context.kit != run.context.kit || context.tag_key != run.context.tag_key
                 || context.scope != run.context.scope || context.selected != run.context.selected
                 || (run.query.strings.as_ref().is_some_and(|options| options.language == StringFindLanguage::Current)
                     && context.language != run.context.language))
         })
     }
-    /// The query as it stands.
+    /// Whether `query` is the query as it stands, compared in place.
+    pub(in crate::app) fn query_is(&self, query: &FindQuery) -> bool {
+        *query == self.query
+    }
+
+    /// A copy of the query as it stands, for a run or capture to keep.
     pub(in crate::app) fn query(&self) -> FindQuery {
-        FindQuery {
-            text: self.query.clone(),
-            within: self.within,
-            look_in: self.look_in,
-            match_case: self.match_case,
-            whole_word: self.whole_word,
-            strings: self.strings.clone(),
-        }
+        self.query.clone()
     }
 
     pub(in crate::app) fn set_query(&mut self, query: FindQuery) {
-        self.query = query.text;
-        self.within = query.within;
-        self.look_in = query.look_in;
-        self.match_case = query.match_case;
-        self.whole_word = query.whole_word;
-        self.strings = query.strings;
+        self.query = query;
     }
 
     /// Currently selected occurrence, if its stored index remains valid.
@@ -336,6 +624,7 @@ impl FindDialogState {
     /// Close Find and discard transient results while preserving its options.
     pub(in crate::app) fn close(&mut self) {
         self.replace_run = None;
+        self.replace_pending = None;
         self.all_requested = false;
         self.selection_run = None;
         self.open = false;
@@ -344,15 +633,10 @@ impl FindDialogState {
         self.occurrences.clear();
         self.results_key = None;
         self.matching_cells = Default::default();
-        self.searching = false;
-        self.progress = None;
         self.filter_results = false;
         self.filter_run = None;
-        self.run = None;
-        self.recent.clear();
-        self.capped = false;
-        self.full_results = false;
-        self.jump_on_results = false;
+        self.progress.stop();
+        self.progress.recent.clear();
     }
 }
 
@@ -364,13 +648,138 @@ pub(in crate::app) struct FindRenderSnapshot {
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) active: Option<FindOccurrence>,
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
-    pub(in crate::app) string_context: Option<StringFindContext>,
+    pub(in crate::app) string_context: Option<std::sync::Arc<StringFindContext>>,
     pub(in crate::app) filter_results: bool,
 }
 
-/// Identity of the Foundation field currently being painted.
+/// Identity of the Foundation field currently being painted. Shared
+/// strings, because every findable text drawn in the field fetches a copy
+/// from egui's temp data.
 #[derive(Clone)]
 pub(in crate::app) struct FindRenderCell {
-    pub(in crate::app) tag_key: String,
-    pub(in crate::app) field_path: String,
+    pub(in crate::app) tag_key: std::sync::Arc<str>,
+    pub(in crate::app) field_path: std::sync::Arc<str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dropping a search drops all of how it stood (the walk, its counts,
+    /// the cap, and what typing and stepping asked of it) and keeps only
+    /// what still holds for the tags: the remembered results and whether
+    /// searches of them are slow.
+    #[test]
+    fn stopping_a_search_resets_all_of_its_progress_but_what_still_holds() {
+        let mut progress = FindProgress {
+            searching: true,
+            counts: Some((1, 2)),
+            run: Some(FindRun {
+                key: FindResultsKey { base: 1, query: "q".to_owned() },
+                limit: None,
+                start_at: 0.0,
+                tags: Vec::new(),
+                tag: 0,
+                cursor: Default::default(),
+                plans: Default::default(),
+                slices: 0,
+                occurrences: Vec::new(),
+                worker: None,
+            }),
+            slow_search: true,
+            jump_on_results: true,
+            recent: vec![FindRecent {
+                key: FindResultsKey { base: 1, query: "q".to_owned() },
+                occurrences: Default::default(),
+                complete: true,
+            }],
+            capped: true,
+            full_results: true,
+            step_when_complete: Some(1),
+        };
+        progress.stop();
+        assert!(!progress.searching && progress.counts.is_none() && progress.run.is_none());
+        assert!(!progress.jump_on_results && !progress.capped && !progress.full_results);
+        assert!(progress.step_when_complete.is_none());
+        assert!(progress.slow_search && progress.recent.len() == 1, "kept: they hold for the tags");
+    }
+
+    /// What the scroll-bar marks are cached on: every way of changing the
+    /// matches moves the generation, and reading them does not.
+    #[test]
+    fn find_hits_move_their_generation_on_every_write_and_no_read() {
+        let hit = |text: &str| FindOccurrence {
+            tag_key: "tag".into(),
+            field_path: "field".into(),
+            kind: FindTargetKind::Value,
+            text: text.into(),
+            range: 0..1,
+        };
+        let mut hits = FindHits::default();
+        let mut seen = vec![hits.generation()];
+        let mut moved = |hits: &FindHits, how: &str| {
+            assert!(!seen.contains(&hits.generation()), "{how} left the generation where it was");
+            seen.push(hits.generation());
+        };
+        *hits = vec![hit("a"), hit("b")];
+        moved(&hits, "replacing the list");
+        hits.push(hit("c"));
+        moved(&hits, "adding a match");
+        hits.iter_mut().for_each(|hit| hit.range = 0..0);
+        moved(&hits, "editing matches in place");
+        hits.retain(|hit| &*hit.text != "b");
+        moved(&hits, "dropping a match");
+        hits.clear();
+        moved(&hits, "clearing");
+
+        let before = hits.generation();
+        let _ = (hits.len(), hits.iter().count(), !hits.is_empty());
+        assert_eq!(hits.generation(), before, "reading the matches moved the generation");
+    }
+
+    /// Matches remember the kit they were searched in, through edits in
+    /// place, and forget it when cleared.
+    #[test]
+    fn find_hits_belong_to_the_kit_they_were_searched_in() {
+        use crate::app::kits::KitId;
+        let hit = FindOccurrence {
+            tag_key: "tag".into(),
+            field_path: "field".into(),
+            kind: FindTargetKind::Value,
+            text: "a".into(),
+            range: 0..1,
+        };
+        let mut hits = FindHits::default();
+        assert!(!hits.are_for(KitId(1)), "no matches belong to no kit");
+        hits.set(Some(KitId(1)), vec![hit.clone()]);
+        assert!(hits.are_for(KitId(1)));
+        assert!(!hits.are_for(KitId(2)), "another kit showing the same key has none");
+        hits.push(hit);
+        assert!(hits.are_for(KitId(1)), "an edit in place keeps the kit");
+        hits.clear();
+        assert_eq!(hits.kit(), None);
+    }
+
+    /// A field is looked up by borrowed names, each surface counts once, and
+    /// two sets holding the same cells compare equal whatever order they
+    /// were filled in.
+    #[test]
+    fn matching_cells_answer_borrowed_lookups_and_ignore_insertion_order() {
+        let a = [
+            ("tag".to_owned(), "field".to_owned(), FindTargetKind::Value),
+            ("tag".to_owned(), "field".to_owned(), FindTargetKind::Label),
+            ("other".to_owned(), String::new(), FindTargetKind::StringId(3)),
+        ];
+        let forward: FindMatchingCells = a.iter().cloned().collect();
+        let backward: FindMatchingCells = a.iter().rev().cloned().chain(a.iter().cloned()).collect();
+
+        assert_eq!(forward.len(), 3, "a repeated cell is held once");
+        assert_eq!(forward, backward);
+        assert!(forward.contains("tag", "field", FindTargetKind::Label));
+        assert!(!forward.contains("tag", "field", FindTargetKind::Block));
+        assert!(!forward.contains("tag", "missing", FindTargetKind::Value));
+        assert!(forward.contains("other", "", FindTargetKind::StringId(3)));
+        assert_eq!(forward.iter().count(), 3);
+        assert_ne!(forward, FindMatchingCells::default());
+    }
 }

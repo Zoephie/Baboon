@@ -12,12 +12,11 @@ use crate::app::model_preview::animation::ik::weapon::weapon_ik;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::marker::{attach_point, attach_vector};
 use crate::app::model_preview::load::loose_weapon_paths;
-use crate::core::source::TagSource;
 
 pub(in crate::app::model_preview) mod attached;
 pub(in crate::app::model_preview) mod variants;
 
-use attached::{AttachedObject, fold_attached};
+use attached::{AttachedObject, AttachedTags, fold_attached};
 use variants::object_variant;
 
 mod graph;

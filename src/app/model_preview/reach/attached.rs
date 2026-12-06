@@ -1,11 +1,13 @@
 //! What hangs on a Reach object attached to another.
 
-use super::super::cloth::ClothGame;
-use super::super::load::LoadCx;
-use super::super::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::attached::named;
+use crate::app::model_preview::cloth::ClothGame;
+use crate::app::model_preview::gen3::attached::{
+    cloth_alone, read_gen3_light_volumes, read_gen3_particles_and_strips, read_gen3_screen_effects,
+    read_reach_antennas, read_reach_cheap_emitters,
+};
+use crate::app::model_preview::load::LoadCx;
+use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
 use crate::app::model_preview::common::marker::MarkerFrame;
-use std::sync::Arc;
 
 /// What hangs on a Reach object brought into the preview, or on the one
 /// opened (`name` none): its flares, lights and cheap lights, and the
@@ -20,55 +22,35 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
     center: [f32; 3],
     preview: &mut RenderModelPreview,
 ) {
-    let LoadCx {
-        reader,
-        object,
-        owner,
-        markers,
-        frame,
-        name,
-    } = *cx;
-    // Without Game Shaders, the cloth alone (`TagReader::game_shaders`).
-    if !reader.game_shaders() {
-        super::super::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+    let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
+    if cloth_alone(cx, preview, ClothGame::Reach, center) {
         return;
     }
     let flares =
-        super::super::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
-    preview.gen3.flares.extend(named(flares, name));
+        crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
+    preview.gen3.flares.extend(cx.named(flares));
     let (lights, cheap) =
-        super::super::reach::lights::read_reach_lights(reader, object, owner, markers, frame);
-    preview.reach.lights.extend(named(lights, name));
-    preview.reach.cheap_lights.extend(named(cheap, name));
-    let volumes = super::super::gen3::effects::light_volumes::read_h3_light_volumes(
-        reader, object, owner, markers, frame,
-    );
-    preview.gen3.light_volumes.extend(named(volumes, name));
-    let cheap = super::super::particles::cheap::read_reach_cheap_emitters(
-        reader, object, owner, markers, frame,
-    );
-    preview.gen3.cheap_emitters.extend(named(cheap, name));
-    let particles = super::super::particles::read_particles(reader, object, owner, markers, frame);
-    let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
-    let carried = super::super::particles::carried_strips(&particles);
-    preview.particles.extend(particles);
-    preview.gen3.strips.extend(carried);
-    let strips =
-        super::super::gen3::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
-    preview
-        .gen3
-        .strips
-        .extend(named(strips, name).map(Arc::new));
-    let screens = super::super::gen3::effects::screen::read_h3_screen_effects(
-        reader, object, owner, markers, frame,
-    );
-    preview.gen3.screen_effects.extend(screens);
-    super::super::gen3::effects::screen::add_screen_shader_materials(preview);
-    preview
-        .antennas
-        .extend(super::super::reach::antennas::read_reach_antennas(
-            reader, object, markers, frame, name,
-        ));
-    super::super::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+        super::lights::read_reach_lights(reader, object, owner, markers, frame);
+    preview.reach.lights.extend(cx.named(lights));
+    preview.reach.cheap_lights.extend(cx.named(cheap));
+    read_gen3_light_volumes(cx, preview);
+    read_reach_cheap_emitters(cx, preview);
+    read_gen3_particles_and_strips(cx, preview);
+    read_gen3_screen_effects(cx, preview);
+    // The final composite's noise map, which only an area screen effect
+    // that adds bright or dark noise reads. Every object's screen effects
+    // come through here, held weapons' and variant children's too, so it is
+    // read once whichever of them first adds noise.
+    if preview.reach.screen_noise.is_none()
+        && preview
+            .gen3
+            .screen_effects
+            .iter()
+            .any(|effect| effect.adds_noise())
+    {
+        preview.reach.screen_noise = super::composite::read_reach_screen_noise(reader);
+    }
+    read_reach_antennas(cx, preview);
+    crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
     super::light_pass::read_reach_light_passes(reader, preview);
 }

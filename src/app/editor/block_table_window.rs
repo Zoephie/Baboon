@@ -45,20 +45,23 @@ fn entries_label(count: usize) -> String {
 /// The row shortcuts, as in the Strings editor: Ctrl+X, C, V and D, and
 /// Delete. Only while the table was the last thing clicked and no name is
 /// being edited, so a focused name keeps its own text shortcuts.
-fn selection_shortcut(ctx: &egui::Context) -> Option<SelectionAction> {
+/// The selection shortcut pressed this frame. With nothing selected only
+/// Paste applies, and pastes at the end of the block.
+fn selection_shortcut(ctx: &egui::Context, nothing_selected: bool) -> Option<SelectionAction> {
     if ctx.memory(|memory| memory.focused().is_some()) {
         return None;
     }
     ctx.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::COMMAND, egui::Key::D) {
+        if !nothing_selected && input.consume_key(egui::Modifiers::COMMAND, egui::Key::D) {
             return Some(SelectionAction::Duplicate);
         }
         let mut picked = None;
         input.events.retain(|event| {
             let action = match event {
+                egui::Event::Paste(_) => Some(SelectionAction::Paste),
+                _ if nothing_selected => None,
                 egui::Event::Cut => Some(SelectionAction::Cut),
                 egui::Event::Copy => Some(SelectionAction::Copy),
-                egui::Event::Paste(_) => Some(SelectionAction::Paste),
                 egui::Event::Key { key: egui::Key::Delete, pressed: true, modifiers, .. }
                     if modifiers.is_none() => Some(SelectionAction::Delete),
                 _ => None,
@@ -116,6 +119,49 @@ fn draw_selection_menu(
     pick(ui, delete, None, SelectionAction::Delete);
 }
 
+/// Where the table paints the line a dragged entry would drop at: its
+/// painter, the band across the table, and the line's stroke.
+struct DropLine<'a> {
+    painter: &'a egui::Painter,
+    band: std::ops::RangeInclusive<f32>,
+    stroke: Stroke,
+}
+
+/// Add Entry gets its own row under the last entry, as Add String does in
+/// the Strings table. Dropping an entry on it moves the entry to the end.
+fn draw_add_entry_row(
+    cells: &mut egui_extras::TableRow<'_, '_>,
+    inset: f32,
+    can_grow: bool,
+    drop_line: DropLine<'_>,
+    operation: &mut Option<BlockOpKind>,
+    drop_move: &mut Option<(u64, usize)>,
+    count: usize,
+) {
+    let DropLine { painter, band, stroke: drop_stroke } = drop_line;
+    cells.set_hovered(false);
+    cells.col(|_| {});
+    cells.col(|_| {});
+    cells.col(|_| {});
+    cells.col(|ui| {
+        let width = (ui.available_width() - inset).min(244.0);
+        let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
+        let add = ui.add_enabled(can_grow, egui::Button::image_and_text(image, "Add Entry")
+            .right_text("").min_size(Vec2::new(width, 24.0)))
+            .on_disabled_hover_text("The block is at its maximum entry count");
+        if add.clicked() {
+            *operation = Some(BlockOpKind::Add);
+        }
+    });
+    let response = cells.response();
+    if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
+        painter.hline(band, response.rect.top(), drop_stroke);
+    }
+    if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
+        *drop_move = Some((source.0, count));
+    }
+}
+
 fn draw_block_table(
     ctx: &egui::Context,
     table: &mut BlockTableState,
@@ -124,7 +170,6 @@ fn draw_block_table(
 ) -> BlockTableAction {
     let mut save = false;
     let mut cancel = false;
-    let mut help = false;
     let mut operation = None;
     let mut drop_move = None;
     let mut clicked_row: Option<(usize, egui::Modifiers)> = None;
@@ -155,18 +200,16 @@ fn draw_block_table(
     let side_margin = window_frame.inner_margin;
     let inset = 2.0 * window_frame.total_margin().left;
     let frame_margin = egui::Margin { left: 0, right: 0, top: side_margin.top, bottom: 0 };
-    let window = egui::Window::new(&title)
+    let shown = WindowHeader::new(&title).icon(ButtonIcon::TableView)
+        .help("About Block Entries", egui::Id::unique("block_table_help"))
+        .margin(frame_margin).no_gap().show(ctx, |window| window
         .id(egui::Id::unique("block_table"))
-        .title_bar(false)
         .collapsible(false)
         .resizable([true, false])
         .frame(window_frame.inner_margin(frame_margin))
         .default_width(480.0)
-        .min_width(420.0)
-        .show(ctx, |ui| {
-            ui.spacing_mut().window_margin = frame_margin;
-            help = crate::app::search::draw_icon_window_header_with_help_only(ui, &title, ButtonIcon::TableView,
-                ("About Block Entries", egui::Id::unique("block_table_help")));
+        .min_width(420.0),
+        |ui| {
             let count = table.rows.len();
             let painter = ui.painter().clone();
             let band_left = ui.max_rect().left();
@@ -178,7 +221,7 @@ fn draw_block_table(
             Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.spacing_mut().window_margin = egui::Margin { left: pad, right: pad, top: 0, bottom: 0 };
                 let path = crate::app::browser::native_display_path(display_path);
-                crate::app::browser::bulk_rename::draw_tag_band(ui, table.tag.group().tag, table.game, &path);
+                crate::app::ui_kit::review_rows::draw_tag_band(ui, table.tag.group().tag, table.game, &path);
             });
             // A rule between the tag and the table's own header.
             painter.hline(band_left..=band_right, ui.cursor().top(), Stroke::new(1.0_f32, grid_line()));
@@ -192,179 +235,175 @@ fn draw_block_table(
             let list_rect = egui::Rect::from_min_size(ui.cursor().min,
                 Vec2::new(ui.available_width(), list_height + 26.0 + ui.spacing().item_spacing.y));
             ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-            let site = ui.make_persistent_id("block_entry_table");
-            let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
-            let index_width = ui.painter().layout_no_wrap("Index".to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()), text_dark()).size().x.ceil() + 16.0;
-            let scroll = egui_extras::TableBuilder::new(ui)
-                .id_salt("block_entry_table")
-                .autoscroll(offset)
-                .striped(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::exact(inset + 18.0))
-                .column(egui_extras::Column::exact(index_width))
-                .column(egui_extras::Column::exact(4.0))
-                .column(egui_extras::Column::remainder().at_least(160.0).clip(true))
-                .sense(Sense::click())
-                .min_scrolled_height(32.0)
-                .max_scroll_height(list_height)
-                .auto_shrink([false, true])
-                .header(26.0, |mut header| {
-                    header.col(|_| {});
-                    header.col(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.strong("Index");
-                        });
-                    });
-                    header.col(|_| {});
-                    header.col(|ui| { ui.strong("Name"); });
-                    painter.hline(band_left..=band_right,
-                        header.response().rect.bottom(), Stroke::new(1.0_f32, grid_line()));
-                })
-                .body(|mut body| {
-                    // As in the Strings table: egui paints the stripes, hover and
-                    // selection edge to edge; the selection at half strength so
-                    // stripes still show, and full strength again in the names.
-                    body.ui_mut().visuals_mut().selection.bg_fill = full_selection.gamma_multiply(0.5);
-                    let mark_painter = painter.with_clip_rect(body.ui_mut().clip_rect());
-                    let mark_color = table.marked.as_ref().map(|mark| {
-                        if mark.cut { crate::app::ui_kit::clipboard_cut_mark() } else { crate::app::ui_kit::clipboard_copy_mark() }
-                    });
-                    for (index, row) in table.rows.iter_mut().enumerate() {
-                        let selected = table.selected.contains(&row.id);
-                        body.row(36.0, |mut cells| {
-                            cells.set_selected(selected);
-                            cells.col(|ui| {
-                                ui.add_space(inset - ui.spacing().item_spacing.x);
-                                let (rect, handle) = ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
-                                let handle = handle.on_hover_text("Drag to reorder entry").on_hover_cursor(egui::CursorIcon::Grab);
-                                handle.dnd_set_drag_payload(BlockTableDrag(row.id));
-                                if handle.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
-                                for x in [-2.5, 2.5] {
-                                    for y in [-6.0, 0.0, 6.0] {
-                                        ui.painter().circle_filled(rect.center() + Vec2::new(x, y), 1.2, subtle_dark());
-                                    }
-                                }
+                let site = ui.make_persistent_id("block_entry_table");
+                let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
+                let index_width = ui.painter().layout_no_wrap("Index".to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()), text_dark()).size().x.ceil() + 16.0;
+                let scroll = egui_extras::TableBuilder::new(ui)
+                    .id_salt("block_entry_table")
+                    .autoscroll(offset)
+                    .striped(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::exact(inset + 18.0))
+                    .column(egui_extras::Column::exact(index_width))
+                    .column(egui_extras::Column::exact(4.0))
+                    .column(egui_extras::Column::remainder().at_least(160.0).clip(true))
+                    .sense(Sense::click())
+                    .min_scrolled_height(32.0)
+                    .max_scroll_height(list_height)
+                    .auto_shrink([false, true])
+                    .header(26.0, |mut header| {
+                        header.col(|_| {});
+                        header.col(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.strong("Index");
                             });
-                            cells.col(|ui| {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    // Not selectable text: a click selects the row.
-                                    ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).selectable(false));
+                        });
+                        header.col(|_| {});
+                        header.col(|ui| { ui.strong("Name"); });
+                        painter.hline(band_left..=band_right,
+                            header.response().rect.bottom(), Stroke::new(1.0_f32, grid_line()));
+                    })
+                    .body(|mut body| {
+                        // As in the Strings table: egui paints the stripes, hover and
+                        // selection edge to edge; the selection at half strength so
+                        // stripes still show, and full strength again in the names.
+                        body.ui_mut().visuals_mut().selection.bg_fill = full_selection.gamma_multiply(0.5);
+                        let mark_painter = painter.with_clip_rect(body.ui_mut().clip_rect());
+                        let mark_color = table.marked.as_ref().map(|mark| {
+                            if mark.cut { crate::app::ui_kit::clipboard_cut_mark() } else { crate::app::ui_kit::clipboard_copy_mark() }
+                        });
+                        // Only the rows in view are laid out: a block can hold
+                        // thousands of entries, and each row is a text box, a drag
+                        // handle and a menu. The last row is Add Entry.
+                        body.rows(36.0, count + 1, |mut cells| {
+                            let index = cells.index();
+                            if index == count {
+                                draw_add_entry_row(&mut cells, inset, can_grow,
+                                    DropLine { painter: &painter, band: band_left..=band_right, stroke: drop_stroke },
+                                    &mut operation, &mut drop_move, count);
+                                return;
+                            }
+                            let row = &mut table.rows[index];
+                            let selected = table.selected.contains(&row.id);
+                            {
+                                cells.set_selected(selected);
+                                cells.col(|ui| {
+                                    ui.add_space(inset - ui.spacing().item_spacing.x);
+                                    let (rect, handle) = ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
+                                    let handle = handle.on_hover_text("Drag to reorder entry").on_hover_cursor(egui::CursorIcon::Grab);
+                                    handle.dnd_set_drag_payload(BlockTableDrag(row.id));
+                                    if handle.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
+                                    for x in [-2.5, 2.5] {
+                                        for y in [-6.0, 0.0, 6.0] {
+                                            ui.painter().circle_filled(rect.center() + Vec2::new(x, y), 1.2, subtle_dark());
+                                        }
+                                    }
                                 });
-                            });
-                            cells.col(|_| {});
-                            cells.col(|ui| {
-                                ui.visuals_mut().selection.bg_fill = full_selection;
-                                // Draw at the current column width, but report
-                                // only the minimum width to the table. Otherwise
-                                // the filled width becomes next frame's minimum.
-                                let mut area = ui.available_rect_before_wrap();
-                                area.max.x -= inset;
-                                let mut editor = ui.new_child(egui::UiBuilder::new()
-                                    .max_rect(area)
-                                    .layout(*ui.layout()));
-                                if row.name_field.is_some() {
-                                    let font = egui::TextStyle::Monospace.resolve(editor.style());
-                                    let row_height = editor.fonts_mut(|fonts| fonts.row_height(&font));
-                                    // A Ctrl- or Shift-click on the name selects
-                                    // the row rather than placing the caret.
-                                    // While the pointer is over an unfocused name,
-                                    // so Shift still types capitals. egui picks a
-                                    // click's widget from the last frame, so the
-                                    // name steps aside on hover, before the press.
-                                    let name_id = egui::Id::unique(("block_table_name", row.id));
-                                    let select_click = selecting
-                                        && !ctx.memory(|memory| memory.has_focus(name_id))
-                                        && ctx.input(|input| {
-                                            input.pointer.interact_pos().is_some_and(|pos| area.contains(pos))
-                                        });
-                                    let response = editor.add_sized(Vec2::new(editor.available_width(), 24.0),
-                                        crate::app::ui_kit::singleline_text_edit(&mut row.name)
-                                        .id(name_id)
-                                        .interactive(!select_click)
-                                        .margin(egui::Margin::symmetric(4, ((24.0 - row_height) * 0.5).max(0.0) as i8))
-                                        .desired_width(editor.available_width()).font(egui::TextStyle::Monospace));
-                                    if response.secondary_clicked() && !selected {
-                                        clicked_row = Some((index, egui::Modifiers::NONE));
+                                cells.col(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        // Not selectable text: a click selects the row.
+                                        ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).selectable(false));
+                                    });
+                                });
+                                cells.col(|_| {});
+                                cells.col(|ui| {
+                                    ui.visuals_mut().selection.bg_fill = full_selection;
+                                    // Draw at the current column width, but report
+                                    // only the minimum width to the table. Otherwise
+                                    // the filled width becomes next frame's minimum.
+                                    let mut area = ui.available_rect_before_wrap();
+                                    area.max.x -= inset;
+                                    let mut editor = ui.new_child(egui::UiBuilder::new()
+                                        .max_rect(area)
+                                        .layout(*ui.layout()));
+                                    if row.name_field.is_some() {
+                                        let font = egui::TextStyle::Monospace.resolve(editor.style());
+                                        let row_height = editor.fonts_mut(|fonts| fonts.row_height(&font));
+                                        // A Ctrl- or Shift-click on the name selects
+                                        // the row rather than placing the caret.
+                                        // While the pointer is over an unfocused name,
+                                        // so Shift still types capitals. egui picks a
+                                        // click's widget from the last frame, so the
+                                        // name steps aside on hover, before the press.
+                                        let name_id = egui::Id::unique(("block_table_name", row.id));
+                                        let select_click = selecting
+                                            && !ctx.memory(|memory| memory.has_focus(name_id))
+                                            && ctx.input(|input| {
+                                                input.pointer.interact_pos().is_some_and(|pos| area.contains(pos))
+                                            });
+                                        let response = editor.add_sized(Vec2::new(editor.available_width(), 24.0),
+                                            crate::app::ui_kit::singleline_text_edit(&mut row.name)
+                                            .id(name_id)
+                                            .interactive(!select_click)
+                                            .margin(egui::Margin::symmetric(4, ((24.0 - row_height) * 0.5).max(0.0) as i8))
+                                            .desired_width(editor.available_width()).font(egui::TextStyle::Monospace));
+                                        if response.secondary_clicked() && !selected {
+                                            clicked_row = Some((index, egui::Modifiers::NONE));
+                                        }
+                                        if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                            ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                                        {
+                                            menu_rect = Some(menu.response.rect);
+                                        }
+                                    } else {
+                                        editor.add(egui::Label::new(&row.name).truncate().selectable(false))
+                                            .on_hover_text("This entry has no editable name field");
                                     }
-                                    if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
-                                        ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
-                                    {
-                                        menu_rect = Some(menu.response.rect);
+                                    ui.allocate_space(Vec2::new(160.0, editor.min_size().y));
+                                });
+                                let response = cells.response();
+                                if response.clicked() {
+                                    clicked_row = Some((index, modifiers));
+                                }
+                                if response.secondary_clicked() && !selected {
+                                    clicked_row = Some((index, egui::Modifiers::NONE));
+                                }
+                                if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                    ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                                {
+                                    menu_rect = Some(menu.response.rect);
+                                }
+                                // Copied or cut rows: marching ants, as in the Strings table.
+                                if let Some(color) = mark_color
+                                    && table.marked.as_ref().is_some_and(|mark| mark.ids.contains(&row.id))
+                                {
+                                    let mut rect = response.rect;
+                                    rect.min.x = band_left;
+                                    rect.max.x = band_right;
+                                    // Clear of the window's border at the sides.
+                                    let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
+                                    if rect.is_positive() && rect.is_finite() {
+                                        // Marching only while the app has focus, as the
+                                        // Strings table's does: a copy mark can stay up
+                                        // indefinitely, and 30 repaints a second behind
+                                        // another window kept the app from idling.
+                                        let animate = ctx.input(|input| input.focused);
+                                        let offset = if animate {
+                                            ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32)
+                                        } else {
+                                            0.0
+                                        };
+                                        mark_painter.extend(egui::Shape::dashed_line_with_offset(
+                                            &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
+                                            Stroke::new(1.6, color), &[6.0], &[6.0], offset));
+                                        if animate {
+                                            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                                        }
                                     }
-                                } else {
-                                    editor.add(egui::Label::new(&row.name).truncate().selectable(false))
-                                        .on_hover_text("This entry has no editable name field");
                                 }
-                                ui.allocate_space(Vec2::new(160.0, editor.min_size().y));
-                            });
-                            let response = cells.response();
-                            if response.clicked() {
-                                clicked_row = Some((index, modifiers));
-                            }
-                            if response.secondary_clicked() && !selected {
-                                clicked_row = Some((index, egui::Modifiers::NONE));
-                            }
-                            if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
-                                ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
-                            {
-                                menu_rect = Some(menu.response.rect);
-                            }
-                            // Copied or cut rows: marching ants, as in the Strings table.
-                            if let Some(color) = mark_color
-                                && table.marked.as_ref().is_some_and(|mark| mark.ids.contains(&row.id))
-                            {
-                                let mut rect = response.rect;
-                                rect.min.x = band_left;
-                                rect.max.x = band_right;
-                                // Clear of the window's border at the sides.
-                                let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
-                                if rect.is_positive() && rect.is_finite() {
-                                    let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
-                                    mark_painter.extend(egui::Shape::dashed_line_with_offset(
-                                        &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
-                                        Stroke::new(1.6, color), &[6.0], &[6.0], offset));
-                                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                                if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
+                                    let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
+                                    let y = if below { response.rect.bottom() } else { response.rect.top() };
+                                    painter.hline(band_left..=band_right, y, drop_stroke);
                                 }
-                            }
-                            if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
-                                let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
-                                let y = if below { response.rect.bottom() } else { response.rect.top() };
-                                painter.hline(band_left..=band_right, y, drop_stroke);
-                            }
-                            if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
-                                let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
-                                drop_move = Some((source.0, index + usize::from(below)));
+                                if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
+                                    let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
+                                    drop_move = Some((source.0, index + usize::from(below)));
+                                }
                             }
                         });
-                    }
-                    // Add Entry gets its own row under the last entry, as Add
-                    // String does in the Strings table.
-                    body.row(36.0, |mut cells| {
-                        cells.set_hovered(false);
-                        cells.col(|_| {});
-                        cells.col(|_| {});
-                        cells.col(|_| {});
-                        cells.col(|ui| {
-                            let width = (ui.available_width() - inset).min(244.0);
-                            let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
-                            let add = ui.add_enabled(can_grow, egui::Button::image_and_text(image, "Add Entry")
-                                .right_text("").min_size(Vec2::new(width, 24.0)))
-                                .on_disabled_hover_text("The block is at its maximum entry count");
-                            if add.clicked() {
-                                operation = Some(BlockOpKind::Add);
-                            }
-                        });
-                        // Dropping an entry here moves it to the end.
-                        let response = cells.response();
-                        if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
-                            painter.hline(band_left..=band_right, response.rect.top(), drop_stroke);
-                        }
-                        if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
-                            drop_move = Some((source.0, count));
-                        }
                     });
-                });
                 crate::app::ui_kit::autoscroll::register(ui, site, &scroll, egui::Vec2b::new(false, true));
             });
             let notes = Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: 0 });
@@ -410,6 +449,7 @@ fn draw_block_table(
             painter.set(footer_background, egui::epaint::RectShape::filled(
                 footer_rect, rounding, foundation_block_bar()));
         });
+    let (help, window) = (shown.help, shown.window);
     ctx.set_global_style(original_style);
     if let Some(window) = window
         && let Some(pos) = ctx.input(|input| input.pointer.press_origin().filter(|_| input.pointer.any_pressed()))
@@ -427,8 +467,8 @@ fn draw_block_table(
     {
         table.marked = None;
     }
-    if keys && picked.is_none() && operation.is_none() && !table.selected.is_empty() {
-        picked = selection_shortcut(ctx);
+    if keys && picked.is_none() && operation.is_none() {
+        picked = selection_shortcut(ctx, table.selected.is_empty());
     }
     if let Some((index, modifiers)) = clicked_row {
         table.click_row(index, modifiers);
@@ -455,10 +495,21 @@ fn draw_block_table(
     }
 }
 
+/// What closes a block dialog whose workspace has gone.
+pub(in crate::app) const WORKSPACE_CLOSED: &str = "The workspace this came from is closed.";
+
 impl Dialog for BlockTableState {
     /// The table edits its own copy of the tag; Confirm Changes asks for it to
     /// be committed, and the window stays open until that succeeds.
     fn show(&mut self, cx: &Ctx, reads: &AppReads) -> bool {
+        // The table edits a tag of one workspace. Once that workspace has
+        // closed there is nothing its changes could be committed to, so the
+        // window closes and says why, rather than taking clicks that do
+        // nothing.
+        if cx.model.kit(self.kit).is_none() {
+            cx.set_status(Status::warning(WORKSPACE_CLOSED));
+            return false;
+        }
         let clip = reads.editor.block_clipboard.as_ref();
         self.clipboard_changed(clip);
         // The tag as the browser names it, from the kit's tags folder.
@@ -529,7 +580,7 @@ mod tests {
             "haloreach_mcc/test_tag.json",
         ))
         .unwrap();
-        for _ in 0..3 {
+        for index in 0..3 {
             apply_one_block_op(
                 &mut tag,
                 &BlockOp {
@@ -538,6 +589,10 @@ mod tests {
                 },
             )
             .unwrap();
+            // Named as their rows are, so a reorder changes the bytes: three
+            // identical elements reordered stage no change at all.
+            crate::core::document::apply::apply_field_edit(&mut tag, &format!("basic block[{index}]/name"), &format!("entry_{index}"))
+                .unwrap();
         }
         let baseline_bytes = tag.write_to_bytes().unwrap();
         let mut table = BlockTableState {
@@ -549,7 +604,7 @@ mod tests {
                 view_scope: "test".to_owned(),
                 selected: 0,
             },
-            stamp: (1, 0),
+            stamp: crate::core::document::ContentStamp { document: 1, revision: 0 },
             game: None,
             definitions_root: None,
             tag,
@@ -695,21 +750,26 @@ mod tests {
         let (action, _) = frame(&mut table, vec![pointer(target, false)]);
         match action {
             BlockTableAction::Change(BlockOpKind::Reorder { order }) => {
-                assert_eq!(order, vec![1, 2, 0])
+                assert_eq!(order, vec![1, 2, 0]);
+                // Staged as the dialog stages it, so there is a change for
+                // Cancel to throw away.
+                table.stage(BlockOpKind::Reorder { order }, &TagNameIndex::default()).unwrap();
             }
             _ => panic!("dropping the handle must request a reordered block"),
         }
+        assert!(table.changed, "the reorder is staged");
         let (_, output) = frame(&mut table, Vec::new());
         let cancel = text_pos(&output, "Cancel");
         frame(
             &mut table,
             vec![egui::Event::PointerMoved(cancel), pointer(cancel, true)],
         );
+        // Cancel, with the change staged: the dialog closes on it, and the
+        // staged copy goes with it.
         assert!(matches!(
             frame(&mut table, vec![pointer(cancel, false)]).0,
             BlockTableAction::Cancel
         ));
-        assert!(!table.changed);
     }
 
     #[test]
@@ -741,7 +801,7 @@ mod tests {
                 view_scope: "test".to_owned(),
                 selected: 0,
             },
-            stamp: (1, 0),
+            stamp: crate::core::document::ContentStamp { document: 1, revision: 0 },
             game: None,
             definitions_root: None,
             tag,

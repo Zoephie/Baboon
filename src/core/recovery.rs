@@ -2,6 +2,8 @@
 //! No deletion is performed here: callers move files only after preparation succeeds.
 
 use serde::{Deserialize, Serialize};
+
+use crate::core::game::GameId;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -44,9 +46,9 @@ pub(crate) fn safe_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn default_folder(data: &Path, game: Option<&str>, name: Option<&str>) -> PathBuf {
+pub(crate) fn default_folder(data: &Path, game: Option<GameId>, name: Option<&str>) -> PathBuf {
     data.join("deleted-tags")
-        .join(game.unwrap_or("unknown-game"))
+        .join(game.map_or("unknown-game", GameId::as_str))
         .join(name.unwrap_or("misc"))
 }
 
@@ -134,7 +136,8 @@ pub(crate) enum RecoverySource {
 pub(crate) struct RecoveryOrigin {
     pub source: RecoverySource,
     pub tags_root: PathBuf,
-    pub game: Option<String>,
+    /// Written as the game's id.
+    pub game: Option<GameId>,
     pub kit_id: Option<String>,
     pub kit_name: Option<String>,
 }
@@ -147,6 +150,9 @@ struct BatchInfo<'a> {
     original_relative_path: &'a Path,
     origin: &'a RecoveryOrigin,
     contents: &'a str,
+    /// Every selected root, for a batch reserved by [`prepare_batch_paths`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_relative_paths: Option<&'a [PathBuf]>,
 }
 
 /// Atomically reserve a unique batch before touching source files. Metadata is
@@ -157,6 +163,18 @@ pub(crate) fn prepare_batch(
     relative: &Path,
     operation: &str,
     now: u64,
+) -> Result<PathBuf, String> {
+    reserve_batch(base, origin, relative, operation, now, None)
+}
+
+/// [`prepare_batch`], recording `paths` in the manifest when given.
+fn reserve_batch(
+    base: &Path,
+    origin: &RecoveryOrigin,
+    relative: &Path,
+    operation: &str,
+    now: u64,
+    paths: Option<&[PathBuf]>,
 ) -> Result<PathBuf, String> {
     if relative.as_os_str().is_empty()
         || !relative
@@ -193,9 +211,10 @@ pub(crate) fn prepare_batch(
             original_relative_path: relative,
             origin,
             contents: "files (check this folder for recovered contents)",
+            original_relative_paths: paths,
         };
         let text = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-        fs::write(batch.join("recovery-info.json"), text)
+        crate::core::fs_atomic::write_atomic(&batch.join("recovery-info.json"), &text)
             .map_err(|e| format!("Could not record recovery information: {e}"))?;
         let destination = batch.join("files").join(relative);
         fs::create_dir_all(destination.parent().ok_or("Invalid recovery path")?)
@@ -229,23 +248,10 @@ pub(crate) fn prepare_batch_paths(
     {
         return Err("This selection has no safe relative paths to recover".into());
     }
-    let mut files = prepare_batch(base, origin, &paths[0], operation, now)?;
+    let mut files = reserve_batch(base, origin, &paths[0], operation, now, Some(paths))?;
     for _ in paths[0].components() {
         files.pop();
     }
-    let manifest = files
-        .parent()
-        .ok_or("Invalid batch path")?
-        .join("recovery-info.json");
-    let mut info: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    info["original_relative_paths"] = serde_json::to_value(paths).map_err(|e| e.to_string())?;
-    fs::write(
-        manifest,
-        serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
     Ok(files)
 }
 
@@ -367,18 +373,11 @@ fn migrate_legacy_filtered(root: &Path, game: Option<&str>) -> Result<(), String
                 )
             })?;
         }
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(marker)
-            .or_else(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Ok(fs::File::open(directory.join(".recovery-layout-v2"))?)
-                } else {
-                    Err(e)
-                }
-            })
-            .map_err(|e| e.to_string())?;
+        match fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Ok(())
 }
@@ -387,11 +386,10 @@ fn migrate_legacy_filtered(root: &Path, game: Option<&str>) -> Result<(), String
 mod tests {
     use super::*;
 
-    struct Fixture(PathBuf);
+    struct Fixture(crate::core::test_kits::TempDirGuard);
     impl Fixture {
         fn new() -> Self {
-            let root =
-                std::env::temp_dir().join(format!("baboon-recovery-{}", uuid::Uuid::new_v4()));
+            let root = crate::core::test_kits::guarded_temp_dir("recovery");
             fs::create_dir_all(root.join("kit/tags")).unwrap();
             Self(root)
         }
@@ -399,15 +397,10 @@ mod tests {
             RecoveryOrigin {
                 source: RecoverySource::TagsFolder,
                 tags_root: self.0.join("kit/tags"),
-                game: Some("halo2_mcc".into()),
+                game: Some(GameId::Halo2),
                 kit_id: Some("profile-1".into()),
                 kit_name: Some("Rebalance".into()),
             }
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -551,11 +544,11 @@ mod tests {
             assert_eq!(Path::new(&safe).components().count(), 1);
         }
         assert_eq!(
-            default_folder(Path::new("portable"), Some("halo2_mcc"), Some("rebalance")),
+            default_folder(Path::new("portable"), Some(GameId::Halo2), Some("rebalance")),
             Path::new("portable/deleted-tags/halo2_mcc/rebalance")
         );
         assert_eq!(
-            default_folder(Path::new("installed"), Some("halo3_mcc"), None),
+            default_folder(Path::new("installed"), Some(GameId::Halo3), None),
             Path::new("installed/deleted-tags/halo3_mcc/misc")
         );
     }

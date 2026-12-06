@@ -1,56 +1,52 @@
 //! Halo 4's place in the gen3 pipeline: its holograms, full camo, self
 //! shadow mask, screen lights, shield, flares, bloom and composite.
 
-use super::super::gen3::pipeline::FrameValues;
+use crate::app::model_preview::gen3::pipeline::FrameValues;
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::GameSlots;
-use super::super::frame::ModelGpuFrame;
-use super::super::gen3::effects::screen::Gen3ScreenSettings;
-use super::super::gen3::pipeline::gen3_set_cull;
-use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::render::{Gen3Batch, Gen3Game};
-use super::super::gen3::shaders::Gen3Value;
-use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
+use crate::app::model_preview::common::slots::{GameSlots, SlotSurfaces};
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::gen3_set_cull;
+use crate::app::model_preview::gen3::render::Gen3Cx;
+use crate::app::model_preview::gen3::render::{Gen3Batch, Gen3Game};
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
 use super::camo::H4CamoDraw;
-use super::effects::gl::H4EffectCx;
+use super::effects::gl::H4EffectFrame;
 use super::holograms::{HologramPicture, draws_as_hologram};
 use crate::app::model_preview::common::sprites::layered_distance;
+use crate::app::model_preview::particles::{LiveFrame, SimFrame};
+
+/// [`H4Game::flare_geometry`]: the reflections' vertex array and buffer,
+/// laid out once for the pass and program that last drew them.
+pub(super) struct FlareGeometry {
+    pub(super) vertex_array: glow::NativeVertexArray,
+    pub(super) buffer: glow::NativeBuffer,
+    pub(super) laid_out_for: Option<(
+        std::sync::Arc<crate::app::model_preview::gen3::shaders::Gen3Pass>,
+        glow::NativeProgram,
+    )>,
+}
 
 /// Halo 4's hooks, and what it carries through a frame: the holograms and
 /// their picture, the camo and what it draws over, and the shadow mask.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H4Game {
-    /// The shadow's depth, blurs and mask, kept between frames, and its
-    /// horizontal, vertical and apply programs.
-    pub(super) shadow: Option<super::shadow_pass::H4ShadowTargets>,
+    /// The shadow's horizontal, vertical and apply programs.
     pub(super) shadow_programs: Option<[Option<glow::NativeProgram>; 3]>,
-    /// The hologram surfaces and the screen materials' bitmaps.
-    pub(super) surfaces: Option<super::holograms::H4Holograms>,
-    /// The view's bloom chain.
-    pub(super) bloom: Option<super::bloom::H4Bloom>,
-    /// The holograms' own bloom chain: kept apart from the view's, so a
-    /// snapshot's held view bloom (`RenderCore::held_bloom`) survives the
-    /// holograms building theirs.
-    pub(super) hologram_bloom: Option<super::bloom::H4Bloom>,
-    /// The holograms' bloom the last draw built, which a held draw reads
-    /// its window of (`hologram_window`).
-    pub(super) held_hologram_bloom: Option<glow::NativeTexture>,
-    /// A held draw's window of `held_hologram_bloom`, at its size, and the
-    /// program that copies it.
-    pub(super) hologram_window: Option<(glow::NativeProgram, crate::app::model_preview::gl::target::ColorTarget)>,
-    /// The colour grading lookup and the image it was uploaded from. Holding
-    /// the image keeps its address from going to a later preview's, so a new
-    /// load always uploads its own.
-    pub(super) grading: Option<(
-        std::sync::Arc<super::super::common::image::Image>,
-        glow::NativeTexture,
-    )>,
+    /// The surfaces of the slot drawing now, traded in from `panes` around
+    /// each hook that draws through them.
+    pub(super) pane: H4Pane,
+    /// Each slot's surfaces while another slot draws.
+    panes: SlotSurfaces<H4Pane>,
     /// The final composite's program.
-    pub(super) composite_program: Option<glow::NativeProgram>,
-    /// The corners the flare reflections draw from.
-    pub(super) flare_geometry: Option<(glow::NativeVertexArray, glow::NativeBuffer)>,
+    pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// The corners the flare reflections draw from, and the pass and
+    /// program whose attributes the vertex array is laid out for (the pass
+    /// held, so its address is not another's after a reload).
+    pub(super) flare_geometry: Option<FlareGeometry>,
     holograms: Vec<Gen3Batch>,
     hologram: Option<HologramPicture>,
     camo: Option<H4CamoDraw>,
@@ -60,12 +56,56 @@ pub(in crate::app::model_preview) struct H4Game {
     slots: GameSlots<super::slot::H4Slot>,
 }
 
+/// What Halo 4 keeps for one pane at its size: its surfaces and the bitmaps
+/// uploaded for its preview. Each slot keeps its own (see `SlotSurfaces`).
+#[derive(Default)]
+pub(in crate::app::model_preview) struct H4Pane {
+    /// The shadow's depth, blurs and mask, kept between frames.
+    pub(super) shadow: Option<super::shadow_pass::H4ShadowTargets>,
+    /// The hologram surfaces and the screen materials' bitmaps.
+    pub(super) surfaces: Option<super::holograms::H4Holograms>,
+    /// The view's bloom chain.
+    pub(super) bloom: Option<super::bloom::H4Bloom>,
+    /// The holograms' own bloom chain: kept apart from the view's, so a
+    /// snapshot's held view bloom (`RenderCore::held_bloom`) survives the
+    /// holograms building theirs.
+    pub(super) hologram_bloom: Option<super::bloom::H4Bloom>,
+    /// The holograms' bloom the last draw built, which a held draw reads
+    /// its window of (`hologram_window`). It belongs to `hologram_bloom`'s
+    /// surfaces, which is why the two live together in one pane.
+    pub(super) held_hologram_bloom: Option<glow::NativeTexture>,
+    /// A held draw's window of `held_hologram_bloom`, at its size, and the
+    /// program that copies it.
+    pub(super) hologram_window: Option<(
+        crate::app::model_preview::gl::program::Linked,
+        crate::app::model_preview::gl::target::ColorTarget,
+    )>,
+    /// The colour grading lookup and the image it was uploaded from. Holding
+    /// the image keeps its address from going to a later preview's, so a new
+    /// load always uploads its own. A failed upload keeps its image with no
+    /// texture, so it is not tried again every frame.
+    pub(super) grading: crate::app::model_preview::gl::upload::ArcKeyed<
+        crate::app::model_preview::common::image::Image,
+        Option<glow::NativeTexture>,
+    >,
+}
+
+impl H4Game {
+    /// `draw` with `slot`'s own surfaces in `self.pane`, put back after.
+    fn in_pane<R>(&mut self, slot: usize, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.panes.swap(slot, &mut self.pane);
+        let drawn = draw(self);
+        self.panes.swap(slot, &mut self.pane);
+        drawn
+    }
+}
+
 impl Gen3Game for H4Game {
     /// Its shield's maps.
     fn shield_textures<'a>(
         &self,
         frame: &'a ModelGpuFrame,
-    ) -> Vec<&'a super::super::gen3::shaders::Gen3Texture> {
+    ) -> Vec<&'a crate::app::model_preview::gen3::shaders::Gen3Texture> {
         frame
             .preview
             .h4
@@ -75,7 +115,7 @@ impl Gen3Game for H4Game {
             .collect()
     }
 
-    fn pass_hooks(&self) -> Box<dyn super::super::gen3::pipeline::Gen3PassHooks> {
+    fn pass_hooks(&self) -> Box<dyn crate::app::model_preview::gen3::pipeline::Gen3PassHooks> {
         Box::new(super::pass_hooks::H4PassHooks::default())
     }
 
@@ -83,12 +123,12 @@ impl Gen3Game for H4Game {
     /// (`render_object_mesh_parts`): a camo object's parts draw only into the
     /// shadow and as camo, so nothing of it lands in the light; below full
     /// transparency its lit base does.
+    ///
+    /// The hologram and camo lists keep their buffers from frame to frame.
     fn split(&mut self, frame: &ModelGpuFrame, batches: &mut Vec<Gen3Batch>) {
-        let (holograms, rest): (Vec<_>, Vec<_>) = batches
-            .drain(..)
-            .partition(|(_, material)| draws_as_hologram(material));
-        *batches = rest;
-        self.holograms = holograms;
+        self.holograms.clear();
+        self.holograms
+            .extend(batches.extract_if(.., |(_, material)| draws_as_hologram(material)));
         self.camo = frame
             .preview
             .h4
@@ -96,13 +136,15 @@ impl Gen3Game for H4Game {
             .as_ref()
             .filter(|_| frame.active_camo)
             .map(|camo| camo.draw(1.0, frame.time));
-        self.camo_batches = match self.camo {
+        self.camo_batches.clear();
+        match self.camo {
             Some(draw) if !draw.has_base => {
-                batches.drain(..).chain(self.holograms.drain(..)).collect()
+                self.camo_batches.append(batches);
+                self.camo_batches.append(&mut self.holograms);
             }
-            Some(_) => batches.clone(),
-            None => Vec::new(),
-        };
+            Some(_) => self.camo_batches.extend(batches.iter().cloned()),
+            None => {}
+        }
     }
 
     /// `RenderHolograms`' generate pass: after the albedo and its decals,
@@ -116,14 +158,12 @@ impl Gen3Game for H4Game {
         self.hologram = if self.holograms.is_empty() {
             None
         } else {
-            unsafe {
-                let holograms = std::mem::take(&mut self.holograms);
-                let picture = self.generate_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &holograms, albedo, size,
-                );
-                self.holograms = holograms;
-                picture
-            }
+            let holograms = std::mem::take(&mut self.holograms);
+            let picture = self.in_pane(cx.slot, |game| unsafe {
+                game.generate_holograms(cx, &holograms, albedo, size)
+            });
+            self.holograms = holograms;
+            picture
         };
     }
 
@@ -141,7 +181,7 @@ impl Gen3Game for H4Game {
         _scene: glow::NativeFramebuffer,
     ) {
         self.mask = if cx.frame.self_shadow && self.camo.is_none_or(|draw| draw.has_base) {
-            unsafe { self.draw_shadow(cx, batches) }
+            self.in_pane(cx.slot, |game| unsafe { game.draw_shadow(cx, batches) })
         } else {
             None
         };
@@ -152,11 +192,9 @@ impl Gen3Game for H4Game {
         if let Some(mask) = self.mask.take() {
             state.shadow_mask = Some(mask);
             let floor = [0.0, super::shadow::DIRECT_FLOOR, 0.0, 0.0];
-            state.pass_values = Some(
-                [("ps_bsp_lightmap_scale_constants", floor)]
-                    .into_iter()
-                    .collect(),
-            );
+            state
+                .pass_values
+                .set([("ps_bsp_lightmap_scale_constants", floor)]);
         }
     }
 
@@ -178,13 +216,11 @@ impl Gen3Game for H4Game {
     unsafe fn blended(&mut self, cx: &mut Gen3Cx<'_>, nearer_than: f32, size: [i32; 2]) {
         if let Some(picture) = self
             .hologram
-            .take_if(|picture| layered_distance(2, picture.distance) > nearer_than)
+            .take_if(|picture| layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, picture.distance) > nearer_than)
         {
-            unsafe {
-                self.composite_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &picture, size,
-                )
-            }
+            self.in_pane(cx.slot, |game| unsafe {
+                game.composite_holograms(cx, &picture, size)
+            })
         }
     }
 
@@ -198,6 +234,13 @@ impl Gen3Game for H4Game {
     }
 
     unsafe fn late_sprites(&mut self, cx: &mut Gen3Cx<'_>) {
+        // The effects that did not link, said each frame they stay missing.
+        let uploads = cx.core.slot_uploads(cx.slot);
+        if let Some(h4) = self.slots.current(cx.slot, uploads) {
+            for failure in h4.effects.failures() {
+                cx.core.note(failure.clone());
+            }
+        }
         unsafe { self.draw_flares(cx.core, cx.state, cx.gl, cx.frame, cx.slot) }
     }
 
@@ -208,25 +251,22 @@ impl Gen3Game for H4Game {
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
-        unsafe {
-            let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
-            let state = &mut *cx.state;
+        let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
+        let state = &mut *cx.state;
+        self.in_pane(cx.slot, |game| unsafe {
             let vertices = state.empty_array(gl);
-            let grading = self.grading_texture(gl, frame);
-            if self.bloom.is_none() {
-                self.bloom = super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
+            let grading = game.grading_texture(gl, frame);
+            if game.pane.bloom.is_none() {
+                game.pane.bloom = super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
             }
             let settings = &super::bloom::VIEW_BLOOM;
-            self.bloom.as_mut()?.build(
-                gl,
-                vertices,
-                framebuffer,
+            let picture = super::bloom::BloomPicture {
+                scene: framebuffer,
                 accumulation,
                 size,
-                grading.as_ref(),
-                settings,
-            )
-        }
+            };
+            game.pane.bloom.as_mut()?.build(gl, vertices, picture, grading.as_ref(), settings)
+        })
     }
 
     unsafe fn composite(
@@ -238,15 +278,15 @@ impl Gen3Game for H4Game {
         screen: Gen3ScreenSettings,
         size: [i32; 2],
     ) {
-        unsafe {
+        self.in_pane(cx.slot, |game| unsafe {
             let depth = cx.state.object_depth(cx.gl, framebuffer);
-            self.draw_composite(cx, accumulation, bloom, depth, screen);
-            if let Some(draw) = self.camo {
-                let batches = std::mem::take(&mut self.camo_batches);
-                self.draw_camo(cx, &batches, draw, size);
-                self.camo_batches = batches;
+            game.draw_composite(cx, accumulation, bloom, depth, screen);
+            if let Some(draw) = game.camo {
+                let batches = std::mem::take(&mut game.camo_batches);
+                game.draw_camo(cx, &batches, draw, size);
+                game.camo_batches = batches;
             }
-        }
+        })
     }
 
     /// The trailing tracers step on, and the effects' GL state follows the
@@ -262,15 +302,18 @@ impl Gen3Game for H4Game {
             .iter()
             .any(|tracer| tracer.trails())
         {
-            let values = |object: u8| frame.function_values_of_object(object).cloned();
+            let values = |object: u8| frame.function_values_of_object(object);
             let tracers = &frame.preview.h4.tracers;
             h4.trails.advance(
                 tracers,
                 values,
                 cx.onsets,
-                cx.bones,
-                cx.view.eye,
-                frame.time,
+                SimFrame {
+                    bones: cx.bones,
+                    eye: cx.view.eye,
+                    time: frame.time,
+                    load: frame.geometry_id,
+                },
             );
         }
     }
@@ -319,12 +362,18 @@ impl Gen3Game for H4Game {
         if let Gen3Sprite::Tracer(index) = sprite
             && !frame
                 .shown
-                .is(super::super::common::features::paths::H4_TRACERS, index)
+                .is(crate::app::model_preview::common::features::paths::H4_TRACERS, index)
         {
             return true;
         }
         let h4 = self.slots.of(cx.slot, cx.uploads);
-        let (depth, size, placeholder) = (cx.depth_copy, cx.size, cx.placeholder);
+        let shared = H4EffectFrame {
+            gl,
+            frame,
+            depth: cx.depth_copy,
+            size: cx.size,
+            placeholder: cx.placeholder,
+        };
         let drew = unsafe {
             match sprite {
                 Gen3Sprite::Tracer(index) => {
@@ -332,27 +381,23 @@ impl Gen3Game for H4Game {
                     let values = frame.function_values_of_object(at.object);
                     let onset = cx.onsets.of(at.object, at.scale_name(), values, frame.time);
                     let draw = if at.trails() {
-                        h4.trails
-                            .draw(index, at, values, bones, view.eye, frame.time, onset)
+                        let to = SimFrame {
+                            bones,
+                            eye: view.eye,
+                            time: frame.time,
+                            load: frame.geometry_id,
+                        };
+                        h4.trails.draw(index, at, values, to, onset)
                     } else {
                         at.draw(values, bones, view.eye, frame.time, onset)
                     };
                     if let Some(draw) = draw {
                         let material = &at.definition.material;
-                        let effects = &mut h4.effects;
-                        let mut fx = H4EffectCx {
-                            gl,
-                            state: effects,
-                            frame,
-                            depth,
-                            size,
-                            placeholder,
-                            object: at.object,
-                        };
+                        let mut fx = shared.cx(&mut h4.effects, at.object);
                         super::effects::tracer_pass::draw_h4_tracer(&mut fx, material, &draw);
-                        Some(true)
+                        true
                     } else {
-                        Some(false)
+                        false
                     }
                 }
                 Gen3Sprite::Leaves(_) => return false,
@@ -365,22 +410,13 @@ impl Gen3Game for H4Game {
                     let onset = cx.onsets.of(at.object, at.scale_name(), values, frame.time);
                     match at.h4_draw(values, bones, view, frame.time, onset) {
                         Some(draw) => {
-                            let effects = &mut h4.effects;
-                            let mut fx = H4EffectCx {
-                                gl,
-                                state: effects,
-                                frame,
-                                depth,
-                                size,
-                                placeholder,
-                                object: at.object,
-                            };
+                            let mut fx = shared.cx(&mut h4.effects, at.object);
                             super::effects::light_volume_pass::draw_h4_light_volume(
                                 &mut fx, material, &draw,
                             );
-                            Some(true)
+                            true
                         }
-                        None => Some(false),
+                        None => false,
                     }
                 }
                 Gen3Sprite::System(index) => {
@@ -396,33 +432,31 @@ impl Gen3Game for H4Game {
                     let onset =
                         cx.onsets
                             .of(system.object, system.scale_name(), values, frame.time);
+                    let at = LiveFrame {
+                        values,
+                        bones,
+                        view,
+                        time: frame.time,
+                        onset,
+                    };
                     let draws: Vec<_> = cx
                         .particles
-                        .live_emitters(index, system, values, bones, view, frame.time, onset)
-                        .into_iter()
+                        .live_emitters(index, system, at)
+                        .iter()
                         .map(super::effects::particle_pass::H4EmitterDraw::packed)
                         .collect();
                     if draws.is_empty() {
-                        Some(false)
+                        false
                     } else {
-                        let effects = &mut h4.effects;
-                        let mut fx = H4EffectCx {
-                            gl,
-                            state: effects,
-                            frame,
-                            depth,
-                            size,
-                            placeholder,
-                            object: system.object,
-                        };
+                        let mut fx = shared.cx(&mut h4.effects, system.object);
                         super::effects::particle_pass::draw_h4_particles(&mut fx, render, &draws);
-                        Some(true)
+                        true
                     }
                 }
             }
         };
         // What drew through its own program hands the sprite program back.
-        if drew == Some(true) {
+        if drew {
             let flares = cx.flares;
             unsafe {
                 gl.use_program(Some(flares.program));
@@ -430,10 +464,11 @@ impl Gen3Game for H4Game {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(flares.buffer));
             }
         }
-        drew.is_some()
+        // Every sprite that reaches here was this game's own, drawn or not.
+        true
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,

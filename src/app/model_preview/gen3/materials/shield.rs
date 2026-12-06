@@ -1,8 +1,8 @@
 //! A gen3 material's shield settings.
 
-use super::super::super::{ResolveCaches, TagReader, decode_image};
+use crate::app::model_preview::{materials::{ResolveCaches, decode_image}, load::TagReader};
 use super::{
-    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, ImageTexels, SamplerKind,
+    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, SamplerKind,
     has_flag,
 };
 use std::sync::Arc;
@@ -13,7 +13,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
     reader: &TagReader,
     path: &str,
 ) -> Option<Arc<Gen3ShieldSettings>> {
-    let tag = reader.load(path, "shield_impact", b"shit").ok()?;
+    let tag = reader.load(path, "shield_impact", *b"shit").ok()?;
     let root = tag.root();
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let tinted = |color: &str, intensity: &str| {
@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             0.0,
         ])
     };
-    let mut values = super::super::super::gen3::shaders::Gen3Values::new();
+    let mut values = crate::app::model_preview::gen3::shaders::Gen3Values::new();
     let mut set = |name: &str, value: Gen3Value| {
         values.insert(name.to_owned(), value);
     };
@@ -103,18 +103,18 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             "shield_impact_noise_texture2",
         ),
     ] {
-        let bitmap = root
+        // A noise texture unset or unreadable leaves its sampler to the
+        // placeholder, as other unbound maps are, rather than losing the
+        // whole shield.
+        let Some(image) = root
             .read_tag_ref_path(field)
-            .filter(|bitmap| !bitmap.is_empty())?;
-        let image = Arc::new(decode_image(reader, &bitmap, SamplerKind::Texture2D, 0)?);
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels: ImageTexels::Linear,
-            mips: None,
-            sampler: None,
-            frames: Vec::new(),
-        });
+            .filter(|bitmap| !bitmap.is_empty())
+            .and_then(|bitmap| decode_image(reader, &bitmap, SamplerKind::Texture2D, 0))
+        else {
+            continue;
+        };
+        let image = Arc::new(image);
+        textures.push(Gen3Texture::plain(uniform, image));
     }
     Some(Arc::new(Gen3ShieldSettings {
         procedural: has_flag(root, "flags", "use procedural uv generation"),
@@ -128,22 +128,21 @@ pub(super) fn gen3_shield(
     reader: &TagReader,
     caches: &mut ResolveCaches,
 ) -> Option<Arc<Gen3Shield>> {
-    if let Some(found) = &caches.gen3_shield {
-        return found.clone();
-    }
-    let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
-    let sources = caches
-        .gen3_sources
-        .get_or_insert_with(|| Gen3Sources::new(&reader.source));
-    let shield = settings.and_then(|settings| {
-        let pass = sources.explicit_pass("shield_impact").ok()?;
-        let procedural = sources.explicit_pass("shield_impact_procedural_uv").ok();
-        Some(Arc::new(Gen3Shield {
-            pass,
-            procedural,
-            settings,
-        }))
-    });
-    caches.gen3_shield = Some(shield.clone());
-    shield
+    let sources = &mut caches.gen3_sources;
+    caches
+        .gen3_shield
+        .get_or_try(|| {
+            let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
+            let sources = sources.get_or_insert_with(|| Gen3Sources::new(&reader.source));
+            settings.and_then(|settings| {
+                let pass = sources.explicit_pass("shield_impact").ok()?;
+                let procedural = sources.explicit_pass("shield_impact_procedural_uv").ok();
+                Some(Arc::new(Gen3Shield {
+                    pass,
+                    procedural,
+                    settings,
+                }))
+            })
+        })
+        .cloned()
 }

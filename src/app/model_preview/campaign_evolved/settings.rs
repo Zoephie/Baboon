@@ -1,7 +1,7 @@
 //! What the panel sets of a Campaign Evolved preview, and what a load reads.
 
-use super::super::ModelPreviewState;
-use super::super::load::OwnViewSettings;
+use crate::app::model_preview::state::ModelPreviewState;
+use crate::app::model_preview::load::OwnViewSettings;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 
 /// The panel's Campaign Evolved settings, and what the cached preview was
@@ -28,7 +28,7 @@ impl Default for CampaignEvolvedState {
 
 impl CampaignEvolvedState {
     /// Whether the cached preview was built with what is set now.
-    pub(in crate::app) fn loaded_as_set(&self) -> bool {
+    pub(in crate::app) fn loaded_as_set(self) -> bool {
         self.loaded_high_detail == self.high_detail
     }
 }
@@ -40,7 +40,7 @@ pub(in crate::app) struct CampaignEvolvedLoad {
 }
 
 impl CampaignEvolvedLoad {
-    pub(in crate::app) fn of(state: &CampaignEvolvedState) -> Self {
+    pub(in crate::app) fn of(state: CampaignEvolvedState) -> Self {
         Self {
             high_detail: state.high_detail,
         }
@@ -68,7 +68,7 @@ fn draw_view_settings(ui: &mut eframe::egui::Ui, state: &mut ModelPreviewState) 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::ModelPreviewState;
+    use crate::app::model_preview::state::ModelPreviewState;
 
     #[test]
     fn campaign_evolved_preview_defaults_to_full_detail() {

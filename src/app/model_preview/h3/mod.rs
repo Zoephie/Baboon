@@ -26,10 +26,18 @@ mod vision_pass;
 pub(crate) struct H3Features {
     /// The model's own `shield impact parameter override`.
     pub shield: Option<std::sync::Arc<super::gen3::shaders::Gen3ShieldSettings>>,
+    /// What each object in the preview (the opened one, 0, and those
+    /// attached) gives its own shield impact.
+    pub object_shields: Vec<super::gen3::shaders::Gen3ObjectShield>,
     pub lights: Vec<super::h3::lights::H3Light>,
     pub leaves: Vec<std::sync::Arc<super::h3::leaves::H3LeavesAt>>,
     /// ODST's VISR, for an object with an effect that turns it on.
     pub vision: Option<std::sync::Arc<super::h3::vision::H3Vision>>,
     /// ODST's motion blur, for an object with an effect that moves the view.
     pub motion_blur: Option<super::h3::vision::H3MotionBlur>,
+    /// The main object's class in `hud_camera_view`'s table, kept for an
+    /// attached object's screen effect that turns VISR on: its settings are
+    /// read by the class of the object being looked through, not the
+    /// attachment's.
+    pub vision_class: Option<usize>,
 }

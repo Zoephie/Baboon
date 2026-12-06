@@ -1,6 +1,7 @@
 //! A strip's geometry: its basis, profiles and vertices, and the beam and contrail vertices for a frame.
 
 use super::contrail::RunningContrail;
+use crate::app::model_preview::particles::ParticleDraw;
 use super::load::{
     BEAM_SCROLL_PERIOD, BeamDefinition, CONTRAIL_SCROLL_PERIOD, ContrailDefinition,
     FEWEST_PROFILES, Gen3StripAt, MOST_PROFILES, StripLook, StripShape, StripState, saturate,
@@ -48,19 +49,29 @@ fn strip_vertices(
     edge_view: impl Fn([f32; 3]) -> [f32; 3],
 ) -> Vec<ParticleCorner> {
     let shape = look.shape;
-    let vertex = |profile: &Profile, strip: usize, offset: usize| {
-        let world = world_basis(profile.direction);
-        let basis = if shape == StripShape::Ribbon {
-            let first = clamped_unit(cross(minus(profile.place, view.eye), profile.direction));
-            [first, clamped_unit(cross(first, profile.direction))]
-        } else {
-            world
-        };
-        let (sin, cos) = (std::f32::consts::TAU * profile.rotation).sin_cos();
-        let basis: [[f32; 3]; 2] = [
-            std::array::from_fn(|axis| cos * basis[0][axis] + sin * basis[1][axis]),
-            std::array::from_fn(|axis| -sin * basis[0][axis] + cos * basis[1][axis]),
-        ];
+    // Each profile's world basis and its turned cross-section basis, which
+    // every corner of it reads: worked out once, not once a corner.
+    let bases: Vec<[[[f32; 3]; 2]; 2]> = profiles
+        .iter()
+        .map(|profile| {
+            let world = world_basis(profile.direction);
+            let basis = if shape == StripShape::Ribbon {
+                let first = clamped_unit(cross(minus(profile.place, view.eye), profile.direction));
+                [first, clamped_unit(cross(first, profile.direction))]
+            } else {
+                world
+            };
+            let (sin, cos) = (std::f32::consts::TAU * profile.rotation).sin_cos();
+            let basis: [[f32; 3]; 2] = [
+                std::array::from_fn(|axis| cos * basis[0][axis] + sin * basis[1][axis]),
+                std::array::from_fn(|axis| -sin * basis[0][axis] + cos * basis[1][axis]),
+            ];
+            [world, basis]
+        })
+        .collect();
+    let vertex = |at: usize, strip: usize, offset: usize| {
+        let profile = &profiles[at];
+        let [world, basis] = bases[at];
         let [x, y] = shape.across(strip, offset).map(|side| side * profile.size);
         let place: [f32; 3] = std::array::from_fn(|axis| {
             profile.place[axis]
@@ -99,23 +110,24 @@ fn strip_vertices(
     };
     let mut vertices = Vec::with_capacity(profiles.len() * shape.strips() * 6);
     for strip in 0..shape.strips() {
-        for pair in profiles.windows(2) {
+        for (first, profile) in profiles.iter().enumerate().take(profiles.len().saturating_sub(1)) {
+            let second = first + 1;
             // The n-gon's sides wind so the inward ones cull.
             if let (StripShape::Ngon(_), false) = (shape, look.double_sided) {
                 let middle: [f32; 3] = {
-                    let side = vertex(&pair[0], strip, 0).place;
-                    let other = vertex(&pair[0], strip, 1).place;
+                    let side = vertex(first, strip, 0).place;
+                    let other = vertex(first, strip, 1).place;
                     std::array::from_fn(|axis| (side[axis] + other[axis]) * 0.5)
                 };
-                if dot(minus(middle, pair[0].place), minus(view.eye, middle)) < 0.0 {
+                if dot(minus(middle, profile.place), minus(view.eye, middle)) < 0.0 {
                     continue;
                 }
             }
             let quad = [
-                vertex(&pair[0], strip, 0),
-                vertex(&pair[0], strip, 1),
-                vertex(&pair[1], strip, 1),
-                vertex(&pair[1], strip, 0),
+                vertex(first, strip, 0),
+                vertex(first, strip, 1),
+                vertex(second, strip, 1),
+                vertex(second, strip, 0),
             ];
             vertices.extend([quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
         }
@@ -188,7 +200,7 @@ impl Gen3StripAt {
 
     /// Its sort position, as `submit` hands it over.
     pub(crate) fn origin(&self, bones: Option<&[[f32; 4]]>) -> [f32; 3] {
-        posed_on(self.node, self.position, self.forward, bones).0
+        self.follow.place(self.node, self.position, bones)
     }
 
     /// The states this frame, or none while its event is not running.
@@ -224,22 +236,13 @@ impl Gen3StripAt {
     pub(super) fn beam_vertices(
         &self,
         beam: &BeamDefinition,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
+        let ParticleDraw { values, bones, view, time, onset, stops, .. } = draw;
         let Some(mut state) = self.state(values, time, onset) else {
             return Vec::new();
         };
-        let (origin, turned) = posed_on(self.node, self.position, self.forward, bones);
-        let forward = if self.world_oriented {
-            self.forward
-        } else {
-            turned
-        };
+        let (origin, forward) = self.follow.pose(self.node, self.position, self.forward, bones);
         let uncapped = beam.length.scalar(&state);
         let reach = self
             .end
@@ -311,13 +314,9 @@ impl Gen3StripAt {
         &self,
         contrail: &ContrailDefinition,
         running: &RunningContrail,
-        values: Option<&FunctionValues>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
+        let ParticleDraw { values, view, lighting, time, onset, stops, .. } = draw;
         if running.profiles.len() < 2 {
             return Vec::new();
         }

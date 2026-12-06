@@ -1,11 +1,15 @@
 //! The DX9 self shadow: the shadow map, its light matrix and the shadow pass, which
 //! Halo 2 draws and Halo 3 and ODST borrow.
 
-use super::super::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
-use super::super::gl::pass_state::PassState;
-use super::super::gl::scope::PostScope;
-use super::super::gl::target::{Made, Sampling, Texels};
-use super::super::{ModelGpuFrame, RenderCore, RenderModelPreview};
+use crate::app::model_preview::dx9::draw::Dx9Batches;
+use crate::app::model_preview::common::math::cross;
+use crate::app::model_preview::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
+use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::scope::PostScope;
+use crate::app::model_preview::gl::target::{Made, Sampling, Texels};
+use crate::app::model_preview::{
+    frame::ModelGpuFrame, renderer::RenderCore, data::RenderModelPreview,
+};
 use super::binds::Dx9Binds;
 use eframe::glow::{self, HasContext as _};
 
@@ -70,7 +74,7 @@ pub(in crate::app::model_preview) unsafe fn make_shadow_map(
     unsafe {
         let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
-        let mut made = Made::new(gl);
+        let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         let size = [SHADOW_MAP_SIZE; 2];
         let map = made.depth(
             size,
@@ -94,21 +98,13 @@ pub(in crate::app::model_preview) fn shadow_matrix(
     preview: &RenderModelPreview,
     toward: [f32; 3],
 ) -> [f32; 16] {
-    let center: [f32; 3] =
-        std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
+    let center = crate::app::model_preview::common::camera::preview_center(preview);
     let radius = (0..3)
         .map(|axis| (preview.bounds_max[axis] - preview.bounds_min[axis]).powi(2))
         .sum::<f32>()
         .sqrt()
         .max(1e-4)
         * 0.55;
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let unit = |v: [f32; 3]| {
         let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
         [v[0] / length, v[1] / length, v[2] / length]
@@ -144,17 +140,13 @@ impl RenderCore {
         own: &dyn Dx9Binds,
     ) -> bool {
         unsafe {
-            let Some((framebuffer, _)) = *self
-                .dx9
-                .shadow_map
-                .get_or_insert_with(|| make_shadow_map(gl))
-            else {
+            let Some(&mut (framebuffer, _)) = self.dx9.shadow_map.get_or_try(|| make_shadow_map(gl)) else {
                 return false;
             };
             // The passes bind the light from it, here and in a later apply.
             self.dx9.shadow = Some(style);
             let size = style.map_size;
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             PassState::new()
                 .disable(glow::SCISSOR_TEST)
@@ -169,11 +161,11 @@ impl RenderCore {
                     .polygon_offset(slope, depth)
                     .apply(gl);
             }
-            self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::ShadowCaster, None, own);
+            self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::ShadowCaster, None, own);
             PassState::new()
                 .disable(glow::POLYGON_OFFSET_FILL)
                 .apply(gl);
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             if !style.stencil_mask {
                 return true;
             }
@@ -182,7 +174,7 @@ impl RenderCore {
             gl.enable(glow::STENCIL_TEST);
             gl.stencil_func(glow::ALWAYS, 1, 0xFF);
             gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
-            self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::ShadowMask, None, own);
+            self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::ShadowMask, None, own);
             gl.disable(glow::STENCIL_TEST);
             true
         }

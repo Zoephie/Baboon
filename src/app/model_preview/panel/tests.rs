@@ -1,20 +1,16 @@
-use super::super::super::ui_kit::button_icons::{
-    ButtonIcon, icon_button, icon_text_button, icon_text_dropdown_button, selectable_icon_text_button,
+use crate::app::ui_kit::button_icons::{
+    ButtonIcon, icon_button, icon_text_dropdown_button, selectable_icon_text_button,
 };
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
-use super::super::super::{Baboon, TagSource};
-use super::super::{
-    ANIMATION_FRAME_RATE, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
-    ModelPreviewState, ModelRegionSelection, ModelShading, PHYSICS_REGION,
-    PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose, RenderModelPreview,
-    RenderModelPreviewBatch, RenderModelPreviewRegion, build_render_preview, frame,
-    is_model_physics_overlay_region, load_referenced_tag_from_source, merge_preview_append,
-    model_preview_data, reset_model_preview_selection, selected_variant_regions,
+use crate::app::{Baboon, TagSource};
+use crate::app::{
+    model_preview::{common::time::TICKS_PER_SECOND, state::{MIN_MODEL_SETUP_WIDTH, ModelPreviewState, ModelRegionSelection, ModelShading}, data::{ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewRegion, model_preview_data}, load::{PHYSICS_REGION, build_render_preview, merge_preview_append}, animation::{PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose}, frame, selection::{is_model_physics_overlay_region, reset_model_preview_selection, selected_variant_regions}},
+    export::load_referenced_tag_from_source,
 };
 use super::animation::{
-    advance_playback_clock, animation_header_group, draw_animation_combo, frame_tick_xs,
+    ANIMATION_SEARCH_SALT, advance_playback_clock, draw_animation_combo, frame_tick_xs,
 };
 use super::model_preview_supports_textures;
 use super::variants::{draw_variant_controls, draw_variant_selector};
@@ -29,7 +25,7 @@ use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::radio::RadioUi as _;
 use crate::core::game::GameId;
 use eframe::egui;
-use eframe::egui::{Sense, Vec2};
+use eframe::egui::Vec2;
 
 #[test]
 fn middle_drag_pans_model_without_starting_page_autoscroll() {
@@ -135,6 +131,7 @@ fn bitmap_header_control_rows(screen_width: f32, wrap_width: f32) -> (f32, f32) 
             egui::CentralPanel::default().show(context, |ui| {
                 draw_model_preview_section_with_header_wrap(
                     ui,
+                    SectionKind::Bitmap,
                     "Bitmap Preview",
                     Some(1.0),
                     Some(wrap_width),
@@ -226,115 +223,6 @@ fn variant_row_keeps_save_and_delete_beside_the_picker() {
     }
 }
 
-/// A sidebar card's header keeps its Reset at the right end of the title
-/// row; header controls (a picker and actions) follow the title where they fit and
-/// take a row of their own under it where they do not, inside the card at
-/// every width.
-#[test]
-fn setup_card_header_wraps_its_controls_under_the_title_when_narrow() {
-    use crate::app::editor::fields::{BoxPart, draw_foundation_box};
-    let data = model_preview_data(
-        String::new(),
-        String::new(),
-        RenderModelPreview::default(),
-        Vec::new(),
-    );
-    let mut wrapped_at = Vec::new();
-    for width in [MIN_MODEL_SETUP_WIDTH, 300.0, 360.0, 520.0, 900.0] {
-        let context = egui::Context::default();
-        context.set_fonts(foundation_fonts());
-        context.set_global_style(foundation_style());
-        let mut state = ModelPreviewState::default();
-        let (mut card, mut controls, mut reset) = (
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-        );
-        // The header sizes its rows from the widths its controls drew at
-        // the frame before.
-        for _ in 0..3 {
-            let _ = crate::app::run_ui_test(
-                &context,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        Vec2::new(width, 400.0),
-                    )),
-                    ..Default::default()
-                },
-                |context| {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(context, |ui| {
-                            let top = ui.cursor().top();
-                            draw_foundation_box(ui, "Permutations".into(), "card", |ui, part| {
-                                match part {
-                                    BoxPart::Controls => {
-                                        // A picker between arrows, as a
-                                        // header's controls might be.
-                                        let _ = (&data, &mut state);
-                                        ui.add_sized(
-                                            Vec2::new(24.0, BUTTON_HEIGHT),
-                                            egui::Button::new("<"),
-                                        );
-                                        ui.add_sized(
-                                            Vec2::new(150.0, BUTTON_HEIGHT),
-                                            egui::Button::new("0. default"),
-                                        );
-                                        ui.add_sized(
-                                            Vec2::new(24.0, BUTTON_HEIGHT),
-                                            egui::Button::new(">"),
-                                        );
-                                        icon_text_dropdown_button(
-                                            ui,
-                                            ButtonIcon::Save,
-                                            "Save",
-                                            |_| {},
-                                        );
-                                        icon_text_button(ui, ButtonIcon::Garbage, "Delete", true);
-                                        controls = ui.min_rect();
-                                    }
-                                    BoxPart::Trailing => {
-                                        reset = ui.button("R").rect;
-                                    }
-                                    BoxPart::Body => {}
-                                }
-                            });
-                            card = egui::Rect::from_min_max(
-                                egui::pos2(0.0, top),
-                                egui::pos2(width, ui.min_rect().bottom()),
-                            );
-                        });
-                },
-            );
-        }
-        let title_row = reset.center().y;
-        assert!(
-            reset.right() <= card.right() - 7.0,
-            "width {width}: Reset {reset:?} in {card:?}"
-        );
-        assert!(
-            controls.right() <= card.right() + 1.0,
-            "width {width}: controls {controls:?} overflow {card:?}"
-        );
-        assert!(
-            controls.right() <= reset.left() || controls.top() > reset.bottom(),
-            "width {width}: controls {controls:?} under Reset {reset:?}"
-        );
-        if controls.center().y > title_row + 8.0 {
-            wrapped_at.push(width);
-        } else {
-            assert!(
-                (controls.center().y - title_row).abs() < 2.0,
-                "width {width}: {controls:?}"
-            );
-        }
-    }
-    assert!(
-        wrapped_at.contains(&MIN_MODEL_SETUP_WIDTH) && !wrapped_at.contains(&900.0),
-        "wrapped at {wrapped_at:?}"
-    );
-}
 #[test]
 fn marker_filter_field_matches_button_height() {
     let context = egui::Context::default();
@@ -518,11 +406,11 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
         &source,
         r"characters\monitor\monitor",
         "gbxmodel",
-        b"mod2",
+        *b"mod2",
     )
     .unwrap();
-    let mut preview = build_render_preview(&render).unwrap();
-    let collision = super::super::ce::overlays::halo1_object_collision_overlay(
+    let mut preview = build_render_preview(&render, None).unwrap();
+    let collision = crate::app::model_preview::ce::overlays::halo1_object_collision_overlay(
         &object,
         &crate::app::model_preview::load::TagReader::new(&source),
     )
@@ -663,64 +551,64 @@ fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
     );
 }
 
+/// The Animation Player card, its own header and scrubber over a few clips,
+/// stays within a narrow pane.
 #[test]
 fn animation_groups_and_scrubber_fit_narrow_cards() {
-    for width in [280.0, 360.0, 520.0, 800.0] {
-        let context = egui::Context::default();
-        context.set_fonts(foundation_fonts());
-        let _ = crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(width, 600.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                egui::CentralPanel::default().show(context, |ui| {
-                    let available = ui.available_width();
-                    let rect =
-                        draw_model_preview_section(ui, "Animation Player", None, |ui, part| {
-                            if part == ModelPreviewSectionPart::Header {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 16.0;
-                                    animation_header_group(ui, 240.0, |ui| {
-                                        ui.add_sized(
-                                            Vec2::new(240.0, BUTTON_HEIGHT),
-                                            egui::Button::new("Animation"),
-                                        );
-                                    });
-                                    animation_header_group(ui, 112.0, |ui| {
-                                        for _ in 0..4 {
-                                            ui.add_sized(ICON_BUTTON_SIZE, egui::Button::new(""));
-                                        }
-                                    });
-                                    animation_header_group(ui, 90.0, |ui| {
-                                        ui.label("Speed");
-                                        ui.add_sized(
-                                            Vec2::new(48.0, BUTTON_HEIGHT),
-                                            egui::DragValue::new(&mut 1.0_f32),
-                                        );
-                                    });
-                                    ui.label("2 / 9");
-                                });
-                            } else {
-                                let mut frame = 2.0;
-                                ui.spacing_mut().slider_width =
-                                    (ui.available_width() - 2.0).max(1.0);
-                                ui.add(egui::Slider::new(&mut frame, 0.0..=9.0).show_value(false));
-                            }
-                        });
-                    assert!(
-                        rect.width() <= available + 1.0,
-                        "pane {width}: card {}, available {available}",
-                        rect.width()
-                    );
-                });
-            },
-        );
-    }
+    let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    data.animations = Some(std::sync::Arc::new(test_clips(9)));
+    with_fixture_panel(&data, |panel| {
+        for width in [280.0, 360.0, 520.0, 800.0] {
+            let context = egui::Context::default();
+            context.set_fonts(foundation_fonts());
+            let mut state = ModelPreviewState::default();
+            state.animation.selected = Some(2);
+            let _ = crate::app::run_ui_test(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 600.0))),
+                    ..Default::default()
+                },
+                |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        let available = ui.available_width();
+                        let rect = ui.scope(|ui| super::animation::draw_animation_player(ui, panel, &mut state)).response.rect;
+                        assert!(
+                            rect.width() <= available + 1.0,
+                            "pane {width}: card {}, available {available}",
+                            rect.width()
+                        );
+                    });
+                },
+            );
+        }
+    });
+}
+
+/// A [`super::layout::PreviewPanel`] over `data` with no kit: a new Halo 3
+/// biped from the bundled definitions stands in for the open tag.
+fn with_fixture_panel<R>(
+    data: &ModelPreviewData,
+    draw: impl FnOnce(&super::layout::PreviewPanel<'_>) -> R,
+) -> R {
+    use crate::app::tests::fixture::{GAME, new_tag_for};
+    let tag = new_tag_for(GAME, "biped");
+    let entry = crate::app::TagEntry {
+        key: "fixture.biped".to_owned(),
+        display_path: "fixture.biped".to_owned(),
+        group_tag: u32::from_be_bytes(*b"bipd"),
+        group_name: Some("biped".into()),
+        location: crate::app::TagEntryLocation::LooseFile("fixture.biped".into()),
+    };
+    draw(&super::layout::PreviewPanel {
+        tag: &tag,
+        entry: &entry,
+        source_game: Some(GameId::Halo3),
+        supports_textures: false,
+        own_view: None,
+        data,
+        reloading: false,
+    })
 }
 
 /// The cards split the page with nothing over: the animation player along
@@ -765,7 +653,17 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
 /// scrolling.
 #[test]
 fn cards_fill_their_rects_at_the_header_breakpoints() {
+    let data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    with_fixture_panel(&data, cards_fill_their_rects);
+}
+
+/// The Model Preview card and the Animation Player, each drawn into its
+/// rect of [`panel_rects`], fill it.
+fn cards_fill_their_rects(panel: &super::layout::PreviewPanel<'_>) {
     for (page_width, setup_width) in [(1_600.0, 360.0), (1_600.0, 800.0), (700.0, 300.0)] {
+        let mut state = ModelPreviewState::default();
+        // Untextured, so the viewport draws rather than waiting on textures.
+        state.set_shading(crate::app::model_preview::state::ModelShading::Solid);
         let context = egui::Context::default();
         context.set_fonts(foundation_fonts());
         context.set_global_style(foundation_style());
@@ -783,34 +681,16 @@ fn cards_fill_their_rects_at_the_header_breakpoints() {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    let preview_body = rects.preview.height() - PREVIEW_HEADER_HEIGHT;
                     drawn[0] = in_rect(ui, rects.preview, "preview", |ui| {
-                        draw_model_preview_section(
-                            ui,
-                            "Model Preview",
-                            Some(preview_body),
-                            |ui, part| {
-                                if part == ModelPreviewSectionPart::Body {
-                                    let viewport = Vec2::new(
-                                        ui.available_width(),
-                                        preview_body - MODEL_PREVIEW_STATS_FOOTER_HEIGHT,
-                                    );
-                                    ui.allocate_exact_size(viewport, Sense::hover());
-                                    ui.allocate_exact_size(
-                                        Vec2::new(viewport.x, MODEL_PREVIEW_STATS_FOOTER_HEIGHT),
-                                        Sense::hover(),
-                                    );
-                                }
-                            },
-                        )
+                        ui.scope(|ui| {
+                            let mut requests = super::layout::SetupRequests::default();
+                            super::layout::draw_preview_card(ui, panel, &mut state, &mut requests, rects.preview.height());
+                        })
+                        .response
+                        .rect
                     });
                     drawn[1] = in_rect(ui, rects.animation, "animation", |ui| {
-                        draw_model_preview_section(
-                            ui,
-                            "Animation Player",
-                            Some(super::animation::ANIMATION_BODY_HEIGHT),
-                            |_, _| {},
-                        )
+                        ui.scope(|ui| super::animation::draw_animation_player(ui, panel, &mut state)).response.rect
                     });
                 });
             },
@@ -891,60 +771,101 @@ fn animation_picker_expands_after_clearing_search() {
     let ctx = egui::Context::default();
     ctx.set_fonts(foundation_fonts());
     ctx.set_global_style(foundation_style());
-    let animations = (0..40)
+    let animations = test_clips(40);
+    let mut playback = PreviewAnimationPlayback::default();
+    let popup_id = std::cell::Cell::new(None);
+    let frame = |playback: &mut PreviewAnimationPlayback| {
+        draw_open_clip_picker(&ctx, &animations, playback, &popup_id);
+        ctx.memory(|memory| memory.area_rect(popup_id.get().unwrap()).unwrap().height())
+    };
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    let full_height = frame(&mut playback);
+    let search = |text: &str| {
+        let id = popup_id.get().unwrap().with(ANIMATION_SEARCH_SALT);
+        ctx.data_mut(|data| data.insert_temp(id, text.to_owned()));
+    };
+    search("animation 39");
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    let filtered_height = frame(&mut playback);
+    assert!(full_height - filtered_height > 150.0);
+    search("");
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    assert!((frame(&mut playback) - full_height).abs() < 1.0);
+}
+
+/// `count` playable clips named `animation 0`, `animation 1`, ….
+fn test_clips(count: usize) -> Vec<PreviewAnimationEntry> {
+    (0..count)
         .map(|index| PreviewAnimationEntry {
             name: format!("animation {index}"),
             frame_count: 30,
             kind: "jma",
             playable: true,
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// One pass of the clip picker, held open, noting its popup's id.
+fn draw_open_clip_picker(
+    ctx: &egui::Context,
+    animations: &[PreviewAnimationEntry],
+    playback: &mut PreviewAnimationPlayback,
+    popup_id: &std::cell::Cell<Option<egui::Id>>,
+) -> egui::FullOutput {
+    crate::app::run_ui_test(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let id = ui.make_persistent_id(("model_animation_popup", "test_animation_picker"));
+                egui::Popup::open_id(ui.ctx(), id);
+                popup_id.set(Some(id));
+                draw_animation_combo(ui, "test_animation_picker", animations, &Default::default(), playback, 240.0);
+            });
+        },
+    )
+}
+
+/// An open clip list of thousands builds only the rows in view once it
+/// knows a row's height, and a search narrows it by name whatever the case.
+#[test]
+fn the_clip_picker_builds_only_the_rows_in_view() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(foundation_fonts());
+    ctx.set_global_style(foundation_style());
+    let animations = test_clips(3000);
     let mut playback = PreviewAnimationPlayback::default();
-    let frame = |playback: &mut PreviewAnimationPlayback| {
-        let mut popup_id = None;
-        let _ = crate::app::run_ui_test(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(1000.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let id =
-                        ui.make_persistent_id(("model_animation_popup", "test_animation_picker"));
-                    egui::Popup::open_id(ui.ctx(), id);
-                    popup_id = Some(id);
-                    draw_animation_combo(
-                        ui,
-                        "test_animation_picker",
-                        &animations,
-                        &Default::default(),
-                        playback,
-                        240.0,
-                    );
-                });
-            },
-        );
-        ctx.memory(|memory| memory.area_rect(popup_id.unwrap()).unwrap().height())
+    let popup_id = std::cell::Cell::new(None);
+    let built = |playback: &mut PreviewAnimationPlayback| {
+        super::animation::CLIP_ROWS_BUILT.with(|built| built.set(0));
+        let output = draw_open_clip_picker(&ctx, &animations, playback, &popup_id);
+        (super::animation::CLIP_ROWS_BUILT.with(std::cell::Cell::get), output)
     };
-    for _ in 0..5 {
-        frame(&mut playback);
+    for _ in 0..3 {
+        built(&mut playback);
     }
-    let full_height = frame(&mut playback);
-    playback.filter = "animation 39".to_owned();
-    for _ in 0..5 {
-        frame(&mut playback);
+    let (rows, output) = built(&mut playback);
+    assert!(rows > 0 && rows < 100, "{rows} of 3000 rows built");
+    let texts = crate::app::painted_texts(&output);
+    assert!(texts.iter().any(|(text, _)| text.starts_with("animation 0  ")));
+    // The list keeps its full height: the last row's space is still there.
+    let id = popup_id.get().unwrap().with(ANIMATION_SEARCH_SALT);
+    ctx.data_mut(|data| data.insert_temp(id, "ANIMATION 2999".to_owned()));
+    for _ in 0..3 {
+        built(&mut playback);
     }
-    let filtered_height = frame(&mut playback);
-    assert!(full_height - filtered_height > 150.0);
-    playback.filter.clear();
-    for _ in 0..5 {
-        frame(&mut playback);
-    }
-    assert!((frame(&mut playback) - full_height).abs() < 1.0);
+    let (rows, output) = built(&mut playback);
+    assert_eq!(rows, 1, "one clip matches");
+    assert!(crate::app::painted_texts(&output).iter().any(|(text, _)| text.starts_with("animation 2999  ")));
 }
 
 /// Two panes on the same tag draw the same playback state in one pass; the
@@ -955,10 +876,10 @@ fn two_panes_advance_the_clock_once_per_pass() {
         playing: true,
         ..Default::default()
     };
-    advance_playback_clock(&mut playback, 7, 0.1, 10.0, 300.0);
-    advance_playback_clock(&mut playback, 7, 0.1, 10.0, 300.0);
+    advance_playback_clock(&mut playback, 7, 0.1, 300, 300.0);
+    advance_playback_clock(&mut playback, 7, 0.1, 300, 300.0);
     assert!((playback.time - 0.1).abs() < 1e-6, "{}", playback.time);
-    advance_playback_clock(&mut playback, 8, 0.1, 10.0, 300.0);
+    advance_playback_clock(&mut playback, 8, 0.1, 300, 300.0);
     assert!((playback.time - 0.2).abs() < 1e-6, "{}", playback.time);
 }
 
@@ -994,7 +915,7 @@ fn model_toggles_take_alt_and_shift_clicks() {
 /// plays from the top.
 #[test]
 fn a_reloaded_clip_resumes_as_it_was() {
-    use super::super::animation::resume_or_start;
+    use crate::app::model_preview::animation::resume_or_start;
     for (playing, stopped) in [(false, false), (false, true), (true, false)] {
         let mut playback = PreviewAnimationPlayback {
             playing,
@@ -1022,22 +943,22 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         playing: true,
         pose: Some(std::sync::Arc::new(PreviewAnimationPose {
             loop_frame: 4,
-            ..PreviewAnimationPose::new(0, frames)
+            ..PreviewAnimationPose::new(0, frames, &[])
         })),
         ..Default::default()
     };
-    playback.time = 9.5 / ANIMATION_FRAME_RATE;
+    playback.time = 9.5 / TICKS_PER_SECOND;
     advance_playback_clock(
         &mut playback,
         1,
-        1.0 / ANIMATION_FRAME_RATE,
-        10.0 / ANIMATION_FRAME_RATE,
+        1.0 / TICKS_PER_SECOND,
+        10,
         9.0,
     );
     assert!(
-        (playback.time * ANIMATION_FRAME_RATE - 4.5).abs() < 1e-3,
+        (playback.time * TICKS_PER_SECOND - 4.5).abs() < 1e-3,
         "{}",
-        playback.time * ANIMATION_FRAME_RATE
+        playback.time * TICKS_PER_SECOND
     );
 }
 
@@ -1170,16 +1091,9 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
                 });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().trim().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
+        crate::app::painted_texts(&output)
+            .into_iter()
+            .map(|(text, rect)| (text.trim().to_owned(), rect))
             .collect()
     };
     fn click(
@@ -1230,14 +1144,15 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
 
 #[test]
 fn the_weapon_picker_filters_only_a_list_that_scrolls() {
-    let weapon = |class: &str, name: &str| super::super::weapons::WeaponOption {
+    let weapon = |class: &str, name: &str| crate::app::model_preview::weapons::WeaponOption {
         path: name.to_owned(),
         name: name.to_owned(),
         class: class.to_owned(),
     };
     let few = [weapon("pistol", "pistol"), weapon("rifle", "needler")];
-    assert!(!weapon_picker_scrolls(&few, 20.0));
-    let many = vec![weapon("rifle", "shotgun"); 15];
+    assert!(!weapon_picker_scrolls(&few.iter().collect::<Vec<_>>(), 20.0));
+    let shotgun = weapon("rifle", "shotgun");
+    let many = vec![&shotgun; 15];
     assert!(weapon_picker_scrolls(&many, 20.0));
 
     assert!(weapon_matches(&few[0], ""));
@@ -1412,17 +1327,7 @@ impl SetupBody {
                     });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect()
+        crate::app::painted_texts(&output)
     }
 
     /// Where `title`'s section header puts its Reset: at the row's right.
@@ -1633,22 +1538,55 @@ fn halo_ce_effects_reset_forgets_this_objects_plays() {
 fn effects_and_functions_reset_their_own_inputs() {
     use super::functions::{held_inputs, release_inputs};
     let mut state = ModelPreviewState::default();
-    let events = ["fire"];
-    state.function_inputs.insert((7, "fire".into()), 1.0);
-    state.function_inputs.insert((7, "speed".into()), 0.3);
-    state.function_inputs.insert((8, "fire".into()), 1.0);
-    assert!(held_inputs(&state, 7, &events, true));
-    assert!(held_inputs(&state, 7, &events, false));
-    release_inputs(&mut state, 7, &events, true);
-    assert!(!held_inputs(&state, 7, &events, true));
+    let (events, sliders) = (["fire"], ["speed"]);
+    state.function_inputs.insert(7, "fire", 1.0);
+    state.function_inputs.insert(7, "speed", 0.3);
+    state.function_inputs.insert(8, "fire", 1.0);
+    assert!(held_inputs(&state, 7, &events));
+    assert!(held_inputs(&state, 7, &sliders));
+    release_inputs(&mut state, 7, &events);
+    assert!(!held_inputs(&state, 7, &events));
     assert!(
-        held_inputs(&state, 7, &events, false),
+        held_inputs(&state, 7, &sliders),
         "the slider went with the effect"
     );
-    assert!(state.function_inputs.contains_key(&(8, "fire".into())));
-    release_inputs(&mut state, 7, &events, false);
-    assert!(!held_inputs(&state, 7, &events, false));
+    assert!(state.function_inputs.contains(8, "fire"));
+    release_inputs(&mut state, 7, &sliders);
+    assert!(!held_inputs(&state, 7, &sliders));
     assert_eq!(state.function_inputs.len(), 1);
+}
+
+/// A load keeps only the inputs of the geometry it drew and the settling
+/// page's: an earlier load's, Halo 2's by name and Halo CE's by object, are
+/// dropped once carried, not left for nothing to read.
+#[test]
+fn a_load_drops_the_inputs_of_earlier_loads() {
+    let mut state = ModelPreviewState::default();
+    state.function_inputs.insert(7, "heat", 0.5);
+    state.function_inputs.carry(7, 8);
+    state.function_inputs.insert(9, "speed", 0.3);
+    state.ce.function_inputs.insert((7, 0), [0.1; 4]);
+    state.ce.carry_function_inputs(7, 8);
+    state.forget_function_inputs_except(&[8, 9]);
+    assert!(!state.function_inputs.contains(7, "heat"), "the old geometry's went");
+    assert!(state.function_inputs.contains(8, "heat"), "carried");
+    assert!(state.function_inputs.contains(9, "speed"), "the settling page's stays");
+    assert_eq!(state.ce.function_inputs.len(), 1);
+    assert!(state.ce.function_inputs.contains_key(&(8, 0)));
+    state.forget_function_inputs_except(&[8]);
+    assert_eq!(state.function_inputs.len(), 1, "settled: only the loaded geometry's");
+}
+
+/// A name an earlier load set, carried through a reload into geometry that
+/// reads no such input, lights neither card's Reset: no row shows it.
+#[test]
+fn a_carried_input_no_row_shows_leaves_the_cards_at_rest() {
+    use super::functions::held_inputs;
+    let mut state = ModelPreviewState::default();
+    let (events, sliders) = (["fire"], ["speed"]);
+    state.function_inputs.insert(7, "old_weapon_heat", 0.8);
+    assert!(!held_inputs(&state, 7, &events));
+    assert!(!held_inputs(&state, 7, &sliders), "the carried name has no slider here");
 }
 
 /// A region's permutations are a dropdown: it opens on a search field that
@@ -1748,10 +1686,10 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
     for (game, path, extension, group) in cases {
         let Some(root) = kit_root(*game) else { continue };
         let source = crate::app::model_preview::harness::kit::kit_source(*game).unwrap();
-        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, extension, group)
+        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, extension, **group)
             .unwrap_or_else(|error| panic!("{game:?} {path}: {error}"));
         let sphere = super::view_menu::object_bounding_sphere(&tag, Some(*game));
-        let data = kit_preview(&root, *game, path, extension, group);
+        let data = kit_preview(&root, *game, path, extension, **group);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for vertex in &data.preview.vertices {
@@ -1762,7 +1700,7 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
         }
         let mid: Vec<f32> = (0..3).map(|a| (min[a] + max[a]) * 0.5).collect();
         let state = ModelPreviewState::default();
-        let root = crate::app::model_preview::armature_node_matrices(&data, &state);
+        let root = crate::app::model_preview::animation::armature_node_matrices(&data, &state);
         let placed = sphere
             .expect("a bounding sphere")
             .about_root(root.first());
@@ -1777,786 +1715,6 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
     }
 }
 
-/// Pose mode's gizmo, driven through the viewport: a click on a joint
-/// selects it; a drag that starts on its x arrow moves it along x alone,
-/// though the pointer strays across the arrow too; a click on empty space
-/// deselects it.
-#[test]
-fn a_drag_on_the_gizmos_x_arrow_moves_the_joint_along_x_alone() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    // A bent arm: a root, an elbow up and out, a hand back down level.
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.pose.on = true;
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        rect
-    };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    // Slid onto a point over a few frames, as a pointer comes.
-    let slide = |frame: &mut dyn FnMut(&mut ModelPreviewState, Vec<egui::Event>) -> egui::Rect,
-                 state: &mut ModelPreviewState,
-                 from: egui::Pos2,
-                 to: egui::Pos2| {
-        for step in 1..=4 {
-            frame(state, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))]);
-        }
-    };
-    frame(&mut state, vec![]);
-    let rect = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let hand = armature_node_positions(&data, &state)[2];
-    let at = camera.project(hand).pos;
-    slide(&mut frame, &mut state, rect.center(), at);
-    frame(&mut state, vec![button(at, true)]);
-    frame(&mut state, vec![button(at, false)]);
-    assert_eq!(state.pose.selected, Some(2), "a click selects the joint");
-    // Along the x arrow, most of the way out.
-    let length = 70.0 / camera.points_per_unit(hand);
-    let arrow = camera.project([hand[0] + length * 0.7, hand[1], hand[2]]).pos;
-    let along = (arrow - at).normalized();
-    let across = Vec2::new(-along.y, along.x);
-    slide(&mut frame, &mut state, at, arrow);
-    frame(&mut state, vec![button(arrow, true)]);
-    let to = arrow + along * 25.0 + across * 20.0;
-    slide(&mut frame, &mut state, arrow, to);
-    frame(&mut state, vec![button(to, false)]);
-    let moved = armature_node_positions(&data, &state)[2];
-    assert!((moved[0] - hand[0]).abs() > 0.01, "moved along x: {moved:?}");
-    assert!((moved[1] - hand[1]).abs() < 1e-3 && (moved[2] - hand[2]).abs() < 1e-3, "y and z held: {hand:?} → {moved:?}");
-    // A click on empty space lets the joint go.
-    let empty = rect.min + Vec2::new(12.0, 12.0);
-    slide(&mut frame, &mut state, to, empty);
-    frame(&mut state, vec![button(empty, true)]);
-    frame(&mut state, vec![button(empty, false)]);
-    assert_eq!(state.pose.selected, None, "a click on empty space deselects");
-}
-
-/// Pose mode's gizmo in the joint's own axes, driven through the viewport:
-/// the hand turned a quarter about up, its x runs along the model's y, and
-/// with Local on a drag on its x arrow moves it along the model's y alone.
-#[test]
-fn with_local_axes_the_x_arrow_runs_along_the_joints_own_x() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    // A bent arm: a root, an elbow up and out, a hand back down level.
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: if index == 2 {
-                [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2]
-            } else {
-                [0.0, 0.0, 0.0, 1.0]
-            },
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.pose.on = true;
-    state.pose.local = true;
-    // Turned a quarter round, so the model's y lies across the screen
-    // rather than into it.
-    state.yaw = std::f32::consts::FRAC_PI_2;
-    state.pitch = 0.3;
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        rect
-    };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    // Slid onto a point over a few frames, as a pointer comes.
-    let slide = |frame: &mut dyn FnMut(&mut ModelPreviewState, Vec<egui::Event>) -> egui::Rect,
-                 state: &mut ModelPreviewState,
-                 from: egui::Pos2,
-                 to: egui::Pos2| {
-        for step in 1..=4 {
-            frame(state, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))]);
-        }
-    };
-    frame(&mut state, vec![]);
-    let rect = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let hand = armature_node_positions(&data, &state)[2];
-    let at = camera.project(hand).pos;
-    slide(&mut frame, &mut state, rect.center(), at);
-    frame(&mut state, vec![button(at, true)]);
-    frame(&mut state, vec![button(at, false)]);
-    assert_eq!(state.pose.selected, Some(2), "a click selects the joint");
-    // Along the x arrow, most of the way out: the model's y, as turned.
-    let length = 70.0 / camera.points_per_unit(hand);
-    let arrow = camera.project([hand[0], hand[1] + length * 0.7, hand[2]]).pos;
-    let along = (arrow - at).normalized();
-    let across = Vec2::new(-along.y, along.x);
-    slide(&mut frame, &mut state, at, arrow);
-    frame(&mut state, vec![button(arrow, true)]);
-    // Short of the arm's full reach, where the hand keeps to the line.
-    let to = arrow + along * 6.0 + across * 20.0;
-    slide(&mut frame, &mut state, arrow, to);
-    frame(&mut state, vec![button(to, false)]);
-    let moved = armature_node_positions(&data, &state)[2];
-    assert!((moved[1] - hand[1]).abs() > 0.01, "moved along the model's y: {moved:?}");
-    assert!((moved[0] - hand[0]).abs() < 1e-3 && (moved[2] - hand[2]).abs() < 1e-3, "x and z held: {hand:?} → {moved:?}");
-    // Moved by the pointer's run past where it took the arrow, 6 points of
-    // the arrow's 70: not jumped to the pointer, 0.7 of an arrow out.
-    let run = (moved[1] - hand[1]).abs() / length;
-    assert!(run < 0.2, "kept behind the pointer as taken, not jumped to it: {run} of an arrow");
-}
-
-/// Pose mode's rotate gizmo, driven through the viewport: with the elbow
-/// selected, a drag along its z ring the way the ring runs turns the hand
-/// about z that way round, the elbow staying put and the hand's height kept.
-#[test]
-fn a_drag_round_the_gizmos_z_ring_turns_the_joint_about_z() {
-    use crate::app::model_preview::pose::GizmoMode;
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.pose.on = true;
-    state.pose.gizmo = GizmoMode::Rotate;
-    // Looking down on it from above, so the z ring is a full circle.
-    state.pitch = 1.2;
-    // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
-    state.pose.selected = Some(1);
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        rect
-    };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut state, vec![]);
-    let rect = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let before = armature_node_positions(&data, &state);
-    let elbow = before[1];
-    // A point on the z ring, at 0.6 of a turn round, and the way it runs.
-    let radius = 60.0 / camera.points_per_unit(elbow);
-    let on_ring = |t: f32| camera.project([elbow[0] + radius * t.cos(), elbow[1] + radius * t.sin(), elbow[2]]).pos;
-    let (t, step) = (3.8_f32, 0.05_f32);
-    let start = on_ring(t);
-    let way = (on_ring(t + step) - on_ring(t - step)).normalized();
-    let to = start + way * 30.0;
-    for index in 1..=4 {
-        let at = rect.center() + (start - rect.center()) * (index as f32 / 4.0);
-        frame(&mut state, vec![egui::Event::PointerMoved(at)]);
-    }
-    frame(&mut state, vec![button(start, true)]);
-    for index in 1..=4 {
-        frame(&mut state, vec![egui::Event::PointerMoved(start + (to - start) * (index as f32 / 4.0))]);
-    }
-    frame(&mut state, vec![button(to, false)]);
-    let after = armature_node_positions(&data, &state);
-    let around = |hand: [f32; 3]| (hand[1] - elbow[1]).atan2(hand[0] - elbow[0]);
-    assert!((0..3).all(|axis| (after[1][axis] - elbow[axis]).abs() < 1e-4), "the elbow stays");
-    assert!((after[2][2] - before[2][2]).abs() < 1e-4, "the hand keeps its height");
-    let turned = around(after[2]) - around(before[2]);
-    assert!(turned > 0.1, "turned about z the way the ring runs: {turned}");
-}
-
-/// Pose mode's scale gizmo, driven through the viewport: with the elbow
-/// selected, a drag taking its circle out to twice as far from the joint
-/// doubles the elbow's scale, and the forearm with it, the elbow staying put.
-#[test]
-fn a_drag_outward_on_the_scale_circle_grows_the_joint() {
-    use crate::app::model_preview::pose::GizmoMode;
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.pose.on = true;
-    state.pose.gizmo = GizmoMode::Scale;
-    // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
-    state.pose.selected = Some(1);
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        rect
-    };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut state, vec![]);
-    let rect = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let before = armature_node_positions(&data, &state);
-    let elbow = before[1];
-    let centre = camera.project(elbow).pos;
-    let start = centre + Vec2::new(45.0, 0.0);
-    let to = centre + Vec2::new(90.0, 0.0);
-    for index in 1..=4 {
-        let at = rect.center() + (start - rect.center()) * (index as f32 / 4.0);
-        frame(&mut state, vec![egui::Event::PointerMoved(at)]);
-    }
-    frame(&mut state, vec![button(start, true)]);
-    for index in 1..=4 {
-        frame(&mut state, vec![egui::Event::PointerMoved(start + (to - start) * (index as f32 / 4.0))]);
-    }
-    frame(&mut state, vec![button(to, false)]);
-    let after = armature_node_positions(&data, &state);
-    let forearm = |positions: &[[f32; 3]]| (0..3).map(|axis| (positions[2][axis] - positions[1][axis]).powi(2)).sum::<f32>().sqrt();
-    assert!((0..3).all(|axis| (after[1][axis] - elbow[axis]).abs() < 1e-4), "the elbow stays");
-    assert!((state.pose.scale_of(1) - 2.0).abs() < 0.05, "scaled by 2: {}", state.pose.scale_of(1));
-    let grown = forearm(&after) / forearm(&before);
-    assert!((grown - state.pose.scale_of(1)).abs() < 1e-3, "the forearm grows with it: {grown}");
-    assert_eq!(state.pose.selected, Some(1), "the press on the circle keeps the joint selected");
-}
-
-/// Selecting several joints, driven through the viewport: a click on one
-/// hand and a Shift+click on the other select both, the second active; a
-/// drag up its z arrow raises both hands alike, each through its own arm.
-/// A Shift+double-click on a shoulder selects it and its arm below.
-#[test]
-fn shift_click_selects_both_hands_and_the_arrow_moves_them_together() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    // A root, then each side's shoulder, elbow and hand: arms out along y,
-    // bent forward at the elbow, so a hand can rise without reaching out.
-    let worlds: [[f32; 3]; 7] = [
-        [0.0, 0.0, 0.0],
-        [0.0, 0.2, 0.5],
-        [0.25, 0.45, 0.5],
-        [0.0, 0.7, 0.5],
-        [0.0, -0.2, 0.5],
-        [0.25, -0.45, 0.5],
-        [0.0, -0.7, 0.5],
-    ];
-    let parents = [-1_i16, 0, 1, 2, 0, 4, 5];
-    let nodes = (0..7)
-        .map(|index| {
-            let parent = usize::try_from(parents[index]).map_or([0.0; 3], |parent| worlds[parent]);
-            RenderModelPreviewNode {
-                name: format!("node {index}"),
-                parent: parents[index],
-                bind_rotation: [0.0, 0.0, 0.0, 1.0],
-                bind_translation: std::array::from_fn(|axis| worlds[index][axis] - parent[axis]),
-                inverse_bind: [
-                    [1.0, 0.0, 0.0, -worlds[index][0]],
-                    [0.0, 1.0, 0.0, -worlds[index][1]],
-                    [0.0, 0.0, 1.0, -worlds[index][2]],
-                ],
-            }
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.pose.on = true;
-    let context = egui::Context::default();
-    let time = std::cell::Cell::new(0.0_f64);
-    let mut rect = egui::Rect::NOTHING;
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>, modifiers: egui::Modifiers| {
-        time.set(time.get() + 1.0 / 60.0);
-        let events = std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect();
-        crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time.get()),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        rect
-    };
-    let none = egui::Modifiers::NONE;
-    let shift = egui::Modifiers::SHIFT;
-    let button = |pos, pressed, modifiers| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers,
-    };
-    let slide = |frame: &mut dyn FnMut(&mut ModelPreviewState, Vec<egui::Event>, egui::Modifiers) -> egui::Rect,
-                 state: &mut ModelPreviewState,
-                 from: egui::Pos2,
-                 to: egui::Pos2,
-                 modifiers: egui::Modifiers| {
-        for step in 1..=4 {
-            frame(state, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))], modifiers);
-        }
-    };
-    frame(&mut state, vec![], none);
-    let rect = frame(&mut state, vec![], none);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let before = armature_node_positions(&data, &state);
-    let (left, right) = (camera.project(before[3]).pos, camera.project(before[6]).pos);
-    slide(&mut frame, &mut state, rect.center(), left, none);
-    frame(&mut state, vec![button(left, true, none)], none);
-    frame(&mut state, vec![button(left, false, none)], none);
-    // Past the double-click window before the next click.
-    time.set(time.get() + 1.0);
-    slide(&mut frame, &mut state, left, right, shift);
-    frame(&mut state, vec![button(right, true, shift)], shift);
-    frame(&mut state, vec![button(right, false, shift)], shift);
-    assert_eq!((state.pose.selected, state.pose.joints()), (Some(6), vec![3, 6]), "both hands, the right active");
-    // Up the right hand's z arrow, most of the way out, then further up.
-    time.set(time.get() + 1.0);
-    let length = 70.0 / camera.points_per_unit(before[6]);
-    let arrow = camera.project([before[6][0], before[6][1], before[6][2] + length * 0.7]).pos;
-    let along = (arrow - right).normalized();
-    slide(&mut frame, &mut state, right, arrow, none);
-    frame(&mut state, vec![button(arrow, true, none)], none);
-    let to = arrow + along * 20.0;
-    slide(&mut frame, &mut state, arrow, to, none);
-    frame(&mut state, vec![button(to, false, none)], none);
-    let after = armature_node_positions(&data, &state);
-    let risen = |hand: usize| after[hand][2] - before[hand][2];
-    assert!(risen(6) > 0.01, "the right hand rose: {}", risen(6));
-    assert!((after[6][0] - before[6][0]).abs() < 1e-3 && (after[6][1] - before[6][1]).abs() < 1e-3, "along z alone");
-    assert!((risen(3) - risen(6)).abs() < 1e-3, "the left hand rose alike: {} and {}", risen(3), risen(6));
-    assert!((0..3).all(|axis| (after[0][axis] - before[0][axis]).abs() < 1e-5), "the root stays");
-    // A Shift+double-click on the left shoulder: it and its arm.
-    time.set(time.get() + 1.0);
-    let shoulder = camera.project(after[1]).pos;
-    slide(&mut frame, &mut state, to, shoulder, shift);
-    for _ in 0..2 {
-        frame(&mut state, vec![button(shoulder, true, shift)], shift);
-        frame(&mut state, vec![button(shoulder, false, shift)], shift);
-    }
-    assert_eq!(state.pose.selected, Some(1));
-    assert_eq!(state.pose.joints(), vec![1, 2, 3, 6], "the shoulder and its arm, added to the hands");
-    assert!(state.pose.pins.is_empty(), "with Shift, a double-click pins nothing");
-}
-
-/// A joint under the pointer is named while the view is still, not while
-/// the camera moves (here zooming in on it, which keeps it under the
-/// pointer), and named again once the camera has settled.
-#[test]
-fn a_joints_name_waits_for_the_camera_to_settle() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.show_armature = true;
-    let context = egui::Context::default();
-    let time = std::cell::Cell::new(0.0_f64);
-    let mut rect = egui::Rect::NOTHING;
-    // A pass, and whether it named the hand.
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time.set(time.get() + 1.0 / 60.0);
-        let output = crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time.get()),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                // The wheel goes to whoever claims it in the gesture, as the
-                // workspace sets it going each pass.
-                crate::app::editor::begin_wheel_gesture(ui.ctx());
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-                crate::app::editor::end_wheel_gesture(ui.ctx());
-            },
-        );
-        let named = output.shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "node 2")
-        });
-        (rect, named)
-    };
-    frame(&mut state, vec![]);
-    let (rect, _) = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let hand = camera.project(armature_node_positions(&data, &state)[2]).pos;
-    for step in 1..=4 {
-        frame(&mut state, vec![egui::Event::PointerMoved(rect.center() + (hand - rect.center()) * (step as f32 / 4.0))]);
-    }
-    assert!(frame(&mut state, vec![]).1, "still, the joint under the pointer is named");
-    let wheel = egui::Event::MouseWheel {
-        source: egui::MouseWheelSource::Unknown,
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, 20.0),
-        modifiers: egui::Modifiers::NONE,
-        phase: egui::TouchPhase::Move,
-    };
-    let scale = state.scale;
-    let zooming = frame(&mut state, vec![wheel.clone()]).1;
-    assert!(state.scale > scale, "the wheel zoomed: {scale} → {}", state.scale);
-    assert!(!zooming, "zooming, it is not");
-    assert!(!frame(&mut state, vec![]).1, "nor between a zoom's wheel ticks");
-    assert!(!frame(&mut state, vec![wheel]).1);
-    time.set(time.get() + 0.5);
-    assert!(frame(&mut state, vec![]).1, "settled, it is named again");
-}
-
-/// During a drag, `[` takes a node from the chain and `]` adds one back,
-/// for a trackpad with no wheel, up to the most above the joint; nothing is
-/// labelled while the joint is dragged.
-#[test]
-fn brackets_change_how_many_joints_follow_a_drag_and_no_label_shows() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    // As the mode menu's Pose leaves them: posing, the joints shown.
-    state.pose.on = true;
-    state.show_armature = true;
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    // A pass, and whether it labelled anything.
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        let output = crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        let labelled = output.shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text().starts_with("node"))
-        });
-        (rect, labelled)
-    };
-    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut state, vec![]);
-    let (rect, _) = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let hand = camera.project(armature_node_positions(&data, &state)[2]).pos;
-    for step in 1..=4 {
-        frame(&mut state, vec![egui::Event::PointerMoved(rect.center() + (hand - rect.center()) * (step as f32 / 4.0))]);
-    }
-    assert!(frame(&mut state, vec![]).1, "hovered, the hand is named");
-    frame(&mut state, vec![button(hand, true)]);
-    let mut at = hand;
-    for _ in 0..3 {
-        at += Vec2::new(0.0, -3.0);
-        frame(&mut state, vec![egui::Event::PointerMoved(at)]);
-    }
-    assert!(state.pose.dragging.is_some(), "the hand is dragged");
-    at += Vec2::new(0.0, -3.0);
-    assert!(!frame(&mut state, vec![egui::Event::PointerMoved(at)]).1, "dragged, nothing is labelled");
-    assert_eq!(state.pose.chain, 2);
-    at += Vec2::new(0.0, -3.0);
-    frame(&mut state, vec![egui::Event::PointerMoved(at), key(egui::Key::OpenBracket)]);
-    assert_eq!(state.pose.chain, 1, "[ takes one");
-    at += Vec2::new(0.0, -3.0);
-    frame(&mut state, vec![egui::Event::PointerMoved(at), key(egui::Key::CloseBracket)]);
-    at += Vec2::new(0.0, -3.0);
-    frame(&mut state, vec![egui::Event::PointerMoved(at), key(egui::Key::CloseBracket)]);
-    assert_eq!(state.pose.chain, 2, "] adds one back, no more than the two above the hand");
-    frame(&mut state, vec![button(at, false)]);
-}
-
-#[test]
-fn posing_with_the_armature_hidden_still_takes_a_joint() {
-    use crate::app::model_preview::{PreviewCamera, RenderModelPreviewNode, armature_node_positions};
-    let worlds = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.8, 0.0, 0.0]];
-    let locals = [[0.0, 0.0, 0.0], [0.4, 0.0, 0.3], [0.4, 0.0, -0.3]];
-    let nodes = (0..3)
-        .map(|index| RenderModelPreviewNode {
-            name: format!("node {index}"),
-            parent: index as i16 - 1,
-            bind_rotation: [0.0, 0.0, 0.0, 1.0],
-            bind_translation: locals[index],
-            inverse_bind: [
-                [1.0, 0.0, 0.0, -worlds[index][0]],
-                [0.0, 1.0, 0.0, -worlds[index][1]],
-                [0.0, 0.0, 1.0, -worlds[index][2]],
-            ],
-        })
-        .collect();
-    let preview = RenderModelPreview {
-        nodes,
-        bounds_min: [-1.0; 3],
-        bounds_max: [1.0; 3],
-        ..Default::default()
-    };
-    let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    // As the mode menu's Pose leaves them: posing, the joints shown.
-    state.pose.on = true;
-    state.show_armature = false;
-    let context = egui::Context::default();
-    let mut time = 0.0;
-    let mut rect = egui::Rect::NOTHING;
-    // A pass, and whether it labelled anything.
-    let mut frame = |state: &mut ModelPreviewState, events: Vec<egui::Event>| {
-        time += 1.0 / 60.0;
-        let output = crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 400.0))),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
-                    crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
-                });
-            },
-        );
-        let labelled = output.shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text().starts_with("node"))
-        });
-        (rect, labelled)
-    };
-    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame(&mut state, vec![]);
-    let (rect, _) = frame(&mut state, vec![]);
-    let camera = PreviewCamera::new(&data, &state, rect);
-    let hand = camera.project(armature_node_positions(&data, &state)[2]).pos;
-    for step in 1..=4 {
-        frame(&mut state, vec![egui::Event::PointerMoved(rect.center() + (hand - rect.center()) * (step as f32 / 4.0))]);
-    }
-    // Hidden, the joint names nothing on hover...
-    assert!(!frame(&mut state, vec![]).1, "hidden joints name nothing");
-    // ...but a click on it still takes it, for the gizmo.
-    frame(&mut state, vec![button(hand, true)]);
-    frame(&mut state, vec![button(hand, false)]);
-    frame(&mut state, vec![]);
-    assert_eq!(state.pose.selected, Some(2));
-}
-
 /// With `BLAM_TEST_H3EK`: the Model Preview card's header fits its width,
 /// from wide down to narrow: no two of its labels or icons overlap, and
 /// none leaves the card. Posing, the header carries its most.
@@ -2568,18 +1726,18 @@ fn the_preview_header_never_overlaps_itself() {
         return;
     };
     let path = "objects\\characters\\masterchief\\masterchief";
-    let data = crate::app::model_preview::harness::kit::kit_preview(&root, GameId::Halo3, path, "biped", b"bipd");
+    let data = crate::app::model_preview::harness::kit::kit_preview(&root, GameId::Halo3, path, "biped", *b"bipd");
     let source = TagSource::LooseFolder {
         root: root.clone(),
         game: Some(GameId::Halo3),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
-    let tag = TagReader::new(&source).load(path, "biped", b"bipd").unwrap();
+    let tag = TagReader::new(&source).load(path, "biped", *b"bipd").unwrap();
     let entry = TagEntry {
         key: format!("{path}.biped"),
         display_path: format!("{path}.biped"),
         group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
+        group_name: Some("biped".into()),
         location: TagEntryLocation::LooseFile(root.join("objects/characters/masterchief/masterchief.biped")),
     };
     let panel = super::layout::PreviewPanel {
@@ -2594,10 +1752,10 @@ fn the_preview_header_never_overlaps_itself() {
     for width in [1400.0_f32, 1000.0, 800.0, 640.0, 520.0, 440.0, 380.0, 340.0] {
         let mut state = ModelPreviewState::default();
         state.pose.on = true;
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
-        state.set_shading(crate::app::model_preview::ModelShading::Solid);
+        state.set_shading(crate::app::model_preview::state::ModelShading::Solid);
         let context = egui::Context::default();
         let mut card = egui::Rect::NOTHING;
         let mut shapes = Vec::new();
@@ -2674,4 +1832,81 @@ fn the_preview_header_never_overlaps_itself() {
             }
         }
     }
+}
+
+/// A still page (the held one, drawn disabled while the next model loads)
+/// shows the old model's regions without adding them to the live
+/// selections; drawn live, the same rows do.
+#[test]
+fn a_still_page_adds_nothing_to_the_live_region_selections() {
+    let preview = RenderModelPreview {
+        regions: vec![RenderModelPreviewRegion {
+            name: "old_region".into(),
+            permutations: vec!["base".into()],
+        }],
+        ..RenderModelPreview::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let drawn = |enabled: bool| {
+        let context = egui::Context::default();
+        let mut state = ModelPreviewState::default();
+        let _ = crate::app::run_ui_test(&context, egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut rows = super::rows::CardRows::default();
+                    draw_variant_controls(ui, &data, &mut state, &mut rows);
+                });
+            });
+        });
+        state.region_selections
+    };
+    assert!(drawn(false).is_empty(), "the still page wrote a selection");
+    assert!(drawn(true).contains_key("old_region"));
+}
+
+/// A still page leaves the variant alone too: the live selection names the
+/// base, not the variant selected, and drawn live the selector adopts the
+/// base; drawn still it keeps the selected variant and every selection.
+#[test]
+fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
+    let preview = RenderModelPreview {
+        regions: vec![RenderModelPreviewRegion {
+            name: "head".into(),
+            permutations: vec!["base".into(), "helmet".into()],
+        }],
+        ..RenderModelPreview::default()
+    };
+    let variant = crate::app::model_preview::data::ModelVariantPreview {
+        name: "helmeted".to_owned(),
+        regions: std::collections::HashMap::from([("head".to_owned(), "helmet".to_owned())]),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, vec![variant]);
+    let drawn = |enabled: bool| {
+        let context = egui::Context::default();
+        let mut state = ModelPreviewState { selected_variant: Some(0), ..Default::default() };
+        state.region_selections.insert(
+            "head".to_owned(),
+            ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+        );
+        for _ in 0..2 {
+            let _ = crate::app::run_ui_test(&context, egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let mut rows = super::rows::CardRows::default();
+                        draw_variant_selector(ui, &data, &mut state, &mut rows, &mut |_, _| {});
+                        draw_variant_controls(ui, &data, &mut state, &mut rows);
+                    });
+                });
+            });
+        }
+        state
+    };
+    let still = drawn(false);
+    assert_eq!(still.selected_variant, Some(0), "the still page adopted a variant");
+    assert_eq!(still.region_selections.len(), 1);
+    assert_eq!(still.region_selections["head"].permutation, "base");
+    // Drawn live, the same selection is the base's, and is adopted.
+    assert_eq!(drawn(true).selected_variant, None);
 }

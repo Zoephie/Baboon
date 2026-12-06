@@ -19,24 +19,18 @@
 //! imports and a `PakSet` to fetch the bytes.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use blam_tags::audio::wwise::{Bnk, HircIndex, SoundSource};
-use blam_tags::iostore::container_header::EIoContainerHeaderVersion;
-use blam_tags::iostore::pak::PakSet;
-use blam_tags::iostore::ue_types::{EIoStoreTocVersion, FPackageObjectIndex};
-use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::wwise_event::{EventCookedData, read_event_cooked_data};
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::container::pak::PakSet;
+use blam_tags::iostore::package::ue_types::FPackageObjectIndex;
+use blam_tags::iostore::object::usmap::Usmap;
+use blam_tags::iostore::asset::wwise_event::{EventCookedData, read_event_cooked_data};
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 
 use super::{ContainerPackageIndex, MountedContainer};
-
-/// Container versions the CE build is cooked with.
-const TOC_VERSION: EIoStoreTocVersion = EIoStoreTocVersion::ReplaceIoChunkHashWithIoHash;
-const HEADER_VERSION: EIoContainerHeaderVersion = EIoContainerHeaderVersion::SoftPackageReferences;
 
 /// Where Wwise media is mounted inside the legacy `.pak` set. Media paths in
 /// the cooked event data are relative to this.
@@ -133,28 +127,28 @@ impl CeSoundBinding {
         out
     }
 
-    /// Media for one language, falling back to `SFX` (non-localized events
-    /// carry only `SFX` no matter which language the user picked) and then to
-    /// everything. Never returns empty while the binding holds media — a tag
-    /// that resolved audio must show rows for it.
+    /// Media for one language, decided event by event: each event's media in
+    /// that language, else its `SFX` media (a non-localized event carries only
+    /// `SFX` no matter which language the user picked), else all of it. A tag
+    /// that reaches one localized and one non-localized event shows both, in
+    /// binding order. Never returns empty while the binding holds media — a
+    /// tag that resolved audio must show rows for it.
     pub fn media_for_language(&self, language: &str) -> Vec<&CeSoundMedia> {
-        let exact: Vec<&CeSoundMedia> = self
-            .media
-            .iter()
-            .filter(|m| m.language.eq_ignore_ascii_case(language))
-            .collect();
-        if !exact.is_empty() {
-            return exact;
+        // Per event: whether it has the language, and whether it has `SFX`.
+        let mut carries: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
+        for m in &self.media {
+            let entry = carries.entry(m.event_name.as_str()).or_default();
+            entry.0 |= m.language.eq_ignore_ascii_case(language);
+            entry.1 |= m.language.eq_ignore_ascii_case("SFX");
         }
-        let sfx: Vec<&CeSoundMedia> = self
-            .media
+        self.media
             .iter()
-            .filter(|m| m.language.eq_ignore_ascii_case("SFX"))
-            .collect();
-        if !sfx.is_empty() {
-            return sfx;
-        }
-        self.media.iter().collect()
+            .filter(|m| match carries.get(m.event_name.as_str()) {
+                Some((true, _)) => m.language.eq_ignore_ascii_case(language),
+                Some((false, true)) => m.language.eq_ignore_ascii_case("SFX"),
+                _ => true,
+            })
+            .collect()
     }
 
     /// Which language to show, given the player's current selection.
@@ -163,8 +157,8 @@ impl CeSoundBinding {
     /// localized voice has no `SFX` entry and non-localized audio has *only*
     /// `SFX`, so a selection made against one shape must not blank the other.
     /// With nothing selected, prefer English before falling back to whatever
-    /// the event cooked (the list is otherwise alphabetical, which would
-    /// arbitrarily land on Chinese).
+    /// the event cooked (the list is otherwise in first-seen order, which
+    /// would land on whichever language the first event happened to list).
     pub fn language_to_show(&self, preferred: Option<&str>) -> String {
         let languages = self.languages();
         let has = |name: &str| {
@@ -204,14 +198,8 @@ fn read_package(
     let (container, rel) = packages.lookup(package)?;
     let archive = &containers.get(container)?.archive;
     let bytes = archive.read(rel).ok()?;
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        TOC_VERSION,
-        HEADER_VERSION,
-        None,
-    )
-    .ok()?;
+    let header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .ok()?;
     Some((header, bytes))
 }
 
@@ -252,12 +240,16 @@ fn is_audio_package(lower: &str) -> bool {
 /// cooked *inside* a SoundBank: those name no media in the package at all, so
 /// the permutations have to be read out of the bank's own event graph. Pass
 /// `None` to resolve package-staged media only.
+///
+/// The store is shared with the audio decode workers, so it is locked only
+/// for each bank read, never across the package walk: a running decode does
+/// not wait for this resolve to finish.
 pub fn resolve_sound_binding(
     containers: &[MountedContainer],
     packages: &ContainerPackageIndex,
     usmap: &Usmap,
     tag_package: &str,
-    banks: Option<(&Path, &mut CeMediaStore)>,
+    banks: Option<(&Path, &std::sync::Mutex<CeMediaStore>)>,
 ) -> CeSoundBinding {
     let mut binding = CeSoundBinding::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -292,20 +284,24 @@ pub fn resolve_sound_binding(
         }
     }
 
-    let mut banks = banks;
     for (header, bytes) in &event_packages {
         let Some(export) = header.find_export_of_class(FPackageObjectIndex::create_script_import(
             AK_AUDIO_EVENT_CLASS,
         )) else {
             continue;
         };
-        let start = header.summary.header_size as usize + export.cooked_serial_offset as usize;
-        let end = start + export.cooked_serial_size as usize;
-        let Some(body) = bytes.get(start..end) else {
+        // Sizes from game files: corrupt ones must skip the event, never
+        // overflow.
+        let Some(body) = export_body_range(
+            u64::from(header.summary.header_size),
+            export.cooked_serial_offset,
+            export.cooked_serial_size,
+        )
+        .and_then(|range| bytes.get(range)) else {
             continue;
         };
-        let names = header.name_map.copy_raw_names();
-        let Ok(cooked) = read_event_cooked_data(body, &names, usmap) else {
+        let names = header.name_map.names();
+        let Ok(cooked) = read_event_cooked_data(body, names, usmap) else {
             continue;
         };
 
@@ -321,11 +317,14 @@ pub fn resolve_sound_binding(
         // Media-less event: the audio is inside the banks it lists, reachable
         // only through their event graph.
         if cooked.media.is_empty()
-            && let Some((paks_root, store)) = banks.as_mut()
+            && let Some((paks_root, store)) = banks
         {
+            let mut store = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             binding
                 .media
-                .extend(bank_embedded_media(paks_root, store, &cooked));
+                .extend(bank_embedded_media(paks_root, &mut store, &cooked));
         }
         binding.events.push(cooked);
     }
@@ -393,21 +392,43 @@ pub struct CeMediaStore {
     /// are shared by hundreds of tags (one per character, weapon, level), so
     /// re-parsing per tag would dominate the panel's frame cost.
     hirc: HashMap<String, Arc<HircIndex>>,
+    /// The last root that failed to open, why, and when. Every media lookup
+    /// asks for the set, so without this a missing or empty `Paks` folder
+    /// was scanned again on every call.
+    failed: Option<(PathBuf, String, std::time::Instant)>,
 }
+
+/// How long a pak set that failed to open is taken as still failing.
+const PAKS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl CeMediaStore {
     /// Open the pak set rooted at the source's `Paks` directory, if the set
     /// already open is not that one.
     fn paks(&mut self, paks_root: &Path) -> Result<&mut PakSet> {
         if self.paks.as_ref().is_none_or(|(root, _)| root != paks_root) {
-            let set = PakSet::open_dir(paks_root)
-                .with_context(|| format!("opening pak set at {}", paks_root.display()))?;
-            if set.is_empty() {
-                return Err(anyhow!(
-                    "no readable .pak containers in {}",
-                    paks_root.display()
-                ));
+            if let Some((root, error, at)) = &self.failed
+                && root == paks_root
+                && at.elapsed() < PAKS_RETRY
+            {
+                return Err(anyhow!("{error}"));
             }
+            let opened = PakSet::open_dir(paks_root)
+                .with_context(|| format!("opening pak set at {}", paks_root.display()))
+                .and_then(|set| {
+                    if set.is_empty() {
+                        Err(anyhow!("no readable .pak containers in {}", paks_root.display()))
+                    } else {
+                        Ok(set)
+                    }
+                });
+            let set = match opened {
+                Ok(set) => set,
+                Err(error) => {
+                    self.failed = Some((paks_root.to_path_buf(), format!("{error:#}"), std::time::Instant::now()));
+                    return Err(error);
+                }
+            };
+            self.failed = None;
             self.paks = Some((paks_root.to_path_buf(), set));
             self.hirc.clear(); // the cache is only valid for the open set
         }
@@ -428,6 +449,9 @@ impl CeMediaStore {
         bank_path: &str,
         event_id: u32,
     ) -> Result<Vec<SoundSource>> {
+        // Opening the set first is what notices another install and clears
+        // the cache; looked up before, a bank of the old install answered.
+        self.paks(paks_root)?;
         if let Some(index) = self.hirc.get(bank_path) {
             return Ok(index.resolve_event_id(event_id));
         }
@@ -480,9 +504,52 @@ pub fn decode_media_bytes(
         .map_err(|e| anyhow!("decoding {}: {e}", media.location_label()))
 }
 
+/// The bytes of an export's cooked body in its package: after the header,
+/// at the export's offset, for its size. `None` when the sum overflows.
+fn export_body_range(header_size: u64, offset: u64, size: u64) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(header_size.checked_add(offset)?).ok()?;
+    let end = start.checked_add(usize::try_from(size).ok()?)?;
+    Some(start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pak_folder_that_failed_to_open_is_not_scanned_again_at_once() {
+        let root = crate::core::test_kits::unique_temp_dir("ce-paks-empty");
+        let mut store = CeMediaStore::default();
+        assert!(store.paks(&root).is_err(), "an empty folder holds no pak set");
+        assert!(store.failed.as_ref().is_some_and(|(failed, ..)| *failed == root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(store.paks(&root).is_err(), "answered from the failure, not a scan");
+    }
+
+    #[test]
+    fn an_export_range_that_overflows_is_none_rather_than_a_panic() {
+        assert_eq!(export_body_range(16, 4, 8), Some(20..28));
+        assert_eq!(export_body_range(16, u64::MAX, 8), None);
+        assert_eq!(export_body_range(16, 4, u64::MAX), None);
+    }
+
+    #[test]
+    fn a_resolve_that_reads_no_bank_never_takes_the_media_store_lock() {
+        // A decode worker holding the store must not stall a resolve that
+        // only walks packages: here the lock is held on this very thread, so
+        // taking it again would never return.
+        let store = std::sync::Mutex::new(CeMediaStore::default());
+        let _held = store.lock().unwrap();
+        let usmap = Usmap::meteorite().expect("bundled usmap");
+        let binding = resolve_sound_binding(
+            &[],
+            &ContainerPackageIndex::default(),
+            &usmap,
+            "/Game/Tags/sound/missing-sound",
+            Some((Path::new("Paks"), &store)),
+        );
+        assert!(binding.is_empty());
+    }
 
     #[test]
     fn mounted_path_prefixes_the_wwise_mount() {
@@ -572,6 +639,29 @@ mod tests {
         assert!(!binding.media_for_language(&shown).is_empty());
     }
 
+    /// A tag reaching a localized event and a non-localized one keeps the
+    /// non-localized event's `SFX` media while a language is shown: the
+    /// fallback is the event's, not the whole binding's.
+    #[test]
+    fn a_mixed_binding_shows_each_events_own_media_for_a_language() {
+        let mut voice = media("English(US)", 1);
+        voice.event_name = "Play_Voice".into();
+        let mut german = media("German", 2);
+        german.event_name = "Play_Voice".into();
+        let mut effect = media("SFX", 3);
+        effect.event_name = "Play_Effect".into();
+        let binding = CeSoundBinding {
+            events: Vec::new(),
+            media: vec![voice, german, effect],
+        };
+        let ids = |language: &str| {
+            binding.media_for_language(language).iter().map(|m| m.media_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("English(US)"), [1, 3]);
+        assert_eq!(ids("German"), [2, 3]);
+        assert_eq!(ids("SFX"), [1, 2, 3], "the voice event has no SFX, so all of it shows");
+    }
+
     /// The mirror case: a non-localized tag while the shared selector holds a
     /// language, which must not blank it either.
     #[test]
@@ -606,53 +696,14 @@ mod tests {
     /// resolves to. Ignored by default — it needs the shipped game.
     ///
     /// Run with:
-    ///   CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
+    ///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn resolves_and_decodes_real_sound_tags() {
-        use blam_tags::iostore::IoStoreArchive;
-        use std::path::PathBuf;
-        use std::sync::Arc;
-
-        let root = PathBuf::from(
-            std::env::var("CE_PAKS").expect("set CE_PAKS to the game's Content/Paks"),
-        );
-
-        let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .expect("read paks dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("utoc"))
-            })
-            .filter(|p| {
-                !p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("global.utoc"))
-            })
-            .collect();
-        utocs.sort();
-
-        let mut containers = Vec::new();
-        let mut packages = ContainerPackageIndex::default();
-        for utoc in utocs {
-            let Ok(archive) = IoStoreArchive::open(&utoc) else {
-                continue;
-            };
-            let idx = containers.len();
-            for e in archive.entries() {
-                if let Some(pkg) = super::super::container_package_name(&e.path) {
-                    packages.insert(pkg, idx, e.path.clone());
-                }
-            }
-            containers.push(MountedContainer {
-                utoc_path: utoc.clone(),
-                chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
-                // Nothing on this path layers shipped against modded — it mounts
-                // everything to resolve one lookup.
-                is_mod: false,
-                archive: Arc::new(archive),
-            });
-        }
+        let Some(root) = crate::core::test_kits::ce_paks_var() else {
+            return;
+        };
+        let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
         assert!(!packages.is_empty(), "no cooked packages indexed");
         println!(
             "indexed {} packages across {} containers",
@@ -686,7 +737,7 @@ mod tests {
         );
 
         let usmap = Usmap::meteorite().expect("bundled usmap");
-        let mut store = CeMediaStore::default();
+        let store = std::sync::Mutex::new(CeMediaStore::default());
 
         // One tag per shape the resolution has to handle. Each was silent at
         // some point because the walk assumed the previous one's shape.
@@ -712,7 +763,7 @@ mod tests {
                 &packages,
                 &usmap,
                 &tag,
-                Some((root.as_path(), &mut store)),
+                Some((root.as_path(), &store)),
             );
             assert!(!binding.is_empty(), "no media resolved for {tag}");
             println!(
@@ -744,7 +795,11 @@ mod tests {
 
             // And the media has to actually decode to non-silent audio.
             for m in binding.media_for_language(&shown) {
-                let bytes = store.fetch(&root, m).expect("fetch media");
+                let bytes = store
+                    .lock()
+                    .unwrap()
+                    .fetch(&root, m)
+                    .expect("fetch media");
                 let pcm = decode_media_bytes(m, &bytes).expect("decode media");
                 assert!(
                     !pcm.samples.is_empty(),
@@ -776,65 +831,25 @@ mod tests {
     /// the guard is a floor on how much of the game resolves, not a spot check.
     ///
     /// Run with:
-    ///   CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
+    ///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn most_sound_tags_resolve_to_media() {
-        use blam_tags::iostore::IoStoreArchive;
-        use std::path::PathBuf;
-        use std::sync::Arc;
-
-        let root = PathBuf::from(
-            std::env::var("CE_PAKS").expect("set CE_PAKS to the game's Content/Paks"),
-        );
-        let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .expect("read paks dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("utoc"))
-            })
-            .filter(|p| {
-                !p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("global.utoc"))
-            })
+        let Some(root) = crate::core::test_kits::ce_paks_var() else {
+            return;
+        };
+        let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
+        let mut tag_packages: Vec<String> = containers
+            .iter()
+            .flat_map(|container| container.archive.ublock_entries())
+            .filter(|entry| entry.path.to_ascii_lowercase().ends_with("-sound.ubulk"))
+            .filter_map(|entry| tag_package_for_rel_path(&entry.path))
             .collect();
-        utocs.sort();
-
-        let mut containers = Vec::new();
-        let mut packages = ContainerPackageIndex::default();
-        let mut tag_packages: Vec<String> = Vec::new();
-        for utoc in utocs {
-            let Ok(archive) = IoStoreArchive::open(&utoc) else {
-                continue;
-            };
-            let idx = containers.len();
-            for e in archive.entries() {
-                if let Some(pkg) = super::super::container_package_name(&e.path) {
-                    packages.insert(pkg, idx, e.path.clone());
-                }
-            }
-            for e in archive.ublock_entries() {
-                if e.path.to_ascii_lowercase().ends_with("-sound.ubulk")
-                    && let Some(pkg) = tag_package_for_rel_path(&e.path)
-                {
-                    tag_packages.push(pkg);
-                }
-            }
-            containers.push(MountedContainer {
-                utoc_path: utoc.clone(),
-                chunk_label: utoc.file_stem().unwrap().to_string_lossy().into_owned(),
-                // Nothing on this path layers shipped against modded — it mounts
-                // everything to resolve one lookup.
-                is_mod: false,
-                archive: Arc::new(archive),
-            });
-        }
         tag_packages.sort();
         tag_packages.dedup();
 
         let usmap = Usmap::meteorite().expect("bundled usmap");
-        let mut store = CeMediaStore::default();
+        let store = std::sync::Mutex::new(CeMediaStore::default());
         let mut bound = 0usize;
         let mut from_banks = 0usize;
         for pkg in &tag_packages {
@@ -843,7 +858,7 @@ mod tests {
                 &packages,
                 &usmap,
                 pkg,
-                Some((root.as_path(), &mut store)),
+                Some((root.as_path(), &store)),
             );
             if binding.is_empty() {
                 continue;

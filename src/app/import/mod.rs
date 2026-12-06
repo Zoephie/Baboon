@@ -4,12 +4,12 @@
 
 use super::*;
 use crate::app::shell::{FolderConversionProgress, WorkerMessage, spawn_worker};
-use crate::app::kits::{KitId, KitStamp, ToolCommandArgKind, pick_tool_command_path};
+use crate::app::kits::{KitId, KitStamp, ToolCommandArgKind, pick_tool_command_path_for};
 use crate::app::help::HelpCommand;
 use crate::app::editor::lost_focus_once;
 use crate::app::references::read_entry_dependencies;
 use crate::app::tag_ops::{
-    bytes_contain_any_ascii_case_insensitive, rewrite_reference_needles, rewrite_references_in_tag,
+    ReferenceNeedles, rewrite_reference_needles, rewrite_references_and_dependencies,
 };
 
 pub(in crate::app) mod tags;
@@ -49,10 +49,13 @@ pub(in crate::app) struct ImportFeature {
     /// Copy to Another Kit asked for a kit that is still loading: Import
     /// Tags opens in it once the load lands.
     pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
-    /// The last same-game import, while it can still be undone.
+    /// The last port, same-game or converted, while it can still be undone.
     pub(in crate::app) undo: Option<ImportUndo>,
     /// Undo Import is running.
     pub(in crate::app) undoing: bool,
+    /// The kit the running undo belongs to, so what it reports reaches that
+    /// kit's Import Tags and no other.
+    pub(in crate::app) undoing_kit: Option<KitId>,
     /// Another file operation started while Fix Dependencies of Ported
     /// Tags held the port's Undo, so it isn't handed back.
     pub(in crate::app) undo_lost: bool,
@@ -80,10 +83,10 @@ pub(in crate::app) enum ImportCommand {
     /// Port Tags, another game's tags, Include These: convert the tags
     /// they reference too.
     IncludeConversion,
-    /// Take the last same-game import back.
+    /// Take the last port back.
     UndoImport,
-    /// Port Tags: pick where the tags go. A folder of another kit of this
-    /// game moves the port to that kit.
+    /// Port Tags: pick a folder of this kit as the destination. A folder
+    /// outside it is refused.
     BrowsePortDestination,
     /// Port Tags, afterwards: point the ported tags' missing references at
     /// tags of the same name and type elsewhere in the kit.
@@ -108,9 +111,9 @@ pub(in crate::app) enum ImportCommand {
 impl Baboon {
     pub(in crate::app) fn apply_import_command(&mut self, command: ImportCommand, ctx: &egui::Context) {
         match command {
-            ImportCommand::ResolveSource => self.resolve_import_source(&ctx),
-            ImportCommand::BrowseSourceFile => self.choose_import_source_file(&ctx),
-            ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(&ctx),
+            ImportCommand::ResolveSource => self.resolve_import_source(ctx),
+            ImportCommand::BrowseSourceFile => self.choose_import_source_file(ctx),
+            ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(ctx),
             ImportCommand::Import => self.begin_tag_import(),
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::StageConversion => self.stage_conversion(ctx),
@@ -119,16 +122,16 @@ impl Baboon {
             ImportCommand::BrowsePortDestination => self.choose_port_destination(),
             ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),
             ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
-                self.copy_into_kit(from, target, source, destination_base, &ctx)
+                self.copy_into_kit(from, target, source, destination_base, ctx)
             }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),
             ImportCommand::Discard => self.apply_import_discard(),
-            ImportCommand::StartCacheImport { only } => self.start_cache_import(ctx.clone(), only),
-            ImportCommand::ScanCacheConflicts => self.scan_cache_import_conflicts(ctx.clone()),
+            ImportCommand::StartCacheImport { only } => self.start_cache_import(&ctx.clone(), only),
+            ImportCommand::ScanCacheConflicts => self.scan_cache_import_conflicts(&ctx.clone()),
             ImportCommand::BlamImport { kit } => {
                 if let Some(index) = self.model.kit_index(kit) {
-                    self.begin_blam_import(index, ctx.clone());
+                    self.begin_blam_import(index, &ctx.clone());
                 }
             }
         }
