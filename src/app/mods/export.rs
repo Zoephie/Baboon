@@ -78,7 +78,7 @@ impl Baboon {
         // opposite treatment of the wrapper: a copy keeps the bindings of what
         // it was copied from, an authored tag must not inherit its donor's.
         // Each new package's wrapper template, tag bytes, package path and origin.
-        type NewPackage = (Vec<u8>, std::sync::Arc<Vec<u8>>, String, blam_tags::iostore::writer::WrapperOrigin);
+        type NewPackage = (Vec<u8>, std::sync::Arc<Vec<u8>>, String, blam_tags::iostore::container::writer::WrapperOrigin);
         let mut new_pkgs: Vec<NewPackage> = Vec::new();
         let mut skipped = 0usize;
         // In identity order: the overlays are a hash map, and walking it as it
@@ -235,10 +235,10 @@ impl Baboon {
                     .iter()
                     .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
                     .collect();
-                let new_refs: Vec<blam_tags::iostore::writer::NewPackage> = new_pkgs
+                let new_refs: Vec<blam_tags::iostore::container::writer::NewPackage> = new_pkgs
                     .iter()
                     .map(
-                        |(template, bytes, package, origin)| blam_tags::iostore::writer::NewPackage {
+                        |(template, bytes, package, origin)| blam_tags::iostore::container::writer::NewPackage {
                             template_uasset: template.as_slice(),
                             tag_bytes: bytes.as_slice(),
                             new_package_path: package.as_str(),
@@ -253,7 +253,7 @@ impl Baboon {
                     )
                     .collect();
                 let result =
-                    blam_tags::iostore::writer::write_mod_container_ex(&override_refs, &new_refs, &staging)
+                    blam_tags::iostore::container::writer::write_mod_container_ex(&override_refs, &new_refs, &staging)
                         .map_err(|error| error.to_string());
                 WorkerMessage::ModExportBuilt { kit, request, result }
             },
@@ -1028,7 +1028,7 @@ mod tests {
         );
 
         // What the release is for: the container is rewritten where it stands.
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
+        let mut writer = blam_tags::iostore::container::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
@@ -1125,7 +1125,7 @@ mod tests {
     /// string table that stripping orphans.
     #[test]
     fn a_copy_keeps_its_wrapper_and_an_authored_tag_does_not() {
-        use blam_tags::iostore::writer::WrapperOrigin;
+        use blam_tags::iostore::container::writer::WrapperOrigin;
 
         // A copy: it sits in a container like any other tag.
         assert_eq!(

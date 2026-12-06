@@ -876,7 +876,7 @@ fn run_container_delete(
         .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
     let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
-    let request = blam_tags::iostore::writer::InPlaceTagDeletion {
+    let request = blam_tags::iostore::container::writer::InPlaceTagDeletion {
         package_path: &input.target.package_path,
         // The container records nothing about who wrote a chunk, so this is what
         // keeps the operation off the game's own tags: anything below the count
@@ -886,7 +886,7 @@ fn run_container_delete(
         expected_ubulk_path: Some(&input.target.ubulk_path),
     };
     if let Err(error) =
-        blam_tags::iostore::writer::delete_tag_in_place_with(&archive, &target.utoc_path, &request)
+        blam_tags::iostore::container::writer::delete_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
         return Err(InPlaceWriteFailure::unwritten(format!(
             "Delete from {} failed: {error}. The container was restored; backup kept at {}",

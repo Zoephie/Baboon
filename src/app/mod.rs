@@ -252,7 +252,7 @@ pub struct Baboon {
     audio: audio::AudioState,
     /// The bundled UE reflection mappings, parsed once on first use — needed to
     /// decode a cooked `AkAudioEvent`.
-    ce_usmap: Option<Arc<blam_tags::iostore::usmap::Usmap>>,
+    ce_usmap: Option<Arc<blam_tags::iostore::object::usmap::Usmap>>,
     /// Memory poking: the record that undoes the last poke, and whether a
     /// poke or its undo is running.
     pub(in crate::app) poke: PokeFeature,

@@ -48,9 +48,9 @@ use blam_tags::iostore::package::imports::{
 use blam_tags::iostore::package::name_map::FMappedName;
 use blam_tags::iostore::package::ue_types::{FPackageObjectIndex, FPackageObjectIndexType};
 use blam_tags::iostore::package::zen::{EExportFilterFlags, EZenPackageVersion, FZenPackageHeader};
-use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
-use blam_tags::iostore::static_mesh::StaticMesh;
-use blam_tags::iostore::usmap::Usmap;
+use blam_tags::iostore::asset::skeletal_mesh::SkeletalMesh;
+use blam_tags::iostore::asset::static_mesh::StaticMesh;
+use blam_tags::iostore::object::usmap::Usmap;
 use blam_tags::iostore::world::{CE_HEADER_VERSION, PackageProvider, PackageRecord, World};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

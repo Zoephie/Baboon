@@ -1229,7 +1229,7 @@ mod tests {
         let scratch = crate::core::test_kits::unique_temp_path(name);
         fs::create_dir_all(&scratch).expect("scratch dir");
         let utoc = scratch.join(utoc_name);
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
+        let mut writer = blam_tags::iostore::container::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;

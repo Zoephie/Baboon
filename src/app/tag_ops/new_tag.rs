@@ -1623,7 +1623,7 @@ mod tests {
         }
         assert_eq!(
             crate::app::mods::review::wrapper_origin_for(&copy.location),
-            Some(blam_tags::iostore::writer::WrapperOrigin::Copy),
+            Some(blam_tags::iostore::container::writer::WrapperOrigin::Copy),
             "the copy keeps its bindings"
         );
         assert!(app.model.kits[0].parsed_tags[&selected].dirty.is_set(), "nothing is written yet");
