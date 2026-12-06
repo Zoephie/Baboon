@@ -130,6 +130,15 @@ pub(in crate::app::model_preview) struct RenderCore {
     pub(in crate::app::model_preview) notes: Vec<String>,
 }
 
+/// Add `note` to a frame's `notes` ([`RenderCore::notes`]) unless it is
+/// there already: for code that holds the notes apart from the core.
+pub(in crate::app::model_preview) fn note_once(notes: &mut Vec<String>, note: impl Into<String>) {
+    let note = note.into();
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
 impl RenderCore {
     /// Each simulation `geometry_id`'s slot keeps between frames, by name,
     /// for the refactor's G-sim gate.
@@ -158,10 +167,7 @@ impl RenderCore {
 
     /// Record why this frame left something out, once per frame.
     pub(in crate::app::model_preview) fn note(&mut self, note: impl Into<String>) {
-        let note = note.into();
-        if !self.notes.contains(&note) {
-            self.notes.push(note);
-        }
+        note_once(&mut self.notes, note);
     }
 
     pub(super) fn new(gl: &glow::Context) -> Result<Self, String> {

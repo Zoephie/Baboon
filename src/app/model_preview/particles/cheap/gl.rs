@@ -76,7 +76,8 @@ impl CheapGl {
     }
 }
 
-/// The cheap particle draw for the linked `main` program.
+/// The cheap particle draw for the linked `main` program, or why it was not
+/// made.
 ///
 /// # Safety
 ///
@@ -85,19 +86,19 @@ impl CheapGl {
 pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,
-) -> Option<CheapGl> {
+) -> Result<CheapGl, String> {
     use particles::cheap::{CHEAP_PARTICLE_FRAGMENT, CHEAP_PARTICLE_VERTEX};
     unsafe {
         let program = link_pass_program(gl, main, CHEAP_PARTICLE_VERTEX, CHEAP_PARTICLE_FRAGMENT)
-            .map_err(|error| eprintln!("model preview: {error}"))
-            .ok()?;
+            .map_err(|error| format!("cheap particles not drawn: {error}"))?;
         let FloatStream {
             vertex_array,
             buffer,
-        } = FloatStream::new(gl, program, &[4, 3, 4])?;
+        } = FloatStream::new(gl, program, &[4, 3, 4])
+            .ok_or("cheap particles not drawn: their vertex stream was not made")?;
         gl.use_program(Some(program));
         gl.uniform_1_i32(gl.get_uniform_location(program, "u_render").as_ref(), 0);
-        Some(CheapGl {
+        Ok(CheapGl {
             program,
             vertex_array,
             buffer,

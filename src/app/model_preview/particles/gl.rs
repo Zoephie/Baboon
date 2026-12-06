@@ -285,7 +285,7 @@ impl ParticleGl {
     }
 }
 
-/// The particle draw for the linked `main` program.
+/// The particle draw for the linked `main` program, or why it was not made.
 ///
 /// # Safety
 ///
@@ -294,15 +294,15 @@ impl ParticleGl {
 pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,
-) -> Option<ParticleGl> {
+) -> Result<ParticleGl, String> {
     unsafe {
         let program = link_pass_program(gl, main, PARTICLE_VERTEX, &particle_fragment())
-            .map_err(|error| eprintln!("model preview: {error}"))
-            .ok()?;
+            .map_err(|error| format!("particles not drawn: {error}"))?;
         let FloatStream {
             vertex_array,
             buffer,
-        } = FloatStream::new(gl, program, &[4, 2, 2, 2, 4, 3, 4, 3])?;
+        } = FloatStream::new(gl, program, &[4, 2, 2, 2, 4, 3, 4, 3])
+            .ok_or("particles not drawn: their vertex stream was not made")?;
         gl.use_program(Some(program));
         for (unit, name) in ["u_base", "u_alpha", "u_palette", "u_scene_depth", "u_base2"]
             .into_iter()
@@ -310,7 +310,7 @@ pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
         {
             gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), unit as i32);
         }
-        Some(ParticleGl {
+        Ok(ParticleGl {
             program,
             vertex_array,
             buffer,

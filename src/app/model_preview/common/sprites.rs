@@ -31,10 +31,13 @@ impl RenderCore {
     /// [`RenderCore::gen3_draws`]). The sprite program, or `None` with none.
     ///
     /// Borrows only the fields it sets up, so the caller keeps the program
-    /// while it draws through the slot and the rest of the core.
+    /// while it draws through the slot and the rest of the core. Particles
+    /// that could not be set up say why in `notes` ([`RenderCore::notes`])
+    /// each frame they are missing.
     pub(in crate::app::model_preview) unsafe fn begin_sprites<'core>(
         sprite_gl: &'core mut Tried<SpriteGl>,
         particle_gl: &mut Tried<ParticleGl>,
+        notes: &mut Vec<String>,
         uploaded: &mut ModelGpuSlot,
         program: glow::NativeProgram,
         gen3: bool,
@@ -44,7 +47,9 @@ impl RenderCore {
         unsafe {
             sprite_gl.get_or_try(|| link_sprite_gl(gl, program))?;
             if frame.preview.any_feature(|list| list.draws_particles()) {
-                particle_gl.get_or_try(|| gen3_particle_gl(gl, program));
+                if let Err(why) = particle_gl.get_or_explain(|| gen3_particle_gl(gl, program)) {
+                    super::super::renderer::note_once(notes, why);
+                }
             }
             uploaded.sync_sprite_textures(gl, frame);
             Self::sprite_state(sprite_gl, gen3, gl)

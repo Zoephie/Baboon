@@ -32,6 +32,7 @@ impl RenderCore {
             if RenderCore::begin_sprites(
                 &mut self.sprite_gl,
                 &mut self.particle_gl,
+                &mut self.notes,
                 &mut self.slots[slot],
                 self.program,
                 gen3,
