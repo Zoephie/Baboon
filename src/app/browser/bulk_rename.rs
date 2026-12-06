@@ -1290,17 +1290,26 @@ mod tests {
         app.begin_browser_bulk("pane".into(), vec![kit.key("crate.render_model")], BulkAction::Rename, &ctx());
         let mut driver = PromptDriver::new();
         let spawned = crate::app::shell::workers_spawned_on_this_thread();
-        let first = driver.frame(&mut app, Vec::new());
-        let dialog = app.dialogs.get::<BulkRenameDialog>().unwrap();
+        // The window lays itself out unseen on its first frame, so that frame
+        // paints nothing, but it does start the build.
+        driver.frame(&mut app, Vec::new());
+        let dialog = app.dialogs.get_mut::<BulkRenameDialog>().unwrap();
         assert!(
             crate::app::shell::workers_spawned_on_this_thread() > spawned,
             "the first draw spawns the build"
         );
         assert!(dialog.references.is_none(), "the first draw does not build the list itself");
+        // Hold the worker's result back for one frame, so that frame is drawn
+        // before it lands whatever the worker's speed.
+        let (_held, waiting) = std::sync::mpsc::channel();
+        let job = dialog.references_job.as_mut().expect("the build is under way");
+        let receiver = std::mem::replace(&mut job.receiver, waiting);
+        let pending = driver.frame(&mut app, Vec::new());
         assert!(
-            first.iter().any(|(text, _)| text.contains("Reference list is not ready yet")),
-            "{first:?}"
+            pending.iter().any(|(text, _)| text.contains("Reference list is not ready yet")),
+            "{pending:?}"
         );
+        app.dialogs.get_mut::<BulkRenameDialog>().unwrap().references_job.as_mut().unwrap().receiver = receiver;
         let page = frame_until_references_land(&mut driver, &mut app);
         assert!(page.iter().any(|(text, _)| text == "1 Reference to Fix"), "{page:?}");
         assert!(known_references(&app).iter().any(|path| path == "user.model"));
