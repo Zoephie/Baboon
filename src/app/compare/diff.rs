@@ -1464,24 +1464,25 @@ mod tests {
     }
 
     /// A diff row names a field the way the editor's tree does, by its clean
-    /// name. A layout name can keep markup (`scaled positioning&scaled
-    /// anchoring` holds an `&` display override), and Mod Review filters the
-    /// editor with the rows' paths: a raw name matched no editor path and the
-    /// changed field was hidden in its own section.
+    /// name. A layout name can keep markup (`frame rate [0,30]` holds a range
+    /// hint), and Mod Review filters the editor with the rows' paths: a raw
+    /// name matched no editor path and the changed field was hidden in its own
+    /// section. A classic (Halo 2) layout, because a Gen3 one stores each name
+    /// cut at the engine's delimiters, `&` included, so it keeps little markup.
     #[test]
     fn a_diff_row_path_is_the_editors_path_for_a_field_with_markup() {
         let names = TagNameIndex::default();
-        let definition = crate::core::test_kits::test_definition_path("halo3_mcc/gui_text_widget_definition.json");
+        let definition = crate::core::test_kits::test_definition_path("halo2_mcc/weapon_hud_interface.json");
         let a = TagFile::new(&definition).unwrap();
         let mut b = TagFile::new(&definition).unwrap();
         b.root_mut()
-            .field_mut("scaled positioning")
-            .expect("the enum is in the layout")
-            .set(TagFieldData::ShortEnum { value: 1, name: None })
+            .field_mut("frame rate")
+            .expect("the field is in the layout")
+            .set(TagFieldData::CharInteger(1))
             .unwrap();
         let (rows, _) = diff_tags(&a, &b, &names, 5000);
-        let field = b.root().field("scaled positioning").unwrap();
-        assert!(field.name().contains('&'), "the premise: the layout name carries markup");
+        let field = b.root().field("frame rate").unwrap();
+        assert!(field.name().contains('['), "the premise: the layout name carries markup");
         let editor_path = crate::app::editor::fields::strip_node_indices(
             &crate::core::document::value::append_field_path_for("", &field),
         )
