@@ -224,9 +224,21 @@ pub(crate) fn h4_explicit_path(
         .ok_or_else(|| format!("no {}", stage.field()))
 }
 
-/// The `material_shader` at `path`, parsed with Halo 4's defines.
-pub(crate) fn h4_program(reader: &TagReader, path: &str) -> Result<Program, String> {
-    H4ShaderSource::read(reader, path)?.program(&H4_DEFINES)
+/// The `material_shader` at `path`, parsed with Halo 4's defines: once a
+/// load, a failure too, in the load's caches
+/// ([`TagReader::with_resolve_caches`]), so explicit shaders the light,
+/// shield and flare passes share (or one pass names for both stages) parse
+/// once.
+pub(crate) fn h4_program(reader: &TagReader, path: &str) -> Result<std::sync::Arc<Program>, String> {
+    if let Some(known) = reader.with_resolve_caches(|caches| caches.h4.programs.get(path).cloned()) {
+        return known.map_err(|error| error.to_string());
+    }
+    let program = H4ShaderSource::read(reader, path)
+        .and_then(|source| source.program(&H4_DEFINES))
+        .map(std::sync::Arc::new)
+        .map_err(std::sync::Arc::<str>::from);
+    reader.with_resolve_caches(|caches| caches.h4.programs.insert(path.to_owned(), program.clone()));
+    program.map_err(|error| error.to_string())
 }
 
 /// One stage of the `index`th technique's `pass`, for an explicit shader
