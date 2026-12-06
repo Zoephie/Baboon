@@ -26,18 +26,57 @@ impl Baboon {
     /// why it failed goes into `failures`. One bad tag used to stop every
     /// other tag's edits reaching the recovery file, and each retry
     /// serialized again every document it reached before the bad one.
+    ///
+    /// All of it here and now: [`Self::gather_campaign_project`], then
+    /// [`ProjectCapture::finish`], then the project takes the result.
+    /// Autosave runs the middle step on a worker instead when it has
+    /// anything to serialize.
     pub(in crate::app) fn capture_campaign_project_past_failures(
         &mut self,
         kit: usize,
         now: f64,
         failures: &mut Vec<String>,
     ) -> Result<Option<CampaignProjectSnapshot>, String> {
-        // This kit's source, not the active one: autosave runs for every kit.
-        let Some(source) = self.model.kits[kit].source.as_ref() else {
+        let Some(capture) = self.gather_campaign_project(kit, now) else {
             return Ok(None);
         };
+        Ok(Some(self.finish_campaign_capture_here(kit, capture, failures)))
+    }
+
+    /// Finish a gathered capture on this thread and let the project take
+    /// it: its overlays become the project's, and the documents serialized
+    /// count as captured at the stamps they had.
+    pub(in crate::app) fn finish_campaign_capture_here(
+        &mut self,
+        kit: usize,
+        capture: ProjectCapture,
+        failures: &mut Vec<String>,
+    ) -> CampaignProjectSnapshot {
+        let mut now_captured = capture.now_captured.clone();
+        let finished = capture.finish();
+        failures.extend(finished.failures);
+        for encoded in &finished.encoded {
+            if encoded.record {
+                now_captured.insert(encoded.key.clone(), encoded.stamp);
+            }
+        }
+        if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+            project.overlays.clone_from(&finished.snapshot.overlays);
+            project.captured_revisions = now_captured;
+        }
+        finished.snapshot
+    }
+
+    /// Everything a capture of this kit's project reads from the session,
+    /// on the UI thread: the overlays carried over, the documents whose
+    /// bytes still have to be made (shared, not serialized here), each open
+    /// document's journal as its steps stand, the tabs and folders. `None`
+    /// when the kit is not a Campaign Evolved container source.
+    pub(in crate::app) fn gather_campaign_project(&mut self, kit: usize, now: f64) -> Option<ProjectCapture> {
+        // This kit's source, not the active one: autosave runs for every kit.
+        let source = self.model.kits[kit].source.as_ref()?;
         let TagSource::IoStoreContainerSet { root, .. } = &source.source else {
-            return Ok(None);
+            return None;
         };
         let source_path = root.clone();
         let game = source
@@ -64,6 +103,7 @@ impl Baboon {
             .map(|project| project.captured_revisions.clone())
             .unwrap_or_default();
         let mut now_captured: HashMap<String, crate::core::document::ContentStamp> = HashMap::new();
+        let mut pending = Vec::new();
         for (key, document) in &self.model.kits[kit].parsed_tags {
             if !document.dirty.is_set() {
                 // Captured dirty last time and clean now: undone back to how it
@@ -86,29 +126,20 @@ impl Baboon {
                                 overlays.remove(&identity);
                             }
                             CampaignProjectTagKind::New => {
-                                let bytes = match document.tag().write_to_bytes() {
-                                    Ok(bytes) => bytes,
-                                    Err(error) => {
-                                        failures.push(format!(
-                                            "Could not serialize {}: {error}",
-                                            entry.display_path
-                                        ));
-                                        continue;
-                                    }
-                                };
-                                overlays.insert(
-                                    identity.clone(),
-                                    CampaignProjectOverlay {
-                                        identity,
-                                        group_tag: entry.group_tag,
-                                        logical_path,
-                                        kind,
-                                        package,
-                                        digest: overlay_digest(&bytes),
-                                        bytes: Arc::new(bytes),
-                                        copied_from: copied_from_of(entry),
-                                    },
-                                );
+                                let (tag, stamp) = document.share();
+                                pending.push(PendingOverlay {
+                                    key: key.clone(),
+                                    display_path: entry.display_path.clone(),
+                                    identity,
+                                    group_tag: entry.group_tag,
+                                    logical_path,
+                                    kind,
+                                    package,
+                                    copied_from: copied_from_of(entry),
+                                    tag,
+                                    stamp,
+                                    record: false,
+                                });
                             }
                         }
                     }
@@ -131,27 +162,20 @@ impl Baboon {
             }
             // Not recorded as captured until it is, so the next capture tries
             // it again rather than carrying its stale overlay as current.
-            let bytes = match document.tag().write_to_bytes() {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    failures.push(format!("Could not serialize {}: {error}", entry.display_path));
-                    continue;
-                }
-            };
-            now_captured.insert(key.clone(), revision);
-            overlays.insert(
-                identity.clone(),
-                CampaignProjectOverlay {
-                    identity,
-                    group_tag: entry.group_tag,
-                    logical_path,
-                    kind,
-                    package,
-                    digest: overlay_digest(&bytes),
-                    bytes: Arc::new(bytes),
-                    copied_from: copied_from_of(entry),
-                },
-            );
+            let (tag, stamp) = document.share();
+            pending.push(PendingOverlay {
+                key: key.clone(),
+                display_path: entry.display_path.clone(),
+                identity,
+                group_tag: entry.group_tag,
+                logical_path,
+                kind,
+                package,
+                copied_from: copied_from_of(entry),
+                tag,
+                stamp,
+                record: true,
+            });
         }
 
         // Floating tabs are gone with the tab rack — the tiles tree is the
@@ -184,8 +208,9 @@ impl Baboon {
         });
         // Every open document's undo trail, not just the edited ones: a tag
         // whose edits were undone back to the original is still a tag whose
-        // history the user may want on the other side of a restart.
-        let mut history: BTreeMap<String, TagHistory> = BTreeMap::new();
+        // history the user may want on the other side of a restart. The steps
+        // are taken as they stand (shared); their bytes are made in `finish`.
+        let mut journals = Vec::new();
         for (key, document) in &self.model.kits[kit].parsed_tags {
             let (undo, redo) = document.journal.stacks();
             if undo.is_empty() && redo.is_empty() {
@@ -197,51 +222,34 @@ impl Baboon {
             let Some((identity, ..)) = campaign_entry_project_parts(entry) else {
                 continue;
             };
-            // A tag step's bytes are made the first time a capture asks and
-            // kept with the step, so each step is serialized once, not every
-            // tick; shared with the journal rather than copied — this runs
-            // twice a second. A step whose tag cannot be serialized stays in
-            // memory only.
-            let step = |snapshot: &crate::app::Snapshot| {
-                snapshot.bytes().map(|bytes| HistoryStep {
-                    id: snapshot.id,
-                    label: snapshot.label.clone(),
-                    bytes,
-                })
-            };
-            history.insert(
+            journals.push(JournalCapture {
                 identity,
-                TagHistory {
-                    undo: undo.iter().filter_map(step).collect(),
-                    redo: redo.iter().filter_map(step).collect(),
-                    revision: document.journal.revision(),
-                },
-            );
+                undo: undo.to_vec(),
+                redo: redo.to_vec(),
+                revision: document.journal.revision(),
+            });
         }
         // Trails the file has and no open document does: a tag the user has not
         // clicked since the restart still has its history, and leaving it out of
         // the snapshot is what made the next autosave delete it.
-        if let Some(project) = self.model.kits[kit].project.active.as_ref() {
-            for (identity, entry) in &project.awaiting_restore_history {
-                history
-                    .entry(identity.clone())
-                    .or_insert_with(|| entry.clone());
-            }
-        }
-        trim_history_for_disk(&mut history, HISTORY_STEP_LIMIT, HISTORY_BYTE_BUDGET);
-        if let Some(project) = self.model.kits[kit].project.active.as_mut() {
-            project.overlays.clone_from(&overlays);
-            project.captured_revisions = now_captured;
-        }
-        Ok(Some(CampaignProjectSnapshot {
+        let awaiting = self.model.kits[kit]
+            .project
+            .active
+            .as_ref()
+            .map(|project| project.awaiting_restore_history.clone())
+            .unwrap_or_default();
+        Some(ProjectCapture {
             game,
             source_path,
             selected_identity,
             tabs,
             overlays,
-            history,
+            pending,
+            journals,
+            awaiting,
             folders: self.model.kits[kit].pending_container_folders.clone(),
-        }))
+            now_captured,
+        })
     }
 
     /// Refresh this kit's set of modified tags if anything has changed since it
@@ -447,6 +455,160 @@ impl Baboon {
             && let Err(error) = save_last_session(&session)
         {
             self.model.error(format!("The session could not be recorded: {error}"));
+        }
+    }
+}
+
+/// A document whose overlay bytes a capture still has to make, shared as it
+/// stood when the capture was gathered.
+pub(in crate::app) struct PendingOverlay {
+    key: String,
+    display_path: String,
+    identity: String,
+    group_tag: u32,
+    logical_path: String,
+    kind: CampaignProjectTagKind,
+    package: Option<String>,
+    copied_from: Option<String>,
+    tag: Arc<blam_tags::TagFile>,
+    stamp: crate::core::document::ContentStamp,
+    /// Whether the document counts as captured at `stamp` once its bytes are
+    /// made: a dirty document does; a clean authored copy, rewritten to the
+    /// bytes it now matches, does not.
+    record: bool,
+}
+
+/// One open document's journal as a capture found it.
+pub(in crate::app) struct JournalCapture {
+    identity: String,
+    undo: Vec<crate::app::Snapshot>,
+    redo: Vec<crate::app::Snapshot>,
+    revision: u64,
+}
+
+/// A project capture gathered on the UI thread
+/// ([`Baboon::gather_campaign_project`]), with the serializing and hashing
+/// still to do ([`Self::finish`]), which runs on whichever thread holds it.
+pub(in crate::app) struct ProjectCapture {
+    game: GameId,
+    source_path: PathBuf,
+    selected_identity: Option<String>,
+    tabs: Vec<CampaignProjectTab>,
+    /// The project's overlays as they carry over: a shipped tag undone back
+    /// to the original has lost its own.
+    pub(in crate::app) overlays: HashMap<String, CampaignProjectOverlay>,
+    pending: Vec<PendingOverlay>,
+    journals: Vec<JournalCapture>,
+    awaiting: BTreeMap<String, TagHistory>,
+    folders: std::collections::BTreeSet<String>,
+    /// The dirty documents carried over unchanged, at the stamps their
+    /// overlays were made from.
+    pub(in crate::app) now_captured: HashMap<String, crate::core::document::ContentStamp>,
+}
+
+/// A document [`ProjectCapture::finish`] made overlay bytes for.
+pub(in crate::app) struct EncodedOverlay {
+    pub(in crate::app) key: String,
+    pub(in crate::app) identity: String,
+    pub(in crate::app) stamp: crate::core::document::ContentStamp,
+    pub(in crate::app) record: bool,
+}
+
+/// What [`ProjectCapture::finish`] made: the snapshot to write, the
+/// documents it serialized, and why any would not serialize.
+pub(in crate::app) struct FinishedCapture {
+    pub(in crate::app) snapshot: CampaignProjectSnapshot,
+    pub(in crate::app) encoded: Vec<EncodedOverlay>,
+    pub(in crate::app) failures: Vec<String>,
+}
+
+impl ProjectCapture {
+    /// Whether [`Self::finish`] has anything to serialize: a document's
+    /// overlay, or a history step whose bytes are not made yet. Without, it
+    /// is cheap enough for the UI thread.
+    pub(in crate::app) fn needs_encoding(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .journals
+                .iter()
+                .any(|journal| journal.undo.iter().chain(&journal.redo).any(|step| !step.has_bytes()))
+    }
+
+    /// Serialize and hash what the capture gathered, and put the snapshot
+    /// together: each pending document's overlay bytes and digest, each
+    /// history step's bytes (made once per step and kept with it), the
+    /// history trimmed to what may be written. The same result on any
+    /// thread.
+    pub(in crate::app) fn finish(self) -> FinishedCapture {
+        let mut overlays = self.overlays;
+        let mut encoded = Vec::new();
+        let mut failures = Vec::new();
+        for pending in self.pending {
+            let bytes = match pending.tag.write_to_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    failures.push(format!("Could not serialize {}: {error}", pending.display_path));
+                    continue;
+                }
+            };
+            overlays.insert(
+                pending.identity.clone(),
+                CampaignProjectOverlay {
+                    identity: pending.identity.clone(),
+                    group_tag: pending.group_tag,
+                    logical_path: pending.logical_path,
+                    kind: pending.kind,
+                    package: pending.package,
+                    digest: overlay_digest(&bytes),
+                    bytes: Arc::new(bytes),
+                    copied_from: pending.copied_from,
+                },
+            );
+            encoded.push(EncodedOverlay {
+                key: pending.key,
+                identity: pending.identity,
+                stamp: pending.stamp,
+                record: pending.record,
+            });
+        }
+        let mut history: BTreeMap<String, TagHistory> = BTreeMap::new();
+        for journal in self.journals {
+            // A tag step's bytes are made the first time a capture asks and
+            // kept with the step, so each step is serialized once, not every
+            // tick; shared with the journal rather than copied. A step whose
+            // tag cannot be serialized stays in memory only.
+            let step = |snapshot: &crate::app::Snapshot| {
+                snapshot.bytes().map(|bytes| HistoryStep {
+                    id: snapshot.id,
+                    label: snapshot.label.clone(),
+                    bytes,
+                })
+            };
+            history.insert(
+                journal.identity,
+                TagHistory {
+                    undo: journal.undo.iter().filter_map(step).collect(),
+                    redo: journal.redo.iter().filter_map(step).collect(),
+                    revision: journal.revision,
+                },
+            );
+        }
+        for (identity, entry) in self.awaiting {
+            history.entry(identity).or_insert(entry);
+        }
+        trim_history_for_disk(&mut history, HISTORY_STEP_LIMIT, HISTORY_BYTE_BUDGET);
+        FinishedCapture {
+            snapshot: CampaignProjectSnapshot {
+                game: self.game,
+                source_path: self.source_path,
+                selected_identity: self.selected_identity,
+                tabs: self.tabs,
+                overlays,
+                history,
+                folders: self.folders,
+            },
+            encoded,
+            failures,
         }
     }
 }

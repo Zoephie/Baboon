@@ -137,6 +137,14 @@ impl Snapshot {
         }
     }
 
+    /// Whether [`Self::bytes`] would answer without serializing.
+    pub(crate) fn has_bytes(&self) -> bool {
+        match &self.state {
+            StepState::Bytes(_) => true,
+            StepState::Tag(_) => self.cache.encoded.get().is_some(),
+        }
+    }
+
     /// The bytes this step restores, if they are already made: never
     /// serializes.
     fn made_bytes(&self) -> Option<&Arc<Vec<u8>>> {

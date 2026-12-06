@@ -514,6 +514,13 @@ pub(in crate::app) enum WorkerMessage {
         save: Box<crate::app::documents::saving::LooseSave>,
         result: Result<crate::app::documents::saving::LooseWritten, String>,
     },
+    /// An autosave serialized, hashed and (if anything moved) written on a
+    /// worker; see `Baboon::handle_campaign_project_captured`.
+    CampaignProjectCaptured {
+        revision: u64,
+        path: PathBuf,
+        captured: Box<crate::app::mods::project::CapturedAutosave>,
+    },
     CampaignProjectSaved {
         revision: u64,
         path: PathBuf,

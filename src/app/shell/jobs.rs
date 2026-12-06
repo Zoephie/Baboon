@@ -237,6 +237,9 @@ impl Baboon {
                     self.handle_loose_save_finished(kit, &key, *save, result);
                     false
                 }
+                WorkerMessage::CampaignProjectCaptured { revision, path, captured } => {
+                    self.handle_campaign_project_captured(revision, &path, *captured)
+                }
                 WorkerMessage::CampaignProjectSaved {
                     revision,
                     path,
