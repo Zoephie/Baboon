@@ -2633,6 +2633,10 @@ mod tests {
             )
             .unwrap();
         }
+        // Named, so each element's label (its `name^`) is text to find.
+        for (index, name) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+            crate::core::document::apply::apply_field_edit(&mut tag, &format!("basic block[{index}]/name"), name).unwrap();
+        }
         // Element 0 set, element 1 (the one searched for) not.
         crate::core::document::apply::apply_field_edit(&mut tag, "byte block flags", "1").unwrap();
         let names = TagNameIndex::default();
