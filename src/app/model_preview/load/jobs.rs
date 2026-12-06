@@ -12,6 +12,7 @@ use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
+use super::super::{MaterialTextures, resolve_model_textures};
 use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -342,6 +343,25 @@ impl Baboon {
             .model_previews
             .get_mut(key)?;
         Some((state, stale))
+    }
+
+    /// The loaded preview a worker's result lands in: `clear` takes the
+    /// in-flight marker off its state first, even when the result is stale,
+    /// so the request can be made again rather than waited on for good.
+    /// `None` when the kit or preview is gone, the result is stale, or the
+    /// preview holds no loaded model.
+    fn landed_preview_result(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        clear: impl FnOnce(&mut ModelPreviewState),
+    ) -> Option<&mut ModelPreviewData> {
+        let (state, stale) = self.model_preview_reply(stamp, key)?;
+        clear(state);
+        if stale {
+            return None;
+        }
+        state.data.as_mut()?.as_mut().ok()
     }
 
     /// Merge a worker's overlay geometry into the preview it was built for.
@@ -821,15 +841,8 @@ impl Baboon {
         geometry_id: u64,
         listed: Option<super::super::weapons::ListedWeapons>,
     ) -> bool {
-        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
-            return true;
-        };
-        // Answered before the staleness check, so the picker can ask again.
-        state.weapons_pending = false;
-        if stale {
-            return true;
-        }
-        let Some(Ok(data)) = state.data.as_mut() else {
+        // Answered even for a stale result, so the picker can ask again.
+        let Some(data) = self.landed_preview_result(stamp, key, |state| state.weapons_pending = false) else {
             return true;
         };
         // The preview reloaded while this ran; its picker asks again.
@@ -858,6 +871,100 @@ impl Baboon {
             }
         }
         false
+    }
+
+    /// Start resolving a loaded model's materials to textures, if it needs it.
+    ///
+    /// Idempotent and cheap to call every frame: it only spawns when a model is
+    /// loaded, a textured mode is on, it has no textures resolved for Game
+    /// Shaders as they are (`ModelPreviewData::textures_for`), and no job for
+    /// it is already running.
+    pub(in crate::app) fn maybe_request_model_textures(
+        &mut self,
+        kit_index: usize,
+        key: &str,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get(key) else {
+            return false;
+        };
+        if !state.render_mode.uses_textures() || state.textures_pending {
+            return false;
+        }
+        let Some(Ok(data)) = state.data.as_ref() else {
+            return false;
+        };
+        let game_shaders = state.game_shaders;
+        if data.textures_for(game_shaders).is_some() || data.preview.materials.is_empty() {
+            return false;
+        }
+        let Some(source) = self.model.kits[kit_index]
+            .source
+            .as_ref()
+            .map(|source| source.source.clone())
+        else {
+            return false;
+        };
+        let materials = data.preview.materials.clone();
+        let kit_root = self.model.kits[kit_index].source.as_ref().and_then(|source| source.kit_layout()).map(|layout| layout.root);
+        let textures_id = data.textures_id;
+        let stamp = KitStamp {
+            kit: self.model.kits[kit_index].id,
+            generation: self.model.kits[kit_index].generation,
+        };
+        if let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) {
+            state.textures_pending = true;
+        }
+
+        let reads = self.model_preview_reads(kit_index, key);
+        let (key, panic_key) = (key.to_owned(), key.to_owned());
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let _recording = crate::core::source::reads::record_reads(&reads);
+                WorkerMessage::ModelTexturesResolved {
+                    stamp,
+                    key,
+                    textures_id,
+                    game_shaders,
+                    textures: resolve_model_textures(&source, kit_root, &materials, game_shaders),
+                }
+            },
+            // No textures: the preview draws untextured, and stops waiting.
+            move |_| WorkerMessage::ModelTexturesResolved {
+                stamp,
+                key: panic_key,
+                textures_id,
+                game_shaders,
+                textures: Vec::new(),
+            },
+        );
+        true
+    }
+
+    /// Put a worker's resolved textures in the preview they were resolved
+    /// for, unless the model was reloaded while the worker ran.
+    pub(in crate::app) fn handle_model_textures_resolved(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+        textures_id: u64,
+        game_shaders: bool,
+        textures: Vec<MaterialTextures>,
+    ) -> bool {
+        // The in-flight marker is cleared even for a stale result: one dropped
+        // for a generation bump used to leave it set, and the preview then
+        // waited for it for good ("Loading shaders…", repainting every frame).
+        let Some(data) = self.landed_preview_result(stamp, key, |state| state.textures_pending = false) else {
+            return true;
+        };
+        // The model was reloaded while this ran, and these textures are
+        // indexed against the materials of the old one.
+        if data.textures_id != textures_id {
+            return true;
+        }
+        !data.set_textures(textures, game_shaders)
     }
 }
 

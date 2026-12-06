@@ -4,9 +4,9 @@
 
 use super::*;
 use crate::app::browser::keyword_bar::draw_keyword_bar;
-use crate::app::shell::{WorkerMessage, draw_scenario_launcher_buttons, spawn_worker};
+use crate::app::shell::{draw_scenario_launcher_buttons, spawn_worker};
 use crate::app::documents::{DiskChoice, DiskNotice, DocumentsCommand, PendingCloseAction};
-use crate::app::kits::{KitId, KitStamp, KitView, KitsCommand};
+use crate::app::kits::{KitId, KitView, KitsCommand};
 use crate::app::references::ReferencesCommand;
 use crate::app::search::{
     FindDialogState, FindLookIn, FindPlans, FindRenderCell, FindRenderSnapshot, FindTargetKind, mark_find_render_cell,
