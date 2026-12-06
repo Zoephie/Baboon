@@ -22,8 +22,7 @@ pub(crate) struct H4EffectMaterial {
     /// Each sampler's bitmap; a texture array's carries every image in
     /// `frames`, its layers in order.
     pub(crate) textures: Vec<Gen3Texture>,
-    /// `alpha_blend_mode_enum`.
-    pub(crate) blend_mode: u8,
+    pub(crate) blend_mode: blam_tags::material::MaterialAlphaBlendMode,
     /// The first bitmap in postprocess order, which the particle reads its
     /// sprites and tight bounds from (`postprocess_frame_animation`).
     pub(crate) first_bitmap: Option<String>,

@@ -189,9 +189,7 @@ pub(super) fn read_tracer(
     };
     Some(H4TracerDefinition {
         tracer,
-        sort_layer: crate::app::model_preview::common::sprites::numbered_sort_layer_clamped(
-            material.sort_layer,
-        ),
+        sort_layer: crate::app::model_preview::common::sprites::held_sort_layer(material.sort_layer),
         material: resolved,
     })
 }
