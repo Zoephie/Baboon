@@ -118,17 +118,6 @@ pub(in crate::app::model_preview) struct Made<'a> {
 }
 
 impl<'a> Made<'a> {
-    /// A set for constructors in GL code whose own contract has `gl`'s
-    /// context current (each is an `unsafe fn` saying so), as every caller
-    /// is. Prefer [`Self::current`] where a [`CurrentGl`] is at hand.
-    pub(in crate::app::model_preview) fn new(gl: &'a glow::Context) -> Self {
-        // SAFETY: a `Made` is only made inside GL code whose contract has the
-        // context current while it lives (the `gl` module's `# Safety`
-        // contract), and every method that draws on it is `unsafe` with that
-        // contract; its `Drop` relied on the same before it held this.
-        Self::current(unsafe { CurrentGl::assume_current(gl) })
-    }
-
     /// A set on a context known current.
     pub(in crate::app::model_preview) fn current(gl: CurrentGl<'a>) -> Self {
         Self {
@@ -139,11 +128,7 @@ impl<'a> Made<'a> {
 
     /// A texture of `size` with no contents, sampled as `sampling`. Leaves
     /// no texture bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn texture(
+    pub(in crate::app::model_preview) fn texture(
         &mut self,
         size: [i32; 2],
         texels: Texels,
@@ -167,11 +152,7 @@ impl<'a> Made<'a> {
     }
 
     /// A renderbuffer of `size` stored as `format`. Leaves none bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn renderbuffer(
+    pub(in crate::app::model_preview) fn renderbuffer(
         &mut self,
         size: [i32; 2],
         format: u32,
@@ -186,11 +167,7 @@ impl<'a> Made<'a> {
     }
 
     /// A framebuffer with each of `textures` at its attachment, left bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn framebuffer(
+    pub(in crate::app::model_preview) fn framebuffer(
         &mut self,
         textures: &[(u32, glow::NativeTexture)],
     ) -> Option<glow::NativeFramebuffer> {
@@ -205,66 +182,48 @@ impl<'a> Made<'a> {
     }
 
     /// A [`ColorTarget`] of `size`.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn color(
+    pub(in crate::app::model_preview) fn color(
         &mut self,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
     ) -> Option<ColorTarget> {
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let texture = self.texture(size, texels, sampling)?;
-            let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
-            // A format the driver will not draw into must fail here, as
-            // `SceneTarget::new` does, not draw nothing later.
-            if !self.complete(&[framebuffer]) {
-                return None;
-            }
-            Some(ColorTarget {
-                framebuffer,
-                texture,
-                size,
-                texels,
-            })
+        let texture = self.texture(size, texels, sampling)?;
+        let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
+        // A format the driver will not draw into must fail here, as
+        // `SceneTarget::new` does, not draw nothing later.
+        if !self.complete(&[framebuffer]) {
+            return None;
         }
+        Some(ColorTarget {
+            framebuffer,
+            texture,
+            size,
+            texels,
+        })
     }
 
     /// A [`DepthTarget`] of `size`, its depth (and stencil, for a format
     /// that has one) at `attachment`, point sampled.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn depth(
+    pub(in crate::app::model_preview) fn depth(
         &mut self,
         size: [i32; 2],
         texels: Texels,
         sampling: Sampling,
         attachment: u32,
     ) -> Option<DepthTarget> {
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let texture = self.texture(size, texels, sampling)?;
-            let framebuffer = self.framebuffer(&[(attachment, texture)])?;
-            self.gl.draw_buffers(&[glow::NONE]);
-            self.gl.read_buffer(glow::NONE);
-            Some(DepthTarget {
-                framebuffer,
-                texture,
-            })
-        }
+        let texture = self.texture(size, texels, sampling)?;
+        let framebuffer = self.framebuffer(&[(attachment, texture)])?;
+        self.gl.draw_buffers(&[glow::NONE]);
+        self.gl.read_buffer(glow::NONE);
+        Some(DepthTarget {
+            framebuffer,
+            texture,
+        })
     }
 
     /// Whether every one of `framebuffers` is complete. Leaves the last bound.
-    ///
-    /// # Safety
-    ///
-    /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn complete(
+    pub(in crate::app::model_preview) fn complete(
         &self,
         framebuffers: &[glow::NativeFramebuffer],
     ) -> bool {
@@ -312,9 +271,9 @@ impl ColorTarget {
         texels: Texels,
         sampling: Sampling,
     ) -> Option<Self> {
-        let mut made = Made::new(gl);
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        let target = unsafe { made.color(size, texels, sampling) }?;
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
+        let target = made.color(size, texels, sampling)?;
         made.keep();
         Some(target)
     }
@@ -372,32 +331,30 @@ impl<const N: usize> ShadowTargets<N> {
         mask_size: [i32; 2],
         layout: ShadowLayout,
     ) -> Option<Self> {
-        let mut made = Made::new(gl);
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let square = [map_size; 2];
-            let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
-            let mut extra = Vec::with_capacity(N);
-            for _ in 0..N {
-                extra.push(made.color(square, layout.extra.0, layout.extra.1)?);
-            }
-            let mask = made.color(mask_size, Texels::RGBA8, layout.mask)?;
-            let framebuffers: Vec<_> = std::iter::once(map.framebuffer)
-                .chain(extra.iter().map(|target| target.framebuffer))
-                .chain([mask.framebuffer])
-                .collect();
-            if !made.complete(&framebuffers) {
-                return None;
-            }
-            let extra = extra.try_into().ok()?;
-            made.keep();
-            Some(Self {
-                map,
-                map_size,
-                extra,
-                mask,
-            })
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
+        let square = [map_size; 2];
+        let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
+        let mut extra = Vec::with_capacity(N);
+        for _ in 0..N {
+            extra.push(made.color(square, layout.extra.0, layout.extra.1)?);
         }
+        let mask = made.color(mask_size, Texels::RGBA8, layout.mask)?;
+        let framebuffers: Vec<_> = std::iter::once(map.framebuffer)
+            .chain(extra.iter().map(|target| target.framebuffer))
+            .chain([mask.framebuffer])
+            .collect();
+        if !made.complete(&framebuffers) {
+            return None;
+        }
+        let extra = extra.try_into().ok()?;
+        made.keep();
+        Some(Self {
+            map,
+            map_size,
+            extra,
+            mask,
+        })
     }
 
     /// Keeps targets for a map of `map_size` and a mask of `mask_size` in
@@ -467,7 +424,8 @@ impl SceneTarget {
         texels: Texels,
     ) -> Result<Self, String> {
         let size = [width, height];
-        let mut made = Made::new(gl);
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let color = made
@@ -628,7 +586,7 @@ mod gl_tests {
         };
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let mut made = Made::new(&gl);
+            let mut made = Made::current(super::super::current::CurrentGl::assume_current(&gl));
             made.color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();
             made.depth(
@@ -642,7 +600,7 @@ mod gl_tests {
             assert_eq!(held(&gl), 5);
             drop(made);
             assert_eq!(held(&gl), 0, "a set never kept is gone");
-            let mut made = Made::new(&gl);
+            let mut made = Made::current(super::super::current::CurrentGl::assume_current(&gl));
             let target = made
                 .color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
                 .unwrap();

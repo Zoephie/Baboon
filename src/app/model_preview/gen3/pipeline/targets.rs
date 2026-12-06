@@ -1,6 +1,7 @@
 //! The frame's render targets, sized to the scene.
 
 use super::{Made, Sampling, Texels};
+use crate::app::model_preview::gl::current::CurrentGl;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
@@ -43,7 +44,9 @@ impl Gen3Targets {
         size: [i32; 2],
         depth: glow::NativeRenderbuffer,
     ) -> Option<Self> {
-        let mut made = Made::new(gl);
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { CurrentGl::assume_current(gl) });
+        // SAFETY: as above.
         unsafe {
             let mut target =
                 |internal| made.texture(size, Texels::float(internal), Sampling::NEAREST);

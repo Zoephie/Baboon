@@ -139,7 +139,7 @@ impl H2Bloom {
                 if let Some((old, _)) = self.surfaces.take() {
                     old.into_iter().for_each(|surface| surface.delete(gl));
                 }
-                let mut made = Made::new(gl);
+                let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
                 let both =
                     [(); 2].map(|_| made.color(small, Texels::RGBA8, Sampling::LINEAR_CLAMPED));
                 let [Some(first), Some(second)] = both else {

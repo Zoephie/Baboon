@@ -72,7 +72,7 @@ pub(in crate::app::model_preview) unsafe fn make_shadow_map(
     unsafe {
         let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
-        let mut made = Made::new(gl);
+        let mut made = Made::current(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         let size = [SHADOW_MAP_SIZE; 2];
         let map = made.depth(
             size,

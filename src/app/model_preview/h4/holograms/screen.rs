@@ -43,29 +43,28 @@ impl H4Holograms {
     ///
     /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn new(gl: &glow::Context, size: [i32; 2]) -> Option<Self> {
-        let mut made = Made::new(gl);
-        unsafe {
-            let color = made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
-            let combined =
-                made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
-            // Only drawn into, never sampled.
-            let depth = made.texture(size, Texels::DEPTH24_STENCIL8, Sampling::NEAREST)?;
-            let framebuffer = made.framebuffer(&[
-                (glow::COLOR_ATTACHMENT0, color),
-                (glow::DEPTH_STENCIL_ATTACHMENT, depth),
-            ])?;
-            let combined_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, combined)])?;
-            made.keep();
-            Some(Self {
-                size,
-                color,
-                depth,
-                framebuffer,
-                combined,
-                combined_framebuffer,
-                uploaded: Default::default(),
-            })
-        }
+        // SAFETY: the context is current for this call: this fn's contract.
+        let mut made = Made::current(unsafe { crate::app::model_preview::gl::current::CurrentGl::assume_current(gl) });
+        let color = made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
+        let combined =
+            made.texture(size, Texels::float(glow::RGBA8), Sampling::LINEAR_CLAMPED)?;
+        // Only drawn into, never sampled.
+        let depth = made.texture(size, Texels::DEPTH24_STENCIL8, Sampling::NEAREST)?;
+        let framebuffer = made.framebuffer(&[
+            (glow::COLOR_ATTACHMENT0, color),
+            (glow::DEPTH_STENCIL_ATTACHMENT, depth),
+        ])?;
+        let combined_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, combined)])?;
+        made.keep();
+        Some(Self {
+            size,
+            color,
+            depth,
+            framebuffer,
+            combined,
+            combined_framebuffer,
+            uploaded: Default::default(),
+        })
     }
 
     /// # Safety
