@@ -244,17 +244,30 @@ fn gate_load() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Objects the flag-name gate loads beside [`LOAD_SET`], for names only
+/// newer tag layouts carry: they stay out of the load gate's snapshots.
+/// Halo 4's fuel rod bolt carries a tracer saved after `tracerAppearanceFlags`
+/// gained `can render low res`; the banshee's tracers predate it.
+const FLAG_ONLY_SET: &[LoadGate] = &[(
+    GameId::Halo4,
+    &[(
+        "objects\\weapons\\support_high\\storm_fuel_rod_cannon\\projectiles\\flak_bolt",
+        "projectile",
+        b"proj",
+    )],
+)];
+
 /// Every flag name the preview's loaders read from a field over the objects
-/// of [`LOAD_SET`] is in that field's list in at least one of them. A
-/// misspelt or stale name in product code reads unset forever without an
-/// error, which the option gate's own table cannot see.
+/// of [`LOAD_SET`] and [`FLAG_ONLY_SET`] is in that field's list in at least
+/// one of them. A misspelt or stale name in product code reads unset forever
+/// without an error, which the option gate's own table cannot see.
 #[test]
 fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
     use super::super::common::fields::name_reads;
     let mut resolved = std::collections::BTreeSet::new();
     let mut unresolved = std::collections::BTreeMap::new();
     let mut loaded = 0;
-    for (game, objects) in LOAD_SET {
+    for (game, objects) in LOAD_SET.iter().chain(FLAG_ONLY_SET) {
         let Some(root) = super::super::harness::kit::kit_root(*game) else {
             continue;
         };
