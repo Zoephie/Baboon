@@ -607,7 +607,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
 
 /// [`render`]'s painting of a shot's frame, played or fired up to its time
 /// as `options` say, and read back, at `rect`'s size in pixels.
-fn paint_shot(
+pub(super) fn paint_shot(
     gl: &Arc<glow::Context>,
     renderer: &mut ModelGlRenderer,
     options: &ShotOptions,

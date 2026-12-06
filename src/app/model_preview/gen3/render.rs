@@ -244,6 +244,19 @@ pub(in crate::app::model_preview) trait Gen3Game {
         false
     }
 
+    /// What the screen blur blurs and blends. ODST's light:
+    /// `render_postprocess_blur` (`atlas_tag_test.exe` 0x140936930) has
+    /// `blur_display` (0x14095DF50) downsample `display` into the
+    /// `R16G16B16A16_FLOAT` `aux_small` and blur it there, then copies it
+    /// back over `display` by the blend factor; `display` is
+    /// `R8G8B8A8_UNORM_SRGB` (surface table 0x1419503E0, made by
+    /// 0x140917BA0), so each read decodes and the blend mixes light. Halo 3
+    /// has no screen blur: its `area_screen_effect` has no blur fields, and
+    /// its `blur_display` serves only a UI bitmap's `render as screen blur`.
+    fn blur_space(&self) -> super::pipeline::Gen3BlurSpace {
+        super::pipeline::Gen3BlurSpace::Light
+    }
+
     /// The frame's screen settings, once a frame before the picture effects,
     /// whether or not any of them draws: for state that must see the frames
     /// an effect is off (VISR's sweep starts over when it comes back).

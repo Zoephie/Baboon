@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! BLAM_TEST_H3EK=… BLAM_TEST_HREK=… BLAM_TEST_H4EK=… BLAM_TEST_H2EK=… BLAM_TEST_ODSTEK=… \
-//!   BABOON_FRAME_COST_CSV=<file> H3_PICTURE_FORMAT_SHOT=<folder> \
+//!   BABOON_FRAME_COST_CSV=<file> H3_PICTURE_FORMAT_SHOT=<folder> REACH_BLUR_SHOT=<folder> \
 //!   cargo test --release frame_cost -- --ignored --nocapture --test-threads=1
 //! ```
 //!
@@ -16,6 +16,7 @@
 //! | [`frame_cost_pose_drag`] | The Chief's hand dragged along the gizmo's x arrow (an axis lock), limits on, through the viewport: per pointer event its ms and `pose::apply` calls. |
 //! | [`frame_cost_h2_pass_programs`] | macOS: the first 50 Halo 2 models into one renderer, the dx9 pass programs it holds after each. |
 //! | [`frame_cost_picture_format`] | macOS: WP16-a-S4-02's evidence, a snapshot matte and a light-theme shot of an ODST object whose screen effects round-trip through `picture`, with `picture` and `behind` as `SRGB8_ALPHA8` and as `RGBA16F`; PNGs and their channel deltas into `H3_PICTURE_FORMAT_SHOT` (see `shot`'s variables). |
+//! | [`frame_cost_blur_space`] | macOS: the Reach warthog under the blurring definition of `reach_test_explosion_large`'s screen effect, its blur in light (before) and on the encoded picture (Reach's, after): snapshot mattes, fit and close-up, and a light-theme shot with the grid; PNGs and their channel deltas into `REACH_BLUR_SHOT`. |
 //! | [`frame_cost_h2_layer_passes`] | `resolve_h2_layer_passes` over every Halo 2 shader, each layer, timed per shader ([`timing_log`]). |
 //!
 //! Targets: the Halo 3 Chief, the Reach warthog, the Reach Spartan holding the
@@ -607,4 +608,96 @@ fn frame_cost_picture_format() {
         }
     }
     panic!("no candidate's snapshot changed with the picture format: none ran the round trip ({candidates:?})");
+}
+
+/// The screen effect whose blurring definition `frame_cost_blur_space`
+/// lays over its object: `flash`, horizontal and vertical blur 10. No Reach
+/// object plays a blurring screen effect at rest (the four in the kit hang
+/// off a damage transition, a health station and two cinematics).
+#[cfg(target_os = "macos")]
+const BLUR_SCREEN_EFFECT: &str =
+    "fx\\fx_library\\explosions\\reach_test_explosion_large\\reach_test_explosion_large";
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "manual: set REACH_BLUR_SHOT and BLAM_TEST_HREK"]
+fn frame_cost_blur_space() {
+    use crate::app::model_preview::common::camera::preview_center_radius;
+    use crate::app::model_preview::gen3::effects::screen::Gen3ScreenEffectAt;
+    use crate::app::model_preview::gen3::pipeline::{BLUR_SPACE, Gen3BlurSpace};
+    use super::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, paint_shot, save_shot_png, shot_frame};
+    let Some(folder) = std::env::var_os("REACH_BLUR_SHOT").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set REACH_BLUR_SHOT to a folder for the blur pair");
+        return;
+    };
+    let Some(root) = kit_root(GameId::HaloReach) else {
+        return;
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = super::kit::kit_source_at(&root, GameId::HaloReach);
+    let spaces = [("light_before", Gen3BlurSpace::Light), ("encoded_after", Gen3BlurSpace::Encoded)];
+    let size = SHOT_SIZE.map(|edge| edge as i32);
+    let shot = Shot {
+        model: "objects\\vehicles\\human\\warthog\\warthog".to_owned(),
+        shaders: true,
+        lights: true,
+        yaw: 0.6,
+        pitch: 0.25,
+        kind: Some("vehicle".to_owned()),
+    };
+    // `shot`'s frame under the blur, which runs from 0 s for half a second.
+    let blurred_frame = |options: &ShotOptions| {
+        let ShotFrame { data, state, mut frame, rect } = shot_frame(&source, &shot, options);
+        let (center, _) = preview_center_radius(&data.preview);
+        let reader = load::TagReader::new(&source);
+        let effect = Gen3ScreenEffectAt::blurring_at(&reader, BLUR_SCREEN_EFFECT, center)
+            .expect("the screen effect's blurring definition");
+        std::sync::Arc::make_mut(&mut frame.preview).gen3.screen_effects.push(effect);
+        ShotFrame { data, state, frame, rect }
+    };
+    let matte = |frame: &frame::ModelGpuFrame, space: Gen3BlurSpace| {
+        BLUR_SPACE.with(|held| held.set(Some(space)));
+        let gl = std::sync::Arc::new(super::gl::headless_gl());
+        let mut renderer = renderer::ModelGlRenderer::new(&gl).unwrap();
+        let request = snapshot::SnapshotRequest::new(frame.clone(), size, Vec::new(), size.map(|edge| edge as f32), 1.0);
+        let image = unsafe { renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+        BLUR_SPACE.with(|held| held.set(None));
+        image
+    };
+    let save = |view: &str, label: &str, image: &snapshot::SnapshotImage| {
+        image::RgbaImage::from_raw(image.width as u32, image.height as u32, image.rgba.clone())
+            .expect("a whole image")
+            .save(folder.join(format!("blur_warthog_{view}_{label}.png")))
+            .expect("save the matte");
+    };
+    let mut report = String::from("view,space_a,space_b,max_channel_delta,mean_channel_delta,pixels_differing\n");
+    let mut options = ShotOptions::new(GameId::HaloReach);
+    options.time = 0.2;
+    for (view, scale) in [("matte", None), ("matte_closeup", Some(2.5))] {
+        options.scale = scale;
+        let ShotFrame { frame, .. } = blurred_frame(&options);
+        let [a, b] = spaces.map(|(_, space)| matte(&frame, space));
+        save(view, spaces[0].0, &a);
+        save(view, spaces[1].0, &b);
+        let delta = channel_delta(&a.rgba, &b.rgba);
+        let _ = writeln!(report, "{view},{},{},{},{:.4},{}", spaces[0].0, spaces[1].0, delta.0, delta.1, delta.2);
+        assert!(delta.2 > 0, "{view}: the blur space changed nothing; did the blur run?");
+    }
+    options.scale = None;
+    options.light_theme = true;
+    options.grid = true;
+    let viewports = spaces.map(|(label, space)| {
+        let ShotFrame { data, mut state, mut frame, rect } = blurred_frame(&options);
+        BLUR_SPACE.with(|held| held.set(Some(space)));
+        let gl = std::sync::Arc::new(super::gl::headless_gl());
+        let mut renderer = renderer::ModelGlRenderer::new(&gl).unwrap();
+        let pixels = paint_shot(&gl, &mut renderer, &options, &data, &mut state, &mut frame, rect).pixels;
+        BLUR_SPACE.with(|held| held.set(None));
+        save_shot_png(&folder.join(format!("blur_warthog_viewport_light_grid_{label}.png")), &pixels);
+        pixels
+    });
+    let delta = channel_delta(&viewports[0], &viewports[1]);
+    let _ = writeln!(report, "viewport_light_grid,{},{},{},{:.4},{}", spaces[0].0, spaces[1].0, delta.0, delta.1, delta.2);
+    std::fs::write(folder.join("blur_space_delta.csv"), &report).unwrap();
+    eprint!("SUMMARY blur space:\n{report}");
 }

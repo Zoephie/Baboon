@@ -90,6 +90,23 @@ impl Gen3Game for ReachGame {
         reach_frame_values
     }
 
+    /// The encoded picture. `render_postprocess_blur` (`haloreach.dll`
+    /// 0x18026F2B4) downsamples `display` with `downsample_4x4_block` into
+    /// `aux_depth_of_field_high_rez`, blurs it there and copies it back over
+    /// `display` with `copy_surface` by the blend factor. `display` is the
+    /// swap chain's buffer, its views made with no format of their own
+    /// (0x180266F90), and its surface table entry has no sRGB flag; the swap
+    /// chain the game makes itself is `R8G8B8A8_UNORM` (0x180250C4C). So it
+    /// holds the encoded picture, and every read and the blend take those
+    /// values as they are. `aux_depth_of_field_high_rez` has sRGB views (surface
+    /// table entry 47, 0x180BB9230 + 47 × 88, flag at +40 picks the `_SRGB`
+    /// format in 0x1802669E8), which encode as it is written and decode as
+    /// it is read: what was stored comes back, so the blur itself works on
+    /// the encoded values too.
+    fn blur_space(&self) -> crate::app::model_preview::gen3::pipeline::Gen3BlurSpace {
+        crate::app::model_preview::gen3::pipeline::Gen3BlurSpace::Encoded
+    }
+
     /// `render_fullscreen_shadow_buffer`: the mask, between the albedo and
     /// the static lighting that reads it.
     unsafe fn self_shadow(
