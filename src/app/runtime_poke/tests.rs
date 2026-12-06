@@ -1059,12 +1059,11 @@ fn manual_cu2_pokes_and_undoes_assault_rifle_projectile_reference() {
         "objects/characters/hunter/hunter_fuel_rod/projectiles/hunter_fuel_rod_bolt.projectile",
     )
     .expect("edit projectile reference a second time");
-    let second_bytes = edited.write_to_bytes().expect("snapshot second edit");
     let second_plan = match platform::prepare(
         &loaded.source,
         &loaded.entries,
         &entry,
-        &second_bytes,
+        &edited,
         Some(&first_last),
     ) {
         Ok(plan) => plan,
@@ -1114,7 +1113,7 @@ fn manual_cu2_pokes_and_undoes_loaded_string_id() {
         &loaded.source,
         &loaded.entries,
         &entry,
-        &edited.write_to_bytes().expect("snapshot warthog tag"),
+        &edited,
         None,
     )
     .expect("prepare warthog string-id poke");
@@ -1130,7 +1129,7 @@ fn manual_cu2_pokes_and_undoes_loaded_string_id() {
         &loaded.source,
         &loaded.entries,
         &entry,
-        &original_bytes,
+        &baseline,
         Some(&first_last),
     )
     .expect("prepare chained string-id revert");
