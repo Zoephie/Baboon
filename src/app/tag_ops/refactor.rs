@@ -734,10 +734,8 @@ pub(in crate::app) fn run_tag_rename_job_with(
         },
         old_path,
         new_path,
-        kind,
-        &label,
+        FolderJobProgress { tx, kind, label: &label },
         context,
-        tx,
     )
 }
 
@@ -756,11 +754,10 @@ pub(in crate::app) fn prepare_refactor_index(
     names: &TagNameIndex,
     previous_entries: &[TagEntry],
     existing: Option<ReverseDependencyIndex>,
-    kind: LockKind,
-    label: &str,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
+    let FolderJobProgress { tx, kind, label } = report;
     let (Some(root), game) = (source.loose_root(), source.game()) else {
         return Err("Moving, copying and deleting tags needs a loose tags folder".into());
     };
@@ -1022,10 +1019,8 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
                 source,
                 actual_destination,
                 move_folder,
-                kind,
-                label,
+                FolderJobProgress { tx, kind, label },
                 &context,
-                tx,
             );
         }
     }
@@ -1059,10 +1054,8 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             },
             source,
             destination,
-            kind,
-            label,
+            FolderJobProgress { tx, kind, label },
             &context,
-            tx,
         );
     }
     if crate::core::folder_merge::matching_path(&destination)?.is_some() {
@@ -1386,6 +1379,15 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         tx,
     )
     .map(Some)
+}
+
+/// Where a folder job reports its progress: the worker channel, the kind of
+/// lock the job holds, and the label its overlay shows.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FolderJobProgress<'a> {
+    pub(in crate::app) tx: &'a Sender<WorkerMessage>,
+    pub(in crate::app) kind: LockKind,
+    pub(in crate::app) label: &'a str,
 }
 
 pub(in crate::app) fn send_folder_refactor_progress(
@@ -2399,9 +2401,7 @@ mod tests {
             &kit.names(),
             &entries,
             Some(index),
-            LockKind::Folder,
-            "Merging hud",
-            &tx,
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Merging hud" },
             &|| checks.load(std::sync::atomic::Ordering::Relaxed) > 0,
         );
         crate::core::source::ENTRY_REFRESH_FILE_CHECKS.with(|hook| *hook.borrow_mut() = None);

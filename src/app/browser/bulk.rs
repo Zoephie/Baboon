@@ -636,14 +636,12 @@ fn run_files(
             },
             &roots.clone(),
             moving,
-            crate::app::shell::LockKind::Folder,
-            if moving {
-                "Moving Items"
-            } else {
-                "Copying Items"
+            crate::app::tag_ops::refactor::FolderJobProgress {
+                tx,
+                kind: crate::app::shell::LockKind::Folder,
+                label: if moving { "Moving Items" } else { "Copying Items" },
             },
             context,
-            tx,
             true,
         )?
     };
@@ -862,9 +860,11 @@ fn delete_files(
             names,
             &previous,
             previous_index.take(),
-            crate::app::shell::LockKind::DeleteReview,
-            review::DELETE_REVIEW_TITLE,
-            tx,
+            refactor::FolderJobProgress {
+                tx,
+                kind: crate::app::shell::LockKind::DeleteReview,
+                label: review::DELETE_REVIEW_TITLE,
+            },
             &cancelled,
         )?;
         if entries.iter().any(|entry| !index.contains_tag(&entry.key)) {

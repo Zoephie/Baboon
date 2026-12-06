@@ -124,13 +124,11 @@ pub(in crate::app) fn run(
     source: PathBuf,
     destination: PathBuf,
     moving: bool,
-    kind: LockKind,
-    label: &str,
+    report: FolderJobProgress<'_>,
     context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     // What `run_many_in` does for a batch that is not an item review.
-    run_batch(snapshot, &[(source, destination)], moving, kind, label, context, tx, BatchMode::Summary)
+    run_batch(snapshot, &[(source, destination)], moving, report, context, BatchMode::Summary)
 }
 
 /// Move or copy every `(source, destination)` in `roots` as one batch.
@@ -138,10 +136,8 @@ pub(in crate::app) fn run_many_in(
     snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
     moving: bool,
-    kind: LockKind,
-    label: &str,
+    report: FolderJobProgress<'_>,
     context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
     // Items picked in the browser: a move is reviewed in the Move Selected
     // Items? window, with the references it fixes; a copy asks only about
     // clashes.
@@ -152,7 +148,7 @@ pub(in crate::app) fn run_many_in(
         (true, false) => BatchMode::ItemsCopy,
         (false, _) => BatchMode::Summary,
     };
-    run_batch(snapshot, roots, moving, kind, label, context, tx, mode)
+    run_batch(snapshot, roots, moving, report, context, mode)
 }
 
 /// How a batch is reviewed before it changes files.
@@ -183,10 +179,8 @@ pub(in crate::app) fn run_renames_in(
         snapshot,
         roots,
         true,
-        LockKind::Folder,
-        "Renaming Items",
+        FolderJobProgress { tx, kind: LockKind::Folder, label: "Renaming Items" },
         context,
-        tx,
         BatchMode::Renaming { same_folder: true },
     )
 }
@@ -198,20 +192,16 @@ pub(in crate::app) fn run_reviewed_move(
     snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
-    kind: LockKind,
-    label: &str,
+    report: FolderJobProgress<'_>,
     context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     let same_folder = source.parent() == destination.parent();
     run_batch(
         snapshot,
         &[(source, destination)],
         true,
-        kind,
-        label,
+        report,
         context,
-        tx,
         BatchMode::Renaming { same_folder },
     )
 }
@@ -396,11 +386,10 @@ fn moving_referrers(
 fn reference_fingerprints(
     all_before: &[TagEntry],
     referrers: &HashSet<String>,
-    kind: LockKind,
-    label: &str,
-    tx: &Sender<WorkerMessage>,
+    report: FolderJobProgress<'_>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<(PathBuf, bool, disk::Fingerprint)>, String> {
+    let FolderJobProgress { tx, kind, label } = report;
     all_before
         .iter()
         .enumerate()
@@ -438,12 +427,11 @@ fn run_batch(
     snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
     moving: bool,
-    kind: LockKind,
-    label: &str,
+    report: FolderJobProgress<'_>,
     context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
     mode: BatchMode,
 ) -> Result<FolderRefactorFinished, String> {
+    let FolderJobProgress { tx, kind, label } = report;
     let RefactorSnapshot {
         root,
         names,
@@ -507,9 +495,7 @@ fn run_batch(
                 names,
                 &previous_entries,
                 previous_index.take(),
-                kind,
-                label,
-                tx,
+                report,
                 &cancelled,
             )?;
         if moving {
@@ -535,7 +521,7 @@ fn run_batch(
         let reference_files = if renaming {
             Vec::new()
         } else {
-            reference_fingerprints(&all_before, &referrers, kind, label, tx, &cancelled)?
+            reference_fingerprints(&all_before, &referrers, report, &cancelled)?
         };
         let plan = batch.review(&inventory, &all_before, &index, &referrers, rebuilt.take())?;
         let check = batch.revalidate(&inventory, &plan, &all_before, &reference_files)?;
@@ -902,9 +888,7 @@ impl Batch<'_> {
                 &rewrite_entries,
                 &rewrites,
                 schema.as_deref(),
-                tx,
-                kind,
-                label,
+                FolderJobProgress { tx, kind, label },
                 &mut transaction,
             )?;
             // Script paths, in the same transaction: a script that can't be
@@ -1120,11 +1104,10 @@ fn rewrite_transactional(
     entries: &[TagEntry],
     rewrites: &HashMap<(u32, String), String>,
     schema: Option<&Path>,
-    tx: &Sender<WorkerMessage>,
-    kind: LockKind,
-    label: &str,
+    report: FolderJobProgress<'_>,
     transaction: &mut Transaction,
 ) -> Result<refactor::ReferenceRewriteResult, String> {
+    let FolderJobProgress { tx, kind, label } = report;
     let mut result = refactor::ReferenceRewriteResult::default();
     let needles = rewrite_reference_needles(rewrites);
     if needles.is_empty() {
@@ -1309,14 +1292,12 @@ mod tests {
             kit.path("objects/props"),
             outside.clone(),
             false,
-            LockKind::Folder,
-            "Copying props",
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Copying props" },
             &MergeContext {
                 recovery: Err("no recovery needed".into()),
                 control: Arc::new(MergeControl::default()),
                 data: None,
             },
-            &tx,
         )
         .err()
         .expect("refused");
@@ -1350,8 +1331,7 @@ mod tests {
             kit.path("objects/props"),
             kit.path("levels/props"),
             moving,
-            LockKind::Folder,
-            "Merging props",
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Merging props" },
             &MergeContext {
                 recovery: Ok((
                     kit.base.join("recovery"),
@@ -1366,7 +1346,6 @@ mod tests {
                 control: Arc::new(MergeControl::default()),
                 data: None,
             },
-            &tx,
         );
         drop(tx);
         responder.join().unwrap();
@@ -1550,10 +1529,8 @@ mod tests {
             },
             &[(kit.path("objects/props"), kit.path("moved/props"))],
             true,
-            LockKind::Folder,
-            "Moving Items",
+            FolderJobProgress { tx: &tx, kind: LockKind::Folder, label: "Moving Items" },
             &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game_id()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
-            &tx,
             true,
         );
         drop(tx);
