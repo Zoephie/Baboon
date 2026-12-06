@@ -541,7 +541,8 @@ mod tests {
         index.set_tag_dependencies(
             key.clone(),
             vec![
-                DependencyRef { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "B".to_owned() },
+                // A `.model` is the `hlmt` group (`mode` is a render model).
+                DependencyRef { group_tag: u32::from_be_bytes(*b"hlmt"), rel_path: "B".to_owned() },
                 DependencyRef { group_tag: u32::from_be_bytes(*b"jmad"), rel_path: "b".to_owned() },
             ],
         );
