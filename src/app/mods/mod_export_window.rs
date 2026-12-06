@@ -626,11 +626,8 @@ impl Dialog for ModExportDialog {
         let mut name_edit = dialog.name.clone();
 
         let review_only = dialog.review_only;
-        egui::Window::new(if review_only {
-            "Unexported changes"
-        } else {
-            "Export Mod"
-        })
+        let title = if review_only { "Unexported changes" } else { "Export Mod" };
+        WindowHeader::new(title).icon(ButtonIcon::HaloMods).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("mod_export"))
             .collapsible(false)
             .resizable(true)
@@ -642,11 +639,8 @@ impl Dialog for ModExportDialog {
             // the review -- the one dialog a reader wants to slide aside to look
             // at the tag underneath -- could be resized but never moved.
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, if review_only { "Unexported changes" } else { "Export Mod" }, ButtonIcon::HaloMods, &mut open);
-                ui.add_space(8.0);
+            .default_pos(ctx.content_rect().center()),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(

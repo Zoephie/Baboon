@@ -30,16 +30,13 @@ impl Dialog for ExtractTargetPrompt {
         let mut open = true;
         let mut extract = false;
         let mut cancel = false;
-        egui::Window::new(title)
+        WindowHeader::new(title).icon(ButtonIcon::Export).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("extract_target"))
             .default_width(window_width(ctx, 520.0))
             .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::Export, &mut open);
-                ui.add_space(8.0);
+            .collapsible(false),
+            |ui| {
                 ui.label(
                     RichText::new(native_display_path(&state.display_path))
                         .color(text_dark())

@@ -487,15 +487,13 @@ impl Dialog for BlockConfirm {
         let confirm_label = confirm.confirm_label.clone();
         let mut do_apply = false;
         let mut do_cancel = false;
-        egui::Window::new("Confirm")
+        WindowHeader::new("Confirm").show(ctx, |window| window
             .id(egui::Id::unique("editor_confirm_window"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .title_bar(false).default_width(window_width(ctx, 420.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_window_header_without_close(ui, "Confirm");
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 420.0)),
+            |ui| {
                 ui.label(RichText::new(message).color(text_dark()));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

@@ -61,6 +61,138 @@ pub(in crate::app) fn draw_tabbed_window_header(
     help_clicked
 }
 
+/// A pop-out window's header, stated once: the title (and the window's title,
+/// when [`WindowHeader::show`] builds the window), its icon, the buttons
+/// beside it and the gap below. Every window header in the app is drawn
+/// through this.
+///
+/// [`WindowHeader::show`] builds the window as well, without egui's title bar;
+/// [`WindowHeader::draw`] draws only the header, for windows built some other
+/// way (a [`egui::Modal`], an [`egui::Area`], a window shared with other code).
+pub(in crate::app) struct WindowHeader<'a> {
+    title: &'a str,
+    window_title: Option<&'a str>,
+    icon: Option<ButtonIcon>,
+    close: Option<&'a mut bool>,
+    help: Option<(&'a str, egui::Id)>,
+    toggle: Option<(&'a str, ButtonIcon, &'a mut bool)>,
+    margin: Option<egui::Margin>,
+    width: Option<f32>,
+    gap: Option<f32>,
+}
+
+/// What [`WindowHeader::show`] returns: whether the header's About button was
+/// clicked, and the window's own response.
+pub(in crate::app) struct HeaderWindowResponse<R> {
+    pub(in crate::app) help: bool,
+    pub(in crate::app) window: Option<egui::InnerResponse<Option<R>>>,
+}
+
+/// The space below a window header, before the window's body.
+pub(in crate::app) const WINDOW_HEADER_GAP: f32 = 8.0;
+
+impl<'a> WindowHeader<'a> {
+    /// A header titled `title`, without an icon or buttons, followed by
+    /// [`WINDOW_HEADER_GAP`].
+    pub(in crate::app) fn new(title: &'a str) -> Self {
+        Self { title, window_title: None, icon: None, close: None, help: None, toggle: None, margin: None, width: None, gap: Some(WINDOW_HEADER_GAP) }
+    }
+
+    /// Give the window [`WindowHeader::show`] builds its own title, which is
+    /// its accessibility label and, without an explicit id, its id, where
+    /// that is not the header's.
+    pub(in crate::app) fn window_title(mut self, title: &'a str) -> Self {
+        self.window_title = Some(title);
+        self
+    }
+
+    /// Paint `icon` before the title; the two are centred together.
+    pub(in crate::app) fn icon(mut self, icon: ButtonIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Add Close, which clears `open` when clicked. A window without it closes
+    /// from its own footer.
+    pub(in crate::app) fn close(mut self, open: &'a mut bool) -> Self {
+        self.close = Some(open);
+        self
+    }
+
+    /// Add an About button with `tooltip`, sensed as `id`, beside Close (or in
+    /// its place when there is no Close).
+    pub(in crate::app) fn help(mut self, tooltip: &'a str, id: egui::Id) -> Self {
+        self.help = Some((tooltip, id));
+        self
+    }
+
+    /// Add a toggle beside Close: `icon`, filled with the accent while `on`,
+    /// flips `on` when clicked.
+    pub(in crate::app) fn toggle(mut self, tooltip: &'a str, icon: ButtonIcon, on: &'a mut bool) -> Self {
+        self.toggle = Some((tooltip, icon, on));
+        self
+    }
+
+    /// Set the content width to `width` before the header, so the header
+    /// spans it.
+    pub(in crate::app) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The window's frame has `margin` as its inner margin, not the style's
+    /// window margin: the header's band reaches out through `margin` instead.
+    /// Sets `ui`'s window margin for the rest of the window.
+    pub(in crate::app) fn margin(mut self, margin: egui::Margin) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    /// Leave `gap` points below the header instead of [`WINDOW_HEADER_GAP`].
+    pub(in crate::app) fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
+    /// Leave no space below the header beyond the item spacing.
+    pub(in crate::app) fn no_gap(mut self) -> Self {
+        self.gap = None;
+        self
+    }
+
+    /// Draw the header into `ui`, then its gap. Whether About was clicked.
+    pub(in crate::app) fn draw(self, ui: &mut Ui) -> bool {
+        if let Some(margin) = self.margin {
+            ui.spacing_mut().window_margin = margin;
+        }
+        if let Some(width) = self.width {
+            ui.set_width(width);
+        }
+        let help = draw_icon_window_header_impl(ui, self.title, self.icon, self.close, self.help, self.toggle);
+        if let Some(gap) = self.gap {
+            ui.add_space(gap);
+        }
+        help
+    }
+
+    /// Show a window titled with the header's title and without egui's title
+    /// bar: `window` sets the rest of it up (id, size, anchor), and `body`
+    /// draws below the header.
+    pub(in crate::app) fn show<'w, R>(
+        self,
+        ctx: &egui::Context,
+        window: impl FnOnce(egui::Window<'w>) -> egui::Window<'w>,
+        body: impl FnOnce(&mut Ui) -> R,
+    ) -> HeaderWindowResponse<R> {
+        let mut help = false;
+        let shown = window(egui::Window::new(self.window_title.unwrap_or(self.title))).title_bar(false).show(ctx, |ui| {
+            help = self.draw(ui);
+            body(ui)
+        });
+        HeaderWindowResponse { help, window: shown }
+    }
+}
+
 /// A centred, fixed-size confirmation window: no title bar, `title` in its
 /// icon header, then `body`. `id` is the window's [`egui::Id::unique`] salt and
 /// `width` its content width before [`window_width`]. Returns `false` once the
@@ -74,82 +206,19 @@ pub(in crate::app) fn confirm_window(
     body: impl FnOnce(&mut Ui),
 ) -> bool {
     let mut open = true;
-    egui::Window::new(title)
-        .id(egui::Id::unique(id))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(window_width(ctx, width))
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .title_bar(false)
-        .show(ctx, |ui| {
-            draw_icon_window_header(ui, title, icon, &mut open);
-            ui.add_space(8.0);
-            body(ui);
-        });
+    WindowHeader::new(title).icon(icon).close(&mut open).show(
+        ctx,
+        |window| {
+            window
+                .id(egui::Id::unique(id))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(window_width(ctx, width))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        },
+        body,
+    );
     open
-}
-
-pub(in crate::app) fn draw_icon_window_header(
-    ui: &mut Ui,
-    title: &str,
-    icon: ButtonIcon,
-    open: &mut bool,
-) {
-    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), None, None);
-}
-
-/// [`draw_icon_window_header`] for a window whose title needs no icon.
-pub(in crate::app) fn draw_window_header(ui: &mut Ui, title: &str, open: &mut bool) {
-    draw_icon_window_header_impl(ui, title, None, Some(open), None, None);
-}
-
-/// [`draw_window_header`] without Close, for windows that close from their
-/// own footer.
-pub(in crate::app) fn draw_window_header_without_close(ui: &mut Ui, title: &str) {
-    draw_icon_window_header_impl(ui, title, None, None, None, None);
-}
-
-/// [`draw_icon_window_header`] with a toggle beside Close: `icon`, filled
-/// with the accent while `on`, flips `on` when clicked.
-pub(in crate::app) fn draw_icon_window_header_with_toggle(
-    ui: &mut Ui,
-    title: &str,
-    icon: ButtonIcon,
-    open: &mut bool,
-    toggle: (&str, ButtonIcon, &mut bool),
-) {
-    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), None, Some(toggle));
-}
-
-/// [`draw_icon_window_header`] with an About button beside Close, like the
-/// tabbed headers. Whether About was clicked.
-pub(in crate::app) fn draw_icon_window_header_with_help(
-    ui: &mut Ui,
-    title: &str,
-    icon: ButtonIcon,
-    open: &mut bool,
-    help: (&str, egui::Id),
-) -> bool {
-    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), Some(help), None)
-}
-
-/// A header with an About button but no Close, for windows that close from
-/// their own footer.
-pub(in crate::app) fn draw_icon_window_header_with_help_only(
-    ui: &mut Ui,
-    title: &str,
-    icon: ButtonIcon,
-    help: (&str, egui::Id),
-) -> bool {
-    draw_icon_window_header_impl(ui, title, Some(icon), None, Some(help), None)
-}
-
-pub(in crate::app) fn draw_icon_window_header_without_close(
-    ui: &mut Ui,
-    title: &str,
-    icon: ButtonIcon,
-) {
-    draw_icon_window_header_impl(ui, title, Some(icon), None, None, None);
 }
 
 fn window_headers_id() -> egui::Id {
@@ -342,7 +411,7 @@ mod tests {
         crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             egui::Window::new("Measured").title_bar(false).show(ui.ctx(), |ui| {
                 let top = ui.cursor().min.y;
-                draw_icon_window_header_without_close(ui, "Measured", ButtonIcon::Recent);
+                WindowHeader::new("Measured").icon(ButtonIcon::Recent).no_gap().draw(ui);
                 taken = ui.cursor().min.y - top - ui.spacing().item_spacing.y;
             });
         });
@@ -375,7 +444,7 @@ mod tests {
                         .default_pos(egui::pos2(100.0, 100.0))
                         .default_size(Vec2::new(400.0, 300.0))
                         .show(ui.ctx(), |ui| {
-                            draw_icon_window_header(ui, "Dragged", ButtonIcon::Find, &mut open);
+                            WindowHeader::new("Dragged").icon(ButtonIcon::Find).close(&mut open).no_gap().draw(ui);
                             ui.allocate_space(Vec2::new(380.0, 240.0));
                         })
                         .unwrap()
@@ -430,7 +499,7 @@ mod tests {
                 if show {
                     let mut open = true;
                     egui::Window::new("Closing").title_bar(false).show(ui.ctx(), |ui| {
-                        draw_icon_window_header(ui, "Closing", ButtonIcon::Find, &mut open);
+                        WindowHeader::new("Closing").icon(ButtonIcon::Find).close(&mut open).no_gap().draw(ui);
                     });
                 }
             });
@@ -445,5 +514,83 @@ mod tests {
         assert_eq!(headers(), 1);
         frame(false);
         assert_eq!(headers(), 0, "the closed window's header is still noted");
+    }
+
+    /// A window [`WindowHeader::show`] builds has the header and then
+    /// [`WINDOW_HEADER_GAP`] above its body, as the windows did by hand; a
+    /// header told to leave no gap (the disagreeing case) puts the body
+    /// exactly that much higher.
+    #[test]
+    fn a_header_window_leaves_its_gap_above_the_body() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        // The body's start below the content's top edge.
+        let measure = |header: WindowHeader<'_>| {
+            let (mut header, mut offset) = (Some(header), f32::NAN);
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let Some(header) = header.take() else { return };
+                header.show(ui.ctx(), |window| window.id(egui::Id::unique("gap_measure")), |ui| {
+                    offset = ui.cursor().min.y - ui.max_rect().min.y;
+                });
+            });
+            offset
+        };
+        let spacing = ctx.global_style().spacing.item_spacing.y;
+        let with_gap = measure(WindowHeader::new("Gap").icon(ButtonIcon::Find));
+        let without = measure(WindowHeader::new("Gap").icon(ButtonIcon::Find).no_gap());
+        assert_eq!(without, WINDOW_HEADER_HEIGHT + spacing, "the header's own height and spacing");
+        assert_eq!(with_gap - without, WINDOW_HEADER_GAP, "the gap below the header");
+    }
+
+    /// [`WindowHeader::show`] names the window with the header's title, so a
+    /// window without an id is the one its title makes, and
+    /// [`WindowHeader::window_title`] names it otherwise.
+    #[test]
+    fn a_header_window_is_named_by_its_title_unless_given_its_own() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            WindowHeader::new("Header Only").show(ui.ctx(), |window| window, |_| {});
+            WindowHeader::new("Shown Header").window_title("Own Window Title").show(ui.ctx(), |window| window, |_| {});
+        });
+        let area = |title: &str| ctx.memory(|memory| memory.area_rect(egui::Id::unique(title)).is_some());
+        assert!(area("Header Only"), "a header's title names its window");
+        assert!(area("Own Window Title"), "the window's own title names it");
+        assert!(!area("Shown Header"), "the header's title named a window given its own");
+    }
+
+    /// Every window that hides egui's title bar draws its header through
+    /// [`WindowHeader::show`], which hides it, rather than repeating the
+    /// title and the builder calls. The files listed draw a header some
+    /// other way: from a body shared with their tests, or a header of their
+    /// own (Find's tabs, Tool Commands' bar, the Function Editor's header
+    /// painted after its content width is known).
+    #[test]
+    fn windows_hide_the_title_bar_only_through_the_header_builder() {
+        const OWN_HEADERS: &[&str] = &[
+            "ui_kit/window_header.rs",
+            "search/find_window.rs",
+            "kits/tool_commands_window.rs",
+            "editor/function_editor/mod.rs",
+            "shell/settings.rs",
+            "shell/theme_editor.rs",
+            "tag_ops/rename_tag_window.rs",
+            "tag_ops/loose_folder_rename_window.rs",
+        ];
+        let offenders: Vec<String> = crate::app::source_scan::app_product_sources()
+            .into_iter()
+            .filter(|(rel, code)| code.contains(".title_bar(false)") && !OWN_HEADERS.contains(&rel.as_str()))
+            .map(|(rel, _)| rel)
+            .collect();
+        assert!(offenders.is_empty(), "windows hiding the title bar by hand: {offenders:?}");
+        let listed_without_cause: Vec<&&str> = OWN_HEADERS
+            .iter()
+            .filter(|rel| {
+                !crate::app::source_scan::app_product_sources()
+                    .iter()
+                    .any(|(path, code)| path == **rel && code.contains(".title_bar(false)"))
+            })
+            .collect();
+        assert!(listed_without_cause.is_empty(), "listed but no longer hiding a title bar: {listed_without_cause:?}");
     }
 }

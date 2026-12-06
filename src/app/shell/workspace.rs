@@ -747,17 +747,14 @@ impl Dialog for IndexingNotice {
         {
             let mut open = true;
             let mut hide_notice = false;
-            egui::Window::new("Indexing")
+            WindowHeader::new("Indexing").icon(ButtonIcon::Search).close(&mut open)
+                .width(window_width(ctx, 420.0)).gap(12.0).show(ctx, |window| window
                 .id(egui::Id::unique("indexing_notice_window"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .title_bar(false)
-                .frame(Frame::window(&ctx.global_style()))
-                .show(ctx, |ui| {
-                    ui.set_width(window_width(ctx, 420.0));
-                    crate::app::search::draw_icon_window_header(ui, "Indexing", ButtonIcon::Search, &mut open);
-                    ui.add_space(12.0);
+                .frame(Frame::window(&ctx.global_style())),
+                |ui| {
                     ui.label("Please wait until indexing is completed for best compatibility.");
                     ui.add_space(8.0);
                     if cx.model.kits[cx.model.active].scanning_entries {
@@ -1035,8 +1032,7 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                 Frame::window(&ctx.global_style()).show(ui, |ui| {
                     ui.set_width(panel.width());
                     let (title, icon, note) = folder_lock_presentation(progress);
-                    crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
-                    ui.add_space(4.0);
+                    WindowHeader::new(title).icon(icon).gap(4.0).draw(ui);
                     ui.add(folder_refactor_bar(progress).text(RichText::new(&progress.phase).color(text_dark())));
                     ui.add_space(4.0);
                     ui.label(

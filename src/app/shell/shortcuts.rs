@@ -629,10 +629,8 @@ impl AddShortcutDialog {
             .frame(egui::Frame::window(&cx.egui.global_style()).inner_margin(margin))
             .show(cx.egui, |ui| {
                 // The custom header extends through the frame's actual padding.
-                ui.spacing_mut().window_margin = margin;
-                ui.set_width(window_width(cx.egui, 540.0));
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Pin);
-                ui.add_space(12.0);
+                WindowHeader::new(title).icon(ButtonIcon::Pin).margin(margin)
+                    .width(window_width(cx.egui, 540.0)).gap(12.0).draw(ui);
                 ui.label(message);
                 ui.add_space(8.0);
                 ui.label("Copies you keep will become local. New Editing Kit profiles won’t inherit this global setup.");
@@ -748,19 +746,15 @@ impl Dialog for AddShortcutDialog {
             top: 0,
             bottom: 0,
         };
-        let _window = egui::Window::new(title)
+        let _window = WindowHeader::new(title).icon(ButtonIcon::Pin).margin(margin).show(ctx, |window| window
             .id(egui::Id::unique("add_shortcut_dialog"))
             .constrain_to(window_work_area(ctx))
-            .title_bar(false)
             .collapsible(false)
             .auto_sized()
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(margin))
             .default_width(window_width(ctx, 580.0))
-            .max_width(window_width(ctx, 580.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().window_margin = margin;
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Pin);
-                ui.add_space(8.0);
+            .max_width(window_width(ctx, 580.0)),
+            |ui| {
                 // Only a path that names an app gets its icon looked up: each
                 // lookup is a native call and a texture upload, and every
                 // prefix typed on the way (`/Applications`) would otherwise
@@ -881,7 +875,7 @@ impl Dialog for AddShortcutDialog {
                 // side and bottom margins.
                 let footer = footer.response.rect + margin;
                 (banner, footer)
-            });
+            }).window;
         #[cfg(test)]
         if let Some(window) = _window
             && let Some((banner, footer)) = window.inner {

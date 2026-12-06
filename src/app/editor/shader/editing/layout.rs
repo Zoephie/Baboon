@@ -286,11 +286,7 @@ pub(super) fn shader_optional_arguments_confirmation(
     let modal = egui::Modal::new(id.with("modal"))
         .frame(egui::Frame::window(ui.style()))
         .show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
-            crate::app::search::draw_icon_window_header_without_close(
-                ui, "Disable Optional Argument?", ButtonIcon::Other,
-            );
-            ui.add_space(12.0);
+            WindowHeader::new("Disable Optional Argument?").icon(ButtonIcon::Other).width(420.0).gap(12.0).draw(ui);
             ui.label(format!(
                 "Disabling '{label}' on '{row_label}' will remove its saved value and any animation. \
                  Enabling it again will start from the default."

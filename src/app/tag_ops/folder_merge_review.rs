@@ -274,7 +274,7 @@ fn draw_items_review(ui: &mut Ui, ctx: &egui::Context, review: ItemsReview<'_>) 
     } else {
         (DELETE_REVIEW_TITLE, ButtonIcon::Garbage)
     };
-    crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
+    WindowHeader::new(title).icon(icon).no_gap().draw(ui);
     if let ItemsAction::Move { destination } = action {
         draw_folder_band(ui, destination);
     }
@@ -530,9 +530,9 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
                     .map(|go| go.then_some(MergeAnswer { choice: None, apply_remaining: false }));
                 return;
             }
-            ui.set_width(window_width(ctx, 560.0));
-            crate::app::search::draw_icon_window_header_without_close(ui, match &review.kind { ReviewKind::BatchSummary {..} => "Review Selected Items", _ => "Merge Folders" }, ButtonIcon::FolderClosed);
-            ui.add_space(12.0);
+            let title = match &review.kind { ReviewKind::BatchSummary {..} => "Review Selected Items", _ => "Merge Folders" };
+            WindowHeader::new(title).icon(ButtonIcon::FolderClosed)
+                .width(window_width(ctx, 560.0)).gap(12.0).draw(ui);
             ScrollArea::vertical().id_salt("folder_merge_review_scroll")
                 .max_height((window_work_area(ctx).height() - 180.0).max(100.0))
                 .show(ui, |ui| {
@@ -616,12 +616,10 @@ pub(in crate::app) struct SaveBeforeFolderOperation {
 impl Dialog for SaveBeforeFolderOperation {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let mut open = true;
-        egui::Window::new("Save Before Moving or Copying")
+        WindowHeader::new("Save Before Moving or Copying").icon(ButtonIcon::Save).close(&mut open).show(cx.egui, |window| window
             .id(egui::Id::unique("save_before_folder_operation")).resizable(false)
-            .title_bar(false).default_width(window_width(cx.egui, 420.0))
-            .show(cx.egui, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Save Before Moving or Copying", ButtonIcon::Save, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(cx.egui, 420.0)),
+            |ui| {
                 ui.label("Save all unsaved tags in this workspace before checking references and moving or copying folders.");
                 if let Some(error) = &self.error { ui.colored_label(error_text(), error); }
                 if ui.button("Save All and Continue").clicked() { cx.send(TagOpsCommand::SaveBeforeFolderOperation); }

@@ -847,16 +847,13 @@ impl Dialog for ChimpDiscardPrompt {
         let mut save = false;
         let mut cancel = false;
 
-        egui::Window::new("Discard Chimp changes?")
+        WindowHeader::new("Discard Chimp changes?").icon(ButtonIcon::Warning).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("chimp_discard_changes"))
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 520.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Discard Chimp changes?", ButtonIcon::Warning, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO),
+            |ui| {
                 ui.label(
                     RichText::new(if pending_action.is_some() {
                         "The following modified Chimp packages must be saved or discarded before closing."
@@ -984,16 +981,13 @@ impl Dialog for ChimpSaveDialog {
             dialog.mode = ChimpSaveMode::ExportMod;
             dialog.overwrite_acknowledged = false;
         }
-        egui::Window::new("Save Chimp changes")
+        WindowHeader::new("Save Chimp changes").icon(ButtonIcon::Save).show(ctx, |window| window
             .id(chimp_save_window_id(kit))
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 620.0))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header_without_close(ui, "Save Chimp changes", ButtonIcon::Save);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO),
+            |ui| {
                 ui.label(format!(
                     "{} modified Unreal package(s) will be saved together.",
                     dirty_packages.len()

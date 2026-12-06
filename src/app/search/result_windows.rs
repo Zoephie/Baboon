@@ -112,14 +112,11 @@ impl Dialog for QueryResultsWindow {
         let expanded = &self.expanded;
         let occurrences = &self.occurrences;
         let unreadable = &self.unreadable;
-        egui::Window::new(&results.title)
+        WindowHeader::new(&results.title).icon(ButtonIcon::Search).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_query_results"))
-            .default_width(window_width(ctx, 440.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, &results.title, ButtonIcon::Search, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 440.0)),
+            |ui| {
                 if let Some(note) = &results.note {
                     ui.label(RichText::new(note).color(subtle_dark()));
                 }
@@ -375,14 +372,11 @@ impl Dialog for FieldValueSearchWindow {
         let mut open = true;
         let mut do_search = false;
         let mut do_build = false;
-        egui::Window::new("Search Field Values")
+        WindowHeader::new("Search Field Values").icon(ButtonIcon::Search).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("field_value_search"))
-            .default_width(window_width(ctx, 400.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Search Field Values", ButtonIcon::Search, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 400.0)),
+            |ui| {
                 ui.label(
                     RichText::new(
                         "Find tags whose field values contain text — strings, string IDs, tag \

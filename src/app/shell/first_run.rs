@@ -184,16 +184,13 @@ impl Dialog for FirstRunWizardState {
             effects: Vec::new(),
         };
 
-        egui::Window::new("Welcome to Baboon")
+        WindowHeader::new("Welcome to Baboon").icon(ButtonIcon::Home).show(ctx, |window| window
             .id(egui::Id::unique("first_run_wizard"))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
-            .default_width(window_width(ctx, 720.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header_without_close(ui, "Welcome to Baboon", ButtonIcon::Home);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 720.0)),
+            |ui| {
                 match page {
                     FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
                     FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),

@@ -170,7 +170,6 @@ fn draw_block_table(
 ) -> BlockTableAction {
     let mut save = false;
     let mut cancel = false;
-    let mut help = false;
     let mut operation = None;
     let mut drop_move = None;
     let mut clicked_row: Option<(usize, egui::Modifiers)> = None;
@@ -201,18 +200,16 @@ fn draw_block_table(
     let side_margin = window_frame.inner_margin;
     let inset = 2.0 * window_frame.total_margin().left;
     let frame_margin = egui::Margin { left: 0, right: 0, top: side_margin.top, bottom: 0 };
-    let window = egui::Window::new(&title)
+    let shown = WindowHeader::new(&title).icon(ButtonIcon::TableView)
+        .help("About Block Entries", egui::Id::unique("block_table_help"))
+        .margin(frame_margin).no_gap().show(ctx, |window| window
         .id(egui::Id::unique("block_table"))
-        .title_bar(false)
         .collapsible(false)
         .resizable([true, false])
         .frame(window_frame.inner_margin(frame_margin))
         .default_width(480.0)
-        .min_width(420.0)
-        .show(ctx, |ui| {
-            ui.spacing_mut().window_margin = frame_margin;
-            help = crate::app::search::draw_icon_window_header_with_help_only(ui, &title, ButtonIcon::TableView,
-                ("About Block Entries", egui::Id::unique("block_table_help")));
+        .min_width(420.0),
+        |ui| {
             let count = table.rows.len();
             let painter = ui.painter().clone();
             let band_left = ui.max_rect().left();
@@ -452,6 +449,7 @@ fn draw_block_table(
             painter.set(footer_background, egui::epaint::RectShape::filled(
                 footer_rect, rounding, foundation_block_bar()));
         });
+    let (help, window) = (shown.help, shown.window);
     ctx.set_global_style(original_style);
     if let Some(window) = window
         && let Some(pos) = ctx.input(|input| input.pointer.press_origin().filter(|_| input.pointer.any_pressed()))

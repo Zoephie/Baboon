@@ -186,16 +186,13 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
             TagNameOperation::SaveAsOverlay => ButtonIcon::Copy,
             TagNameOperation::Rename => ButtonIcon::Move,
         };
-        egui::Window::new(title)
+        WindowHeader::new(title).icon(icon).close(&mut open).gap(12.0).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("rename_tag"))
-            .title_bar(false)
             .collapsible(false)
             .frame(egui::Frame::window(&ctx.global_style()))
-            .default_width(window_width(ctx, 560.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, title, icon, &mut open);
-                ui.add_space(12.0);
+            .default_width(window_width(ctx, 560.0)),
+            |ui| {
                 ui.label(RichText::new("Current path").color(subtle_dark()).small());
                 ui.label(
                     RichText::new(&state.old_display)

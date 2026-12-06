@@ -954,8 +954,7 @@ fn settings_window_body(
     // Establish the requested height before drawing. Calling set_min_height
     // after drawing adds that height at the current cursor, doubling the body.
     ui.set_min_height(ui.available_height());
-    crate::app::search::draw_icon_window_header(ui, "Settings", ButtonIcon::Settings, open);
-    ui.add_space(8.0);
+    WindowHeader::new("Settings").icon(ButtonIcon::Settings).close(open).draw(ui);
     ScrollArea::horizontal()
         .id_salt("settings_tabs_scroll")
         .max_height(BUTTON_ICON_SIZE + 20.0)
@@ -2258,10 +2257,10 @@ impl Dialog for CustomEditingKitDraft {
                 .game_banner(ctx, Some(self.game))
         });
         let mut actions = EditingKitFormActions::default();
-        egui::Window::new(title)
+        let id = egui::Id::unique(("custom_editing_kit_dialog", self.instance()));
+        WindowHeader::new(title).icon(ButtonIcon::Edit).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
-            .id(egui::Id::unique(("custom_editing_kit_dialog", self.instance())))
-            .title_bar(false)
+            .id(id)
             .collapsible(false)
             .auto_sized()
             .default_width(window_width(ctx, 580.0))
@@ -2271,10 +2270,8 @@ impl Dialog for CustomEditingKitDraft {
                 (ctx.content_rect().height() - 32.0).max(0.0),
                 false,
             ))
-            .scroll([false, true])
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::Edit, &mut open);
-                ui.add_space(8.0);
+            .scroll([false, true]),
+            |ui| {
                 let roots: Vec<_> = (0..cx.model.kits.len()).filter_map(|index| cx.model.loaded_tags_root_for(index)).collect();
                 actions = draw_editing_kit_form(ui, self, texture.as_ref(), &cx.model.prefs.custom_editing_kit_profiles, &roots);
             });
@@ -2326,16 +2323,13 @@ impl Dialog for CustomEditingKitRemoval {
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new("Remove Editing Kit?")
+        WindowHeader::new("Remove Editing Kit?").icon(ButtonIcon::Garbage).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("remove_custom_editing_kit"))
             .collapsible(false)
             .resizable(false)
-            .title_bar(false)
-            .default_width(window_width(ctx, 420.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Remove Editing Kit?", ButtonIcon::Garbage, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 420.0)),
+            |ui| {
                 ui.label(format!(
                     "Remove “{}” from Baboon? Its editing-kit files will not be deleted.",
                     self.name

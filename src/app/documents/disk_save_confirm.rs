@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RowIcon, draw_item_row, padded_body};
-use crate::app::search::draw_icon_window_header_without_close;
 
 /// Save stopped because `key`'s file changed since it was opened. Usually
 /// under unsaved edits, but Save on a clean tag stops too.
@@ -54,9 +53,8 @@ impl Dialog for DiskSaveConfirm {
         let response = egui::Modal::new(egui::Id::unique("disk_save_confirm"))
             .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
-                ui.set_width(window_width(ctx, 480.0));
-                draw_icon_window_header_without_close(ui, "Tag Changed on Disk", ButtonIcon::Warning);
-                ui.add_space(12.0);
+                WindowHeader::new("Tag Changed on Disk").icon(ButtonIcon::Warning)
+                    .width(window_width(ctx, 480.0)).gap(12.0).draw(ui);
                 padded_body(ui, |ui| {
                     draw_item_row(ui, RowIcon::Tag(Some(self.group_tag)), game, &self.display_path, ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);

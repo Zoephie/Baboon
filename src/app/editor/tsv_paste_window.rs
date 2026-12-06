@@ -27,14 +27,12 @@ impl Dialog for TsvPasteState {
         let mut do_apply = false;
         {
             let paste = &mut *self;
-            egui::Window::new(format!("Update Entries from TSV → {}", paste.block_label))
+            let title = format!("Update Entries from TSV → {}", paste.block_label);
+            WindowHeader::new(&title).icon(ButtonIcon::TableView).close(&mut open).show(ctx, |window| window
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("tsv_paste"))
-                .default_width(window_width(ctx, 560.0))
-                .title_bar(false)
-                .show(ctx, |ui| {
-                    crate::app::search::draw_icon_window_header(ui, &format!("Update Entries from TSV → {}", paste.block_label), ButtonIcon::TableView, &mut open);
-                    ui.add_space(8.0);
+                .default_width(window_width(ctx, 560.0)),
+                |ui| {
                     ui.label(
                         RichText::new(format!(
                             "Paste tab-separated rows (first row = field names) to update \

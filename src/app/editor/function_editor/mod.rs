@@ -156,9 +156,7 @@ pub(in crate::app) fn draw_function_popup(
             let rounding = &mut header_ui.visuals_mut().window_corner_radius;
             rounding.nw = rounding.nw.saturating_sub(border);
             rounding.ne = rounding.ne.saturating_sub(border);
-            crate::app::search::draw_icon_window_header_without_close(
-                &mut header_ui, &window_title, ButtonIcon::Function,
-            );
+            WindowHeader::new(&window_title).icon(ButtonIcon::Function).no_gap().draw(&mut header_ui);
         });
 
     // Commit edits only when OK is pressed. Live-writing while a modal is

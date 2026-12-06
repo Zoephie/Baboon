@@ -16,9 +16,6 @@ pub(in crate::app) mod find;
 pub(in crate::app) use find::*;
 pub(in crate::app) mod find_window;
 pub(in crate::app) use find_window::FindWindow;
-pub(in crate::app) use crate::app::ui_kit::window_header::{
-    draw_icon_window_header, draw_window_header, draw_window_header_without_close, draw_icon_window_header_with_help, draw_icon_window_header_with_help_only, draw_icon_window_header_with_toggle, draw_icon_window_header_without_close,
-};
 pub(in crate::app) mod find_state;
 pub(in crate::app) use find_state::*;
 mod string_find;

@@ -645,22 +645,15 @@ impl Dialog for TagDiffState {
         let had_results = state.results.is_some();
         let mut older_commits: Option<(usize, PathBuf)> = None;
         let mut selection_changed = false;
-        let mut help = false;
-        egui::Window::new("Compare Tags")
+        let help = WindowHeader::new("Compare Tags").icon(ButtonIcon::Compare).close(&mut open)
+            .help("About Comparing Tags", egui::Id::unique("tag_diff_help")).no_gap()
+            .show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_diff_window"))
-            .title_bar(false)
             .collapsible(false)
             .default_width(window_width(ctx, 620.0))
-            .resizable(true)
-            .show(ctx, |ui| {
-                help = crate::app::search::draw_icon_window_header_with_help(
-                    ui,
-                    "Compare Tags",
-                    ButtonIcon::Compare,
-                    &mut open,
-                    ("About Comparing Tags", egui::Id::unique("tag_diff_help")),
-                );
+            .resizable(true),
+            |ui| {
                 // The tag being compared, on the band the Content Explorer
                 // shows its tag on: its path in the kit, or the file's.
                 let current = match file_key_path(&state.a_key) {
@@ -1097,7 +1090,7 @@ impl Dialog for TagDiffState {
                         Some(460.0),
                     );
                 }
-            });
+            }).help;
 
         if browse
             && let Some(group) = group {

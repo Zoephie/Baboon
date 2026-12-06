@@ -13,16 +13,13 @@ impl Dialog for PendingImport {
         let label = cx.model.tag_path_label(&pending.target_key);
         let mut discard = false;
         let mut cancel = false;
-        egui::Window::new("Discard unsaved changes?")
+        WindowHeader::new("Discard unsaved changes?").icon(ButtonIcon::Warning).show(ctx, |window| window
             .id(egui::Id::unique("import_discard_confirm"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .default_width(window_width(ctx, 420.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header_without_close(ui, "Discard unsaved changes?", ButtonIcon::Warning);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 420.0)),
+            |ui| {
                 ui.label(format!(
                     "{label} has unsaved edits. Replace it with the imported tag?"
                 ));
@@ -60,16 +57,13 @@ impl Dialog for ImportTagDialog {
         // Set to the source profile when the user asks what this conversion
         // will cost; opens the compatibility sheet pre-aimed at the answer.
         let mut show_compat: Option<GameId> = None;
-        egui::Window::new("Import Tag")
+        WindowHeader::new("Import Tag").icon(ButtonIcon::Import).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("import_tag_dialog"))
             .collapsible(false)
             .resizable(false)
-            .default_width(window_width(ctx, 560.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Import Tag", ButtonIcon::Import, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 560.0)),
+            |ui| {
                 let dialog = &mut *self;
 
                 ui.horizontal(|ui| {

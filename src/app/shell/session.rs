@@ -1157,16 +1157,14 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
     };
 
     let mut action = LastOpenedWindowsAction::None;
-    egui::Window::new("Restore Last Opened Windows")
+    WindowHeader::new("Restore Last Opened Windows").icon(ButtonIcon::Recent).no_gap().show(ctx, |window| window
         .id(egui::Id::unique("last_opened_windows"))
         .collapsible(false)
         .resizable([true, false])
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .default_width(520.0)
-        .min_width(420.0)
-        .title_bar(false)
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header_without_close(ui, "Restore Last Opened Windows", ButtonIcon::Recent);
+        .min_width(420.0),
+        |ui| {
             Frame::NONE
                 .inner_margin(egui::Margin { left: 22, right: 8, top: 4, bottom: 8 })
                 .show(ui, |ui| {

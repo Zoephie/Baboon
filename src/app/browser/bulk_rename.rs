@@ -641,14 +641,10 @@ impl Dialog for BulkRenameDialog {
         let modal = egui::Modal::new(egui::Id::unique("bulk_rename_items"))
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
-                ui.set_width(window_width(cx.egui, 880.0));
-                if crate::app::search::draw_icon_window_header_with_help(
-                    ui,
-                    "Bulk Rename",
-                    ButtonIcon::Rename,
-                    &mut open,
-                    ("About Renaming", egui::Id::unique("bulk_rename_about")),
-                ) {
+                if WindowHeader::new("Bulk Rename").icon(ButtonIcon::Rename).close(&mut open)
+                    .help("About Renaming", egui::Id::unique("bulk_rename_about"))
+                    .width(window_width(cx.egui, 880.0)).no_gap().draw(ui)
+                {
                     cx.send(crate::app::help::HelpCommand::ShowDocSection(
                         crate::app::help::RENAMING_HELP_SECTION,
                     ));

@@ -386,16 +386,13 @@ impl Dialog for PokeDialog {
         let mut open = true;
         let mut confirm = false;
         let mut close = false;
-        egui::Window::new("Poke Current Tag")
+        WindowHeader::new("Poke Current Tag").icon(ButtonIcon::Poke).close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("poke_current_tag"))
             .constrain_to(window_work_area(ctx))
             .collapsible(false)
             .resizable(true)
-            .default_width(window_width(ctx, 620.0))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Poke Current Tag", ButtonIcon::Poke, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(ctx, 620.0)),
+            |ui| {
                 match &dialog.state {
                     PokeDialogState::Scanning => {
                         ui.horizontal(|ui| {

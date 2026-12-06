@@ -90,9 +90,8 @@ impl Dialog for DeleteFolderConfirm {
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
                 use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RowIcon, draw_item_row, draw_references_box, missing_references_title, references_box_height};
-                ui.set_width(window_width(cx.egui, 480.0));
-                crate::app::search::draw_icon_window_header_without_close(ui, "Delete Folder?", ButtonIcon::Garbage);
-                ui.add_space(12.0);
+                WindowHeader::new("Delete Folder?").icon(ButtonIcon::Garbage)
+                    .width(window_width(cx.egui, 480.0)).gap(12.0).draw(ui);
                 crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
                     draw_item_row(ui, RowIcon::Folder, game, &tag_path::relative_tag_path(&self.relative), ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);

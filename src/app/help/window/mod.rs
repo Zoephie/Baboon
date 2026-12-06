@@ -63,18 +63,16 @@ impl Dialog for HelpWindow {
         if self.above_dialogs && !ctx.memory(|memory| memory.is_above_modal_layer(layer)) {
             ctx.move_to_top(layer);
         }
-        egui::Window::new("Baboon Help")
+        WindowHeader::new("Baboon Help").icon(ButtonIcon::About).close(&mut open).no_gap().show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(id)
             .order(order)
-            .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .constrain(true)
             .default_size(window_size(ctx, Vec2::new(780.0, 560.0), true))
-            .min_size(window_size(ctx, Vec2::new(520.0, 360.0), true))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Baboon Help", ButtonIcon::About, &mut open);
+            .min_size(window_size(ctx, Vec2::new(520.0, 360.0), true)),
+            |ui| {
                 // The view tabs Tag Fields and Model Preview use, text only;
                 // they scroll sideways when the window is narrower than them.
                 ScrollArea::horizontal()

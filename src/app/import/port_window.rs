@@ -61,29 +61,22 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let ctx = cx.egui;
     let mut open = true;
     let mut action = None;
-    let mut help = false;
     let mut destination_focused = false;
     let running = dialog.running || dialog.copy.applying;
     let busy = running || dialog.copy.fixing || dialog.copy.deciding;
     let game = Some(dialog.target_game);
     // The window moves only by its header, as every pop-out window does.
     let window_id = egui::Id::unique("port_tags");
-    let window = egui::Window::new("Port Tags")
+    let help = WindowHeader::new("Port Tags").icon(ButtonIcon::Port).close(&mut open)
+        .help("About Porting Tags", egui::Id::unique("port_tags_about")).no_gap()
+        .show(ctx, |window| window
         .constrain_to(window_work_area(ctx))
         .id(window_id)
-        .title_bar(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 860.0))
         .default_height(window_work_area(ctx).height().min(640.0))
-        .resizable([true, true]);
-    window.show(ctx, |ui| {
-        help = crate::app::search::draw_icon_window_header_with_help(
-            ui,
-            "Port Tags",
-            ButtonIcon::Port,
-            &mut open,
-            ("About Porting Tags", egui::Id::unique("port_tags_about")),
-        );
+        .resizable([true, true]),
+        |ui| {
         // The footer's height last time.
         let footer_id = egui::Id::unique("port_tags_footer_room");
         let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(52.0);
@@ -145,7 +138,7 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
         let room = ui.min_rect().bottom() - top;
         ui.data_mut(|data| data.insert_temp(footer_id, room));
-    });
+    }).help;
     if dialog.copy.deciding {
         decide_for_each(ctx, dialog, game, &mut action);
     }
@@ -2146,21 +2139,15 @@ fn show_ported(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let busy = dialog.copy.fixing;
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Tags Ported")
+    WindowHeader::new(if undone { "Port Undone" } else { "Tags Ported" }).window_title("Tags Ported")
+        .icon(ButtonIcon::Port).close(&mut open).no_gap().show(ctx, |window| window
         .id(egui::Id::unique("port_tags_done"))
-        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 480.0))
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header(
-                ui,
-                if undone { "Port Undone" } else { "Tags Ported" },
-                ButtonIcon::Port,
-                &mut open,
-            );
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+        |ui| {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
                 .show(ui, |ui| {
@@ -2359,13 +2346,9 @@ fn decide_for_each(
     let modal = egui::Modal::new(egui::Id::unique("port_tags_decide"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
-            ui.set_width(window_width(ctx, 560.0));
-            crate::app::search::draw_icon_window_header_without_close(
-                ui,
-                &format!("Conflict {} of {total}", total + 1 - left),
-                ButtonIcon::Port,
-            );
-            ui.add_space(12.0);
+            let title = format!("Conflict {} of {total}", total + 1 - left);
+            WindowHeader::new(&title).icon(ButtonIcon::Port)
+                .width(window_width(ctx, 560.0)).gap(12.0).draw(ui);
             ui.label("This is already in the place you're porting to.");
             ui.add_space(4.0);
             draw_item_row(ui, icon, game, &path, ROW_HEIGHT);

@@ -265,15 +265,13 @@ impl Dialog for CopyToKitDialog {
             .unwrap_or("this game");
         let mut open = true;
         let mut chosen = None;
-        egui::Window::new(format!("Port {} to Another Kit", self.label))
+        let title = format!("Port {} to Another Kit", self.label);
+        WindowHeader::new(&title).icon(ButtonIcon::Port).close(&mut open).show(cx.egui, |window| window
             .id(egui::Id::unique("copy_to_another_kit"))
             .resizable(false)
             .collapsible(false)
-            .title_bar(false)
-            .default_width(window_width(cx.egui, 420.0))
-            .show(cx.egui, |ui| {
-                crate::app::search::draw_icon_window_header(ui, &format!("Port {} to Another Kit", self.label), ButtonIcon::Port, &mut open);
-                ui.add_space(8.0);
+            .default_width(window_width(cx.egui, 420.0)),
+            |ui| {
                 ui.set_min_width(380.0);
                 if kits.is_empty() {
                     ui.label(format!("There is no other kit to port {game} tags into."));

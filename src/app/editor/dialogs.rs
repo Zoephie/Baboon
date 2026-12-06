@@ -51,7 +51,7 @@ impl Dialog for TagReferencePickerWindow {
         let mut open = true;
         let mut picked = None;
         let picker = &mut self.state;
-        egui::Window::new("Select Tag Reference")
+        WindowHeader::new("Select Tag Reference").icon(ButtonIcon::Tag).close(&mut open).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique(
                 "campaign_evolved_tag_reference_picker_window",
@@ -60,11 +60,8 @@ impl Dialog for TagReferencePickerWindow {
             .resizable(true)
             .collapsible(false)
             .default_size(window_size(ctx, Vec2::new(620.0, 420.0), true))
-            .min_size(window_size(ctx, Vec2::new(420.0, 220.0), true))
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Select Tag Reference", ButtonIcon::Tag, &mut open);
-                ui.add_space(8.0);
+            .min_size(window_size(ctx, Vec2::new(420.0, 220.0), true)),
+            |ui| {
                 picked = draw_tag_reference_catalog_picker_contents(
                     ui,
                     egui::Id::unique("campaign_evolved_tag_reference_picker_contents"),

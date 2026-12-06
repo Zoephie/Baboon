@@ -636,21 +636,14 @@ pub(in crate::app) fn draw_color_popup(
         || color.string_list_colour.is_some();
     let mut result: Option<ColorPopupResult> = None;
     let window_title = format!("Color Picker - {}", color.title);
-    egui::Window::new("Color Picker")
+    WindowHeader::new(&window_title).window_title("Color Picker").icon(ButtonIcon::ColorPicker).show(ctx, |window| window
         .constrain_to(window_work_area(ctx))
         .id(egui::Id::unique("material_color_picker"))
-        .title_bar(false)
         .collapsible(false)
         .movable(true)
         .resizable(false)
-        .default_size(window_size(ctx, if editable { Vec2::new(560.0, 480.0) } else { Vec2::new(440.0, 360.0) }, false))
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header_without_close(
-                ui,
-                &window_title,
-                ButtonIcon::ColorPicker,
-            );
-            ui.add_space(8.0);
+        .default_size(window_size(ctx, if editable { Vec2::new(560.0, 480.0) } else { Vec2::new(440.0, 360.0) }, false)),
+        |ui| {
             if editable {
                 if let Some((slot, swatch)) = draw_color_picker_editor_over(ui, color, palette.swatches()) {
                     palette.swatches_mut()[slot] = Some(swatch);
@@ -1240,21 +1233,16 @@ fn draw_palette_file_buttons(ui: &mut Ui, color: &mut MaterialColorPopup, palett
 
 fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColorPopup, palette: &mut PaletteEdit<'_>) {
     let mut open = true;
-    egui::Window::new("Save Palette Format")
+    // The body's buttons close the window too, beside the header's Close.
+    let mut done = false;
+    WindowHeader::new("Save Palette").window_title("Save Palette Format").icon(ButtonIcon::Save).close(&mut open)
+        .gap(6.0).show(ctx, |window| window
         .id(egui::Id::unique("save_palette_format_dialog"))
-        .title_bar(false)
         .collapsible(false)
         .movable(true)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(window_size(ctx, Vec2::new(420.0, 225.0), false))
-        .show(ctx, |ui| {
-            crate::app::search::draw_icon_window_header(
-                ui,
-                "Save Palette",
-                ButtonIcon::Save,
-                &mut open,
-            );
-            ui.add_space(6.0);
+        .fixed_size(window_size(ctx, Vec2::new(420.0, 225.0), false)),
+        |ui| {
             ui.label(RichText::new("Choose a palette format:").color(text_dark()));
             ui.add_space(6.0);
 
@@ -1271,7 +1259,7 @@ fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColo
                         Ok(Some(path)) => {
                             color.palette_status =
                                 Some(format!("Saved palette: {}", path.display()));
-                            open = false;
+                            done = true;
                         }
                         Ok(None) => {}
                         Err(error) => color.palette_status = Some(error),
@@ -1305,7 +1293,7 @@ fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColo
                                 "Saved Halo 3 RGB palette: {}",
                                 path.display()
                             ));
-                            open = false;
+                            done = true;
                         }
                         Ok(None) => {}
                         Err(error) => color.palette_status = Some(error),
@@ -1328,11 +1316,11 @@ fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColo
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked() {
-                    open = false;
+                    done = true;
                 }
             });
         });
-    if !open {
+    if !open || done {
         color.show_save_palette_dialog = false;
     }
 }

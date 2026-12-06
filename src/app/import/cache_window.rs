@@ -631,16 +631,13 @@ impl Dialog for CacheImportDialog {
         let ctx = cx.egui;
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Import Cache Folder")
+        WindowHeader::new("Import Cache Folder").icon(ButtonIcon::Import).close(&mut open).gap(12.0).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("cache_import"))
-            .title_bar(false)
             .frame(egui::Frame::window(&ctx.global_style()))
             .resizable(true)
-            .default_width(window_width(ctx, 560.0))
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Import Cache Folder", ButtonIcon::Import, &mut open);
-                ui.add_space(12.0);
+            .default_width(window_width(ctx, 560.0)),
+            |ui| {
                 action = draw_cache_import_body(ui, ctx, self);
             });
 

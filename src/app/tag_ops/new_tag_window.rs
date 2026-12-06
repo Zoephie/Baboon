@@ -146,19 +146,16 @@ impl Dialog for NewTagDialog {
         // whichever game has focus while the window is up.
         let is_container = self.kit_is_container(cx.model);
         let tags_root = self.tags_root(cx.model);
-        egui::Window::new("New Tag")
+        WindowHeader::new("New Tag").icon(ButtonIcon::NewTag).close(&mut open)
+            .margin(WINDOW_SIDE_MARGIN).gap(10.0).show(ctx, |window| window
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("new_tag_dialog"))
             .collapsible(false)
             .resizable([true, false])
             .min_width(window_width(ctx, 460.0))
-            .title_bar(false)
             .frame(side_margin_window_frame(ctx))
-            .default_width(window_width(ctx, 620.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
-                crate::app::search::draw_icon_window_header(ui, "New Tag", ButtonIcon::NewTag, &mut open);
-                ui.add_space(10.0);
+            .default_width(window_width(ctx, 620.0)),
+            |ui| {
                 if !is_container && tags_root.is_none() {
                     ui.label(
                         RichText::new(

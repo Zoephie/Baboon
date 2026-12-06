@@ -44,9 +44,8 @@ impl Dialog for DeleteConfirm {
         let response = egui::Modal::new(egui::Id::unique("delete_tag_confirm"))
             .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
-                ui.set_width(window_width(ctx, 480.0));
-                crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Garbage);
-                ui.add_space(12.0);
+                WindowHeader::new(title).icon(ButtonIcon::Garbage)
+                    .width(window_width(ctx, 480.0)).gap(12.0).draw(ui);
                 crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
                     draw_item_row(ui, RowIcon::Tag(group), game, &confirm.display_path, ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);
