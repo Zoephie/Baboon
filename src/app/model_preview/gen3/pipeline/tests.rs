@@ -322,3 +322,63 @@ fn each_object_bounds_its_shield_with_its_own_sphere() {
     assert_eq!(gen3_bound_sphere(&shields, 1, Some(&bones)), Some([3.0, 4.0, 1.0, 0.5]));
     assert_eq!(gen3_bound_sphere(&shields, 0, Some(&bones)), Some([0.0, 0.0, 1.0, 5.5]));
 }
+
+/// WP16-a-S7-01: the camo pass lays its colour over what it hides, or draws
+/// opaque in its place, and never zeroes what is already drawn: the old
+/// `blend_func(ZERO, ZERO)` pass under the bloom erased the particles and
+/// blended parts already composited in front of the object.
+#[test]
+fn camo_draws_over_what_it_hides_and_zeroes_nothing() {
+    use eframe::glow;
+    use crate::app::model_preview::gl::pass_state::StateCall::*;
+    let array = glow::NativeVertexArray(std::num::NonZeroU32::new(5).unwrap());
+    let zeroes = |calls: &[_]| calls.contains(&BlendFunc(glow::ZERO, glow::ZERO));
+    let blended = super::blend::camo_state(false, false, array);
+    let calls = blended.calls();
+    assert!(!zeroes(calls));
+    assert!(calls.contains(&BlendFunc(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA)));
+    assert!(calls.contains(&Enable(glow::BLEND)) && !calls.contains(&Disable(glow::BLEND)));
+    assert_eq!(calls.iter().rev().find(|call| matches!(call, DepthMask(_))), Some(&DepthMask(false)));
+    assert!(calls.contains(&Enable(glow::DEPTH_TEST)) && calls.contains(&DepthFunc(glow::LEQUAL)));
+    let opaque = super::blend::camo_state(true, false, array);
+    let calls = opaque.calls();
+    assert!(!zeroes(calls));
+    // Fully transparent camo draws opaque, writing depth, after the blended setup.
+    assert_eq!(&calls[calls.len() - 2..], &[Disable(glow::BLEND), DepthMask(true)]);
+    assert_eq!(super::blend::after_camo_state().calls(), &[Enable(glow::BLEND), DepthMask(false)]);
+}
+
+/// WP16-a-S7-01: camo is one element of the blended sort at the object's
+/// origin (`submit_object_hierarchy_for_special_traits_recursive` adds it at
+/// `parent_origin`, `_transparent_sort_layer_normal`): a normal-layer part
+/// farther than the origin draws before it, a nearer one after, and a
+/// pre-pass part before it however near.
+#[test]
+fn camo_sorts_at_the_objects_origin_among_the_blended_parts() {
+    use super::stages::{Transparent, camo_sort_distance, far_to_near};
+    use super::layered_distance;
+    use crate::app::model_preview::common::view::ViewFrame;
+    // Five units back from the origin, looking along +y at it.
+    let view = ViewFrame {
+        eye: [0.0, -5.0, 0.0],
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    assert_eq!(camo_sort_distance(&view), layered_distance(2, 5.0));
+    let mut items = vec![
+        (layered_distance(2, 2.0), Transparent::Part("near")),
+        (layered_distance(1, 1.0), Transparent::Part("pre-pass")),
+        (layered_distance(2, 8.0), Transparent::Part("far")),
+        (camo_sort_distance(&view), Transparent::Camo),
+    ];
+    far_to_near(&mut items);
+    let order: Vec<_> = items
+        .iter()
+        .map(|(_, item)| match item {
+            Transparent::Part(name) => *name,
+            Transparent::Camo => "camo",
+        })
+        .collect();
+    assert_eq!(order, ["pre-pass", "far", "camo", "near"]);
+}
