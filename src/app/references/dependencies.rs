@@ -67,10 +67,10 @@ impl Baboon {
         // The tag as it was, so the fix is an undo step of its own like any
         // other edit; without it Undo either took the fix back together with
         // the edit before it, or could not take it back at all.
-        let before = doc.tag().write_to_bytes().ok();
+        let (before, _) = doc.share();
         let report = fix_tag_dependencies_in_tag(doc.tag_mut(), &root, &names, &index);
         if report.fixed > 0 {
-            doc.journal.record_step(before, "Fix Tag Dependencies");
+            doc.journal_record_step(before, "Fix Tag Dependencies");
             doc.dirty.touch();
             // A draft still holding a fixed field's old path would write it
             // back when committed; and previews drawn from the old references

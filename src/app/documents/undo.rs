@@ -41,19 +41,21 @@ impl Baboon {
         self.step_tag_history(&key, redo);
     }
 
-    /// Undo or Redo one step of `key`'s journal. The step's bytes are parsed
-    /// before the journal moves: taking the step first lost it for good when
-    /// they failed to parse, and the next Undo skipped past it.
+    /// Undo or Redo one step of `key`'s journal: the version the step holds
+    /// is swapped in. A step that is bytes (read back from a recovery file,
+    /// or compacted) is parsed before the journal moves: taking the step
+    /// first lost it for good when they failed to parse, and the next Undo
+    /// skipped past it.
     fn step_tag_history(&mut self, key: &str, redo: bool) {
         let verb = if redo { "Redo" } else { "Undo" };
         let peeked = self.model.kits[self.model.active].parsed_tags.get(key).and_then(|doc| {
             (if redo { doc.journal.peek_redo() } else { doc.journal.peek_undo() }).cloned()
         });
-        let Some(bytes) = peeked else {
+        let Some(state) = peeked else {
             self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase()));
             return;
         };
-        let tag = match self.parse_snapshot(key, &bytes) {
+        let tag = match self.restore_step(self.model.active, key, &state) {
             Ok(tag) => tag,
             Err(error) => {
                 self.model.error(format!("{verb} failed: {error}"));
@@ -66,8 +68,9 @@ impl Baboon {
         });
         if let Some((label, lost)) = stepped {
             self.install_restored_tag(key, tag, &label, verb);
-            // The tag it left could not be serialized, so there is no step
+            // The tag it left could not be recorded, so there is no step
             // back to it; said rather than discovered on the next keypress.
+            // A tag's state is its shared version, so this is a guard only.
             if lost {
                 let back = if redo { "undone" } else { "redone" };
                 self.model.error(format!("{verb}: {label} (this step cannot be {back})"));
@@ -75,17 +78,23 @@ impl Baboon {
         }
     }
 
-    /// Parse a journal snapshot of `key` in the active kit.
-    fn parse_snapshot(&self, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
-        self.reparse_snapshot(self.model.active, key, bytes)
+    /// The tag a journal step of `key` in kit `index` restores: the version
+    /// it holds, shared, or its bytes parsed by [`Self::reparse_snapshot`].
+    pub(in crate::app) fn restore_step(
+        &self,
+        index: usize,
+        key: &str,
+        state: &crate::core::document::journal::StepState,
+    ) -> anyhow::Result<Arc<TagFile>> {
+        state.to_tag(|bytes| self.reparse_snapshot(index, key, bytes))
     }
 
-    /// Parse a journal snapshot of `key` in kit `index` the way its document
-    /// was read: with the kit's game and definitions, as the open document's
-    /// group. Classic (Halo CE / Halo 2) snapshots are serialized in classic
+    /// Parse a journal step's bytes of `key` in kit `index` the way its
+    /// document was read: with the kit's game and definitions, as the open
+    /// document's group. Classic (Halo CE / Halo 2) bytes are in classic
     /// format, which `read_from_bytes` can't parse, so they go through the
-    /// layout. Undo/Redo, linked string-row moves and Replace All's linked
-    /// steps all restore through it.
+    /// layout. Every bytes step restores through it (see
+    /// [`Self::restore_step`]).
     pub(in crate::app) fn reparse_snapshot(&self, index: usize, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
         let kit = &self.model.kits[index];
         let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag().group().tag).context("no open tag to restore")?;
@@ -96,9 +105,9 @@ impl Baboon {
 
     /// Put a restored `tag` in `key`'s document and drop what was derived
     /// from the old one.
-    fn install_restored_tag(&mut self, key: &str, tag: TagFile, label: &str, verb: &str) {
+    fn install_restored_tag(&mut self, key: &str, tag: Arc<TagFile>, label: &str, verb: &str) {
         if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-            doc.replace(tag);
+            doc.replace_shared(tag);
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
@@ -121,8 +130,8 @@ impl Baboon {
     }
 
     /// Take one document's part of a linked step: step `key`'s journal in kit
-    /// `index`, install `tag` (parsed from the step's snapshot before any
-    /// document of the link moved, so a failure cannot leave it half-stepped),
+    /// `index`, install `tag` (taken from the step before any document of
+    /// the link moved, so a failed parse cannot leave it half-stepped),
     /// settle the document, end the Strings Editor's selection, forget its
     /// drafts and drop what was derived from it. Returns the id of the step
     /// now on the opposite stack, and the document's layout stamp from before.
@@ -130,14 +139,14 @@ impl Baboon {
         &mut self,
         index: usize,
         key: &str,
-        tag: TagFile,
+        tag: Arc<TagFile>,
         redo: bool,
     ) -> (u64, crate::core::document::LayoutStamp) {
         let kit = self.model.kits[index].id;
         let doc = self.model.kits[index].parsed_tags.get_mut(key).expect("a linked step stages only open documents");
         let previous_layout = doc.layout_stamp();
         if redo { doc.journal_redo(); } else { doc.journal_undo(); }
-        doc.replace(tag);
+        doc.replace_shared(tag);
         doc.dirty.touch();
         doc.note_layout_change();
         doc.settle_after_step();
@@ -172,17 +181,17 @@ impl Baboon {
         reloading
     }
 
-    /// Apply a snapshot returned by the journal: re-parse the bytes into the
-    /// document and invalidate derived caches.
+    /// Apply a step returned by the journal: swap its tag (or its bytes
+    /// parsed) into the document and invalidate derived caches.
     #[cfg(test)]
     pub(in crate::app) fn restore_snapshot(
         &mut self,
         key: &str,
-        restored: Option<(Arc<Vec<u8>>, String)>,
+        restored: Option<(crate::core::document::journal::StepState, String)>,
         verb: &str,
     ) {
         match restored {
-            Some((bytes, label)) => match self.parse_snapshot(key, &bytes) {
+            Some((state, label)) => match self.restore_step(self.model.active, key, &state) {
                 Ok(tag) => self.install_restored_tag(key, tag, &label, verb),
                 Err(error) => self.model.error(format!("{verb} failed: {error}")),
             },
@@ -328,7 +337,7 @@ mod tests {
         let journal = &app.model.kits[0].parsed_tags[KEY].journal;
         assert!(journal.can_undo(), "the broken step is still there");
         assert!(!journal.can_redo(), "nothing was stepped past");
-        assert_eq!(journal.peek_undo().map(|bytes| bytes.as_slice()), Some(&b"not a tag"[..]));
+        assert_eq!(journal.peek_undo().map(|state| state.test_bytes()), Some(b"not a tag".to_vec()));
     }
 }
 

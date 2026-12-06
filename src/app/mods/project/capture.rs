@@ -199,18 +199,23 @@ impl Baboon {
             let Some((identity, ..)) = campaign_entry_project_parts(entry) else {
                 continue;
             };
-            let step = |snapshot: &crate::app::Snapshot| HistoryStep {
-                id: snapshot.id,
-                label: snapshot.label.clone(),
-                // Shared with the journal rather than copied — this runs twice
-                // a second.
-                bytes: snapshot.bytes.clone(),
+            // A tag step's bytes are made the first time a capture asks and
+            // kept with the step, so each step is serialized once, not every
+            // tick; shared with the journal rather than copied — this runs
+            // twice a second. A step whose tag cannot be serialized stays in
+            // memory only.
+            let step = |snapshot: &crate::app::Snapshot| {
+                snapshot.bytes().map(|bytes| HistoryStep {
+                    id: snapshot.id,
+                    label: snapshot.label.clone(),
+                    bytes,
+                })
             };
             history.insert(
                 identity,
                 TagHistory {
-                    undo: undo.iter().map(step).collect(),
-                    redo: redo.iter().map(step).collect(),
+                    undo: undo.iter().filter_map(step).collect(),
+                    redo: redo.iter().filter_map(step).collect(),
                     revision: document.journal.revision(),
                 },
             );

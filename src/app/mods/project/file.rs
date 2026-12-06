@@ -640,19 +640,16 @@ pub(super) fn read_history(
         let (identity, stack, label, bytes, id) =
             row.map_err(|error| format!("Could not decode project history: {error}"))?;
         let bytes = Arc::new(bytes);
-        let snapshot = match id {
+        let id = match id {
             Some(id) => {
                 let id = u64::try_from(id)
                     .map_err(|_| format!("Project history for {identity} has an invalid step id {id}"))?;
-                crate::app::Snapshot::restored(id, bytes, label)
+                // Raises the id counter past it, as a restored step does.
+                crate::app::Snapshot::restored(id, Arc::clone(&bytes), String::new()).id
             }
-            None => crate::app::Snapshot::restored(crate::app::next_snapshot_id(), bytes, label),
+            None => crate::app::next_snapshot_id(),
         };
-        let step = HistoryStep {
-            id: snapshot.id,
-            label: snapshot.label,
-            bytes: snapshot.bytes,
-        };
+        let step = HistoryStep { id, label, bytes };
         let entry = history.entry(identity).or_default();
         match stack.as_str() {
             "undo" => entry.undo.push(step),

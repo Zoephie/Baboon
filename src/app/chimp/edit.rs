@@ -6,7 +6,7 @@
 //! discard returns to, and undoing an edit does not change what was saved.
 
 use super::*;
-use crate::core::document::journal::{EditJournal, JournalDocument};
+use crate::core::document::journal::{EditJournal, JournalDocument, StepState};
 use blam_tags::iostore::package::name_map::FNameMap;
 use std::cell::Cell;
 
@@ -41,10 +41,10 @@ struct ChimpJournalSource<'a> {
 }
 
 impl JournalDocument for ChimpJournalSource<'_> {
-    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+    fn snapshot_state(&self) -> Option<StepState> {
         rebuild_chimp_document(self.world, self.document)
             .ok()
-            .map(|(bytes, _)| bytes)
+            .map(|(bytes, _)| StepState::Bytes(Arc::new(bytes)))
     }
 }
 
@@ -53,8 +53,8 @@ impl JournalDocument for ChimpJournalSource<'_> {
 struct Captured(Cell<Option<Vec<u8>>>);
 
 impl JournalDocument for Captured {
-    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
-        self.0.take()
+    fn snapshot_state(&self) -> Option<StepState> {
+        self.0.take().map(|bytes| StepState::Bytes(Arc::new(bytes)))
     }
 }
 
@@ -207,7 +207,8 @@ pub(super) fn step_chimp_journal(
     let next = {
         let (undo, redo_stack) = document.journal.stacks();
         let top = if redo { redo_stack.last() } else { undo.last() };
-        top.map(|snapshot| Arc::clone(&snapshot.bytes))
+        // A Chimp step is always bytes.
+        top.and_then(crate::core::document::journal::Snapshot::bytes)
     };
     let Some(next) = next else {
         return Ok(None);
@@ -410,7 +411,7 @@ mod tests {
         let (mut document, mut pane) = open(&install);
         document.journal.restore(
             vec![crate::core::document::journal::Snapshot::new(
-                Arc::new(b"not a package".to_vec()),
+                StepState::Bytes(Arc::new(b"not a package".to_vec())),
                 "Broken".to_owned(),
             )],
             Vec::new(),

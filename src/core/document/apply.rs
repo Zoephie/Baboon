@@ -208,7 +208,7 @@ pub(crate) fn apply_deferred_ops(
         return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
     let revision = doc.dirty.revision();
-    let undoable = doc.journal.begin_pending_edit(&*doc.tag, label);
+    doc.journal.begin_pending_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
@@ -218,28 +218,16 @@ pub(crate) fn apply_deferred_ops(
         doc.journal.discard_pending_edit();
     } else {
         doc.journal.commit_pending_edit();
-        if !undoable {
-            note_not_undoable(&mut applied);
-        }
     }
     applied.outcomes.extend(unchanged);
     applied
 }
 
-/// Say on the status line that an edit applied without an undo step, which
-/// happens when the tag could not be serialized for its snapshot.
-fn note_not_undoable(applied: &mut AppliedDeferredOps) {
-    const MESSAGE: &str = "This edit cannot be undone: the tag could not be saved for its undo step.";
-    applied.status = Some(match applied.status.take() {
-        Some(status) => format!("{status} {MESSAGE}"),
-        None => MESSAGE.to_owned(),
-    });
-}
-
 /// Halo 5 tags are patched into their original bytes, so a string_id, reference
-/// or block count that moves leaves the whole tag unwritable, with no snapshot
-/// left for undo. The batch runs on a copy and lands only if that copy can
-/// still be written, leaving a refused batch no trace in the tag or its history.
+/// or block count that moves leaves the whole tag unwritable. The batch runs on
+/// a copy and lands only if that copy can still be written (asked with
+/// `check_writable`, without encoding it), leaving a refused batch no trace in
+/// the tag or its history.
 fn apply_halo5_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
@@ -252,7 +240,7 @@ fn apply_halo5_ops(
     let mut trial = doc.tag().clone();
     let mut trial_dirty = Dirty::default();
     let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
-    if let Err(error) = trial.write_to_bytes() {
+    if let Err(error) = trial.check_writable() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
             outcome.result = Err(reason.clone());
@@ -260,9 +248,7 @@ fn apply_halo5_ops(
         applied.status = Some(format!("Edit refused: {reason}"));
         applied.model_variants_changed = false;
     } else if trial_dirty.is_set() {
-        if !doc.journal_begin_edit(label) {
-            note_not_undoable(&mut applied);
-        }
+        doc.journal_begin_edit(label);
         if change_layout {
             doc.note_layout_change();
         }
@@ -2203,6 +2189,34 @@ mod tests {
         TagDocument::clean(TagFile::new(schema).unwrap())
     }
 
+    /// A tag that cannot be serialized (here big-endian MCC, as an Xbox 360
+    /// tag reads) still gets an undo step for each edit, held in memory:
+    /// the edit says nothing about undo, and Undo puts the version from
+    /// before it back. Only saving stays refused.
+    #[test]
+    fn an_edit_of_a_tag_that_cannot_be_serialized_can_still_be_undone() {
+        let mut tag = TagFile::new(locate_definitions_root().join("halo3_mcc/render_model.json")).unwrap();
+        tag.endian = blam_tags::Endian::Be;
+        assert!(tag.check_writable().is_err(), "the tag cannot be serialized");
+        let mut doc = TagDocument::clean(tag);
+        let mut ops = DeferredOps {
+            index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
+            ..DeferredOps::default()
+        };
+        ops.block_ops.push(BlockOp { path: "nodes".into(), kind: BlockOpKind::Add });
+        let applied = apply_deferred_ops(&mut doc, ops, "Add node", None);
+        assert!(applied.status.as_deref().is_none_or(|status| !status.contains("undo")), "{:?}", applied.status);
+        assert!(doc.dirty.is_set());
+        assert!(doc.journal.can_undo(), "the edit has an undo step");
+        doc.journal.end_edit_window();
+        let (state, label) = doc.journal_undo().expect("one undo step");
+        assert_eq!(label, "Add node");
+        let crate::core::document::journal::StepState::Tag(before) = state else { panic!("held as a tag") };
+        assert_eq!(before.root().field("nodes").and_then(|field| field.as_block()).map(|block| block.len()), Some(0));
+        assert!(!doc.journal.last_step_lost_its_opposite(), "the redo step is there too");
+        assert!(doc.journal.can_redo());
+    }
+
     #[test]
     fn an_enum_or_flags_value_named_as_it_stands_changes_nothing() {
         use blam_tags::TagFieldData as D;
@@ -2263,8 +2277,8 @@ mod tests {
             let mut doc = document();
             doc.journal_begin_edit("earlier");
             doc.journal.end_edit_window();
-            let (bytes, _) = doc.journal_undo().unwrap();
-            doc.replace(TagFile::read_from_bytes(&bytes).unwrap());
+            let (state, _) = doc.journal_undo().unwrap();
+            doc.replace(state.test_tag());
             assert!(doc.journal.can_redo());
             doc
         };
@@ -2360,7 +2374,7 @@ mod tests {
             assert_eq!(list.damaged_offsets, 0, "{game:?}");
             doc.journal.end_edit_window();
             let (snapshot, _) = doc.journal_undo().unwrap();
-            assert_eq!(*snapshot, before, "{game:?}");
+            assert_eq!(snapshot.test_bytes(), before, "{game:?}");
         }
     }
 
@@ -2377,7 +2391,7 @@ mod tests {
         let bytes=doc.tag().write_to_bytes().unwrap();
         let reopened=blam_tags::classic::read_classic_tag_file(&bytes,blam_tags::layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
         assert_eq!(strings::read_string_list(&reopened).unwrap().entries[1],entries[0]);
-        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(*snapshot,before);
+        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(snapshot.test_bytes(), before);
     }
 
     #[test]
@@ -2408,7 +2422,7 @@ mod tests {
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("押す"));
         doc.journal.end_edit_window();
         let (snapshot, _) = doc.journal_undo().expect("one undo step");
-        assert_eq!(*snapshot, before);
+        assert_eq!(snapshot.test_bytes(), before);
     }
 
     // Foundation unit tests.
