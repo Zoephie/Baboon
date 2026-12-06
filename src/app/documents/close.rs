@@ -1506,6 +1506,11 @@ mod tests {
         let (kit, mut app, key, _other) = edited("save-current");
 
         app.save_current_tag(&ctx());
+        // Written on a worker: modified, and its file Baboon's own, until
+        // the write lands.
+        assert!(is_dirty(&app, &key), "clean only once the write lands");
+        assert!(app.model.kits[0].disk.saving.contains_key(&key));
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
 
         assert_eq!(distance_on_disk(&kit, MODEL), 12.5);
         assert!(!is_dirty(&app, &key));
@@ -1517,6 +1522,22 @@ mod tests {
         // records there is tested against the real index in saving.rs.
         let source = app.model.kits[0].source.as_ref().unwrap();
         assert!(source.reverse_dependencies.is_none(), "no index was built to update");
+    }
+
+    /// An edit made while a worker writes the file keeps the tag modified:
+    /// the file holds what was saved, the document more. A second save of
+    /// the same file waits for the first.
+    #[test]
+    fn an_edit_during_a_save_keeps_the_tag_modified() {
+        let (kit, mut app, key, _other) = edited("save-then-edit");
+        app.save_current_tag(&ctx());
+        app.save_current_tag(&ctx());
+        assert!(app.model.status.text().contains("still being saved"), "{}", app.model.status);
+        edit_field(&mut app, &key, DISTANCE, "3");
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+        assert_eq!(distance_on_disk(&kit, MODEL), 12.5, "the file holds what was saved");
+        assert!(is_dirty(&app, &key), "the later edit is not in the file");
+        assert!(app.model.kits[0].disk.notices.get(&key).is_none(), "Baboon's own write is no change on disk");
     }
 
     #[test]
@@ -1842,6 +1863,7 @@ mod tests {
         assert_eq!(friction(&app), Some(0.5));
 
         app.save_current_tag(&ctx());
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
         let bytes = fs::read(kit.path("physics\\pebble.point_physics")).unwrap();
         assert!(blam_tags::classic::ClassicHeader::parse(&bytes).is_some());
         assert!(TagFile::read_from_bytes(&bytes).is_err(), "not an MCC tag");

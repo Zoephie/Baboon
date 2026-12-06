@@ -527,13 +527,102 @@ impl Baboon {
             }
             return;
         }
-        match self.save_tag_by_key(&key) {
-            Ok(path) => self.model.info(format!("Saved {}", path.display())),
+        // The tag is written on a worker: encoding a large tag took the UI
+        // thread for as long as it took. The status says how it went once
+        // the write has landed, as it did when the save ran here.
+        if let Err(error) = self.start_loose_save(&key) {
+            self.model.error(format!("Save failed: {error}"));
+        }
+    }
+
+    /// Save the loose tag `key` in the active kit to its file, here and now,
+    /// for a caller that goes on only once it is written (closing, a bulk
+    /// save, a launch). Ctrl+S writes on a worker instead
+    /// ([`Self::start_loose_save`]).
+    pub(in crate::app) fn save_tag_by_key(&mut self, key: &str) -> Result<PathBuf, String> {
+        let save = self.prepare_loose_save(key)?;
+        let active = self.model.active;
+        let doc = &self.model.kits[active].parsed_tags[key];
+        doc.tag()
+            .write_atomic(&save.output)
+            .map_err(|error| error.to_string())?;
+        let written = LooseWritten {
+            stamp: doc.content_stamp(),
+            dependencies: dependencies_of(doc.tag()),
+            disk: DiskStamp::of_written(&save.output).ok(),
+        };
+        let output = save.output.clone();
+        self.finish_loose_save(active, key, save, written);
+        Ok(output)
+    }
+
+    /// Check a loose save of `key` in the active kit and start writing it on
+    /// a worker, the document shared rather than copied. The document stays
+    /// modified until the write lands
+    /// ([`Self::handle_loose_save_finished`]); while it is in flight, the
+    /// file it writes is Baboon's own to the changes-on-disk checks.
+    fn start_loose_save(&mut self, key: &str) -> Result<(), String> {
+        let save = self.prepare_loose_save(key)?;
+        let active = self.model.active;
+        let (tag, stamp) = self.model.kits[active].parsed_tags[key].share();
+        let kit = self.model.kits[active].id;
+        self.model.kits[active].disk.saving.insert(key.to_owned(), save.output.clone());
+        let output = save.output.clone();
+        let done_key = key.to_owned();
+        let (panic_key, panic_save) = (key.to_owned(), save.clone());
+        self.spawn_job(
+            move || {
+                let result = tag
+                    .write_atomic(&output)
+                    .map(|()| LooseWritten {
+                        stamp,
+                        dependencies: dependencies_of(&tag),
+                        disk: DiskStamp::of_written(&output).ok(),
+                    })
+                    .map_err(|error| error.to_string());
+                // Dropped here, not with the message: the document's next
+                // edit then copies nothing.
+                drop(tag);
+                WorkerMessage::LooseSaveFinished { kit, key: done_key, save: Box::new(save), result }
+            },
+            move |error| WorkerMessage::LooseSaveFinished {
+                kit,
+                key: panic_key,
+                save: Box::new(panic_save),
+                result: Err(format!("the save crashed: {error}")),
+            },
+        );
+        Ok(())
+    }
+
+    /// Applies `WorkerMessage::LooseSaveFinished`: a loose save written on a
+    /// worker landed, or failed, in kit `kit`.
+    pub(in crate::app) fn handle_loose_save_finished(
+        &mut self,
+        kit: KitId,
+        key: &str,
+        save: LooseSave,
+        result: Result<LooseWritten, String>,
+    ) {
+        let Some(index) = self.model.resolve_kit(kit) else {
+            return;
+        };
+        self.model.kits[index].disk.saving.remove(key);
+        match result {
+            Ok(written) => {
+                let output = save.output.clone();
+                self.finish_loose_save(index, key, save, written);
+                self.model.info(format!("Saved {}", output.display()));
+            }
             Err(error) => self.model.error(format!("Save failed: {error}")),
         }
     }
 
-    pub(in crate::app) fn save_tag_by_key(&mut self, key: &str) -> Result<PathBuf, String> {
+    /// Everything a loose save of `key` in the active kit checks before it
+    /// writes: that it may, where to, and that the file has not changed
+    /// under the document. A tag whose file was deleted gets its folder back
+    /// here.
+    fn prepare_loose_save(&mut self, key: &str) -> Result<LooseSave, String> {
         if self.refuse_read_only_edit(self.model.active) {
             return Err(self.model.status.text().to_owned());
         }
@@ -557,6 +646,11 @@ impl Baboon {
                 _ => "Monolithic cache tags are read-only".to_owned(),
             });
         };
+        // Two writes of one file in flight could land in either order, the
+        // older over the newer.
+        if self.model.kits[self.model.active].disk.saving.contains_key(key) {
+            return Err(format!("{} is still being saved; try again in a moment", tag_file_name(&entry)));
+        }
         let output = path.clone();
         // The last look at the file before writing over it: changed since
         // it was opened, and not yet answered with Keep My Edits (which
@@ -590,27 +684,32 @@ impl Baboon {
         {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        doc.tag()
-            .write_atomic(&output)
-            .map_err(|error| error.to_string())?;
-        // What the tag now points at, from the document just written.
-        let dependencies = {
-            let mut refs = Vec::new();
-            collect_tag_dependency_refs(doc.tag().root(), &mut refs);
-            refs
-        };
-        if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-            doc.mark_saved();
+        Ok(LooseSave { entry, output, restoring })
+    }
+
+    /// What follows a loose save of `key` in kit `kit` once the file is
+    /// written: the document is clean if it still holds what was written
+    /// (an edit made while a worker wrote it keeps it modified), the write is
+    /// Baboon's own, the browser, banners, previews, caches and indexes catch
+    /// up.
+    fn finish_loose_save(&mut self, kit: usize, key: &str, save: LooseSave, written: LooseWritten) {
+        let LooseSave { entry, output, restoring } = save;
+        if let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(key)
+            && doc.id == written.stamp.document
+        {
+            if doc.content_stamp() == written.stamp {
+                doc.mark_saved();
+            }
             // Baboon's own write, so the next check for changes on disk
             // does not take it for someone else's.
-            doc.disk = DiskStamp::of_written(&output).ok();
+            doc.disk = written.disk;
         }
-        self.model.kits[self.model.active].disk.note_own_write(&output);
+        self.model.kits[kit].disk.note_own_write(&output);
         // Back in the browser before the banner holding its entry goes. The
         // file is written either way, so a failure here is not a failed
         // save: the browser's own refresh finds the file instead.
         if restoring
-            && let Err(error) = self.register_saved_copy_if_in_loaded_folder(&output)
+            && let Err(error) = self.register_saved_copy_in_kit(kit, &output)
         {
             // To the terminal: a Windows GUI build has no console to print to.
             let _ = self.tx.send(WorkerMessage::TerminalLine(format!(
@@ -618,16 +717,15 @@ impl Baboon {
                 output.display()
             )));
             let ctx = self.egui_ctx.clone();
-            self.refresh_entry_index_soon(self.model.active, &ctx);
+            self.refresh_entry_index_soon(kit, &ctx);
         }
-        self.model.kits[self.model.active].disk.notices.remove(key);
+        self.model.kits[kit].disk.notices.remove(key);
         // A preview drawn from this tag (a model using a shader being
         // edited) shows the saved version.
         let ctx = self.egui_ctx.clone();
-        self.reload_previews_reading(self.model.active, &Changed::Files(&[&output]), &ctx);
-        self.forget_render_caches_for(self.model.active, entry.group_tag);
-        self.record_saved_tag_in_indexes(&entry, dependencies);
-        Ok(output)
+        self.reload_previews_reading(kit, &Changed::Files(&[&output]), &ctx);
+        self.forget_render_caches_for(kit, entry.group_tag);
+        self.record_saved_tag_in_kit_indexes(kit, &entry, written.dependencies);
     }
 
     /// Drop the shader grid's caches a saved tag of `group_tag` feeds. A save
@@ -657,7 +755,13 @@ impl Baboon {
     /// failure leaves both as they were and the refresh picks the change up;
     /// the failure goes to the terminal, with the other index warnings.
     pub(in crate::app) fn record_saved_tag_in_indexes(&mut self, entry: &TagEntry, dependencies: Vec<DependencyRef>) {
-        let Some(source) = self.source_mut() else {
+        self.record_saved_tag_in_kit_indexes(self.model.active, entry, dependencies);
+    }
+
+    /// [`Self::record_saved_tag_in_indexes`] for kit `kit`, which a save
+    /// finished on a worker may no longer have in front.
+    fn record_saved_tag_in_kit_indexes(&mut self, kit: usize, entry: &TagEntry, dependencies: Vec<DependencyRef>) {
+        let Some(source) = self.model.kits[kit].source.as_mut() else {
             return;
         };
         if let (Some(root), Some(game)) =
@@ -675,10 +779,10 @@ impl Baboon {
                 entry.display_path
             )));
         }
-        self.model.kits[self.model.active].set_tag_references(&entry.key, Some(dependencies));
+        self.model.kits[kit].set_tag_references(&entry.key, Some(dependencies));
         // The field-value index answers from what it read when it was built;
         // a save bumps no generation, so it is told about the new values here.
-        let kit = &mut self.model.kits[self.model.active];
+        let kit = &mut self.model.kits[kit];
         let blob = kit.parsed_tags.get(&entry.key).map(|doc| {
             let mut blob = String::new();
             crate::app::search::collect_searchable_text(&doc.tag().root(), &mut blob);
@@ -844,6 +948,30 @@ impl Baboon {
             })
             .map(|entry| entry.display_path.clone())
     }
+}
+
+/// A loose save that passed its checks: what is saved, where, and whether
+/// it puts back a file that was deleted.
+#[derive(Clone)]
+pub(in crate::app) struct LooseSave {
+    entry: TagEntry,
+    output: PathBuf,
+    restoring: bool,
+}
+
+/// What a loose save's write left: which contents of which document it
+/// wrote, what they reference, and the file as written.
+pub(in crate::app) struct LooseWritten {
+    stamp: crate::core::document::ContentStamp,
+    dependencies: Vec<DependencyRef>,
+    disk: Option<DiskStamp>,
+}
+
+/// The references `tag` holds, for the reference index.
+fn dependencies_of(tag: &TagFile) -> Vec<DependencyRef> {
+    let mut refs = Vec::new();
+    collect_tag_dependency_refs(tag.root(), &mut refs);
+    refs
 }
 
 /// `path` with its folder canonicalized, for comparing paths that may not

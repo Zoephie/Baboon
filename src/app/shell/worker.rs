@@ -502,6 +502,13 @@ pub(in crate::app) enum WorkerMessage {
         /// can be offered again. `None` whenever the undo ran to an answer.
         unapplied: Option<LastPoke>,
     },
+    /// A loose save written on a worker (Ctrl+S), routed to its kit.
+    LooseSaveFinished {
+        kit: KitId,
+        key: String,
+        save: Box<crate::app::documents::saving::LooseSave>,
+        result: Result<crate::app::documents::saving::LooseWritten, String>,
+    },
     CampaignProjectSaved {
         revision: u64,
         path: PathBuf,

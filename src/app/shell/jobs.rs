@@ -230,6 +230,10 @@ impl Baboon {
                     self.handle_poke_undo(result, unapplied);
                     false
                 }
+                WorkerMessage::LooseSaveFinished { kit, key, save, result } => {
+                    self.handle_loose_save_finished(kit, &key, *save, result);
+                    false
+                }
                 WorkerMessage::CampaignProjectSaved {
                     revision,
                     path,
