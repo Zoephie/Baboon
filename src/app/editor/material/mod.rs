@@ -38,42 +38,18 @@ pub(in crate::app) fn draw_material_tag(
                 // too, so a definition that does not load is not retried
                 // every frame. Kept by tag key in the kit's caches, so it goes
                 // with the document.
-                let cached = shader_models
-                    .get(&entry.key)
-                    .filter(|memo| memo.revision == document_revision)
-                    .map(|memo| (memo.model.clone(), memo.failure.clone()));
-                let (model, failure) = match cached {
-                    Some(hit) => hit,
-                    None => {
-                        let model =
-                            build_material_tag_editor_model(tag, entry.group_tag, source, &mut render_methods.h2_templates, edit.docs)
-                                .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, &mut render_methods.h2_templates))
-                                .or_else(|| {
-                                    build_shader_editor_model(
-                                        tag,
-                                        entry.group_tag,
-                                        source,
-                                        render_methods,
-                                        edit.open_tags,
-                                    )
-                                })
-                                .map(Arc::new);
-                        #[cfg(test)]
-                        SHADER_MODELS_BUILT.with(|built| built.set(built.get() + 1));
-                        let failure = (model.is_none() && !is_material)
-                            .then(|| Arc::<str>::from(shader_editor_model_failure(tag, source)));
-                        shader_models.insert(
-                            entry.key.clone(),
-                            ShaderModelMemo {
-                                revision: document_revision,
-                                model: model.clone(),
-                                failure: failure.clone(),
-                                embedded: Vec::new(),
-                            },
-                        );
-                        (model, failure)
-                    }
+                let build = GridBuild {
+                    models: shader_models,
+                    render_methods,
+                    tag_key: &entry.key,
+                    revision: document_revision,
+                    tag,
+                    source,
+                    names,
+                    open_tags: edit.open_tags,
+                    docs: edit.docs,
                 };
+                let (model, failure) = page_grid_model(build, entry);
                 if let Some(model) = model {
                     draw_shader_editor_model(
                         ui,
@@ -81,7 +57,7 @@ pub(in crate::app) fn draw_material_tag(
                         color_popup,
                         function_popup,
                         edit,
-                        expert_mode,
+                        (expert_mode, ""),
                     );
                     return;
                 }
@@ -113,6 +89,40 @@ pub(in crate::app) fn draw_material_tag(
             ui.add_space(2.0);
             draw_struct_fields(ui, tag.root(), 0, "", edit);
         });
+}
+
+/// A shader or material page's grid, built once per revision of the document, not
+/// every frame: building it parses the tag's render method and walks its definition and
+/// options into rows. A failed build is kept too, with why for a shader, so a definition
+/// that does not load is not retried every frame. Kept by tag key in the kit's caches, so
+/// it goes with the document.
+pub(in crate::app) fn page_grid_model(
+    build: GridBuild<'_>,
+    entry: &TagEntry,
+) -> (Option<Arc<ShaderEditorModel>>, Option<Arc<str>>) {
+    let GridBuild { models, render_methods, tag_key, revision, tag, source, names, open_tags, docs } = build;
+    if let Some(memo) = models.get(tag_key).filter(|memo| memo.revision == revision) {
+        return (memo.model.clone(), memo.failure.clone());
+    }
+    let model = build_material_tag_editor_model(tag, entry.group_tag, source, &mut render_methods.h2_templates, docs)
+        .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, &mut render_methods.h2_templates))
+        .or_else(|| build_shader_editor_model(tag, entry.group_tag, source, render_methods, open_tags))
+        .map(Arc::new);
+    #[cfg(test)]
+    SHADER_MODELS_BUILT.with(|built| built.set(built.get() + 1));
+    let failure = (model.is_none() && !is_material_tag(entry))
+        .then(|| Arc::<str>::from(shader_editor_model_failure(tag, source)));
+    // The grids the tag embeds stay with the page's (none, for a shader page).
+    let embedded = models
+        .remove(tag_key)
+        .filter(|memo| memo.revision == revision)
+        .map(|memo| memo.embedded)
+        .unwrap_or_default();
+    models.insert(
+        tag_key.to_owned(),
+        ShaderModelMemo { revision, model: model.clone(), failure: failure.clone(), embedded },
+    );
+    (model, failure)
 }
 
 pub(in crate::app) fn clean_field_name(name: &str) -> String {

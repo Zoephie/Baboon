@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::tests::shots::install_kit_subtree;
+use crate::app::search::{FindLookIn, FindQuery, FindTargetKind, FindWithin, SearchCommand};
 
 /// Typing in Find over a tag too large to search within a frame: the
 /// keystroke's frame doesn't wait for the search, the counter says
@@ -336,4 +337,108 @@ fn probe_find_on_a_large_scenario() {
         modifiers: egui::Modifiers::NONE,
     });
     eprintln!("showing every \"a\": {:?}", frames(&mut h));
+}
+
+/// Opens the tag of `entries` whose path ends `rel`, in the kit at
+/// `BLAM_TEST_H3EK`'s `subtree`, and runs frames until it has parsed and drawn;
+/// `None` (skipping) where the kit isn't installed.
+fn open_h3_kit_tag(h: &mut Harness, subtree: &str, rel: &str) -> Option<String> {
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    if !root.join(subtree.replace('/', std::path::MAIN_SEPARATOR_STR)).exists() {
+        crate::core::test_kits::skip_missing_kit_file(GameId::Halo3.as_str(), &root);
+        return None;
+    }
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(h, &root, GameId::Halo3, subtree);
+    let key = entries.iter().find(|entry| crate::core::tag_path::comparable(&entry.display_path).ends_with(&crate::core::tag_path::comparable(rel)))
+        .unwrap_or_else(|| panic!("{rel} is in the kit"))
+        .key
+        .clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(h, rel, |h| h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key));
+    h.idle(10);
+    Some(key)
+}
+
+/// Runs Find over the current tag for `text`, looking in `look_in`, and frames until
+/// its results are in.
+fn find_in_current_tag(h: &mut Harness, text: &str, look_in: FindLookIn) {
+    h.app.open_find();
+    h.idle(2);
+    let query = FindQuery { text: text.to_owned(), within: FindWithin::CurrentTag, look_in, ..h.app.search.find.query.clone() };
+    h.app.commands.send(SearchCommand::FindChanged(query));
+    h.frame(Vec::new());
+    frames_until(h, "the search", |h| !h.app.search.find.busy());
+}
+
+/// Find on a shader page searches the grid it shows: row and category names with
+/// Field Names, the values shown with Field Values. Its matches are the grid's own
+/// rows, which Replace leaves alone, and stepping to one opens and scrolls to it.
+#[test]
+fn find_searches_a_shader_pages_grid() {
+    let mut h = Harness::recording();
+    let subtree = "objects/weapons/rifle/assault_rifle/shaders";
+    let Some(key) = open_h3_kit_tag(&mut h, subtree, "assault_rifle.shader") else { return };
+    find_in_current_tag(&mut h, "albedo", FindLookIn::default());
+    let hits = h.app.search.find.occurrences.clone();
+    assert!(!hits.is_empty(), "albedo is a category of the shader");
+    for hit in &hits {
+        assert!(hit.field_path.starts_with("@grid/"), "{} is a grid match", hit.field_path);
+        assert!(!hit.is_replaceable(), "{} is not replaced", hit.field_path);
+        assert_ne!(hit.kind, FindTargetKind::GridPlaceholder);
+    }
+    assert!(hits.iter().any(|hit| hit.kind == FindTargetKind::Label), "{:?}", hits.iter().map(|hit| &hit.field_path).collect::<Vec<_>>());
+    // The first match is revealed: its row was reached, and the jump is spent.
+    h.idle(10);
+    let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");
+    assert_eq!(nav.field_path, hits[0].field_path);
+    let target = h.ctx.data(|data| data.get_temp::<String>(crate::app::editor::field_jump_target_id(&key)));
+    assert_eq!(target, None, "the row was drawn and scrolled to");
+    // The grid's scroll bar marks the matches, the one Find is on over them.
+    let bar = h.ctx.global_style().spacing.scroll.bar_width;
+    let marks = |h: &Harness, color: egui::Color32| -> usize {
+        h.recording.as_ref().unwrap().shapes.iter().filter(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => rect.fill == color && rect.rect.height() > 0.0 && rect.rect.width() == bar,
+            _ => false,
+        }).count()
+    };
+    assert!(marks(&h, search_match_bg()) > 0, "marks along the grid's bar");
+    assert_eq!(marks(&h, search_active_match_bg()), 1, "the match Find is on");
+
+    // Field Names alone finds only names.
+    let names = FindLookIn { field_names: true, field_values: false, blocks: false };
+    find_in_current_tag(&mut h, "albedo", names);
+    assert!(!h.app.search.find.occurrences.is_empty());
+    assert!(h.app.search.find.occurrences.iter().all(|hit| hit.kind == FindTargetKind::Label));
+
+    // Field Values finds the bitmaps the shader shows.
+    let values = FindLookIn { field_names: false, field_values: true, blocks: false };
+    find_in_current_tag(&mut h, "assault_rifle", values);
+    let hits = &h.app.search.find.occurrences;
+    assert!(!hits.is_empty(), "the shader's bitmaps are the rifle's");
+    assert!(hits.iter().all(|hit| hit.kind != FindTargetKind::Label && hit.field_path.starts_with("@grid/")));
+}
+
+/// A particle's embedded render method is searched as the grid its page draws, at
+/// the struct's own path: none of the struct's raw fields are matches.
+#[test]
+fn find_searches_a_particles_embedded_shader_grid() {
+    let mut h = Harness::new();
+    let subtree = "objects/weapons/rifle/assault_rifle/fx/particles";
+    let Some(_) = open_h3_kit_tag(&mut h, subtree, "muzzle_flash_long.particle") else { return };
+    find_in_current_tag(&mut h, "albedo", FindLookIn::default());
+    let hits = &h.app.search.find.occurrences;
+    let grid: Vec<&str> = hits.iter().map(|hit| hit.field_path.as_str()).filter(|path| path.contains("/@grid/")).collect();
+    assert!(!grid.is_empty(), "the embedded grid's albedo category");
+    let root = grid[0].split("/@grid/").next().unwrap_or_default();
+    assert!(
+        hits.iter().all(|hit| !hit.field_path.starts_with(&format!("{root}/")) || hit.field_path.contains("/@grid/")),
+        "no raw field under {root} matches"
+    );
+    assert!(hits.iter().all(|hit| hit.kind != FindTargetKind::GridPlaceholder));
+    // Filter Results keeps the grid showing, though no field of it matched.
+    h.app.commands.send(SearchCommand::FindFilter(true));
+    h.idle(10);
+    // (Its black_point category, not albedo: that is in Find's box too.)
+    assert!(h.painted.iter().any(|text| text == "black_point"), "the grid shows: {:?}", h.painted);
 }

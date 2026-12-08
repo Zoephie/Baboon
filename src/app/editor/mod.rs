@@ -71,6 +71,29 @@ pub(in crate::app) struct DrawRevision {
     pub(in crate::app) render_method_epoch: u64,
 }
 
+impl DrawRevision {
+    /// The revision `doc`, open in `kit`, is drawn at, its shader grids read against
+    /// the kit's render-method caches at `render_method_epoch`. A template open in
+    /// another tab feeds the shader grid its unsaved values, so its edits move the
+    /// revision too.
+    pub(in crate::app) fn of(kit: &crate::app::kits::Kit, render_method_epoch: u64, doc: &TagDocument) -> Self {
+        let game = kit.source.as_ref().and_then(|source| source.game);
+        let open_render_methods = kit
+            .parsed_tags
+            .values()
+            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
+            .fold(0u64, |sum, open| {
+                sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
+            });
+        Self {
+            document: doc.id,
+            edit: doc.dirty.revision(),
+            kit_generation: kit.generation,
+            render_method_epoch: render_method_epoch.wrapping_add(open_render_methods),
+        }
+    }
+}
+
 /// The tag a page draws and what it is read against: the document, its
 /// draw revision, its browser entry, the kit's names, and the source it came
 /// from with that source's game.
@@ -362,8 +385,12 @@ fn draw_tag_fields_scroll(
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
         let simplified = !edit.shader_grid_classic;
         let scope = (edit.view_scope, "fields");
+        let marks = edit.rows.find_marks.filter(|_| own_pane && is_shader);
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
+                if marks.is_some() && let Some(heights) = edit.rows.heights.as_deref_mut() {
+                    heights.set_origin(ui.max_rect().top());
+                }
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
@@ -392,7 +419,16 @@ fn draw_tag_fields_scroll(
                 contents(ui);
             }
         } else if is_shader {
-            draw_shader_scroll_area(ui, scope, simplified, &mut contents);
+            // Find's matches mark the grid's scroll bar as they do the field tree's.
+            let previous_scroll = ui.spacing().scroll;
+            if marks.is_some() {
+                show_find_scroll_bar(ui);
+            }
+            let output = draw_shader_scroll_area(ui, scope, simplified, &mut contents);
+            ui.spacing_mut().scroll = previous_scroll;
+            if let (Some(marks), Some(heights)) = (marks, edit.rows.heights.as_deref_mut()) {
+                paint_find_scroll_marks(ui, &output, marks, edit.tag_key, heights);
+            }
         } else {
             ScrollArea::both().id_salt(("tag_scroll", scope)).max_height(scroll_height)
                 .auto_shrink([false, false]).show(ui, &mut contents);

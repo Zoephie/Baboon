@@ -22,6 +22,8 @@ pub(in crate::app) use function_clipboard::RowFunctionClipboard;
 mod template;
 pub(in crate::app) use template::*;
 mod embedded;
+mod find;
+pub(in crate::app) use find::*;
 pub(in crate::app) use embedded::*;
 
 #[derive(Clone)]

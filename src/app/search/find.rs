@@ -73,7 +73,7 @@ pub(in crate::app) fn find_text_has_match(
 /// rejected by `whole_word` consumes only its first byte: a whole word can
 /// start inside it (`a a` in `aa a a`). Every match starts at a char
 /// boundary, since the needle's first byte is never a continuation byte.
-fn find_text_matches<'a>(
+pub(super) fn find_text_matches<'a>(
     text: &'a str,
     query: &'a str,
     match_case: bool,
@@ -418,6 +418,25 @@ pub(in crate::app) struct FindSource<'a> {
 pub(in crate::app) struct FindLabels<'a> {
     pub(in crate::app) definitions_root: Option<&'a std::path::Path>,
     pub(in crate::app) game: Option<GameId>,
+    /// Leave the shaders the tag embeds to be searched as their grids: the walk marks
+    /// each with a [`FindTargetKind::GridPlaceholder`] rather than walking its fields.
+    /// Only for a walk whose results come back to the UI thread, which builds the grids
+    /// ([`Baboon::search_find_grids`]).
+    pub(in crate::app) grids: bool,
+}
+
+/// Which shader grid a [`FindTargetKind::GridPlaceholder`] stands for: its text.
+pub(in crate::app) struct GridPlaceholder;
+
+impl GridPlaceholder {
+    /// A shader page's own grid, at the tag's root.
+    pub(in crate::app) const PAGE: &'static str = "page";
+    /// The render method or material a struct embeds, at its path.
+    pub(in crate::app) const STRUCT: &'static str = "struct";
+    /// A Halo 2 particle's `shader template`, where its grid is drawn.
+    pub(in crate::app) const H2_TEMPLATE: &'static str = "h2 template";
+    /// A Halo 2 particle's `shader parameters`, which its grid shows.
+    pub(in crate::app) const H2_PARAMETERS: &'static str = "h2 parameters";
 }
 
 /// A block-flags field's element labels, each with its bit, shared among the
@@ -501,6 +520,7 @@ pub(in crate::app) fn collect_find_occurrences_slice(
         deadline: None,
         limit: search.limit,
         block_flags,
+        grids: labels.filter(|labels| labels.grids).map(|labels| (labels.game, tag.group().tag)),
     };
     walk.deadline = deadline;
     let finished = match walk.collect_struct_from(tag.root(), true, &cursor.0) {
@@ -536,6 +556,9 @@ struct FindWalk<'a> {
     limit: Option<usize>,
     /// How block-flags fields are labelled; `None` searches only their masks.
     block_flags: Option<FindBlockFlags<'a>>,
+    /// The game and the tag's group, when the shaders it embeds are left to be searched
+    /// as their grids ([`FindLabels::grids`]).
+    grids: Option<(Option<GameId>, u32)>,
 }
 
 impl FindWalk<'_> {
@@ -609,6 +632,21 @@ impl FindWalk<'_> {
         } else {
             &field_plan.segment
         });
+        // A shader the page draws as its grid is searched as that grid, later; one it
+        // hides is not searched.
+        if !resuming && let Some(grid) = self.embedded_grid(&field, parent_len == 0) {
+            if let Some(which) = grid {
+                self.out.push(FindOccurrence {
+                    tag_key: self.tag_key.to_owned(),
+                    field_path: self.path.clone(),
+                    kind: FindTargetKind::GridPlaceholder,
+                    text: which.into(),
+                    range: 0..0,
+                });
+            }
+            self.path.truncate(parent_len);
+            return None;
+        }
         // TODO(find-phantom-results): these schema entries can inflate the counter
         // with matches that have no corresponding rendered widget. Audit
         // advanced/internal fields hidden by the editor, and inline function
@@ -796,6 +834,33 @@ impl FindWalk<'_> {
                 crate::app::editor::flags_mask_text(raw)
             };
             self.append(FindTargetKind::Value, &text);
+        }
+    }
+
+    /// Whether the tag page draws `field` (`at_root`: one of the tag's own) as a shader
+    /// grid, as `draw_field` decides: `Some(Some(which))` for the
+    /// [`GridPlaceholder`] it stands for, `Some(None)` for a render method Halo 4 and
+    /// H2A keep beside their material, hidden outside expert mode. `None` for a field
+    /// walked as it is, and for every field when the walk is not leaving grids.
+    fn embedded_grid(&self, field: &TagField<'_>, at_root: bool) -> Option<Option<&'static str>> {
+        let (game, group) = self.grids?;
+        if let Some(child) = field.as_struct() {
+            if !self.expert_mode && crate::app::editor::is_unused_render_method(child, game) {
+                return Some(None);
+            }
+            return crate::app::editor::embedded_shader_in(child, game).map(|_| Some(GridPlaceholder::STRUCT));
+        }
+        if !at_root || game != Some(GameId::Halo2) || group != u32::from_be_bytes(*b"prt3") {
+            return None;
+        }
+        let fields = crate::app::editor::H2ShaderFields::PARTICLE;
+        let name = field.name();
+        if name.eq_ignore_ascii_case(fields.template) {
+            Some(Some(GridPlaceholder::H2_TEMPLATE))
+        } else if name.eq_ignore_ascii_case(fields.parameters) {
+            Some(Some(GridPlaceholder::H2_PARAMETERS))
+        } else {
+            None
         }
     }
 
@@ -1235,17 +1300,19 @@ impl Baboon {
             .and_then(|source| source.source.definitions_root())
             .map(std::path::Path::to_path_buf);
         let label_game = label_source.and_then(|source| source.game);
-        let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
+        let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game, grids: true };
         while let Some(tag_key) = run.tags.get(run.tag).cloned() {
-            let entry = self
-                .model
-                .entry_for_key(&tag_key)
-                .cloned()
-                .filter(|entry| supports_field_search(entry, &groups));
+            let entry = self.model.entry_for_key(&tag_key).cloned();
+            let grid_page = entry.as_ref().is_some_and(|entry| crate::app::editor::uses_shader_grid(entry, &groups));
             let docs = entry
                 .as_ref()
+                .filter(|_| !grid_page)
                 .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
             let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
+                (Some(_), Some(_)) if grid_page => {
+                    run.occurrences.push(grid_page_placeholder(&tag_key));
+                    true
+                }
                 (Some(_), Some(doc)) => collect_find_occurrences_slice(
                     FindSource { tag: doc.tag(), tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref(), labels: Some(labels) },
                     &search,
@@ -1283,7 +1350,7 @@ impl Baboon {
         // A search that needed more than one frame's slice, here or on a
         // worker, waits for a pause in typing next time.
         self.search.find.progress.slow_search = run.slices > 1 || run.worker.is_some();
-        let occurrences = std::sync::Arc::new(run.occurrences);
+        let occurrences = std::sync::Arc::new(self.search_find_grids(run.occurrences));
         remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
         self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
         self.search.find.progress.capped = capped;
@@ -1304,11 +1371,12 @@ impl Baboon {
     ) {
         let mut tags = Vec::new();
         for tag_key in run.tags.iter().skip(run.tag) {
-            let entry = self
-                .model
-                .entry_for_key(tag_key)
-                .cloned()
-                .filter(|entry| supports_field_search(entry, groups));
+            let entry = self.model.entry_for_key(tag_key).cloned();
+            // A shader page is searched as its grid, back on this thread.
+            if entry.as_ref().is_some_and(|entry| crate::app::editor::uses_shader_grid(entry, groups)) {
+                tags.push((tag_key.clone(), None, true));
+                continue;
+            }
             let shared = match entry {
                 Some(entry) => {
                     let docs = self.def_docs_for_entry(self.model.active, &entry);
@@ -1316,7 +1384,7 @@ impl Baboon {
                 }
                 None => None,
             };
-            tags.push((tag_key.clone(), shared));
+            tags.push((tag_key.clone(), shared, false));
         }
         static NEXT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1342,10 +1410,13 @@ impl Baboon {
             ctx,
             move || {
                 let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit };
-                let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
+                let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game, grids: true };
                 let mut plans = FindPlanCache::new();
                 let mut capped = false;
-                'tags: for (tag_key, shared) in tags {
+                'tags: for (tag_key, shared, grid_page) in tags {
+                    if grid_page {
+                        occurrences.push(grid_page_placeholder(&tag_key));
+                    }
                     if let Some((tag, docs)) = shared {
                         loop {
                             if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1736,7 +1807,7 @@ impl Baboon {
                         });
                         match crate::core::source::read_entry_shared(&tag_source, entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
-                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game }) },
+                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game, grids: false }) },
                                 &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
                             )),
                             Err(_) => unreadable += 1,
@@ -1846,6 +1917,17 @@ impl Baboon {
         if !matches!(hit.kind, FindTargetKind::Value | FindTargetKind::FlagOption(_)) {
             ctx.data_mut(|data| data.insert_temp(jump_target_id(&hit.tag_key), hit.field_path));
         }
+    }
+}
+
+/// The [`FindTargetKind::GridPlaceholder`] for the shader page `tag_key` draws.
+fn grid_page_placeholder(tag_key: &str) -> FindOccurrence {
+    FindOccurrence {
+        tag_key: tag_key.to_owned(),
+        field_path: String::new(),
+        kind: FindTargetKind::GridPlaceholder,
+        text: GridPlaceholder::PAGE.into(),
+        range: 0..0,
     }
 }
 
@@ -2391,6 +2473,7 @@ mod tests {
             deadline: None,
             limit: None,
             block_flags: None,
+            grids: None,
         };
         walk.append(FindTargetKind::Label, "needle label");
         walk.append(FindTargetKind::Value, "needle value");
@@ -2680,7 +2763,7 @@ mod tests {
             .filter(|hit| hit.field_path == segment)
             .collect::<Vec<_>>()
         };
-        let found = find(Some(FindLabels { definitions_root: None, game }));
+        let found = find(Some(FindLabels { definitions_root: None, game, grids: false }));
         assert!(
             found.iter().any(|hit| hit.kind == FindTargetKind::FlagOption(1) && *hit.text == *query),
             "{query}: {found:?}"

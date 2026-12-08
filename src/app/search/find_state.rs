@@ -85,6 +85,11 @@ pub(in crate::app) enum FindTargetKind {
     Documentation,
     StringId(usize),
     StringText { index: usize, language: usize },
+    /// Not a match: where a walk met a shader grid (a shader page, or a shader the tag
+    /// embeds), which is searched as the grid shows it once the walk is back on the UI
+    /// thread, where grids are built. Its text says which grid
+    /// ([`super::GridPlaceholder`]). Never shown or counted.
+    GridPlaceholder,
 }
 
 impl FindTargetKind {
@@ -154,6 +159,14 @@ pub(in crate::app) struct FindOccurrence {
     /// The matched text, shared by every match in it.
     pub(in crate::app) text: std::sync::Arc<str>,
     pub(in crate::app) range: std::ops::Range<usize>,
+}
+
+impl FindOccurrence {
+    /// Whether Replace can rewrite this match: a field value or string, not a value in a
+    /// shader grid, whose cells write through edits of their own.
+    pub(in crate::app) fn is_replaceable(&self) -> bool {
+        self.kind.is_replaceable() && !crate::app::editor::is_shader_grid_find_path(&self.field_path)
+    }
 }
 
 /// Find's matches, with a generation that changes whenever they may have:

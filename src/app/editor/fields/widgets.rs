@@ -120,7 +120,46 @@ pub(in crate::app) fn paint_findable_shown_text(
     ui.painter().galley(rect.min, galley, color);
 }
 
-pub(super) fn findable_galley(
+/// [`paint_findable_shown_text`] for a cell that shows a part of `full`: from its byte
+/// `from` on, as `shown`, which is that part or a truncation of it (a shader grid's
+/// reference shows its tag's name, the end of its path). Find matched `full`; its
+/// matches are painted where they fall in the part shown.
+pub(in crate::app) fn paint_findable_part(
+    ui: &Ui,
+    pos: egui::Pos2,
+    anchor: Align2,
+    (full, from, shown): (&str, usize, &str),
+    font_id: FontId,
+    color: Color32,
+    kind: FindTargetKind,
+) {
+    let Some(job) = findable_part_layout_job(ui, (full, from, shown), font_id.clone(), color, kind) else {
+        ui.painter().text(pos, anchor, shown, font_id, color);
+        return;
+    };
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let rect = anchor.anchor_size(pos, galley.size());
+    ui.painter().galley(rect.min, galley, color);
+}
+
+/// The highlighted layout of `shown`, a part of `full` from byte `from` on (see
+/// [`paint_findable_part`]), when the cell being drawn has a match of `kind` there.
+pub(in crate::app) fn findable_part_layout_job(
+    ui: &Ui,
+    (full, from, shown): (&str, usize, &str),
+    font_id: FontId,
+    color: Color32,
+    kind: FindTargetKind,
+) -> Option<egui::text::LayoutJob> {
+    let part = full.get(from..)?;
+    let (ranges, active) = findable_highlight_data(ui, full, full, kind)?;
+    let shift = |range: std::ops::Range<usize>| (range.end > from).then(|| range.start.max(from) - from..range.end - from);
+    let ranges: Vec<_> = ranges.into_iter().filter_map(shift).collect();
+    let highlight = clip_highlight_to_shown(part, shown, (ranges, active.and_then(shift)))?;
+    Some(findable_layout_job_from(shown, Some(highlight), font_id, color))
+}
+
+pub(in crate::app) fn findable_galley(
     ui: &Ui,
     text: &str,
     font_id: FontId,

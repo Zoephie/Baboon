@@ -77,10 +77,46 @@ pub(in crate::app) fn embedded_shader_model(
     let tag_key = edit.tag_key;
     let docs = edit.docs;
     let EmbeddedShaders { state, source, revision, tag } = edit.shaders.as_mut()?;
-    let models = &mut *state.shader_models;
-    if !models.get(tag_key).is_some_and(|memo| memo.revision == *revision) {
+    let build = GridBuild {
+        models: state.shader_models,
+        render_methods: state.render_methods,
+        tag_key,
+        revision: *revision,
+        tag,
+        source: *source,
+        names,
+        open_tags,
+        docs,
+    };
+    embedded_grid_model(build, path, shader)
+}
+
+/// What a shader grid is built from: the kit's grid memos and render-method caches (the
+/// ones its pages draw from, so a grid is built once for drawing and Find both), the tag
+/// at its draw revision, and what the grid reads against.
+pub(in crate::app) struct GridBuild<'a> {
+    pub(in crate::app) models: &'a mut ShaderModelCache,
+    pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
+    pub(in crate::app) tag_key: &'a str,
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) source: Option<&'a TagSource>,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) open_tags: Option<&'a dyn OpenTags>,
+    pub(in crate::app) docs: Option<&'a DefDocs>,
+}
+
+/// [`embedded_shader_model`] for whoever holds the caches: the grid of the shader
+/// embedded at `path`, remembered for the tag's revision.
+pub(in crate::app) fn embedded_grid_model(
+    build: GridBuild<'_>,
+    path: &str,
+    shader: EmbeddedShader,
+) -> Option<Arc<ShaderEditorModel>> {
+    let GridBuild { models, render_methods, tag_key, revision, tag, source, names, open_tags, docs } = build;
+    if !models.get(tag_key).is_some_and(|memo| memo.revision == revision) {
         // A tag that is not a shader keeps no grid of its own, only those it embeds.
-        let memo = ShaderModelMemo { revision: *revision, model: None, failure: None, embedded: Vec::new() };
+        let memo = ShaderModelMemo { revision, model: None, failure: None, embedded: Vec::new() };
         models.insert(tag_key.to_owned(), memo);
     }
     let memo = models.get_mut(tag_key)?;
@@ -92,16 +128,16 @@ pub(in crate::app) fn embedded_shader_model(
             tag.root(),
             H2ShaderFields::PARTICLE,
             names,
-            *source,
-            &mut state.render_methods.h2_templates,
+            source,
+            &mut render_methods.h2_templates,
         ),
         EmbeddedShader::RenderMethod { group } => {
-            build_embedded_shader_editor_model(tag, path, group, *source, state.render_methods, open_tags)
+            build_embedded_shader_editor_model(tag, path, group, source, render_methods, open_tags)
         }
         // The effect system's definition holds the material struct's markup too, which
         // keeps the properties a material page hides hidden here.
         EmbeddedShader::Material => {
-            build_embedded_material_editor_model(tag, path, *source, &mut state.render_methods.h2_templates, docs)
+            build_embedded_material_editor_model(tag, path, source, &mut render_methods.h2_templates, docs)
         }
     }
     .map(Arc::new);
@@ -134,7 +170,7 @@ pub(in crate::app) fn draw_embedded_shader(
                 shaders.state.color_popup,
                 shaders.state.function_popup,
                 edit,
-                expert_mode,
+                (expert_mode, path),
             );
         });
     });

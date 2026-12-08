@@ -361,13 +361,16 @@ pub(in crate::app) fn draw_tag_body(
         && filter_in_scope;
     let field_filter = if apply_find_filter {
         let captured_cells = filter_run.map(|run| run.cells.clone());
+        // The matches are part of it: the grids they found are kept showing.
+        let grid_matches = find.occurrences.are_for(cx.model.kits[kit_index].id).then_some(&find.occurrences);
         let signature = format!(
-            "{}|{:?}|{}|{}|{:?}",
+            "{}|{:?}|{}|{}|{:?}|{:?}",
             filter_query.text,
             filter_query.look_in,
             filter_query.match_case,
             filter_query.whole_word,
             doc.content_stamp(),
+            grid_matches.map(|hits| hits.generation()),
         );
         let cached = view.find_filter_applied.get_mut(&key).and_then(|applied| {
             // This pane now holds collapse states the filter forced, to
@@ -383,7 +386,7 @@ pub(in crate::app) fn draw_tag_body(
             same.then(|| applied.filter.clone())
         });
         let filter = cached.unwrap_or_else(|| {
-            let filter = std::sync::Arc::new(if let Some(cells) = &captured_cells {
+            let mut filter = if let Some(cells) = &captured_cells {
                 captured_find_field_filter(cells, &key)
             } else { compute_find_field_filter(
                 doc.tag(),
@@ -395,7 +398,11 @@ pub(in crate::app) fn draw_tag_body(
                 filter_query.look_in,
                 filter_query.match_case,
                 filter_query.whole_word,
-            ) });
+            ) };
+            if let Some(hits) = grid_matches {
+                show_find_grid_matches(&mut filter, hits, &key);
+            }
+            let filter = std::sync::Arc::new(filter);
             // The panes that drew the old filter still hold what it forced.
             let mut panes = view.find_filter_applied.remove(&key).map(|old| old.panes).unwrap_or_default();
             panes.insert(scope.to_owned());
@@ -655,22 +662,8 @@ pub(in crate::app) fn draw_tag_body(
             model_preview.show_unsaved_edits = model_preview_unsaved_edits;
             model_preview.reads_changed = true;
         }
-        // A template open in another tab feeds the shader grid its unsaved
-        // values, so its edits move the grid's revision too.
-        let game = source.and_then(|source| source.game);
-        let open_render_methods = cx.model.kits[kit_index]
-            .parsed_tags
-            .values()
-            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
-            .fold(0u64, |sum, open| {
-                sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
-            });
-        let document_revision = DrawRevision {
-            document: doc.id,
-            edit: doc.dirty.revision(),
-            kit_generation: kit.generation,
-            render_method_epoch: view.caches.render_method_epoch.wrapping_add(open_render_methods),
-        };
+        let document_revision =
+            DrawRevision::of(&cx.model.kits[kit_index], view.caches.render_method_epoch, doc);
         // The Material Editor draws a shader in the Model Preview's sidebar,
         // always Simplified, and leaves the shader pages' choice alone.
         let own_pane = live_preview.is_none();

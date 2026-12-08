@@ -3,6 +3,8 @@
 use super::*;
 use crate::app::ui_kit::wheel::{combo_box_sized, combo_box_with_wheel_step, combo_scroll_next_index};
 
+/// A section of the grid under its collapsible `title`. While Find has matches its
+/// header and rows are marked for them, and it opens for a jump to one of its rows.
 fn draw_shader_section(
     ui: &mut Ui,
     title: &str,
@@ -10,21 +12,35 @@ fn draw_shader_section(
     edit: &mut FieldEditContext<'_>,
     contents: impl FnOnce(&mut Ui, &mut FieldEditContext<'_>),
 ) {
+    let find_path = enter_grid_find_section(ui, edit.tag_key, Some(title));
+    let open = find_path.as_ref().filter(|path| grid_section_holds_jump(ui, edit, path)).map(|_| true);
+    // The section's place, holding its rows', for Find's marks along the scroll bar:
+    // a match in a closed section marks its header.
+    let top = ui.cursor().min.y;
+    if let (Some(path), Some(heights)) = (&find_path, edit.rows.heights.as_deref_mut()) {
+        heights.enter(path, top);
+    }
     draw_foundation_clipped_shader_header(
         ui,
         title,
         ("shader_section", edit.view_scope, edit.tag_key, key),
+        open,
         |ui| contents(ui, edit),
     );
+    if let (Some(path), Some(heights)) = (&find_path, edit.rows.heights.as_deref_mut()) {
+        heights.record(path, ui.cursor().min.y - top, 0.0);
+    }
+    enter_grid_find_section(ui, edit.tag_key, None);
 }
 
 /// Horizontal scrolling covers both the column header and vertically scrolling body.
+/// What the body's vertical scroll area showed, for marks along its bar.
 pub(in crate::app) fn draw_shader_scroll_area(
     ui: &mut Ui,
     scope: impl std::hash::Hash + std::fmt::Debug,
     simplified: bool,
     contents: impl FnOnce(&mut Ui),
-) {
+) -> egui::scroll_area::ScrollAreaOutput<()> {
     let height = ui.available_height().max(0.0);
     ScrollArea::horizontal()
         .id_salt(("shader_horizontal", &scope))
@@ -49,7 +65,9 @@ pub(in crate::app) fn draw_shader_scroll_area(
             if !simplified {
                 draw_shader_columns_header(&mut header_ui);
             }
-        });
+            body
+        })
+        .inner
 }
 
 /// A shader's grid at its full height under its column header, for a view
@@ -73,7 +91,27 @@ pub(in crate::app) fn draw_shader_unscrolled(
     draw_shader_columns_header(&mut header_ui);
 }
 
+/// Draw `model`'s grid. Find searches it as it is drawn here ([`visit_shader_grid_texts`]),
+/// at paths under `find_at`: the struct an embedded grid is drawn at, or empty for a
+/// shader page's own.
 pub(in crate::app) fn draw_shader_editor_model(
+    ui: &mut Ui,
+    model: &ShaderEditorModel,
+    color_popup: &mut Option<MaterialColorPopup>,
+    function_popup: &mut Option<FunctionPopup>,
+    edit: &mut FieldEditContext<'_>,
+    (expert_mode, find_at): (bool, &str),
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.set_width(shader_grid_width(ui));
+    // None of the grid's cells looks up Find's matches against whichever
+    // row was drawn last, in this pane or another: each marks its own.
+    begin_grid_find(ui, find_at);
+    draw_shader_editor_rows(ui, model, color_popup, function_popup, edit, expert_mode);
+    end_grid_find(ui);
+}
+
+fn draw_shader_editor_rows(
     ui: &mut Ui,
     model: &ShaderEditorModel,
     color_popup: &mut Option<MaterialColorPopup>,
@@ -81,12 +119,6 @@ pub(in crate::app) fn draw_shader_editor_model(
     edit: &mut FieldEditContext<'_>,
     expert_mode: bool,
 ) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    ui.set_width(shader_grid_width(ui));
-    // The grid's cells are not the field rows Find walks (only its flags row
-    // is, and it marks its own): none looks up Find's matches against
-    // whichever row was drawn last, in this pane or another.
-    crate::app::search::clear_find_render_cell(ui);
     set_shader_grid_template_strip(ui.ctx(), model.has_template_marks);
     for row in &model.top_rows {
         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
@@ -96,7 +128,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     // The header rows were built with the model (see `shader_header_rows`).
     let header = &model.header;
     if model.has_material_row && !header.materials.is_empty() {
-        draw_shader_section(ui, "MATERIAL", "material", edit, |ui, edit| {
+        draw_shader_section(ui, MATERIAL_SECTION, "material", edit, |ui, edit| {
             for material_row in &header.materials {
                 draw_shader_grid_row(ui, material_row, 0, color_popup, function_popup, edit);
             }
@@ -113,7 +145,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     }
 
     if !model.template_rows.is_empty() {
-        draw_shader_section(ui, "TEMPLATE", "template", edit, |ui, edit| {
+        draw_shader_section(ui, TEMPLATE_SECTION, "template", edit, |ui, edit| {
             for row in &model.template_rows {
                 draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
             }
@@ -129,7 +161,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     }
 
     if !model.categories.is_empty() {
-        draw_shader_section(ui, "CATEGORIES", "categories", edit, |ui, edit| {
+        draw_shader_section(ui, CATEGORIES_SECTION, "categories", edit, |ui, edit| {
             for category in &model.categories {
                 draw_shader_category_row(ui, category, edit);
             }
@@ -196,7 +228,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     {
         draw_shader_section(
             ui,
-            "UNUSED PARAMETERS",
+            UNUSED_SECTION,
             "unused_parameters",
             edit,
             |ui, edit| {
@@ -228,7 +260,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     {
         draw_shader_section(
             ui,
-            "ATMOSPHERE PROPERTIES",
+            ATMOSPHERE_SECTION,
             "atmosphere",
             edit,
             |ui, edit| {
@@ -250,7 +282,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     }
 
     if !model.sort_layer.label.is_empty() {
-        draw_shader_section(ui, "SORTING PROPERTIES", "sorting", edit, |ui, edit| {
+        draw_shader_section(ui, SORTING_SECTION, "sorting", edit, |ui, edit| {
             draw_shader_grid_row(ui, &model.sort_layer, 0, color_popup, function_popup, edit);
         });
     }
@@ -268,6 +300,10 @@ pub(in crate::app) fn draw_shader_category_row(
     let value_width = (available - label_width - default_width - 12.0 - SHADER_ROW_RIGHT_PADDING).max(40.0);
     let height = shader_row_height(BUTTON_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
+    let find_path = grid_find_row_path(ui, &category.name);
+    if let Some(path) = &find_path {
+        mark_grid_find_row(ui, edit, path);
+    }
     let row_fill = Color32::TRANSPARENT;
     ui.painter().rect_filled(rect, 0.0, row_fill);
     shader_row_separator(ui, rect);
@@ -275,12 +311,15 @@ pub(in crate::app) fn draw_shader_category_row(
         rect.left_top() + Vec2::new(4.0, 0.0),
         Vec2::new(label_width, height - SHADER_ROW_BORDER_WIDTH),
     );
-    ui.painter().text(
+    let shown_name = truncate_for_cell(&category.name, label_width - 12.0);
+    paint_findable_shown_text(
+        ui,
         label_rect.right_center() - Vec2::new(6.0, 0.0),
         Align2::RIGHT_CENTER,
-        truncate_for_cell(&category.name, label_width - 12.0),
+        ShownText { full: &category.name, shown: &shown_name },
         FontId::proportional(12.5),
         material_text(),
+        FindTargetKind::Label,
     );
 
     let default_rect = egui::Rect::from_min_size(
@@ -362,6 +401,8 @@ pub(in crate::app) fn draw_shader_category_row(
             .get(selected_index)
             .cloned()
             .unwrap_or_else(|| "NONE".to_owned());
+        let selected_text = highlighted_widget_text(ui, &selected_text, &TextStyle::Button, material_text(), FindTargetKind::Value)
+            .unwrap_or_else(|| selected_text.into());
         shader_cell_scope(ui, combo_rect, |ui| {
             if unset {
                 ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
@@ -434,6 +475,9 @@ pub(in crate::app) fn draw_shader_category_row(
             FontId::proportional(11.0),
             material_muted_text(),
         );
+    }
+    if let Some(path) = &find_path {
+        finish_grid_find_row(ui, edit, path, rect);
     }
 }
 
@@ -737,12 +781,24 @@ pub(in crate::app) fn draw_shader_flags_row(
         rect.left_top() + Vec2::new(4.0, 0.0),
         Vec2::new(label_width, height - SHADER_ROW_BORDER_WIDTH),
     );
-    ui.painter().text(
+    // The row is found as the tag's flags field when it is one: Find matches
+    // each of its options by bit, with the label the field panel paints,
+    // which this row paints too.
+    let find_path = grid_find_flags_path(ui, row);
+    match &find_path {
+        Some(path) => mark_grid_find_row(ui, edit, path),
+        None if !row.find_path.is_empty() => crate::app::search::mark_find_render_cell(ui, edit.tag_key, &row.find_path),
+        None => {}
+    }
+    let shown_label = truncate_for_cell(&row.label, label_width - 12.0);
+    paint_findable_shown_text(
+        ui,
         label_rect.right_top() + Vec2::new(-6.0, shader_label_top_padding(ui)),
         Align2::RIGHT_TOP,
-        truncate_for_cell(&row.label, label_width - 12.0),
+        ShownText { full: &row.label, shown: &shown_label },
         FontId::proportional(12.5),
         material_text(),
+        FindTargetKind::Label,
     );
     let default_rect = egui::Rect::from_min_size(
         label_rect.right_top() + Vec2::new(2.0, 4.0),
@@ -760,11 +816,6 @@ pub(in crate::app) fn draw_shader_flags_row(
     );
     paint_flag_panel(ui, value_rect);
     let enabled = edit.editable && !row.path.is_empty();
-    // The row is the tag's flags field: Find matches each of its options by
-    // bit, with the label the field panel paints, which this row paints too.
-    if !row.find_path.is_empty() {
-        crate::app::search::mark_find_render_cell(ui, edit.tag_key, &row.find_path);
-    }
     let mut next_mask = row.raw;
     for (index, option) in row.options.iter().enumerate() {
         let bit = 1u64.checked_shl(option.bit).unwrap_or(0);
@@ -774,6 +825,9 @@ pub(in crate::app) fn draw_shader_flags_row(
             next_mask ^= bit;
             edit.ops.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
         }
+    }
+    if let Some(path) = &find_path {
+        finish_grid_find_row(ui, edit, path, rect);
     }
     crate::app::search::clear_find_render_cell(ui);
     shader_row_separator(ui, rect);
@@ -854,10 +908,8 @@ pub(super) fn draw_shader_grid_cell_with_icon(
         }
     }
 
-    let shown = truncate_for_cell(
-        shader_reference_name(&cell.text),
-        rect.right() - text_left.x - 5.0,
-    );
+    let name = shader_reference_name(&cell.text);
+    let shown = truncate_for_cell(name, rect.right() - text_left.x - 5.0);
     if shown != cell.text {
         ui.interact(
             rect,
@@ -866,13 +918,14 @@ pub(super) fn draw_shader_grid_cell_with_icon(
         )
         .on_hover_text(&cell.text);
     }
-    ui.painter().text(
-        text_left,
-        Align2::LEFT_CENTER,
-        shown,
-        egui::TextStyle::Body.resolve(ui.style()),
-        text_color,
-    );
+    // A value cell shows Find's matches in its value; a default cell is not searched.
+    let from = cell.text.len() - name.len();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    if id_source.starts_with("value:") {
+        paint_findable_part(ui, text_left, Align2::LEFT_CENTER, (&cell.text, from, &shown), font, text_color, FindTargetKind::Value);
+    } else {
+        ui.painter().text(text_left, Align2::LEFT_CENTER, shown, font, text_color);
+    }
 }
 
 

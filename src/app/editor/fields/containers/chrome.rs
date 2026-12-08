@@ -169,10 +169,11 @@ pub(in crate::app) fn draw_foundation_collapsing_header(
 
 pub(in crate::app) fn draw_foundation_clipped_shader_header(
     ui: &mut Ui, title: &str, id_salt: impl std::hash::Hash + std::fmt::Debug,
+    open_override: Option<bool>,
     contents: impl FnOnce(&mut Ui),
 ) -> bool {
     add_foundation_header_spacing(ui);
-    draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: true, open_override: None, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Block, collapsible: true, leading_icon: None }, true, None, contents)
+    draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: true, open_override, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Block, collapsible: true, leading_icon: None }, true, None, contents)
 }
 
 /// Which part of a [`draw_foundation_box`] its contents draw.
