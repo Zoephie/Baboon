@@ -726,6 +726,13 @@ pub(in crate::app) fn draw_field(
             });
             return;
         }
+        // "your momma" and "more damn nodes" are Bungie's joke names for structs that
+        // only group a few fields (a unit's boarding melee and gun node, a projectile's
+        // super detonation): their fields show with no header of their own.
+        if is_placeholder_struct_name(&meta.label) {
+            draw_struct_fields_inline(ui, nested, FieldScope { path_prefix: field_path, ..scope }, edit);
+            return;
+        }
         // Guerilla lays out these HUD wrappers inline. Their unnamed and
         // placeholder struct names are not user-facing section headings;
         // the definition's explanation fields supply the useful sections.
@@ -768,6 +775,13 @@ pub(in crate::app) fn draw_field(
     } else {
         draw_foundation_text_row(ui, field.name(), "unavailable", field.type_name());
     }
+}
+
+/// Whether a struct field's label is one of Bungie's joke names ("your momma", "more
+/// damn nodes"), which name no section a user would look for.
+fn is_placeholder_struct_name(label: &str) -> bool {
+    let label = label.trim();
+    ["your momma", "more damn nodes"].iter().any(|name| label.eq_ignore_ascii_case(name))
 }
 
 /// An embedded shader's group: a red bar titled Shader or Material with the shader
