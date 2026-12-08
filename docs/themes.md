@@ -274,6 +274,7 @@ the rule it follows. Example themes are in
 | `section.header.background` | Header bar of a section of fields. | `#444444` | `#F2E7DB` | `#D6D6D2` | background 0.13 toward white; nothing |
 | `section.header.green` | Header bar of a section the game's own editor colours green, such as an emitter's settings. | `#3E4A3D` | `#DCE6D3` | `#C8D5C3` | nothing; nothing |
 | `section.header.blue` | Header bar of a section of fields the game's own editor leaves uncoloured, such as a unit's pings. | `#3C4551` | `#D5E0E9` | `#C5D0DB` | nothing; nothing |
+| `section.header.red` | Header bar of a shader or material a tag carries of its own, such as a particle's. | `#503E3D` | `#EBD7D3` | `#DCC6C3` | nothing; nothing |
 | `block.header.background` | Header bar of a tag block, and of popup footers. | `#484848` | `#F0E2D4` | `#CCCCC8` | background 0.149 toward white; nothing |
 | `block.header.text` | Text on a tag block header. | `#F2F2F2` | `#1C1815` | `#191918` | text; text |
 | `block.border` | Outline of a tag block. | `#5E5E5E` | `#D6C8BC` | `#9A9A95` | background 0.251 toward white; nothing |

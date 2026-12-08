@@ -606,6 +606,7 @@ pub(in crate::app) fn draw_tag_body(
             source,
         }),
         lookups: crate::app::editor::state::DefinitionLookups::default(),
+        shaders: None,
     };
 
     if is_bitmap_tag(entry) {
@@ -677,6 +678,17 @@ pub(in crate::app) fn draw_tag_body(
         if !own_pane {
             edit_context.shader_grid_classic = false;
         }
+        edit_context.shaders = Some(EmbeddedShaders {
+            state: ShaderPageState {
+                shader_models: &mut view.caches.shader_models,
+                render_methods: &mut view.caches.render_methods,
+                color_popup: &mut grid_color_popup,
+                function_popup: &mut grid_function_popup,
+            },
+            source: source.map(|source| &source.source),
+            revision: document_revision,
+            tag: doc.tag(),
+        });
         draw_tag(
             ui,
             DrawnTag {
@@ -686,12 +698,6 @@ pub(in crate::app) fn draw_tag_body(
                 names,
                 source: source.map(|source| &source.source),
                 source_game: source.and_then(|source| source.game),
-            },
-            &mut ShaderPageState {
-                shader_models: &mut view.caches.shader_models,
-                render_methods: &mut view.caches.render_methods,
-                color_popup: &mut grid_color_popup,
-                function_popup: &mut grid_function_popup,
             },
             model_preview,
             &mut model_setup_width,

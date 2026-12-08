@@ -397,6 +397,11 @@
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
           "description": "Header bar of a section of fields the game's own editor leaves uncoloured, such as a unit's pings. (Field editor)"
         },
+        "section.header.red": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "Header bar of a shader or material a tag carries of its own, such as a particle's. (Field editor)"
+        },
         "block.header.background": {
           "type": "string",
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",

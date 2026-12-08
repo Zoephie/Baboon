@@ -155,6 +155,8 @@
     "section.header.green": "#3E4A3D",
     // Header bar of a section of fields the game's own editor leaves uncoloured, such as a unit's pings.
     "section.header.blue": "#3C4551",
+    // Header bar of a shader or material a tag carries of its own, such as a particle's.
+    "section.header.red": "#503E3D",
     // Header bar of a tag block, and of popup footers.
     "block.header.background": "#3D3F4A",
     // Text on a tag block header.

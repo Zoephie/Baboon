@@ -29,6 +29,22 @@ pub(in crate::app) fn draw_foundation_group_with_bar(
     bar_fill: Color32,
     add_contents: impl FnOnce(&mut Ui),
 ) {
+    draw_foundation_group_with_bar_and_icon(ui, title, id_salt, default_open, open_override,
+        bar_fill, None, add_contents);
+}
+
+/// A [`draw_foundation_group_with_bar`] with `leading_icon` before its title.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn draw_foundation_group_with_bar_and_icon(
+    ui: &mut Ui,
+    title: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    default_open: bool,
+    open_override: Option<bool>,
+    bar_fill: Color32,
+    leading_icon: Option<HeaderIcon>,
+    add_contents: impl FnOnce(&mut Ui),
+) {
     draw_foundation_collapsing_header(
             ui,
             title,
@@ -39,7 +55,7 @@ pub(in crate::app) fn draw_foundation_group_with_bar(
                 bar_fill,
                 find_kind: FindTargetKind::Label,
                 collapsible: true,
-                leading_icon: None,
+                leading_icon,
             },
             |ui| {
                 Frame::NONE
@@ -123,7 +139,15 @@ pub(in crate::app) struct HeaderStyle {
     pub(in crate::app) bar_fill: Color32,
     pub(in crate::app) find_kind: FindTargetKind,
     pub(in crate::app) collapsible: bool,
-    pub(in crate::app) leading_icon: Option<ButtonIcon>,
+    pub(in crate::app) leading_icon: Option<HeaderIcon>,
+}
+
+/// An icon before a header's title, drawn in the title's colour.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum HeaderIcon {
+    Button(ButtonIcon),
+    /// A tag type's icon, its accent drawn in the title's colour too.
+    Tag(TagIcon),
 }
 
 pub(in crate::app) fn draw_foundation_collapsing_header(
@@ -340,7 +364,15 @@ pub(super) fn draw_foundation_collapsing_header_inner(
         if let Some(icon) = leading_icon {
             let (icon_rect, _) =
                 ui.allocate_exact_size(Vec2::splat(BUTTON_ICON_SIZE), Sense::hover());
-            paint_button_icon_at(ui, icon, icon_rect, foundation_block_text());
+            match icon {
+                HeaderIcon::Button(icon) => {
+                    paint_button_icon_at(ui, icon, icon_rect, foundation_block_text());
+                }
+                HeaderIcon::Tag(icon) => {
+                    tag_icon_image_in(ui.ctx(), icon, BUTTON_ICON_SIZE, foundation_block_text())
+                        .paint_at(ui, icon_rect);
+                }
+            }
         }
         // The title is a label only: the chevron opens and closes the
         // container, and the text can't be selected.

@@ -68,6 +68,7 @@ pub(in crate::app) fn draw_material_tag(
                                 revision: document_revision,
                                 model: model.clone(),
                                 failure: failure.clone(),
+                                embedded: Vec::new(),
                             },
                         );
                         (model, failure)

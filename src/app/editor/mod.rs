@@ -92,6 +92,10 @@ pub(in crate::app) struct ShaderModelMemo {
     pub(in crate::app) revision: DrawRevision,
     pub(in crate::app) model: Option<Arc<ShaderEditorModel>>,
     pub(in crate::app) failure: Option<Arc<str>>,
+    /// The grids of the shaders the tag embeds (a particle's, each beam's), by the path
+    /// of the struct or field they are drawn at: built for this revision as they are
+    /// first drawn. `None` where no grid could be built.
+    pub(in crate::app) embedded: Vec<(String, Option<Arc<ShaderEditorModel>>)>,
 }
 
 /// Shader grid memos by tag key, dropped with their document.
@@ -105,6 +109,16 @@ pub(in crate::app) struct ShaderPageState<'a> {
     pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
     pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
     pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
+}
+
+/// The shader pages' caches and the source they read templates and definitions from,
+/// lent to a tag page's fields so the shader a tag embeds is drawn as a shader grid.
+pub(in crate::app) struct EmbeddedShaders<'a> {
+    pub(in crate::app) state: ShaderPageState<'a>,
+    pub(in crate::app) source: Option<&'a TagSource>,
+    pub(in crate::app) revision: DrawRevision,
+    /// The tag the page draws, which the grids are built from.
+    pub(in crate::app) tag: &'a TagFile,
 }
 
 /// How a tag page is drawn.
@@ -122,7 +136,6 @@ pub(in crate::app) struct TagPageMode {
 pub(super) fn draw_tag(
     ui: &mut Ui,
     drawn: DrawnTag<'_>,
-    shader_state: &mut ShaderPageState<'_>,
     model_preview: &mut ModelPreviewState,
     model_setup_width: &mut f32,
     mode: TagPageMode,
@@ -170,7 +183,7 @@ pub(super) fn draw_tag(
         return;
     }
 
-    draw_tag_fields_scroll(ui, drawn, shader_state, mode, edit, is_object_family, is_shaderish);
+    draw_tag_fields_scroll(ui, drawn, mode, edit, is_object_family, is_shaderish);
 }
 
 fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
@@ -332,7 +345,6 @@ fn view_tab_button_optional_icon(
 fn draw_tag_fields_scroll(
     ui: &mut Ui,
     drawn: DrawnTag<'_>,
-    shader_state: &mut ShaderPageState<'_>,
     // As `draw_tag`'s: `own_pane` false draws the fields at their full height.
     mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
@@ -355,7 +367,23 @@ fn draw_tag_fields_scroll(
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
-                draw_material_tag(ui, drawn, shader_state, expert_mode, edit);
+                // The pane lends its shader caches through `edit`; a view without them
+                // (a test) builds its grid without a cache.
+                match edit.shaders.take() {
+                    Some(mut embedded) => {
+                        draw_material_tag(ui, drawn, &mut embedded.state, expert_mode, edit);
+                        edit.shaders = Some(embedded);
+                    }
+                    None => {
+                        let state = &mut ShaderPageState {
+                            shader_models: &mut HashMap::new(),
+                            render_methods: &mut RenderMethodCaches::default(),
+                            color_popup: &mut None,
+                            function_popup: &mut None,
+                        };
+                        draw_material_tag(ui, drawn, state, expert_mode, edit);
+                    }
+                }
         };
         if !own_pane {
             if is_shader {
@@ -584,19 +612,13 @@ mod scroll_during_drag_tests {
 mod responsive_page_tests {
     use super::*;
 
-    /// Draws a tag's fields page in its own pane, with empty shader caches
-    /// and no names or source, as `draw_tag` would.
+    /// Draws a tag's fields page in its own pane, with no shader caches, names
+    /// or source, as `draw_tag` would.
     fn draw_test_fields_page(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>, is_shaderish: bool) {
         let names = TagNameIndex::default();
         let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
-        let mut state = ShaderPageState {
-            shader_models: &mut HashMap::new(),
-            render_methods: &mut RenderMethodCaches::default(),
-            color_popup: &mut None,
-            function_popup: &mut None,
-        };
         let mode = TagPageMode { expert_mode: false, own_pane: true };
-        draw_tag_fields_scroll(ui, drawn, &mut state, mode, edit, false, is_shaderish);
+        draw_tag_fields_scroll(ui, drawn, mode, edit, false, is_shaderish);
     }
 
     #[test]

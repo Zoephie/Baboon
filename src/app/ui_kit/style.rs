@@ -777,6 +777,7 @@ color_accessors! {
     foundation_section_bar => SectionHeaderBackground,
     foundation_section_bar_blue => SectionHeaderBlue,
     foundation_section_bar_green => SectionHeaderGreen,
+    foundation_section_bar_red => SectionHeaderRed,
     function_grid_line => GraphGrid,
     function_plot_bg => GraphBackground,
     /// A game's placeholder badge in Port Tags, until each game has its own

@@ -577,6 +577,20 @@ pub(in crate::app) fn draw_field(
     if meta.advanced && !expert_mode {
         return;
     }
+    // A Halo 2 particle's shader: one group with its grid at the template's row, which
+    // takes in the parameters too. Without a grid both show as fields.
+    if path_prefix.is_empty()
+        && let Some(is_template) = halo2_particle_shader_field(edit, &field)
+    {
+        let shader = EmbeddedShader::Halo2Particle;
+        let key = H2ShaderFields::PARTICLE.template;
+        if embedded_shader_model(edit, key, shader).is_some() {
+            if is_template {
+                draw_embedded_shader_group(ui, key, shader, edit);
+            }
+            return;
+        }
+    }
     if is_internal_schema_marker_name(field.name()) {
         return;
     }
@@ -666,6 +680,14 @@ pub(in crate::app) fn draw_field(
     }
 
     if let Some(nested) = field.as_struct() {
+        // The render method or material an effect system embeds, as the grid a shader
+        // or material tag of it would draw, in a group titled for what it is.
+        if let Some(shader) = embedded_shader_in(nested, edit.game)
+            && embedded_shader_model(edit, field_path, shader).is_some()
+        {
+            draw_embedded_shader_group(ui, field_path, shader, edit);
+            return;
+        }
         if !edits_inline(edit) {
             // Halo 2 HUD functions keep their row under the section's own heading.
             if let Some((function_view, data_path)) = inline_mapping_function_from_struct(nested, field_path) {
@@ -743,6 +765,31 @@ pub(in crate::app) fn draw_field(
     } else {
         draw_foundation_text_row(ui, field.name(), "unavailable", field.type_name());
     }
+}
+
+/// An embedded shader's group: a red bar titled Shader or Material with the shader
+/// icon, then the grid the shader at `path` builds.
+fn draw_embedded_shader_group(
+    ui: &mut Ui,
+    path: &str,
+    shader: EmbeddedShader,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let title = if matches!(shader, EmbeddedShader::Material) { "Material" } else { "Shader" };
+    let default_open = edit.default_open(true);
+    let open_override = edit.resolve_open(path, default_open);
+    draw_foundation_group_with_bar_and_icon(
+        ui,
+        title,
+        ("field_struct", strip_node_indices(path)),
+        default_open,
+        open_override,
+        foundation_section_bar_red(),
+        Some(HeaderIcon::Tag(SHADER_ICON)),
+        |ui| {
+            draw_embedded_shader(ui, path, shader, edit);
+        },
+    );
 }
 
 pub(in crate::app) fn draw_struct_fields_inline(
