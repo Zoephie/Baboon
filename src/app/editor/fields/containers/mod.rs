@@ -680,6 +680,9 @@ pub(in crate::app) fn draw_field(
     }
 
     if let Some(nested) = field.as_struct() {
+        if !expert_mode && is_unused_render_method(nested, edit.game) {
+            return;
+        }
         // The render method or material an effect system embeds, as the grid a shader
         // or material tag of it would draw, in a group titled for what it is.
         if let Some(shader) = embedded_shader_in(nested, edit.game)

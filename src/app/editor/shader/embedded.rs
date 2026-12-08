@@ -36,6 +36,17 @@ pub(in crate::app) fn embedded_shader_in(tag_struct: TagStruct<'_>, game: Option
     Some(EmbeddedShader::RenderMethod { group: u32::from_be_bytes(*group) })
 }
 
+/// Whether `tag_struct` is a render method Halo 4 or Halo 2 Anniversary keeps beside its
+/// material: the game draws with the material, so the field page hides it outside Expert
+/// mode, as it does a hidden field. Some tags carry one their definition no longer lists
+/// (an older light volume's `actual shader?`).
+pub(in crate::app) fn is_unused_render_method(tag_struct: TagStruct<'_>, game: Option<GameId>) -> bool {
+    matches!(game, Some(GameId::Halo4 | GameId::Halo2Amp))
+        && embedded_shader_in(tag_struct, Some(GameId::Halo3)).is_some_and(|shader| {
+            matches!(shader, EmbeddedShader::RenderMethod { .. })
+        })
+}
+
 /// Which of a Halo 2 particle's shader fields `field` is, on the particle's root: the
 /// template reference the grid is drawn at (`true`), or the parameters it shows (`false`).
 pub(in crate::app) fn halo2_particle_shader_field(edit: &FieldEditContext<'_>, field: &TagField<'_>) -> Option<bool> {
@@ -333,5 +344,51 @@ mod tests {
         assert!(!texts.iter().any(|text| text == "CATEGORIES"));
         assert!(texts.iter().any(|text| text.starts_with("actual shader")), "its fields show: {texts:?}");
     }
-}
 
+    /// Halo 2 Anniversary draws a light volume with its material, so the render method an
+    /// older one still carries (`actual shader?`, gone from the definition) is hidden
+    /// beside the Material group, as a hidden field is, and shown in Expert mode.
+    #[test]
+    fn a_render_method_kept_beside_a_material_shows_only_in_expert_mode() {
+        let Some((tag, source)) = kit_tag(
+            GameId::Halo2Amp,
+            "fx/reach/material_effects/vehicles/rolling/warthog/test.light_volume_system",
+            *b"ltvl",
+        ) else {
+            return;
+        };
+        let draw = |expert_mode: bool| {
+            let (mut models, mut render_methods) = (ShaderModelCache::new(), RenderMethodCaches::default());
+            let (mut color_popup, mut function_popup) = (None, None);
+            let mut sinks = crate::app::editor::state::EditSinks::default();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::app::foundation_fonts());
+            let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+            edit.game = Some(GameId::Halo2Amp);
+            edit.group_tag = u32::from_be_bytes(*b"ltvl");
+            edit.expert_mode = expert_mode;
+            edit.shaders = Some(EmbeddedShaders {
+                state: ShaderPageState {
+                    shader_models: &mut models,
+                    render_methods: &mut render_methods,
+                    color_popup: &mut color_popup,
+                    function_popup: &mut function_popup,
+                },
+                source: Some(&source),
+                revision: DrawRevision::default(),
+                tag: &tag,
+            });
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::app::editor::fields::draw_struct_fields(ui, tag.root(), 0, "", &mut edit);
+                });
+            });
+            crate::app::painted_texts(&output).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let texts = draw(false);
+        assert!(texts.iter().any(|text| text == "Material"), "the material's group: {texts:?}");
+        assert!(!texts.iter().any(|text| text.starts_with("actual shader")), "no leftover: {texts:?}");
+        let texts = draw(true);
+        assert!(texts.iter().any(|text| text.starts_with("actual shader")), "Expert mode shows it: {texts:?}");
+    }
+}
