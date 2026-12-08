@@ -709,7 +709,7 @@ pub(in crate::app) fn draw_field(
             // animation's, a sound effect's), or in a struct that only wraps one (a screen
             // effect's distance falloff around its Mapping): one group under the outer
             // name, editing in place as a particle property does.
-            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+            draw_field_struct_group(ui, &field, field_path, path_prefix, edit, FUNCTION_ICON, |ui, edit| {
                 if !draw_struct_function_box(ui, &function, &data_path, depth + 1, edit) {
                     // Bytes that are not a function show as the fields they are.
                     draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
@@ -718,7 +718,7 @@ pub(in crate::app) fn draw_field(
             return;
         }
         if let Some(property) = variable_function_property(nested, field_path) {
-            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+            draw_field_struct_group(ui, &field, field_path, path_prefix, edit, FUNCTION_ICON, |ui, edit| {
                 draw_variable_function_property(ui, property, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
             });
             return;
@@ -735,7 +735,7 @@ pub(in crate::app) fn draw_field(
             draw_struct_fields_inline(ui, nested, FieldScope { path_prefix: field_path, ..scope }, edit);
             return;
         }
-        draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+        draw_field_struct_group(ui, &field, field_path, path_prefix, edit, None, |ui, edit| {
             draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
         });
     } else if let Some(block) = field.as_block() {
@@ -811,28 +811,34 @@ pub(in crate::app) fn draw_struct_fields_inline(
 /// single fixed sub-structure (not a paginated collection like a block or array), so it
 /// shows expanded, as in Foundation and Guerilla. The user can still collapse it, and that
 /// choice persists: its open state is keyed without element indices (see
-/// `strip_node_indices`).
+/// `strip_node_indices`). `icon` goes before the title: [`FUNCTION_ICON`] on a group
+/// that holds a function.
 fn draw_field_struct_group<'e>(
     ui: &mut Ui,
     field: &TagField<'_>,
     field_path: &str,
     path_prefix: &str,
-    depth: usize,
     edit: &mut FieldEditContext<'e>,
+    icon: Option<HeaderIcon>,
     body: impl FnOnce(&mut Ui, &mut FieldEditContext<'e>),
 ) {
     let default_open = edit.default_open(true);
     let open_override = edit.resolve_open(field_path, default_open);
-    draw_foundation_group(
+    draw_foundation_group_with_bar_and_icon(
         ui,
         &visible_container_title(field.name(), path_prefix),
         ("field_struct", strip_node_indices(field_path)),
-        depth + 1,
         default_open,
         open_override,
+        foundation_section_bar(),
+        icon,
         |ui| body(ui, edit),
     );
 }
+
+/// The icon on the header of a group holding a function: a property box, or a
+/// function in a struct of its own.
+const FUNCTION_ICON: Option<HeaderIcon> = Some(HeaderIcon::Button(ButtonIcon::Function));
 
 /// Where a struct keeps its function, found without parsing it: the parse waits until the
 /// row showing it is on screen (see `draw_struct_function_box`), as a function field's
