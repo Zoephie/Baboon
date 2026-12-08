@@ -59,3 +59,98 @@ fn every_chud_shader_translates() {
     eprintln!("translated {translated}");
     assert!(failures.is_empty(), "{} HUD shaders failed", failures.len());
 }
+
+/// Prints a tag's fields as a tree: `HUD_DUMP=<path>|<extension>|<group>`
+/// with `BLAM_TEST_HREK` set.
+#[test]
+#[ignore = "manual: set HUD_DUMP and BLAM_TEST_HREK"]
+fn dump_hud_tag() {
+    use crate::app::model_preview::load::TagReader;
+    let Ok(spec) = std::env::var("HUD_DUMP") else {
+        return;
+    };
+    let [path, extension, group]: [&str; 3] = spec.split('|').collect::<Vec<_>>().try_into().unwrap();
+    let source = kit_source(GameId::HaloReach).unwrap();
+    let reader = TagReader::new(&source);
+    let group: [u8; 4] = group.as_bytes().try_into().unwrap();
+    let tag = reader.load(path, extension, group).unwrap();
+    fn walk(holder: blam_tags::TagStruct<'_>, depth: usize, budget: &mut usize) {
+        for field in holder.fields() {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            let pad = "  ".repeat(depth);
+            if let Some(block) = field.as_block() {
+                eprintln!("{pad}{} [{}]", field.name(), block.len());
+                for index in 0..block.len().min(3) {
+                    eprintln!("{pad}  #{index}");
+                    if let Some(element) = block.element(index) {
+                        walk(element, depth + 2, budget);
+                    }
+                }
+            } else if let Some(inner) = field.as_struct() {
+                eprintln!("{pad}{} {{}}", field.name());
+                walk(inner, depth + 1, budget);
+            } else {
+                eprintln!("{pad}{} = {:?}", field.name(), field.value());
+            }
+        }
+    }
+    let mut budget = 1500;
+    walk(tag.root(), 0, &mut budget);
+}
+
+/// Prints one HUD shader's GLSL: `HUD_SHADER=chud_meter` with
+/// `BLAM_TEST_HREK` set.
+#[test]
+#[ignore = "manual: set HUD_SHADER and BLAM_TEST_HREK"]
+fn print_chud_shader() {
+    let Ok(file) = std::env::var("HUD_SHADER") else {
+        return;
+    };
+    let source = kit_source(GameId::HaloReach).unwrap();
+    let pass = Gen3Sources::new(&source).chud_pass(&file).unwrap();
+    for (name, ty) in &pass.uniforms {
+        eprintln!("UNIFORM {name} {ty:?}");
+    }
+    for (name, kind) in &pass.textures {
+        eprintln!("TEXTURE {name} {kind:?}");
+    }
+    eprintln!("{}\n-----\n{}", pass.vertex, pass.pixel);
+}
+
+/// Reach's assault rifle HUD reads its templates, and its widgets land on
+/// screen in the default game state: some showing, all inside the virtual
+/// screen give or take a margin.
+#[test]
+fn the_assault_rifle_hud_reads_and_lays_out() {
+    use super::layout::{default_states, lay_out};
+    use super::read::{ScreenMode, read_hud_definition, read_hud_globals};
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let reader = TagReader::new(&source);
+    let tag = reader.load(r"ui\chud\assault_rifle", "chud_definition", *b"chdt").unwrap();
+    let hud = read_hud_definition(&reader, &tag);
+    let globals = read_hud_globals(&reader);
+    assert!(!hud.collections.is_empty());
+    assert_eq!(globals.shader_files.len(), 21, "{:?}", globals.shader_files);
+    assert_eq!(globals.shader_files[2].as_deref(), Some("chud_meter"));
+    let curvature = globals.curvature(ScreenMode::FullscreenWide);
+    assert_eq!(curvature.virtual_size, [1280.0, 720.0]);
+    // Templates fill in placements the widgets leave to them.
+    let placed = hud
+        .collections
+        .iter()
+        .flat_map(|collection| &collection.widgets)
+        .filter(|widget| !widget.base.placements.is_empty())
+        .count();
+    assert!(placed > 0);
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &|_, _| Some([32.0, 32.0]));
+    // The crosshair's five and the ammo area's three, the rest waiting on
+    // ammo, a backpack or a zoom.
+    assert_eq!(quads.len(), 11);
+    assert!(hud.conditions().iter().any(|name| name == "weapon is backpacked"));
+}
