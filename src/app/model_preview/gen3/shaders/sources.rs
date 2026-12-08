@@ -213,6 +213,37 @@ impl Gen3Sources {
         Ok(Arc::new(pass_of(vertex, pixel)))
     }
 
+    /// One of the HUD's shaders, `file` (`chud_meter`): Halo 3's
+    /// `shaders\<file>`, Reach's `shaders\chud\<file>`. HUD quads are
+    /// `s_chud_vertex_simple`: a 2D position and a texture coordinate.
+    pub(crate) fn chud_pass(&mut self, file: &str) -> Result<Arc<Gen3Pass>, String> {
+        let main = match self.dialect {
+            RenderMethodDialect::Halo3 => format!("#include \"{file}.hlsl\"\n"),
+            RenderMethodDialect::Reach => format!("#include \"chud\\{file}.hlsl\"\n"),
+        };
+        // The motion sensor's quads carry a colour too.
+        let vertex_type = if file == "chud_sensor" {
+            "s_chud_vertex_fancy"
+        } else {
+            "s_chud_vertex_simple"
+        };
+        let defines = |stage| {
+            let mut defines = base_defines(self.dialect, VERTEX_SKINNED, stage);
+            for (name, value) in &mut defines {
+                match name.as_str() {
+                    "vertex_type" => vertex_type.clone_into(value),
+                    "deform" => "deform_chud".clone_into(value),
+                    _ => {}
+                }
+            }
+            defines
+        };
+        let (vertex_defines, pixel_defines) = (defines(Stage::Vertex), defines(Stage::Pixel));
+        let vertex = self.compile(&vertex_defines, &main, "default_vs", Stage::Vertex)?;
+        let pixel = self.compile(&pixel_defines, &main, "default_ps", Stage::Pixel)?;
+        Ok(Arc::new(pass_of(vertex, pixel)))
+    }
+
     /// A `shader_screen`'s pixel shader, fed by a triangle over the picture
     /// rather than the world vertices its family's `default_vs` reads.
     pub(crate) fn screen_pass(

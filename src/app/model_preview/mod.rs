@@ -23,6 +23,7 @@ pub(crate) mod h3;
 pub(crate) mod h4;
 #[cfg(test)]
 mod harness;
+pub(in crate::app) mod hud;
 pub(in crate::app) mod load;
 pub(in crate::app) mod materials;
 pub(in crate::app) mod material_editor;
