@@ -339,18 +339,25 @@ fn probe_find_on_a_large_scenario() {
     eprintln!("showing every \"a\": {:?}", frames(&mut h));
 }
 
-/// Opens the tag of `entries` whose path ends `rel`, in the kit at
-/// `BLAM_TEST_H3EK`'s `subtree`, and runs frames until it has parsed and drawn;
-/// `None` (skipping) where the kit isn't installed.
+/// Opens the tag whose path ends `rel`, in `subtree` of the Halo 3 kit
+/// (`BLAM_TEST_H3EK`), and runs frames until it has parsed and drawn; `None`
+/// (skipping) where the kit isn't installed.
 fn open_h3_kit_tag(h: &mut Harness, subtree: &str, rel: &str) -> Option<String> {
-    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    open_kit_tag(h, GameId::Halo3, subtree, rel)
+}
+
+/// [`open_h3_kit_tag`] in `game`'s kit.
+fn open_kit_tag(h: &mut Harness, game: GameId, subtree: &str, rel: &str) -> Option<String> {
+    let root = crate::core::test_kits::kit_tags(game);
     if !root.join(subtree.replace('/', std::path::MAIN_SEPARATOR_STR)).exists() {
-        crate::core::test_kits::skip_missing_kit_file(GameId::Halo3.as_str(), &root);
+        crate::core::test_kits::skip_missing_kit_file(game.as_str(), &root);
         return None;
     }
     h.frame(Vec::new());
-    let entries = install_kit_subtree(h, &root, GameId::Halo3, subtree);
-    let key = entries.iter().find(|entry| crate::core::tag_path::comparable(&entry.display_path).ends_with(&crate::core::tag_path::comparable(rel)))
+    let entries = install_kit_subtree(h, &root, game, subtree);
+    let key = entries
+        .iter()
+        .find(|entry| crate::core::tag_path::comparable(&entry.display_path).ends_with(&crate::core::tag_path::comparable(rel)))
         .unwrap_or_else(|| panic!("{rel} is in the kit"))
         .key
         .clone();
@@ -441,4 +448,112 @@ fn find_searches_a_particles_embedded_shader_grid() {
     h.idle(10);
     // (Its black_point category, not albedo: that is in Find's box too.)
     assert!(h.painted.iter().any(|text| text == "black_point"), "the grid shows: {:?}", h.painted);
+}
+
+/// Runs Replace over the current tag: `text` looked for in `look_in`, every match
+/// Replace can change set to `replacement`. The status line Replace left.
+fn replace_all_in_current_tag(h: &mut Harness, text: &str, replacement: &str, look_in: FindLookIn) -> String {
+    h.app.open_find();
+    h.idle(2);
+    h.app.commands.send(SearchCommand::FindMode(true));
+    h.frame(Vec::new());
+    let query = FindQuery { text: text.to_owned(), within: FindWithin::CurrentTag, look_in, ..h.app.search.find.query.clone() };
+    h.app.commands.send(SearchCommand::FindChanged(query));
+    h.app.commands.send(SearchCommand::FindRunSelection);
+    h.frame(Vec::new());
+    frames_until(h, "the search", |h| !h.app.search.find.busy());
+    h.app.commands.send(SearchCommand::ReplacementChanged(replacement.to_owned()));
+    h.app.commands.send(SearchCommand::Replace(true));
+    h.idle(5);
+    let status = h.app.model.status.to_string();
+    h.app.commands.send(SearchCommand::FindMode(false));
+    h.idle(2);
+    status
+}
+
+/// The rows of the current tag's grid whose values hold `text`, as Find finds them.
+fn grid_value_rows(h: &mut Harness, text: &str) -> Vec<String> {
+    let values = FindLookIn { field_names: false, field_values: true, blocks: false };
+    find_in_current_tag(h, text, values);
+    h.app.search.find.occurrences.iter().map(|hit| hit.field_path.clone()).collect()
+}
+
+/// Replace on a shader page rewrites the values its text boxes and references hold,
+/// as typing would: a bitmap's folder, a number, both undone in one step. Dropdowns,
+/// and values the shader leaves at their defaults, are not matches Replace offers.
+#[test]
+fn replace_rewrites_a_shader_grids_values() {
+    let mut h = Harness::new();
+    let subtree = "objects/weapons/rifle/assault_rifle/shaders";
+    let Some(key) = open_h3_kit_tag(&mut h, subtree, "assault_rifle.shader") else { return };
+    let before = h.app.model.kits[h.app.model.active].parsed_tags[&key].tag().write_to_bytes().unwrap();
+    let values = FindLookIn { field_names: false, field_values: true, blocks: false };
+    let detail = ["@grid/ALBEDO/detail_map", "@grid/BUMP_MAPPING/bump_detail_map"];
+    assert_eq!(grid_value_rows(&mut h, "battle_rifle"), detail);
+
+    // Repoint the bitmaps from the battle rifle's folder.
+    let status = replace_all_in_current_tag(&mut h, "battle_rifle", "assault_rifle", values);
+    assert!(status.starts_with("Replaced 2"), "{status}");
+    assert!(grid_value_rows(&mut h, "battle_rifle").is_empty());
+    assert!(grid_value_rows(&mut h, "assault_rifle\\bitmaps\\gun_").len() == 2);
+
+    // A number, in a constant function: what isn't one is refused, changing nothing.
+    let unchanged = h.app.model.kits[h.app.model.active].parsed_tags[&key].tag().write_to_bytes().unwrap();
+    let status = replace_all_in_current_tag(&mut h, "0.75", "most", values);
+    assert!(status.contains("is not a number"), "{status}");
+    let after = h.app.model.kits[h.app.model.active].parsed_tags[&key].tag().write_to_bytes().unwrap();
+    assert!(after == unchanged, "a refused Replace changes nothing");
+    let status = replace_all_in_current_tag(&mut h, "0.75", "0.6", values);
+    assert!(status.starts_with("Replaced"), "{status}");
+    let rows = grid_value_rows(&mut h, "0.6");
+    assert!(rows.iter().any(|row| row.ends_with("/albedo_blend")), "{rows:?}");
+
+    // A dropdown's option, and a bitmap left at its default, are found but not offered.
+    let options = grid_value_rows(&mut h, "anisotropic");
+    assert!(!options.is_empty());
+    assert!(!grid_value_rows(&mut h, "gray_50_percent").is_empty());
+    for (text, what) in [("anisotropic", "a dropdown"), ("gray_50_percent", "a default")] {
+        replace_all_in_current_tag(&mut h, text, "x", values);
+        assert!(!grid_value_rows(&mut h, text).is_empty(), "{what} is left alone");
+    }
+
+    h.app.undo_current_tag();
+    h.app.undo_current_tag();
+    let after = h.app.model.kits[h.app.model.active].parsed_tags[&key].tag().write_to_bytes().unwrap();
+    assert!(after == before, "two undos restore the shader");
+}
+
+/// Replace reaches a particle's embedded shader grid as it does a shader page's.
+#[test]
+fn replace_rewrites_a_particles_embedded_shader_grid() {
+    let mut h = Harness::new();
+    let subtree = "objects/weapons/rifle/assault_rifle/fx/particles";
+    let Some(_) = open_h3_kit_tag(&mut h, subtree, "muzzle_flash_long.particle") else { return };
+    let values = FindLookIn { field_names: false, field_values: true, blocks: false };
+    let bitmaps: Vec<String> = grid_value_rows(&mut h, ".bitmap");
+    assert!(!bitmaps.is_empty(), "the particle's shader has bitmaps");
+    let status = replace_all_in_current_tag(&mut h, ".bitmap", "_x.bitmap", values);
+    assert!(status.starts_with("Replaced"), "{status}");
+    let renamed = grid_value_rows(&mut h, "_x.bitmap");
+    assert!(!renamed.is_empty() && renamed.iter().all(|path| path.contains("/@grid/")), "{renamed:?}");
+}
+
+/// A Halo 2 shader's own numbers and bitmaps are replaced in its parameters; its
+/// template's defaults are found but left alone.
+#[test]
+fn replace_rewrites_a_halo2_shaders_parameters() {
+    let mut h = Harness::new();
+    let subtree = "objects/weapons/rifle/battle_rifle/shaders";
+    let Some(_) = open_kit_tag(&mut h, GameId::Halo2, subtree, "battle_rifle_metal.shader") else { return };
+    let values = FindLookIn { field_names: false, field_values: true, blocks: false };
+    assert_eq!(grid_value_rows(&mut h, "0.85"), ["@grid/UNUSED PARAMETERS/env_brightness"]);
+    let status = replace_all_in_current_tag(&mut h, "0.85", "0.9", values);
+    assert!(status.starts_with("Replaced"), "{status}");
+    assert_eq!(grid_value_rows(&mut h, "0.9"), ["@grid/UNUSED PARAMETERS/env_brightness"]);
+    let status = replace_all_in_current_tag(&mut h, "battle_rifle_bump", "battle_rifle_dent", values);
+    assert!(status.starts_with("Replaced 2"), "{status}");
+    assert_eq!(grid_value_rows(&mut h, "battle_rifle_dent").len(), 2);
+    // The template's default detail map is shown, not the shader's: left alone.
+    replace_all_in_current_tag(&mut h, "default_detail", "x", values);
+    assert_eq!(grid_value_rows(&mut h, "default_detail"), ["@grid/TEXTURE/detail_map"]);
 }

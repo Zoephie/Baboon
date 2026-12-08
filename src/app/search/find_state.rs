@@ -90,6 +90,11 @@ pub(in crate::app) enum FindTargetKind {
     /// thread, where grids are built. Its text says which grid
     /// ([`super::GridPlaceholder`]). Never shown or counted.
     GridPlaceholder,
+    /// A value a shader grid shows that Replace leaves alone: a dropdown's or
+    /// category's option, a colour, or a value the shader doesn't set itself (its
+    /// default). Found with Field Values as [`Self::Value`] is; the grid's values
+    /// Replace can rewrite are `Value`s.
+    GridShownValue,
 }
 
 impl FindTargetKind {
@@ -162,10 +167,10 @@ pub(in crate::app) struct FindOccurrence {
 }
 
 impl FindOccurrence {
-    /// Whether Replace can rewrite this match: a field value or string, not a value in a
-    /// shader grid, whose cells write through edits of their own.
+    /// Whether Replace can rewrite this match: a field value or string, or a value a
+    /// shader grid's text box or tag reference holds for the shader itself.
     pub(in crate::app) fn is_replaceable(&self) -> bool {
-        self.kind.is_replaceable() && !crate::app::editor::is_shader_grid_find_path(&self.field_path)
+        self.kind.is_replaceable()
     }
 }
 

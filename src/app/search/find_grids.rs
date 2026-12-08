@@ -7,8 +7,9 @@
 
 use super::*;
 use crate::app::editor::{
-    DrawRevision, EmbeddedShader, GridBuild, H2ShaderFields, OpenDocuments, OpenTags, ShaderEditorModel,
-    embedded_grid_model, embedded_shader_in, page_grid_model, visit_shader_grid_texts,
+    DrawRevision, EmbeddedShader, GRID_SEGMENT, GridBuild, H2ShaderFields, OpenDocuments, OpenTags, ShaderEditorModel,
+    embedded_grid_model, embedded_shader_in, page_grid_model, row_value_text, shader_grid_find_root,
+    shader_grid_row_at, shader_row_replace_ops, visit_shader_grid_texts,
 };
 
 impl Baboon {
@@ -32,13 +33,78 @@ impl Baboon {
 
     /// The matches in the grid `placeholder` stands for, appended to `out`.
     fn search_find_grid(&mut self, placeholder: &FindOccurrence, out: &mut Vec<FindOccurrence>) {
-        let kit_index = self.model.active;
-        let Some(entry) = self.model.entry_for_key(&placeholder.tag_key).cloned() else { return };
-        let docs = self.def_docs_for_entry(kit_index, &entry);
-        let query = &self.search.find.query;
+        let path = placeholder.field_path.as_str();
+        let which = match &*placeholder.text {
+            GridPlaceholder::PAGE => GridAt::Page,
+            GridPlaceholder::STRUCT => GridAt::Struct,
+            GridPlaceholder::H2_TEMPLATE | GridPlaceholder::H2_PARAMETERS => GridAt::H2Particle,
+            _ => return,
+        };
         let expert_mode = self.model.prefs.expert_mode;
+        match self.find_grid_model(&placeholder.tag_key, which, path) {
+            // The template's row draws the grid, which shows the parameters too.
+            Some(_) if &*placeholder.text == GridPlaceholder::H2_PARAMETERS => {}
+            Some((model, at)) => collect_grid_occurrences(
+                &model,
+                &crate::app::editor::shader_grid_find_root(at),
+                &placeholder.tag_key,
+                (&self.search.find.query, expert_mode),
+                out,
+            ),
+            None => {
+                // The page shows the fields: search them, those at or under the placeholder.
+                let kit_index = self.model.active;
+                let Some(entry) = self.model.entry_for_key(&placeholder.tag_key).cloned() else { return };
+                let docs = self.def_docs_for_entry(kit_index, &entry);
+                let query = &self.search.find.query;
+                let kit = &self.model.kits[kit_index];
+                let Some(doc) = kit.parsed_tags.get(&placeholder.tag_key) else { return };
+                let source = kit.source.as_ref();
+                let labels = FindLabels {
+                    definitions_root: source.and_then(|source| source.source.definitions_root()),
+                    game: source.and_then(|source| source.game),
+                    grids: false,
+                };
+                let search = FindSearch {
+                    query: &query.text,
+                    look_in: query.look_in,
+                    match_case: query.match_case,
+                    whole_word: query.whole_word,
+                    expert_mode,
+                    limit: None,
+                };
+                let found = collect_find_occurrences(
+                    FindSource {
+                        tag: doc.tag(),
+                        tag_key: &placeholder.tag_key,
+                        names: &kit.names,
+                        docs: docs.as_deref(),
+                        labels: Some(labels),
+                    },
+                    &search,
+                );
+                out.extend(found.into_iter().filter(|hit| {
+                    path.is_empty()
+                        || hit.field_path.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                }));
+            }
+        }
+    }
+
+    /// The grid the open tag `tag_key` in the active kit draws `which` way at `path`, and
+    /// the path its texts are found under (see [`shader_grid_find_root`]); `None` where
+    /// the page shows fields there instead. Built once for drawing and Find both.
+    fn find_grid_model<'p>(
+        &mut self,
+        tag_key: &str,
+        which: GridAt,
+        path: &'p str,
+    ) -> Option<(std::sync::Arc<ShaderEditorModel>, &'p str)> {
+        let kit_index = self.model.active;
+        let entry = self.model.entry_for_key(tag_key).cloned()?;
+        let docs = self.def_docs_for_entry(kit_index, &entry);
         let kit = &self.model.kits[kit_index];
-        let Some(doc) = kit.parsed_tags.get(&placeholder.tag_key) else { return };
+        let doc = kit.parsed_tags.get(tag_key)?;
         let tag = doc.tag();
         let source = kit.source.as_ref();
         let game = source.and_then(|source| source.game);
@@ -51,7 +117,7 @@ impl Baboon {
         let build = GridBuild {
             models: &mut caches.shader_models,
             render_methods: &mut caches.render_methods,
-            tag_key: &placeholder.tag_key,
+            tag_key,
             revision,
             tag,
             source: source.map(|source| &source.source),
@@ -59,62 +125,73 @@ impl Baboon {
             open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
             docs: docs.as_deref(),
         };
-        let path = placeholder.field_path.as_str();
-        // The grid and where its texts are found, or `None` where the page shows fields.
-        let grid: Option<(std::sync::Arc<ShaderEditorModel>, &str)> = match &*placeholder.text {
-            GridPlaceholder::PAGE => page_grid_model(build, &entry).0.map(|model| (model, "")),
-            GridPlaceholder::STRUCT => tag
+        match which {
+            GridAt::Page => page_grid_model(build, &entry).0.map(|model| (model, "")),
+            GridAt::Struct => tag
                 .root()
                 .field_path(path)
                 .and_then(|field| field.as_struct())
                 .and_then(|embedded| embedded_shader_in(embedded, game))
                 .and_then(|shader| embedded_grid_model(build, path, shader))
                 .map(|model| (model, path)),
-            GridPlaceholder::H2_TEMPLATE | GridPlaceholder::H2_PARAMETERS => {
+            GridAt::H2Particle => {
                 let at = H2ShaderFields::PARTICLE.template;
-                match embedded_grid_model(build, at, EmbeddedShader::Halo2Particle) {
-                    // The template's row draws the grid, which shows the parameters too.
-                    Some(_) if &*placeholder.text == GridPlaceholder::H2_PARAMETERS => return,
-                    Some(model) => Some((model, at)),
-                    None => None,
-                }
-            }
-            _ => None,
-        };
-        match grid {
-            Some((model, at)) => collect_grid_occurrences(
-                &model,
-                &crate::app::editor::shader_grid_find_root(at),
-                &placeholder.tag_key,
-                (query, expert_mode),
-                out,
-            ),
-            None => {
-                // The page shows the fields: search them, those at or under the placeholder.
-                let labels = FindLabels {
-                    definitions_root: source.and_then(|source| source.source.definitions_root()),
-                    game,
-                    grids: false,
-                };
-                let search = FindSearch {
-                    query: &query.text,
-                    look_in: query.look_in,
-                    match_case: query.match_case,
-                    whole_word: query.whole_word,
-                    expert_mode,
-                    limit: None,
-                };
-                let found = collect_find_occurrences(
-                    FindSource { tag, tag_key: &placeholder.tag_key, names: &kit.names, docs: docs.as_deref(), labels: Some(labels) },
-                    &search,
-                );
-                out.extend(found.into_iter().filter(|hit| {
-                    path.is_empty()
-                        || hit.field_path.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                }));
+                embedded_grid_model(build, at, EmbeddedShader::Halo2Particle).map(|model| (model, at))
             }
         }
     }
+
+    /// The edit replacing `group`'s matches (all in one grid row, `group[0]`'s) with
+    /// `replacement`, as typing the result into the row's box would: Replace's half of a
+    /// grid match. Refused where the row has changed since the search
+    /// or Replace leaves it alone (see [`shader_row_replace_ops`]).
+    pub(super) fn grid_replace_ops(
+        &mut self,
+        group: &[FindOccurrence],
+        replacement: &str,
+    ) -> Result<crate::core::document::apply::DeferredOps, String> {
+        let hit = &group[0];
+        let path = hit.field_path.as_str();
+        let root = if path.starts_with(&format!("{GRID_SEGMENT}/")) {
+            ""
+        } else {
+            path.split_once(&format!("/{GRID_SEGMENT}/")).ok_or("The match is not in a shader grid.")?.0
+        };
+        let which = if root.is_empty() {
+            GridAt::Page
+        } else if root == H2ShaderFields::PARTICLE.template {
+            GridAt::H2Particle
+        } else {
+            GridAt::Struct
+        };
+        let (model, at) = self.find_grid_model(&hit.tag_key, which, root).ok_or("The shader grid no longer builds.")?;
+        let expert_mode = self.model.prefs.expert_mode;
+        let changed = "Search results changed. Run Find again.";
+        let row = shader_grid_row_at(&model, expert_mode, &shader_grid_find_root(at), &hit.field_path).ok_or(changed)?;
+        let current = row_value_text(row).ok_or(changed)?;
+        if *current != *hit.text {
+            return Err(changed.to_owned());
+        }
+        let input = super::replace::replace_ranges(current, group, replacement)?;
+        let structure_locked = self
+            .model
+            .kits[self.model.active]
+            .parsed_tags
+            .get(&hit.tag_key)
+            .is_some_and(|doc| doc.tag().is_halo5());
+        shader_row_replace_ops(row, &input, structure_locked).ok_or_else(|| "This value can't be replaced.".to_owned())?
+    }
+}
+
+/// Which grid a page draws where Find met it.
+#[derive(Clone, Copy)]
+enum GridAt {
+    /// The shader or material page's own.
+    Page,
+    /// A shader the tag embeds in a struct (a render method or material).
+    Struct,
+    /// A Halo 2 particle's template and parameters.
+    H2Particle,
 }
 
 /// The matches for `query` in the texts `model`'s grid paints, its texts found under

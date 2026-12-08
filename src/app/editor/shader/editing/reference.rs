@@ -149,7 +149,7 @@ pub(super) fn draw_shader_reference_cell(
             };
             let font = egui::TextStyle::Body.resolve(ui.style());
             // Find matched the whole path; the matches in the name shown are marked.
-            match findable_part_layout_job(ui, (full, full.len() - display.len(), display), font.clone(), text_color, FindTargetKind::Value) {
+            match findable_part_layout_job(ui, (full, full.len() - display.len(), display), font.clone(), text_color, grid_value_kind(ui)) {
                 Some(job) => ui.fonts_mut(|fonts| fonts.layout_job(job)),
                 None => ui.painter().layout_no_wrap(display.to_owned(), font, text_color),
             }

@@ -540,7 +540,7 @@ fn shader_value_text_edit(
     // Find's matches in the value show in the box, as in a field's.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
-        findable_galley(ui, text.as_str(), font.clone(), material_text(), FindTargetKind::Value)
+        findable_galley(ui, text.as_str(), font.clone(), material_text(), grid_value_kind(ui))
     };
     ui.add(
         crate::app::ui_kit::singleline_text_edit(text)
@@ -642,7 +642,7 @@ fn draw_shader_enum_value(
         .get(current_idx)
         .cloned()
         .unwrap_or_else(|| row_edit.current.clone());
-    let selected_text = highlighted_widget_text(ui, &selected_text, &TextStyle::Button, material_text(), FindTargetKind::Value)
+    let selected_text = highlighted_widget_text(ui, &selected_text, &TextStyle::Button, material_text(), grid_value_kind(ui))
         .unwrap_or_else(|| selected_text.into());
     let mut chosen = None;
     shader_cell_scope(ui, rect, |ui| {

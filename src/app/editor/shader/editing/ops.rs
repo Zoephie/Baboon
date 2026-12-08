@@ -493,3 +493,58 @@ pub(in crate::app) fn normalize_shader_template_browse_path(
     let normalized = normalize_bitmap_browse_path(path, tags_root)?;
     Ok(h2_normalize_shader_template_reference(&normalized))
 }
+
+/// The row's edit, when Replace can rewrite the value it shows: a text box or tag
+/// reference holding a value of the shader's own, not one the template locks. Dropdowns,
+/// flags, checkboxes, colours and function graphs are left alone, as is a value the
+/// shader doesn't set (its default): changing that would add an override.
+fn replaceable_row_edit(row: &ShaderGridRow) -> Option<&ShaderRowEdit> {
+    let edit = row.edit.as_ref()?;
+    let replaceable = row.is_overridden
+        && !row.template.as_ref().is_some_and(|template| template.locked)
+        && matches!(
+            (&edit.kind, edit.path.as_deref()),
+            (
+                ShaderRowEditKind::Scalar
+                    | ShaderRowEditKind::Int
+                    | ShaderRowEditKind::StringId
+                    | ShaderRowEditKind::Text
+                    | ShaderRowEditKind::BitmapRef { create: None, .. }
+                    | ShaderRowEditKind::ShaderTemplateRef
+                    | ShaderRowEditKind::StructuralRef { .. }
+                    | ShaderRowEditKind::FunctionScalar { .. },
+                Some(_),
+            ) | (ShaderRowEditKind::H2FunctionScalar { .. }, _)
+        );
+    replaceable.then_some(edit)
+}
+
+/// Whether Replace can rewrite the value `row` shows (see [`shader_row_replace_ops`]).
+pub(in crate::app) fn shader_row_is_replaceable(row: &ShaderGridRow) -> bool {
+    replaceable_row_edit(row).is_some()
+}
+
+/// The edit Replace makes to set `row` to `text`: the one its box commits when `text`
+/// is typed in, built by the same functions. `None` for a row Replace leaves alone;
+/// with `structure_locked` (a Halo 5 tag), also for a row whose edit rewrites more than
+/// a value in place.
+pub(in crate::app) fn shader_row_replace_ops(
+    row: &ShaderGridRow,
+    text: &str,
+    structure_locked: bool,
+) -> Option<Result<DeferredOps, String>> {
+    let edit = replaceable_row_edit(row)?;
+    if structure_locked && !edit.kind.edits_in_place() {
+        return None;
+    }
+    Some(match (&edit.kind, edit.path.as_deref()) {
+        (ShaderRowEditKind::BitmapRef { .. }, path) => Ok(shader_value_edit_ops(path, None, text.trim().to_owned())),
+        (ShaderRowEditKind::ShaderTemplateRef, Some(path)) => Ok(h2_template_reference_ops(path, text)),
+        (ShaderRowEditKind::FunctionScalar { .. }, Some(path)) => function_scalar_ops(path, text),
+        (ShaderRowEditKind::H2FunctionScalar { block_path, legacy_data }, _) => {
+            h2_function_scalar_ops(block_path, legacy_data.as_deref(), text)
+        }
+        (_, Some(path)) => Ok(field_edit_ops(path, text)),
+        (_, None) => return None,
+    })
+}

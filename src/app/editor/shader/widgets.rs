@@ -401,7 +401,7 @@ pub(in crate::app) fn draw_shader_category_row(
             .get(selected_index)
             .cloned()
             .unwrap_or_else(|| "NONE".to_owned());
-        let selected_text = highlighted_widget_text(ui, &selected_text, &TextStyle::Button, material_text(), FindTargetKind::Value)
+        let selected_text = highlighted_widget_text(ui, &selected_text, &TextStyle::Button, material_text(), grid_value_kind(ui))
             .unwrap_or_else(|| selected_text.into());
         shader_cell_scope(ui, combo_rect, |ui| {
             if unset {
@@ -922,7 +922,7 @@ pub(super) fn draw_shader_grid_cell_with_icon(
     let from = cell.text.len() - name.len();
     let font = egui::TextStyle::Body.resolve(ui.style());
     if id_source.starts_with("value:") {
-        paint_findable_part(ui, text_left, Align2::LEFT_CENTER, (&cell.text, from, &shown), font, text_color, FindTargetKind::Value);
+        paint_findable_part(ui, text_left, Align2::LEFT_CENTER, (&cell.text, from, &shown), font, text_color, grid_value_kind(ui));
     } else {
         ui.painter().text(text_left, Align2::LEFT_CENTER, shown, font, text_color);
     }

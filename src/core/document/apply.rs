@@ -296,6 +296,26 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
     }
 }
 
+/// Apply `ops` to `tag` whole, for a caller that keeps or drops the tag itself (a
+/// Replace's candidate copy): the first edit that fails is the error, and the tag may
+/// then be part-changed.
+pub(crate) fn apply_ops_to_tag(
+    tag: &mut TagFile,
+    ops: DeferredOps,
+    game: Option<crate::core::game::GameId>,
+) -> Result<(), String> {
+    let parsed = ops.pending.iter().map(|_| None).collect();
+    let applied = apply_ops_to(tag, &mut Dirty::default(), ops, parsed, game);
+    if let Some(error) = applied.outcomes.into_iter().find_map(|outcome| outcome.result.err()) {
+        return Err(error);
+    }
+    // The other ops report a failure on the status line alone.
+    match applied.status {
+        Some(status) if status.contains(" failed") || status.starts_with("Edit refused") => Err(status),
+        _ => Ok(()),
+    }
+}
+
 /// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: the value each
 /// field edit was already parsed to, if it was.
 fn apply_ops_to(

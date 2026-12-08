@@ -12,7 +12,7 @@ use super::*;
 use crate::app::search::FindTargetKind;
 
 /// The path segment every grid path carries.
-const GRID_SEGMENT: &str = "@grid";
+pub(in crate::app) const GRID_SEGMENT: &str = "@grid";
 
 /// Whether `path` is a place in a shader grid rather than a field of the tag.
 pub(in crate::app) fn is_shader_grid_find_path(path: &str) -> bool {
@@ -87,27 +87,37 @@ pub(in crate::app) const UNUSED_SECTION: &str = "UNUSED PARAMETERS";
 pub(in crate::app) const ATMOSPHERE_SECTION: &str = "ATMOSPHERE PROPERTIES";
 pub(in crate::app) const SORTING_SECTION: &str = "SORTING PROPERTIES";
 
-/// The value a row shows as text, for Find: none for a checkbox or a set of flags,
-/// which show their state rather than words.
-fn row_value_text(row: &ShaderGridRow) -> Option<&str> {
-    if row.edit.as_ref().is_some_and(|edit| {
-        matches!(edit.kind, ShaderRowEditKind::Bool { .. } | ShaderRowEditKind::Flags(_))
-    }) {
-        return None;
-    }
-    Some(row.value_cell.text.as_str()).filter(|text| !text.is_empty())
+/// The value a row shows as text, for Find: what its box holds for a text box (a
+/// number without the cell's `value: `), none for a checkbox or a set of flags, which
+/// show their state rather than words, and the cell's text for the rest.
+pub(in crate::app) fn row_value_text(row: &ShaderGridRow) -> Option<&str> {
+    let text = match &row.edit {
+        Some(edit) if matches!(edit.kind, ShaderRowEditKind::Bool { .. } | ShaderRowEditKind::Flags(_)) => return None,
+        Some(edit) if edit.kind.is_text() => edit.current.as_str(),
+        _ => row.value_cell.text.as_str(),
+    };
+    Some(text).filter(|text| !text.is_empty())
 }
 
 /// Every text `model`'s grid paints, in the order it paints them, with where and as what
 /// (a section title is a [`FindTargetKind::Block`], a row's or category's name a
-/// [`FindTargetKind::Label`], what it holds a [`FindTargetKind::Value`] or flag option).
+/// [`FindTargetKind::Label`], what it holds a flag option, a [`FindTargetKind::Value`]
+/// where Replace can rewrite it, or else a [`FindTargetKind::GridShownValue`]).
 /// Rows shown only in expert mode come only with `expert_mode`, as the grid draws them.
 pub(in crate::app) fn visit_shader_grid_texts<'m>(
     model: &'m ShaderEditorModel,
     expert_mode: bool,
     visit: impl FnMut(GridPlace<'m>, FindTargetKind, &'m str),
 ) {
-    let mut texts = GridTexts { visit };
+    walk_shader_grid(model, expert_mode, GridTexts { visit, rows: |_: GridPlace<'m>, _: &'m ShaderGridRow| {} });
+}
+
+/// The walk [`visit_shader_grid_texts`] and [`shader_grid_row_at`] share.
+fn walk_shader_grid<'m>(
+    model: &'m ShaderEditorModel,
+    expert_mode: bool,
+    mut texts: GridTexts<impl FnMut(GridPlace<'m>, FindTargetKind, &'m str), impl FnMut(GridPlace<'m>, &'m ShaderGridRow)>,
+) {
     let header = &model.header;
     for row in &model.top_rows {
         texts.row(None, row);
@@ -134,7 +144,7 @@ pub(in crate::app) fn visit_shader_grid_texts<'m>(
             let place = GridPlace::Row { section: Some(CATEGORIES_SECTION), label: &category.name };
             (texts.visit)(place, FindTargetKind::Label, &category.name);
             if let Some(option) = category.options.get(category.selected_option()) {
-                (texts.visit)(place, FindTargetKind::Value, option);
+                (texts.visit)(place, FindTargetKind::GridShownValue, option);
             }
         }
     }
@@ -179,12 +189,34 @@ pub(in crate::app) fn visit_shader_grid_texts<'m>(
     }
 }
 
-/// [`visit_shader_grid_texts`]'s visitor, fed a section, row or flags row at a time.
-struct GridTexts<F> {
-    visit: F,
+/// The row of `model`'s grid found at `path` under `root` (see [`GridPlace::path`]),
+/// as [`visit_shader_grid_texts`] walks it.
+pub(in crate::app) fn shader_grid_row_at<'m>(
+    model: &'m ShaderEditorModel,
+    expert_mode: bool,
+    root: &str,
+    path: &str,
+) -> Option<&'m ShaderGridRow> {
+    let mut found = None;
+    walk_shader_grid(model, expert_mode, GridTexts {
+        visit: |_: GridPlace<'m>, _: FindTargetKind, _: &'m str| {},
+        rows: |place: GridPlace<'m>, row: &'m ShaderGridRow| {
+            if found.is_none() && place.path(root) == path {
+                found = Some(row);
+            }
+        },
+    });
+    found
 }
 
-impl<'m, F: FnMut(GridPlace<'m>, FindTargetKind, &'m str)> GridTexts<F> {
+/// [`visit_shader_grid_texts`]'s visitor, fed a section, row or flags row at a time,
+/// and told of each row as it passes.
+struct GridTexts<F, R> {
+    visit: F,
+    rows: R,
+}
+
+impl<'m, F: FnMut(GridPlace<'m>, FindTargetKind, &'m str), R: FnMut(GridPlace<'m>, &'m ShaderGridRow)> GridTexts<F, R> {
     fn section(&mut self, title: &'m str) {
         (self.visit)(GridPlace::Section(title), FindTargetKind::Block, title);
     }
@@ -193,8 +225,10 @@ impl<'m, F: FnMut(GridPlace<'m>, FindTargetKind, &'m str)> GridTexts<F> {
         let place = GridPlace::Row { section, label: &row.label };
         (self.visit)(place, FindTargetKind::Label, &row.label);
         if let Some(value) = row_value_text(row) {
-            (self.visit)(place, FindTargetKind::Value, value);
+            let kind = if shader_row_is_replaceable(row) { FindTargetKind::Value } else { FindTargetKind::GridShownValue };
+            (self.visit)(place, kind, value);
         }
+        (self.rows)(place, row);
     }
 
     /// A flags row: its name, then each option by bit, at the field tree's path for the
@@ -322,4 +356,17 @@ pub(super) fn finish_grid_find_row(ui: &Ui, edit: &mut FieldEditContext<'_>, pat
 /// Mark the grid row at `path` as the one being painted, for Find's highlights.
 pub(super) fn mark_grid_find_row(ui: &Ui, edit: &FieldEditContext<'_>, path: &str) {
     crate::app::search::mark_find_render_cell(ui, edit.tag_key, path);
+}
+
+/// The kind of match the value of the grid row being drawn is (see
+/// [`visit_shader_grid_texts`]): a [`FindTargetKind::GridShownValue`] where Find found
+/// one there, else a [`FindTargetKind::Value`]. Its value draws its matches as either.
+pub(super) fn grid_value_kind(ui: &Ui) -> FindTargetKind {
+    use crate::app::search::{FindRenderCell, FindRenderSnapshot, find_render_cell_id, find_render_snapshot_id};
+    let shown = ui.data(|data| {
+        let snapshot = data.get_temp::<Arc<FindRenderSnapshot>>(find_render_snapshot_id())?;
+        let cell = data.get_temp::<FindRenderCell>(find_render_cell_id())?;
+        Some(snapshot.matching_cells.contains(&cell.tag_key, &cell.field_path, FindTargetKind::GridShownValue))
+    });
+    if shown == Some(true) { FindTargetKind::GridShownValue } else { FindTargetKind::Value }
 }
