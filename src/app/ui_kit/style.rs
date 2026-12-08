@@ -792,7 +792,7 @@ color_accessors! {
     graph_band_fill => GraphBandBackground,
     /// The box a function graph sits in.
     graph_container_fill => GraphContainerBackground,
-    /// A property's Output panel, a neutral partner to the curve fills its
+    /// A property's Output Modifier panel, a neutral partner to the curve fills its
     /// Input and Range panels use.
     graph_output_fill => GraphOutputFill,
     grid_line => Border,
