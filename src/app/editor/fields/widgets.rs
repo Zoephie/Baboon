@@ -597,14 +597,24 @@ pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui) -> f32 {
     (ui.available_width() - FOUNDATION_LABEL_WIDTH - REFERENCE_ACTIONS_WIDTH).clamp(300.0, 520.0)
 }
 
+/// A tag reference box's height, and its icon's size.
+const TAG_REFERENCE_BOX_HEIGHT: f32 = 24.0;
+const TAG_REFERENCE_ICON_SIZE: f32 = 16.0;
+/// The icon's gap from the box's left edge: what it has above and below, so it
+/// sits square in the box's start.
+const TAG_REFERENCE_ICON_INSET: f32 = (TAG_REFERENCE_BOX_HEIGHT - TAG_REFERENCE_ICON_SIZE) / 2.0;
+
 fn tag_reference_icon_footprint() -> f32 {
-    3.0 + 16.0 + 3.0
+    TAG_REFERENCE_ICON_INSET + TAG_REFERENCE_ICON_SIZE + 3.0
 }
 
 fn paint_tag_reference_icon(ui: &Ui, rect: egui::Rect, icon: TagIcon) {
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 3.0 + 8.0, rect.center().y),
-        Vec2::splat(16.0),
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            rect.left() + TAG_REFERENCE_ICON_INSET,
+            rect.center().y - TAG_REFERENCE_ICON_SIZE / 2.0,
+        ),
+        Vec2::splat(TAG_REFERENCE_ICON_SIZE),
     );
     tag_icon_image(ui.ctx(), icon, icon_rect.width())
         .fit_to_exact_size(icon_rect.size())
@@ -630,7 +640,7 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
 ) -> egui::Response {
     let TagReferenceBox { width, icon, missing } = reference;
     crate::app::ui_kit::read_only_input_scope(ui, true, |ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TAG_REFERENCE_BOX_HEIGHT), Sense::hover());
         let response = foundation_value_text_box(
             ui,
             rect,
@@ -677,7 +687,7 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
     completion: Option<LazyCompletion<'_, '_>>,
 ) -> (egui::Response, Option<Picked>) {
     let TagReferenceBox { width, icon, missing } = reference;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TAG_REFERENCE_BOX_HEIGHT), Sense::hover());
     // The frame focus leaves is drawn with the list too, so it records the
     // list closed.
     let focused = ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id));
@@ -1514,8 +1524,10 @@ mod tests {
             "icon {image:?} must be inside input {rect:?}"
         );
         assert_eq!(image.size(), Vec2::splat(16.0));
-        assert!((image.left() - rect.left() - 3.0).abs() < 0.1);
-        assert!((image.center().y - rect.center().y).abs() < 0.1);
+        // As much room on its left as above and below.
+        let above = image.top() - rect.top();
+        assert!((image.left() - rect.left() - above).abs() < 0.1, "icon {image:?} in {rect:?}");
+        assert!((rect.bottom() - image.bottom() - above).abs() < 0.1, "icon {image:?} in {rect:?}");
     }
 
     #[test]
