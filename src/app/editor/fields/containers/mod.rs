@@ -831,7 +831,8 @@ impl StructFunction<'_> {
 }
 
 /// The function a struct holds directly, and the write path of its bytes: a Halo 2
-/// `mapping_function`'s byte-block, or the first data field the definition says holds a
+/// `mapping_function`'s byte-block (or, at its older version, the struct's own fields), or
+/// the first data field the definition says holds a
 /// function. Nothing is parsed.
 pub(super) fn struct_function<'t>(
     tag_struct: TagStruct<'t>,
@@ -839,6 +840,11 @@ pub(super) fn struct_function<'t>(
 ) -> Option<(StructFunction<'t>, String)> {
     if let Some(bytes) = halo2_function_bytes_from_struct(tag_struct) {
         return Some((StructFunction::Halo2(bytes), append_field_path(struct_path, "data")));
+    }
+    // The older Halo 2 layout keeps the same bytes as fields of the struct itself, so the
+    // struct is the write path.
+    if let Some(bytes) = crate::core::document::apply::halo2_legacy_function_bytes(tag_struct) {
+        return Some((StructFunction::Halo2(bytes), struct_path.to_owned()));
     }
     let field = tag_struct
         .fields_all()

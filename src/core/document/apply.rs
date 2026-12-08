@@ -598,6 +598,9 @@ pub(crate) fn replace_halo2_function_byte_block(
         .and_then(|field| field.as_block())
         .map(|block| block.len());
     let Some(current_len) = current_len else {
+        if let Some(result) = replace_halo2_legacy_function_fields(tag, block_path, data) {
+            return result;
+        }
         return replace_halo2_wrapped_function_byte_block(tag, block_path, data)
             .ok_or_else(|| format!("function byte block not found: {block_path}"))?;
     };
@@ -613,6 +616,103 @@ pub(crate) fn replace_halo2_function_byte_block(
         add_block_element(tag, block_path)?;
         let value = (byte as i8).to_string();
         apply_field_edit(tag, &format!("{block_path}[{index}]/Value"), &value)?;
+    }
+    Ok(())
+}
+
+/// The fields of a Halo 2 `mapping_function` stored at its older version,
+/// in byte-block order: what [`halo2_legacy_function_bytes`] reads and
+/// [`replace_halo2_legacy_function_fields`] writes.
+const HALO2_LEGACY_COLOR_SLOTS: [&str; 4] = ["Color 0", "Color 1", "Color 2", "Color 3"];
+
+/// A Halo 2 function stored at the older `mapping_function` version (many
+/// shipped particles): its type, flags and the two function bytes as their
+/// own fields, the header's union in the four colour slots, and the graph
+/// data in a Values block. These are the byte block's bytes, laid out as
+/// fields, so they read back as the same function. `None` for any other
+/// struct.
+pub(crate) fn halo2_legacy_function_bytes(tag_struct: blam_tags::TagStruct<'_>) -> Option<Vec<u8>> {
+    let function_type = tag_struct.read_int_any("Function Type")?;
+    let values = tag_struct.field("Values")?.as_block()?;
+    let mut bytes = Vec::with_capacity(blam_tags::tag_function::h2::HEADER_SIZE + values.len() * 4);
+    bytes.extend([
+        function_type as u8,
+        tag_struct.read_int_any("Flags")? as u8,
+        tag_struct.read_int_any("Function 1")? as u8,
+        tag_struct.read_int_any("Function 2")? as u8,
+    ]);
+    for slot in HALO2_LEGACY_COLOR_SLOTS {
+        let Some(TagFieldData::RgbColor(color)) = tag_struct.field(slot)?.value() else {
+            return None;
+        };
+        bytes.extend(color.0.to_le_bytes());
+    }
+    for element in values.iter() {
+        let Some(TagFieldData::Real(value)) = element.field("Value")?.value() else {
+            return None;
+        };
+        bytes.extend(value.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+/// Write a Halo 2 function's bytes into the older `mapping_function` fields
+/// at `struct_path`, as [`halo2_legacy_function_bytes`] reads them. `None`
+/// when `struct_path` is not such a struct.
+fn replace_halo2_legacy_function_fields(
+    tag: &mut TagFile,
+    struct_path: &str,
+    data: &[u8],
+) -> Option<Result<(), String>> {
+    let is_legacy = tag
+        .root()
+        .field_path(struct_path)
+        .and_then(|field| field.as_struct())
+        .is_some_and(|mapping| mapping.field("Function Type").is_some() && mapping.field("Values").is_some());
+    if !is_legacy {
+        return None;
+    }
+    Some(write_halo2_legacy_function_fields(tag, struct_path, data))
+}
+
+fn write_halo2_legacy_function_fields(tag: &mut TagFile, struct_path: &str, data: &[u8]) -> Result<(), String> {
+    let header = blam_tags::tag_function::h2::HEADER_SIZE;
+    if data.len() < header || !(data.len() - header).is_multiple_of(4) {
+        return Err("invalid mapping_function data".to_owned());
+    }
+    let set = |tag: &mut TagFile, name: &str, value: TagFieldData| -> Result<(), String> {
+        let path = format!("{struct_path}/{name}");
+        let mut root = tag.root_mut();
+        let mut field = root.field_path_mut(&path).ok_or_else(|| format!("field not found: {path}"))?;
+        field.set(value).map_err(|error| format!("{path}: {error:?}"))
+    };
+    set(tag, "Function Type", TagFieldData::CharInteger(data[0] as i8))?;
+    let flags = tag.root().field_path(&format!("{struct_path}/Flags")).and_then(|field| field.value());
+    let Some(TagFieldData::ByteFlags { names, .. }) = flags else {
+        return Err(format!("field not found: {struct_path}/Flags"));
+    };
+    set(tag, "Flags", TagFieldData::ByteFlags { value: data[1], names })?;
+    set(tag, "Function 1", TagFieldData::CharInteger(data[2] as i8))?;
+    set(tag, "Function 2", TagFieldData::CharInteger(data[3] as i8))?;
+    for (slot, bytes) in HALO2_LEGACY_COLOR_SLOTS.into_iter().zip(data[4..header].as_chunks::<4>().0) {
+        let packed = u32::from_le_bytes(*bytes);
+        set(tag, slot, TagFieldData::RgbColor(blam_tags::math::RgbColor(packed)))?;
+    }
+    let values_path = format!("{struct_path}/Values");
+    let values = data[header..].as_chunks::<4>().0;
+    let current = tag
+        .root()
+        .field_path(&values_path)
+        .and_then(|field| field.as_block())
+        .map_or(0, |block| block.len());
+    if current != values.len() {
+        clear_block(tag, &values_path)?;
+        for _ in values {
+            add_block_element(tag, &values_path)?;
+        }
+    }
+    for (index, bytes) in values.iter().enumerate() {
+        set(tag, &format!("Values[{index}]/Value"), TagFieldData::Real(f32::from_le_bytes(*bytes)))?;
     }
     Ok(())
 }
