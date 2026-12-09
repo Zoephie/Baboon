@@ -118,11 +118,8 @@ pub(crate) enum WidgetKind {
         mirror_horizontal: bool,
         mirror_vertical: bool,
     },
-    Text {
-        /// The string id it shows.
-        string: Option<String>,
-        font: String,
-    },
+    /// Not drawn yet: its string comes from the game.
+    Text,
 }
 
 /// The fields widgets and their collections share (`base`).
@@ -136,16 +133,34 @@ pub(crate) struct Base {
     pub(crate) states: States,
     pub(crate) placements: Vec<Placement>,
     pub(crate) render: Option<Render>,
+    /// `chud_render_external_input_enum` names for external inputs A and B:
+    /// the game values its animations and shader read.
+    pub(crate) external_inputs: [String; 2],
+    /// The animation it plays while active, which places, turns and fades
+    /// it by its input (a crosshair's pieces spreading as it blooms).
+    pub(crate) active_animation: Option<Animation>,
+}
+
+/// One track's keyframes: a time in milliseconds and the value there.
+pub(crate) type Track<T> = Vec<(f32, T)>;
+
+/// A `chud_animation_definition`, as one widget plays it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Animation {
+    /// `chud_widget_animation_input_type_enum`: `"time"`, `"extern 1"`,
+    /// `"extern 2"` or `"zero"`.
+    pub(crate) input: String,
+    pub(crate) position: Track<[f32; 2]>,
+    /// About the screen's axis, in radians.
+    pub(crate) rotation: Track<f32>,
+    pub(crate) scale: Track<[f32; 2]>,
+    pub(crate) alpha: Track<f32>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Widget {
     pub(crate) base: Base,
     pub(crate) kind: WidgetKind,
-    /// The widget's own block and index, for selecting it in Tag Fields:
-    /// `"bitmap widgets"` or `"text widgets"`.
-    pub(crate) block: &'static str,
-    pub(crate) index: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +374,61 @@ fn first_of<T>(
     own.first().map(|element| read(*element))
 }
 
+/// The field of `holder` whose shown name is `name`, for fields stored with
+/// a unit or other mark after it (`time offset:milliseconds`).
+fn field_named<'a>(holder: TagStruct<'a>, name: &str) -> Option<blam_tags::TagField<'a>> {
+    holder.fields().find(|field| plain(field.name()) == name)
+}
+
+/// The keyframes of `animation`'s first `track`, each read by `value`.
+fn track<T>(animation: TagStruct<'_>, name: &str, value: impl Fn(TagStruct<'_>) -> Option<T>) -> Track<T> {
+    let Some(track) = elements(animation, name).into_iter().next() else {
+        return Vec::new();
+    };
+    elements(track, "keyframes")
+        .into_iter()
+        .filter_map(|keyframe| {
+            let time = keyframe
+                .field("base")
+                .and_then(|field| field.as_struct())
+                .and_then(|base| match field_named(base, "time offset")?.value()? {
+                    blam_tags::TagFieldData::Real(time) => Some(time),
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            Some((time, value(keyframe)?))
+        })
+        .collect()
+}
+
+fn read_animation(path: &str, input: String, reader: &TagReader) -> Option<Animation> {
+    let tag = reader.load(path, "chud_animation_definition", *b"chad").ok()?;
+    let root = tag.root();
+    Some(Animation {
+        input,
+        position: track(root, "position", |keyframe| {
+            let point = keyframe.read_point3d("position");
+            Some([point.x, point.y])
+        }),
+        rotation: track(root, "rotation", |keyframe| match keyframe.field("angles")?.value()? {
+            blam_tags::TagFieldData::RealEulerAngles3d(angles) => Some(angles.yaw),
+            _ => None,
+        }),
+        scale: track(root, "scale", |keyframe| match keyframe.field("scale")?.value()? {
+            blam_tags::TagFieldData::RealVector2d(scale) => Some([scale.i, scale.j]),
+            _ => None,
+        }),
+        alpha: track(root, "alpha", |keyframe| keyframe.read_real("scalar value")),
+    })
+}
+
+/// The widget's `active` animation, from its animation data or template.
+fn read_active_animation(element: TagStruct<'_>, reader: &TagReader) -> Option<Animation> {
+    let active = element.field("active")?.as_struct()?;
+    let path = ref_path(active, "animation")?;
+    read_animation(&path, enum_name(active, "input type"), reader)
+}
+
 fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
     let Some(base) = holder.field("base").and_then(|field| field.as_struct()) else {
         return Base::default();
@@ -387,6 +457,16 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
             .unwrap_or_default(),
         placements,
         render: first_of(reader, base, "render", "chud_widget_render_data_template", *b"wrdt", read_render),
+        external_inputs: [enum_name(base, "external input A"), enum_name(base, "external input B")],
+        active_animation: first_of(
+            reader,
+            base,
+            "animation",
+            "chud_widget_animation_data_template",
+            *b"wadt",
+            |element| read_active_animation(element, reader),
+        )
+        .flatten(),
     }
 }
 
@@ -397,8 +477,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
         .map(|collection| {
             let bitmaps = elements(collection, "bitmap widgets")
                 .into_iter()
-                .enumerate()
-                .map(|(index, widget)| Widget {
+                .map(|widget| Widget {
                     base: read_base(reader, widget),
                     kind: WidgetKind::Bitmap {
                         bitmap: ref_path(widget, "bitmap"),
@@ -406,20 +485,12 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
                     },
-                    block: "bitmap widgets",
-                    index,
                 });
             let texts = elements(collection, "text widgets")
                 .into_iter()
-                .enumerate()
-                .map(|(index, widget)| Widget {
+                .map(|widget| Widget {
                     base: read_base(reader, widget),
-                    kind: WidgetKind::Text {
-                        string: widget.read_string_id("input string"),
-                        font: enum_name(widget, "font type"),
-                    },
-                    block: "text widgets",
-                    index,
+                    kind: WidgetKind::Text,
                 });
             Collection {
                 base: read_base(reader, collection),

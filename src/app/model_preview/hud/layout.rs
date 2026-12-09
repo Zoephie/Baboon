@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use super::read::{Base, Curvature, HudDefinition, Placement, ScreenMode, StateTree, WidgetKind};
+use super::read::{Animation, Base, Curvature, HudDefinition, Placement, ScreenMode, StateTree, Track, WidgetKind};
 
 /// The game states that hold, by `chud_state_enum` name.
 pub(crate) type GameStates = HashSet<String>;
@@ -96,15 +96,106 @@ fn scale_of(placement: &Placement) -> [f32; 2] {
     placement.scale.map(|axis| if axis == 0.0 { 1.0 } else { axis })
 }
 
-/// A widget's corners in the virtual screen: left, top, right, bottom.
-/// Mirrored copies come out with left past right or top past bottom.
-pub(crate) fn widget_rect(
+/// Where a widget's sprite lands on the virtual screen: its point (u, v),
+/// 0 to 1 across the sprite from its top-left, goes to
+/// `(x·(u, v, 1), y·(u, v, 1))`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Affine {
+    pub(crate) x: [f32; 3],
+    pub(crate) y: [f32; 3],
+}
+
+impl Affine {
+    pub(crate) fn apply(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        [
+            self.x[0] * u + self.x[1] * v + self.x[2],
+            self.y[0] * u + self.y[1] * v + self.y[2],
+        ]
+    }
+
+    /// Top-left, top-right, bottom-right and bottom-left.
+    pub(crate) fn corners(&self) -> [[f32; 2]; 4] {
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|corner| self.apply(corner))
+    }
+}
+
+/// What a widget's animation does to it at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pose {
+    pub(crate) offset: [f32; 2],
+    /// Clockwise on screen, in radians.
+    pub(crate) rotation: f32,
+    pub(crate) scale: [f32; 2],
+    pub(crate) alpha: f32,
+}
+
+impl Pose {
+    pub(crate) const REST: Self = Self { offset: [0.0, 0.0], rotation: 0.0, scale: [1.0, 1.0], alpha: 1.0 };
+}
+
+/// What a game value reads when the preview has no game to ask: nothing
+/// targeted, no bloom, damage, heat or charge; ammo, health, shields and
+/// energy full.
+pub(crate) fn default_external(name: &str) -> f32 {
+    const AT_REST: &[&str] = &[
+        "zero", "autoaim", "error", "recent", "heat", "charge", "reload", "locking", "pickup",
+        "distance", "timer", "elevation", "airstrike", "impulse", "camera",
+    ];
+    if AT_REST.iter().any(|word| name.contains(word)) { 0.0 } else { 1.0 }
+}
+
+/// The value of `track` at `time`, straight between keyframes and held
+/// past either end; `rest` where it has none.
+fn sample<T: Copy>(track: &Track<T>, time: f32, rest: T, mix: impl Fn(T, T, f32) -> T) -> T {
+    let Some(first) = track.first() else {
+        return rest;
+    };
+    if time <= first.0 {
+        return first.1;
+    }
+    for pair in track.windows(2) {
+        let ((start, from), (end, to)) = (pair[0], pair[1]);
+        if time <= end {
+            let span = end - start;
+            return if span > 0.0 { mix(from, to, (time - start) / span) } else { to };
+        }
+    }
+    track.last().map_or(rest, |last| last.1)
+}
+
+/// `animation` posed for its input: an external input's value read as a
+/// share of a second along the keyframes, time and zero at the start.
+pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
+    let Some(animation) = animation else {
+        return Pose::REST;
+    };
+    let input = match animation.input.as_str() {
+        "extern 1" => externals[0],
+        "extern 2" => externals[1],
+        _ => 0.0,
+    };
+    let time = input * 1000.0;
+    let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
+    let lerp2 = |from: [f32; 2], to: [f32; 2], t: f32| [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
+    Pose {
+        offset: sample(&animation.position, time, [0.0, 0.0], lerp2),
+        rotation: sample(&animation.rotation, time, 0.0, lerp),
+        scale: sample(&animation.scale, time, [1.0, 1.0], lerp2),
+        alpha: sample(&animation.alpha, time, 1.0, lerp),
+    }
+}
+
+/// Where a widget of `size` lands: hung from its anchor by its origin,
+/// scaled (a mirrored copy by -1 on that axis), turned about its origin
+/// and moved by `pose`.
+pub(crate) fn widget_transform(
     collection: Option<&Placement>,
     widget: Option<&Placement>,
     size: [f32; 2],
     mirror: [bool; 2],
     virtual_size: [f32; 2],
-) -> [f32; 4] {
+    pose: &Pose,
+) -> Affine {
     let mut position = [0.0, 0.0];
     let mut scale = [1.0, 1.0];
     let mut pivot = [size[0] * 0.5, size[1] * 0.5];
@@ -125,13 +216,19 @@ pub(crate) fn widget_rect(
         }
     }
     for axis in 0..2 {
+        position[axis] += pose.offset[axis];
+        scale[axis] *= pose.scale[axis];
         if mirror[axis] {
             scale[axis] = -scale[axis];
         }
     }
-    let left = position[0] - scale[0] * pivot[0];
-    let top = position[1] - scale[1] * pivot[1];
-    [left, top, left + scale[0] * size[0], top + scale[1] * size[1]]
+    let (sin, cos) = pose.rotation.sin_cos();
+    let reach = [scale[0] * size[0], scale[1] * size[1]];
+    let pivot = [scale[0] * pivot[0], scale[1] * pivot[1]];
+    Affine {
+        x: [cos * reach[0], -sin * reach[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
+        y: [sin * reach[0], cos * reach[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
+    }
 }
 
 /// One quad to draw: which widget, its corners in the virtual screen, and
@@ -140,11 +237,14 @@ pub(crate) fn widget_rect(
 pub(crate) struct LaidOut {
     pub(crate) collection: usize,
     pub(crate) widget: usize,
-    pub(crate) rect: [f32; 4],
+    pub(crate) transform: Affine,
+    pub(crate) alpha: f32,
     pub(crate) sort_layer: i32,
 }
 
-/// Every quad the HUD draws in `mode` with `states`, back to front. A
+/// Every quad the HUD draws in `mode` with `states`, back to front, each
+/// posed by its active animation when `animate` is on, else as Foundation
+/// lays it out, unanimated. A
 /// widget's size comes from `size_of` (a bitmap's sprite, a text's string),
 /// and a mirrored bitmap draws once more for each way it mirrors.
 pub(crate) fn lay_out(
@@ -152,6 +252,7 @@ pub(crate) fn lay_out(
     mode: ScreenMode,
     curvature: &Curvature,
     states: &GameStates,
+    animate: bool,
     size_of: &dyn Fn(usize, usize) -> Option<[f32; 2]>,
 ) -> Vec<LaidOut> {
     let states = &with_mode(states, mode);
@@ -174,6 +275,9 @@ pub(crate) fn lay_out(
             } else {
                 widget.base.sort_layer
             };
+            let externals = widget.base.external_inputs.each_ref().map(|name| default_external(name));
+            let animation = widget.base.active_animation.as_ref().filter(|_| animate);
+            let posed = pose(animation, externals);
             let mirrors: &[[bool; 2]] = match &widget.kind {
                 WidgetKind::Bitmap { mirror_horizontal: true, mirror_vertical: true, .. } => {
                     &[[false, false], [true, false], [false, true], [true, true]]
@@ -186,7 +290,15 @@ pub(crate) fn lay_out(
                 quads.push(LaidOut {
                     collection: collection_index,
                     widget: widget_index,
-                    rect: widget_rect(collection_placement, placement, size, *mirror, curvature.virtual_size),
+                    transform: widget_transform(
+                        collection_placement,
+                        placement,
+                        size,
+                        *mirror,
+                        curvature.virtual_size,
+                        &posed,
+                    ),
+                    alpha: posed.alpha,
                     sort_layer,
                 });
             }
@@ -300,28 +412,68 @@ mod tests {
         }
     }
 
-    /// A widget with its own corner anchor ignores its collection's, and
-    /// its origin is its pivot: (1, 1) puts its bottom-right corner on the
-    /// anchor, and mirroring swings it to the other side.
-    #[test]
-    fn a_widget_hangs_from_its_anchor_by_its_origin() {
-        let placement = |anchor: &str, origin: [f32; 2], offset: [f32; 2]| Placement {
+    fn placement(anchor: &str, origin: [f32; 2], offset: [f32; 2]) -> Placement {
+        Placement {
             modes: 0,
             anchor: anchor.to_owned(),
             origin,
             offset,
             scale: [0.0, 0.0],
-        };
+        }
+    }
+
+    /// The sprite's top-left and bottom-right corners.
+    fn span(transform: Affine) -> [f32; 4] {
+        let ([left, top], [right, bottom]) = (transform.apply([0.0, 0.0]), transform.apply([1.0, 1.0]));
+        [left, top, right, bottom].map(|value| (value * 1000.0).round() / 1000.0)
+    }
+
+    /// A widget with its own corner anchor ignores its collection's, and
+    /// its origin is its pivot: (1, 1) puts its bottom-right corner on the
+    /// anchor, and mirroring swings it to the other side.
+    #[test]
+    fn a_widget_hangs_from_its_anchor_by_its_origin() {
         let virtual_size = [1280.0, 720.0];
         let collection = placement("top right", [0.0, 0.0], [12.0, 31.0]);
         let widget = placement("center", [1.0, 1.0], [0.0, 0.0]);
-        let rect = widget_rect(Some(&collection), Some(&widget), [20.0, 10.0], [false, false], virtual_size);
-        assert_eq!(rect, [620.0, 350.0, 640.0, 360.0]);
-        let mirrored = widget_rect(Some(&collection), Some(&widget), [20.0, 10.0], [true, false], virtual_size);
-        assert_eq!(mirrored, [660.0, 350.0, 640.0, 360.0]);
+        let at = |widget: &Placement, mirror| {
+            span(widget_transform(Some(&collection), Some(widget), [20.0, 10.0], mirror, virtual_size, &Pose::REST))
+        };
+        assert_eq!(at(&widget, [false, false]), [620.0, 350.0, 640.0, 360.0]);
+        assert_eq!(at(&widget, [true, false]), [660.0, 350.0, 640.0, 360.0]);
         let parented = placement("parent", [-1.0, -1.0], [5.0, 0.0]);
-        let rect = widget_rect(Some(&collection), Some(&parented), [20.0, 10.0], [false, false], virtual_size);
-        assert_eq!(rect, [1297.0, 31.0, 1317.0, 41.0]);
+        assert_eq!(at(&parented, [false, false]), [1297.0, 31.0, 1317.0, 41.0]);
+    }
+
+    /// A crosshair piece hung by its right edge left of the centre, turned
+    /// half a turn, points back in at the centre: Reach's assault rifle's
+    /// left piece.
+    #[test]
+    fn a_turned_piece_turns_about_its_origin() {
+        let widget = placement("crosshair", [1.0, 0.0], [-15.0, 0.0]);
+        let turned = Pose { rotation: std::f32::consts::PI, ..Pose::REST };
+        let transform = widget_transform(None, Some(&widget), [10.0, 4.0], [false, false], [1280.0, 720.0], &turned);
+        // Its far end (its left edge before the turn) now lies right of its
+        // origin, between it and the centre.
+        assert_eq!(span(transform), [635.0, 362.0, 625.0, 358.0]);
+    }
+
+    /// Keyframes are met at their times and blended between; an external
+    /// input of 0.025 is 25 ms along.
+    #[test]
+    fn an_animation_poses_by_its_input() {
+        let animation = Animation {
+            input: "extern 2".to_owned(),
+            position: vec![(0.0, [0.0, 0.0]), (50.0, [-27.0, 0.0])],
+            alpha: vec![(0.0, 0.4), (50.0, 1.0)],
+            ..Animation::default()
+        };
+        assert_eq!(pose(Some(&animation), [1.0, 0.0]).alpha, 0.4);
+        let halfway = pose(Some(&animation), [0.0, 0.025]);
+        assert!((halfway.offset[0] + 13.5).abs() < 1e-4 && (halfway.alpha - 0.7).abs() < 1e-4, "{halfway:?}");
+        assert_eq!(pose(Some(&animation), [0.0, 1.0]).offset, [-27.0, 0.0]);
+        assert_eq!(default_external("weapon barrel error scale"), 0.0);
+        assert_eq!(default_external("weapon ammo loaded"), 1.0);
     }
 
     /// Fullscreen wide's safe area: 7% in from each side and 6.5% from the

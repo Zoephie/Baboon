@@ -150,6 +150,12 @@ pub(in crate::app) enum HeaderIcon {
     Tag(TagIcon),
 }
 
+impl From<ButtonIcon> for HeaderIcon {
+    fn from(icon: ButtonIcon) -> Self {
+        Self::Button(icon)
+    }
+}
+
 pub(in crate::app) fn draw_foundation_collapsing_header(
     ui: &mut Ui,
     title: &str,

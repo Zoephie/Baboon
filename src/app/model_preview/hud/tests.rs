@@ -148,7 +148,7 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
         .filter(|widget| !widget.base.placements.is_empty())
         .count();
     assert!(placed > 0);
-    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &|_, _| Some([32.0, 32.0]));
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), false, &|_, _| Some([32.0, 32.0]));
     // The crosshair's five and the ammo area's three, the rest waiting on
     // ammo, a backpack or a zoom.
     assert_eq!(quads.len(), 11);

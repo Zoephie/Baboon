@@ -179,6 +179,21 @@ pub(super) fn draw_tag(
     {
         return;
     }
+    if crate::app::model_preview::hud::has_hud_preview(entry.group_tag, source_game) {
+        draw_preview_panel_toggle(
+            ui,
+            &mut model_preview.hud.open,
+            false,
+            true,
+            "HUD Preview",
+            HeaderIcon::Tag(crate::app::ui_kit::tag_icons::tag_icon(Some(entry.group_tag), source_game)),
+        );
+        ui.add_space(6.0);
+        if model_preview.hud.open {
+            crate::app::model_preview::hud::draw_hud_preview(ui, tag, drawn.source, document_revision, &mut model_preview.hud);
+            return;
+        }
+    }
     if is_model {
         draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag);
     }
@@ -246,14 +261,15 @@ pub(in crate::app) fn draw_preview_panel_toggle<T: Copy + PartialEq>(
     fields: T,
     preview: T,
     preview_label: &str,
-    preview_icon: ButtonIcon,
+    preview_icon: impl Into<HeaderIcon>,
 ) {
+    let preview_icon = preview_icon.into();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if view_tab_button(ui, ButtonIcon::DefaultTag, "Tag Fields", *active == fields).clicked() {
             *active = fields;
         }
-        if view_tab_button(ui, preview_icon, preview_label, *active == preview).clicked() {
+        if view_tab_button_optional_icon(ui, Some(preview_icon), preview_label, None, *active == preview).clicked() {
             *active = preview;
         }
     });
@@ -265,7 +281,7 @@ pub(in crate::app) fn view_tab_button(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    view_tab_button_optional_icon(ui, Some(icon), label, None, selected)
+    view_tab_button_optional_icon(ui, Some(HeaderIcon::Button(icon)), label, None, selected)
 }
 
 pub(in crate::app) fn view_text_tab_button(
@@ -288,7 +304,7 @@ pub(in crate::app) fn view_counted_tab_button(
 
 fn view_tab_button_optional_icon(
     ui: &mut Ui,
-    icon: Option<ButtonIcon>,
+    icon: Option<HeaderIcon>,
     label: &str,
     count: Option<usize>,
     selected: bool,
@@ -346,8 +362,13 @@ fn view_tab_button_optional_icon(
         ),
         Vec2::splat(BUTTON_ICON_SIZE),
     );
-    if let Some(icon) = icon {
-        paint_button_icon_at(ui, icon, icon_rect, color);
+    match icon {
+        Some(HeaderIcon::Button(icon)) => paint_button_icon_at(ui, icon, icon_rect, color),
+        Some(HeaderIcon::Tag(icon)) => {
+            crate::app::ui_kit::tag_icons::tag_icon_image_in(ui.ctx(), icon, BUTTON_ICON_SIZE, color)
+                .paint_at(ui, icon_rect);
+        }
+        None => {}
     }
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(content_rect.left() + icon_width, content_rect.top()),

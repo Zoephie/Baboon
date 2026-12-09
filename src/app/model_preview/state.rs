@@ -14,6 +14,8 @@ pub(in crate::app) const MAX_MODEL_SETUP_WIDTH: f32 = 1200.0;
 /// `loaded_key` prevents data and variant choices from being reused for a newly
 /// selected document whose preview has not yet been resolved.
 pub(in crate::app) struct ModelPreviewState {
+    /// A `chud_definition` page's HUD Preview tab.
+    pub(in crate::app) hud: crate::app::model_preview::hud::HudPreviewState,
     pub(in crate::app) loaded_key: Option<String>,
     /// Identifies the base geometry/variant build currently running. A newer
     /// request replaces it; late worker replies are ignored by id.
@@ -217,6 +219,7 @@ const MAX_SETTLE_SECONDS: f64 = 3.0;
 impl Default for ModelPreviewState {
     fn default() -> Self {
         Self {
+            hud: Default::default(),
             loaded_key: None,
             preview_load_id: None,
             reloading: None,

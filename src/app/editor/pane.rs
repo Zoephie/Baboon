@@ -637,11 +637,12 @@ pub(in crate::app) fn draw_tag_body(
         }
     } else {
         let mut local_model_preview;
-        let model_preview = if is_previewable_geometry_group_for_game(
-            entry.group_tag,
-            names,
-            source.and_then(|source| source.game),
-        ) {
+        let game = source.and_then(|source| source.game);
+        // Model pages keep their preview between frames, and HUD pages their
+        // HUD Preview.
+        let model_preview = if is_previewable_geometry_group_for_game(entry.group_tag, names, game)
+            || crate::app::model_preview::hud::has_hud_preview(entry.group_tag, game)
+        {
             view.caches.model_previews.entry(key.clone()).or_default()
         } else {
             local_model_preview = ModelPreviewState::default();

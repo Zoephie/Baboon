@@ -1172,3 +1172,30 @@ fn app_shots_of_the_theme_editor() {
         crate::app::ui_kit::themes::install(&built_in.colors());
     }
 }
+
+/// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
+/// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_a_hud_preview() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_HREK"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
+    let mut h = Harness::recording();
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, "ui/chud");
+    let key = entry_ending_with(&entries, &tag).key.clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
+    let id = h.app.model.kits[h.app.model.active].id;
+    h.app.views[id].caches.model_previews.entry(key).or_default().hud.open = true;
+    h.idle(10);
+    h.shoot(&dir.join("app_hud_ar.png"));
+}
