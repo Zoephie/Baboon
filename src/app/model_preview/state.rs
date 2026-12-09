@@ -692,6 +692,8 @@ impl ModelPreviewState {
 pub(in crate::app) enum ModelTagPanelTab {
     Fields,
     ModelPreview,
+    /// A weapon, vehicle or biped's HUD.
+    HudPreview,
 }
 
 #[derive(Clone, PartialEq, Eq)]

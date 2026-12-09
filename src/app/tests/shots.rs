@@ -1175,6 +1175,8 @@ fn app_shots_of_the_theme_editor() {
 
 /// Reach's assault rifle HUD in its HUD Preview tab, as `app_hud_ar.png` in
 /// `BABOON_APP_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags.
+/// `BABOON_SHOT_TAG` names another HUD, or a weapon, vehicle or biped
+/// whose HUD Preview tab is shot, its `BABOON_SHOT_HUD`th HUD.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
@@ -1190,12 +1192,29 @@ fn app_shots_of_a_hud_preview() {
     let tag = std::env::var("BABOON_SHOT_TAG").unwrap_or_else(|_| "ui/chud/assault_rifle.chud_definition".to_owned());
     let mut h = Harness::recording();
     h.frame(Vec::new());
-    let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, "ui/chud");
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    let entries = install_kit_subtree(&mut h, &root, GameId::HaloReach, &subtree);
     let key = entry_ending_with(&entries, &tag).key.clone();
     h.app.select_entry(key.clone(), &h.ctx.clone());
     frames_until(&mut h, "the HUD Preview tab", |h| h.painted.iter().any(|text| text == "HUD Preview"));
     let id = h.app.model.kits[h.app.model.active].id;
-    h.app.views[id].caches.model_previews.entry(key).or_default().hud.open = true;
+    let model_preview = &mut h.app.views[id].caches.model_previews.entry(key).or_default();
+    model_preview.active_tab = crate::app::model_preview::state::ModelTagPanelTab::HudPreview;
+    let hud = &mut model_preview.hud;
+    hud.open = true;
+    if let Some(index) = std::env::var("BABOON_SHOT_HUD").ok().and_then(|index| index.parse().ok()) {
+        hud.pick_hud_for_shot(index);
+    }
+    // `BABOON_SHOT_BLOOM` sets the bloom, `BABOON_SHOT_AMMO` the ammo
+    // loaded; `BABOON_SHOT_BITMAPS` the Bitmaps Only look.
+    let value = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<f32>().ok());
+    let bitmaps = std::env::var_os("BABOON_SHOT_BITMAPS").is_some();
+    hud.set_for_shot(value("BABOON_SHOT_BLOOM").map(|bloom| ("weapon barrel error scale", bloom)), bitmaps);
+    hud.set_for_shot(value("BABOON_SHOT_AMMO").map(|ammo| ("weapon ammo loaded", ammo)), bitmaps);
+    if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
+        hud.show_guides_for_shot();
+    }
     h.idle(10);
-    h.shoot(&dir.join("app_hud_ar.png"));
+    let name = std::env::var("BABOON_SHOT_NAME").unwrap_or_else(|_| "app_hud_ar.png".to_owned());
+    h.shoot(&dir.join(name));
 }

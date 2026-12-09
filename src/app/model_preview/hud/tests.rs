@@ -134,7 +134,7 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
     let reader = TagReader::new(&source);
     let tag = reader.load(r"ui\chud\assault_rifle", "chud_definition", *b"chdt").unwrap();
     let hud = read_hud_definition(&reader, &tag);
-    let globals = read_hud_globals(&reader);
+    let globals = read_hud_globals(&reader, 0);
     assert!(!hud.collections.is_empty());
     assert_eq!(globals.shader_files.len(), 21, "{:?}", globals.shader_files);
     assert_eq!(globals.shader_files[2].as_deref(), Some("chud_meter"));
@@ -148,9 +148,58 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
         .filter(|widget| !widget.base.placements.is_empty())
         .count();
     assert!(placed > 0);
-    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), false, &|_, _| Some([32.0, 32.0]));
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), false, &|_, _| Some([32.0, 32.0]));
     // The crosshair's five and the ammo area's three, the rest waiting on
     // ammo, a backpack or a zoom.
     assert_eq!(quads.len(), 11);
+    // Each widget's shader file is the one its type names, not the
+    // globals' entry at its index: the meter is type 1 but `chud_meter` is
+    // third in the list.
+    let shader_of = |name: &str| {
+        let widget = hud.collections.iter().flat_map(|collection| &collection.widgets).find(|widget| widget.base.name == name);
+        widget.and_then(|widget| globals.shader_file(widget.base.render.as_ref()?))
+    };
+    assert_eq!(shader_of("meter"), Some("chud_meter"));
+    assert_eq!(shader_of("l_crosshair"), Some("chud_crosshair"));
+    // The schematic is a HUD message whose text is the rifle's icon, drawn
+    // from the kit's font package at a third of its texels.
+    let text = super::text::HudText::read(&reader, &hud, &globals);
+    let format = super::read::TextFormat::default();
+    assert_eq!(text.string("assault_rifle", format, 0.0), "\u{e112}");
+    let icon = text.image(6, "\u{e112}").expect("the rifle's icon draws");
+    assert_eq!(icon.size, [135.0, 44.0]);
+    assert!(text.image(8, "600").is_some_and(|number| number.size[1] > 20.0));
     assert!(hud.conditions().iter().any(|name| name == "weapon is backpacked"));
+}
+
+/// Each kind of object names its HUDs: a player biped through the globals'
+/// player representations (the elite in the Dervish skin), a weapon its
+/// own, a vehicle each seat's.
+#[test]
+fn objects_name_their_huds() {
+    use super::sources::object_huds;
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let reader = TagReader::new(&source);
+    let huds = |path: &str, extension: &str, group: [u8; 4]| {
+        let tag = reader.load(path, extension, group).unwrap();
+        object_huds(&reader, &tag, &format!("{path}.{extension}"))
+            .into_iter()
+            .map(|choice| (choice.label, choice.path, choice.skin))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        huds(r"objects\characters\elite\elite", "biped", *b"bipd"),
+        [("Player HUD".to_owned(), r"ui\chud\elite".to_owned(), 1)]
+    );
+    assert_eq!(
+        huds(r"objects\weapons\rifle\assault_rifle\assault_rifle", "weapon", *b"weap"),
+        [("HUD".to_owned(), r"ui\chud\assault_rifle".to_owned(), 0)]
+    );
+    assert_eq!(
+        huds(r"objects\vehicles\human\warthog\warthog", "vehicle", *b"vehi"),
+        [("Driver Seat".to_owned(), r"ui\chud\v_driver".to_owned(), 0)]
+    );
 }

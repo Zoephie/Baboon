@@ -1,0 +1,229 @@
+//! Text widgets: the string each shows, written in the kit's own fonts.
+//!
+//! A text widget names a HUD message (`assault_rifle`, whose text is the
+//! private-use character the weapon's outline is drawn as), or shows a
+//! number the game gives it. The glyphs come from the kit's compiled font
+//! package, `maps\fonts\font_package_x3.bin`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use super::read::{HudDefinition, HudGlobals, TextFormat, WidgetKind};
+use super::scene::WidgetImage;
+use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::TextureImage;
+use crate::core::font_package::{FontInfo, FontPackage, Glyph};
+
+/// What a number can be written with.
+const NUMBER_CHARACTERS: &str = "0123456789+-.:mx[]";
+
+/// One font's metrics and the glyphs the HUD's strings use.
+struct HudFont {
+    info: FontInfo,
+    glyphs: HashMap<char, Glyph>,
+}
+
+/// The fonts and HUD messages a HUD's text widgets read, by font id.
+#[derive(Default)]
+pub(crate) struct HudText {
+    fonts: HashMap<usize, HudFont>,
+    /// The HUD messages the widgets name, by name.
+    messages: HashMap<String, String>,
+}
+
+impl HudText {
+    /// The messages `hud`'s text widgets name, from the globals' list, and
+    /// the glyphs they and its numbers need.
+    pub(crate) fn read(reader: &TagReader, hud: &HudDefinition, globals: &HudGlobals) -> Self {
+        let widgets = || {
+            hud.collections.iter().flat_map(|collection| &collection.widgets).filter_map(|widget| match &widget.kind {
+                WidgetKind::Text { font, input, format } => Some((*font, input.as_str(), *format)),
+                WidgetKind::Bitmap { .. } => None,
+            })
+        };
+        let list = globals
+            .text
+            .as_deref()
+            .and_then(|path| reader.load(path, "multilingual_unicode_string_list", *b"unic").ok())
+            .and_then(|tag| blam_tags::string_list::read_string_list(&tag));
+        let named: BTreeSet<&str> = widgets().filter(|(_, _, format)| !format.number).map(|(_, input, _)| input).collect();
+        let messages: HashMap<String, String> = list
+            .into_iter()
+            .flat_map(|list| list.entries)
+            .filter_map(|entry| {
+                let id = entry.id?;
+                if !named.contains(id.as_str()) {
+                    return None;
+                }
+                Some((id, entry.texts.into_iter().next()??))
+            })
+            .collect();
+        let mut wanted: HashMap<usize, BTreeSet<char>> = HashMap::new();
+        for (font, input, format) in widgets() {
+            let characters = wanted.entry(font).or_default();
+            if format.number {
+                characters.extend(NUMBER_CHARACTERS.chars());
+            } else if let Some(message) = messages.get(input) {
+                characters.extend(message.chars());
+            }
+        }
+        let Some(package) = reader.kit_root().and_then(|root| {
+            FontPackage::load(&root, true).or_else(|| FontPackage::load(&root, false))
+        }) else {
+            return Self { fonts: HashMap::new(), messages };
+        };
+        let fonts = wanted
+            .into_iter()
+            .filter_map(|(id, characters)| {
+                let (index, info) = package.font(id)?;
+                let glyphs = characters
+                    .into_iter()
+                    .filter_map(|character| Some((character, package.glyph(index, character)?)))
+                    .collect();
+                Some((id, HudFont { info: info.clone(), glyphs }))
+            })
+            .collect();
+        Self { fonts, messages }
+    }
+
+    /// What a text widget shows: its message, or for a number, `value`
+    /// (its scalar output), written as `format` says.
+    pub(crate) fn string(&self, input: &str, format: TextFormat, value: f32) -> String {
+        if format.number {
+            number_text(value, format)
+        } else {
+            self.messages.get(input).cloned().unwrap_or_default()
+        }
+    }
+
+    /// `text` in font `font`, as an image a quad can draw; `None` where
+    /// the font or every glyph is missing.
+    pub(crate) fn image(&self, font: usize, text: &str) -> Option<WidgetImage> {
+        let font_data = self.fonts.get(&font)?;
+        let glyphs: Vec<&Glyph> = text.chars().filter_map(|character| font_data.glyphs.get(&character)).collect();
+        if glyphs.is_empty() {
+            return None;
+        }
+        let FontInfo { ascent, descent, scale, .. } = font_data.info;
+        // The line, grown to take in glyphs that reach past it (an icon
+        // can be twice the line's height).
+        let mut pen = 0;
+        let (mut right, mut top, mut bottom) = (0, 0, ascent + descent);
+        for glyph in &glyphs {
+            right = right.max(pen + glyph.origin[0] + glyph.width as i32);
+            top = top.min(ascent - glyph.origin[1]);
+            bottom = bottom.max(ascent - glyph.origin[1] + glyph.height as i32);
+            pen += glyph.advance;
+        }
+        let width = usize::try_from(right.max(pen)).ok()?.max(1);
+        let height = usize::try_from(bottom - top).ok()?.max(1);
+        let mut rgba = vec![0u8; width * height * 4];
+        let mut pen = 0;
+        for glyph in glyphs {
+            let left = pen + glyph.origin[0];
+            let top = ascent - glyph.origin[1] - top;
+            for row in 0..glyph.height {
+                let Ok(y) = usize::try_from(top + row as i32) else { continue };
+                if y >= height {
+                    break;
+                }
+                for column in 0..glyph.width {
+                    let Ok(x) = usize::try_from(left + column as i32) else { continue };
+                    if x >= width {
+                        break;
+                    }
+                    let source = &glyph.rgba[(row * glyph.width + column) * 4..][..4];
+                    blend_over(&mut rgba[(y * width + x) * 4..][..4], source);
+                }
+            }
+            pen += glyph.advance;
+        }
+        let scale = scale.max(1) as f32;
+        let image = Image::Flat(TextureImage {
+            rgba: Arc::new(rgba),
+            width,
+            height,
+            repeat_x: false,
+            repeat_y: false,
+            scale: [1.0, 1.0],
+        });
+        Some(WidgetImage {
+            key: (format!("<text {font}> {text}"), 0),
+            bitmap: (Arc::new(image), ImageTexels::Linear, None),
+            uv: [1.0, 1.0, 0.0, 0.0],
+            size: [width as f32 / scale, height as f32 / scale],
+            meter_rounds: None,
+        })
+    }
+}
+
+/// `source` laid over `target`, both straight-alpha RGBA.
+fn blend_over(target: &mut [u8], source: &[u8]) {
+    let alpha = f32::from(source[3]) / 255.0;
+    if alpha <= 0.0 {
+        return;
+    }
+    let under = f32::from(target[3]) / 255.0 * (1.0 - alpha);
+    let out = alpha + under;
+    for channel in 0..3 {
+        let mixed = (f32::from(source[channel]) * alpha + f32::from(target[channel]) * under) / out;
+        target[channel] = mixed.round() as u8;
+    }
+    target[3] = (out * 255.0).round() as u8;
+}
+
+/// How many a number shows for a game value of 1: the preview's values
+/// run 0 to 1, and a count reads better than a fraction.
+const NUMBER_AT_FULL: f32 = 100.0;
+
+/// `value` written as a text widget's `format` says. A value of at most 1
+/// is a fraction of [`NUMBER_AT_FULL`]; a larger one (a meter's maximum)
+/// is written as it is.
+pub(crate) fn number_text(value: f32, format: TextFormat) -> String {
+    let value = if value.abs() <= 1.0 { value * NUMBER_AT_FULL } else { value };
+    let mut text = if format.time {
+        let seconds = value.max(0.0).round() as u32;
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    } else if format.decimals > 0 {
+        format!("{value:.*}", format.decimals)
+    } else {
+        format!("{:0width$}", value.round() as i64, width = format.digits)
+    };
+    if format.kudos && value >= 0.0 {
+        text.insert(0, '+');
+    }
+    if format.meters {
+        text.push('m');
+    }
+    if format.times {
+        text.push('x');
+    }
+    if format.brackets {
+        text = format!("[{text}]");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_follow_their_widgets_flags() {
+        let plain = TextFormat { number: true, ..TextFormat::default() };
+        assert_eq!(number_text(1.0, plain), "100");
+        assert_eq!(number_text(0.06, TextFormat { digits: 3, ..plain }), "006");
+        assert_eq!(number_text(0.5, TextFormat { kudos: true, ..plain }), "+50");
+        assert_eq!(number_text(0.25, TextFormat { decimals: 1, meters: true, ..plain }), "25.0m");
+        assert_eq!(number_text(0.75, TextFormat { time: true, ..plain }), "1:15");
+        assert_eq!(number_text(12.0, TextFormat { brackets: true, times: true, ..plain }), "[12x]");
+    }
+
+    #[test]
+    fn a_glyph_laid_over_clear_keeps_its_colour() {
+        let mut target = [0, 0, 0, 0];
+        blend_over(&mut target, &[255, 128, 0, 255]);
+        assert_eq!(target, [255, 128, 0, 255]);
+    }
+}

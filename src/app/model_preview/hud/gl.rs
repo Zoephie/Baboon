@@ -1,6 +1,7 @@
 //! Drawing a [`HudScene`] with the kit's own HUD shaders: each widget a
 //! quad whose corners the vertex shader moves onto the virtual screen,
-//! bends through the curvature and fits to the safe area.
+//! bends through the curvature and fits to the safe area. [`Look::Bitmaps`]
+//! draws each bitmap as it is instead, flat, with a shader of our own.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use eframe::egui;
 use eframe::glow::{self, HasContext as _};
 
 use super::layout::{curvature_basis, safe_area};
-use super::scene::{Blend, HudQuad, HudScene};
+use super::scene::{Blend, HudQuad, HudScene, Look};
 use crate::app::model_preview::gl::program::Linked;
 
 /// What the HUD keeps on the GPU between frames, for one GL context.
@@ -31,6 +32,41 @@ thread_local! {
 
 const POSITION: u32 = 0;
 const TEXCOORD: u32 = 1;
+
+/// What [`Look::Bitmaps`] programs are kept under: no shader file has it.
+const BITMAPS: &str = "<bitmaps>";
+
+/// [`Look::Bitmaps`]: the quad placed as the HUD's own vertex shader
+/// places it, without the curvature, taking the same uniforms.
+const BITMAPS_VERTEX: &str = "#version 410 core
+in vec2 a_POSITION0;
+in vec2 a_TEXCOORD0;
+uniform vec4 chud_screen_size;
+uniform vec4 chud_screen_scale_and_offset;
+uniform vec4 chud_widget_transform1;
+uniform vec4 chud_widget_transform2;
+uniform vec4 chud_texture_transform;
+out vec2 v_uv;
+void main() {
+    vec4 local = vec4(a_POSITION0, 0.0, 1.0);
+    vec2 share = vec2(dot(local, chud_widget_transform1), dot(local, chud_widget_transform2)) / chud_screen_size.zw;
+    vec2 pixel = chud_screen_scale_and_offset.xz + 2.0 * chud_screen_scale_and_offset.yw * share;
+    gl_Position = vec4(2.0 * pixel.x / chud_screen_size.x - 1.0, 1.0 - 2.0 * pixel.y / chud_screen_size.y, 0.0, 1.0);
+    v_uv = a_TEXCOORD0 * chud_texture_transform.xy + chud_texture_transform.zw;
+}
+";
+
+/// [`Look::Bitmaps`]: the bitmap's own colour, faded by the widget's alpha.
+const BITMAPS_PIXEL: &str = "#version 410 core
+in vec2 v_uv;
+uniform sampler2D u_bitmap;
+uniform vec4 chud_scalar_output_EF;
+layout(location = 0) out vec4 o_target0;
+void main() {
+    vec4 color = texture(u_bitmap, v_uv);
+    o_target0 = vec4(color.rgb, color.a * chud_scalar_output_EF.w);
+}
+";
 
 /// # Safety
 ///
@@ -65,20 +101,22 @@ impl HudGl {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    unsafe fn program(&mut self, gl: &glow::Context, quad: &HudQuad) -> Option<&Linked> {
+    unsafe fn program(&mut self, gl: &glow::Context, quad: &HudQuad, look: Look) -> Option<&Linked> {
+        let (file, vertex, pixel) = match (look, &quad.shader) {
+            (Look::Bitmaps, _) => (BITMAPS, BITMAPS_VERTEX, BITMAPS_PIXEL),
+            (Look::Game, Some((file, pass))) => (file.as_str(), pass.vertex.as_str(), pass.pixel.as_str()),
+            (Look::Game, None) => return None,
+        };
         self.programs
-            .entry(quad.file.clone())
+            .entry(file.to_owned())
             .or_insert_with(|| {
-                let stages = [
-                    (glow::VERTEX_SHADER, quad.pass.vertex.as_str()),
-                    (glow::FRAGMENT_SHADER, quad.pass.pixel.as_str()),
-                ];
+                let stages = [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, pixel)];
                 let attributes = [(POSITION, "a_POSITION0"), (TEXCOORD, "a_TEXCOORD0")];
                 // SAFETY: the GL context is current: this method's contract.
                 match unsafe { crate::app::model_preview::gl::link::link(gl, &stages, &attributes) } {
                     Ok(program) => Some(Linked::new(program)),
                     Err(error) => {
-                        eprintln!("hud preview: {}: {error}", quad.file);
+                        eprintln!("hud preview: {file}: {error}");
                         None
                     }
                 }
@@ -169,7 +207,7 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
             gl.bind_vertex_array(Some(hud.vertex_array));
             for quad in &scene.quads {
                 let texture = hud.texture(gl, quad);
-                let Some(linked) = hud.program(gl, quad) else {
+                let Some(linked) = hud.program(gl, quad, scene.look) else {
                     continue;
                 };
                 gl.use_program(Some(linked.program));
@@ -210,10 +248,14 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, texture);
                 // The widget's one bitmap, on every sampler the shader has.
-                for (name, _) in &quad.pass.textures {
+                let bind = |name: &str| {
                     if let Some(location) = linked.location(gl, name) {
                         gl.uniform_1_i32(Some(&location), 0);
                     }
+                };
+                match quad.shader.as_ref().filter(|_| scene.look == Look::Game) {
+                    Some((_, pass)) => pass.textures.iter().for_each(|(name, _)| bind(name)),
+                    None => bind("u_bitmap"),
                 }
                 set_blend(gl, quad.blend);
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);

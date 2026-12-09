@@ -96,9 +96,11 @@ pub(crate) struct Placement {
 /// How a widget is shaded: its shader type and what feeds its inputs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Render {
-    /// The index of `chud_shader_type_enum`, which picks the globals'
-    /// `shaders` element.
+    /// The index of `chud_shader_type_enum`, the globals' `shaders`
+    /// element to fall back on.
     pub(crate) shader_type: usize,
+    /// That type's name (`meter`, `crosshair`), which names its file.
+    pub(crate) shader_name: String,
     pub(crate) custom_colors: [[f32; 4]; 4],
     pub(crate) custom_scalars: [f32; 4],
     /// `chud_render_color_output_enum` names for outputs A to F.
@@ -115,11 +117,64 @@ pub(crate) enum WidgetKind {
     Bitmap {
         bitmap: Option<String>,
         sequence: usize,
+        /// `manual texture coordinates`: the part of the bitmap it shows,
+        /// in pixels (left, top, right, bottom), when set.
+        manual: Option<[f32; 4]>,
         mirror_horizontal: bool,
         mirror_vertical: bool,
     },
-    /// Not drawn yet: its string comes from the game.
-    Text,
+    /// A string from the HUD's messages, or a number the game gives.
+    Text {
+        /// The engine's font id (`font type`).
+        font: usize,
+        /// `input string`: a HUD message's name, or for a number, which
+        /// scalar output it shows (`chud_out_a`).
+        input: String,
+        format: TextFormat,
+    },
+}
+
+/// How a text widget writes its string (`flags`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TextFormat {
+    pub(crate) number: bool,
+    /// Zero-padded to at least this many digits.
+    pub(crate) digits: usize,
+    pub(crate) decimals: usize,
+    /// Shown as a gain: `+12`.
+    pub(crate) kudos: bool,
+    pub(crate) meters: bool,
+    pub(crate) times: bool,
+    pub(crate) brackets: bool,
+    /// Minutes and seconds: `1:05`.
+    pub(crate) time: bool,
+}
+
+impl TextFormat {
+    fn read(widget: TagStruct<'_>) -> Self {
+        let flag = |name| has_flag(widget, "flags", name);
+        let digits = if flag("force 3-digit number") {
+            3
+        } else if flag("force 2-digit number") {
+            2
+        } else {
+            0
+        };
+        let decimals = [("decimal 5 digits", 5), ("decimal 3 digits", 3), ("decimal 2 digits", 2), ("decimal 1 digit", 1)]
+            .into_iter()
+            .find_map(|(name, count)| flag(name).then_some(count))
+            .unwrap_or(0);
+        Self {
+            number: flag("string is a number"),
+            digits,
+            decimals,
+            kudos: flag("kudos"),
+            meters: flag("postfix m for meters"),
+            times: flag("postfix x"),
+            brackets: flag("wrap with brackets"),
+            time: flag("format as time") || flag("format as hh-mm-ss time"),
+        }
+    }
 }
 
 /// The fields widgets and their collections share (`base`).
@@ -148,13 +203,18 @@ pub(crate) type Track<T> = Vec<(f32, T)>;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Animation {
     /// `chud_widget_animation_input_type_enum`: `"time"`, `"extern 1"`,
-    /// `"extern 2"` or `"zero"`.
+    /// `"extern 2"` or `"zero"`; or [`BOOTED`], for the animation a widget
+    /// boots with, read at its end.
     pub(crate) input: String,
     pub(crate) position: Track<[f32; 2]>,
     /// About the screen's axis, in radians.
     pub(crate) rotation: Track<f32>,
     pub(crate) scale: Track<[f32; 2]>,
     pub(crate) alpha: Track<f32>,
+    /// `do not adjust position for scale (AKA the not broken behavior)`:
+    /// the widget's origin is a nudge in virtual pixels from its sprite's
+    /// centre, not a fraction of its size.
+    pub(crate) pixel_origin: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +267,8 @@ pub(crate) struct Curvature {
     pub(crate) safe_frame: [f32; 2],
     /// `safe frame horizontal ding` and `vertical ding`.
     pub(crate) ding: [f32; 2],
+    /// Where the motion sensor's anchor sits, in virtual pixels.
+    pub(crate) sensor_origin: [f32; 2],
 }
 
 impl Curvature {
@@ -222,6 +284,8 @@ impl Curvature {
             virtual_size: [1280.0, 720.0],
             safe_frame: [1.0, 1.0],
             ding: [0.0, 0.0],
+            // Reach's, bottom left of its widescreen.
+            sensor_origin: [88.0, 656.0],
         }
     }
 }
@@ -232,10 +296,15 @@ pub(crate) struct HudGlobals {
     /// Each shader type's source file (`chud_meter`), from the pixel
     /// shader its `shaders` element names.
     pub(crate) shader_files: Vec<Option<String>>,
-    /// The default skin's curvature infos.
+    /// How many skins the globals have.
+    pub(crate) skins: usize,
+    /// The skin's curvature infos.
     pub(crate) curvatures: Vec<Curvature>,
-    /// The default skin's colours, by field name (`"crosshair normal"`).
+    /// The skin's colours, by field name (`"crosshair normal"`).
     pub(crate) colors: Vec<(String, [f32; 4])>,
+    /// The skin's HUD messages (`chud text`), the strings text
+    /// widgets name.
+    pub(crate) text: Option<String>,
 }
 
 impl HudGlobals {
@@ -250,11 +319,28 @@ impl HudGlobals {
     }
 
     /// The skin colour a colour output names, if the globals have one.
+    /// The shader file `render` draws with: the one named for its shader
+    /// type (`meter` is `chud_meter`), which the globals' list doesn't keep
+    /// in the type's order; else the list's entry at the type's index.
+    pub(crate) fn shader_file(&self, render: &Render) -> Option<&str> {
+        let named = format!("chud_{}", render.shader_name.replace(' ', "_"));
+        self.shader_files
+            .iter()
+            .flatten()
+            .find(|file| **file == named)
+            .or_else(|| self.shader_files.get(render.shader_type)?.as_ref())
+            .map(String::as_str)
+    }
+
     pub(crate) fn color(&self, name: &str) -> Option<[f32; 4]> {
         // Reach spells one of its fields `crosshair enemy)`.
+        // Render data names some by their first word: "highlight" is the
+        // skin's `highlight background`.
+        let name = name.trim_end_matches(')');
+        let named = |field: &str| field == name || field.strip_suffix(" background") == Some(name);
         self.colors
             .iter()
-            .find(|(field, _)| field.trim_end_matches(')') == name.trim_end_matches(')'))
+            .find(|(field, _)| named(field.trim_end_matches(')')))
             .map(|(_, color)| *color)
     }
 }
@@ -276,7 +362,17 @@ fn enum_index(holder: TagStruct<'_>, field: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn has_flag(holder: TagStruct<'_>, field: &str, flag: &str) -> bool {
+/// A bitmap widget's `manual texture coordinates`, when it sets them.
+fn manual_coordinates(widget: TagStruct<'_>) -> Option<[f32; 4]> {
+    match widget.field("manual texture coordinates")?.value()? {
+        blam_tags::TagFieldData::Rectangle2d(rect) if rect.right > rect.left && rect.bottom > rect.top => {
+            Some([rect.left, rect.top, rect.right, rect.bottom].map(f32::from))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn has_flag(holder: TagStruct<'_>, field: &str, flag: &str) -> bool {
     holder
         .read_flag_names(field)
         .is_some_and(|names| names.iter().any(|(_, name)| plain(name) == flag))
@@ -346,6 +442,7 @@ fn read_render(element: TagStruct<'_>) -> Render {
     let letters = ["A", "B", "C", "D", "E", "F"];
     Render {
         shader_type: enum_index(element, "shader type"),
+        shader_name: enum_name(element, "shader type"),
         custom_colors: std::array::from_fn(|index| argb(element, &format!("custom color {}", letters[index]))),
         custom_scalars: std::array::from_fn(|index| {
             element.read_real(&format!("custom scalar {}", letters[index])).unwrap_or(0.0)
@@ -419,14 +516,29 @@ fn read_animation(path: &str, input: String, reader: &TagReader) -> Option<Anima
             _ => None,
         }),
         alpha: track(root, "alpha", |keyframe| keyframe.read_real("scalar value")),
+        pixel_origin: has_flag(root, "flags", "do not adjust position for scale (AKA the not broken behavior)"),
     })
 }
 
+/// The input of the animation a widget plays as the HUD boots up: the
+/// preview shows the HUD booted, at that animation's end.
+pub(crate) const BOOTED: &str = "booted";
+
 /// The widget's `active` animation, from its animation data or template.
+/// A widget with none rests where its `initializing` animation (the HUD
+/// booting up) leaves it: the boot sequence's wipes, faded out.
 fn read_active_animation(element: TagStruct<'_>, reader: &TagReader) -> Option<Animation> {
-    let active = element.field("active")?.as_struct()?;
-    let path = ref_path(active, "animation")?;
-    read_animation(&path, enum_name(active, "input type"), reader)
+    let slot = |name: &str| {
+        let slot = element.field(name)?.as_struct()?;
+        Some((slot, ref_path(slot, "animation")?))
+    };
+    match slot("active") {
+        Some((active, path)) => read_animation(&path, enum_name(active, "input type"), reader),
+        None => {
+            let (_, path) = slot("initializing")?;
+            read_animation(&path, BOOTED.to_owned(), reader)
+        }
+    }
 }
 
 fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
@@ -482,6 +594,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                     kind: WidgetKind::Bitmap {
                         bitmap: ref_path(widget, "bitmap"),
                         sequence: enum_index(widget, "sequence index"),
+                        manual: manual_coordinates(widget),
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
                     },
@@ -490,7 +603,11 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                 .into_iter()
                 .map(|widget| Widget {
                     base: read_base(reader, widget),
-                    kind: WidgetKind::Text,
+                    kind: WidgetKind::Text {
+                        font: enum_index(widget, "font type"),
+                        input: widget.read_string_id("input string").unwrap_or_default(),
+                        format: TextFormat::read(widget),
+                    },
                 });
             Collection {
                 base: read_base(reader, collection),
@@ -501,8 +618,9 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
     HudDefinition { collections }
 }
 
-/// The kit's HUD globals, or flat defaults when they do not load.
-pub(crate) fn read_hud_globals(reader: &TagReader) -> HudGlobals {
+/// The kit's HUD globals in skin `skin` (the first where it has fewer), or
+/// flat defaults when they do not load.
+pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
     let Ok(tag) = reader.load(GLOBALS_PATH, "chud_globals_definition", *b"chgd") else {
         return HudGlobals::default();
     };
@@ -514,7 +632,8 @@ pub(crate) fn read_hud_globals(reader: &TagReader) -> HudGlobals {
             Some(path.rsplit('\\').next().unwrap_or(&path).to_owned())
         })
         .collect();
-    let skin = elements(root, "skins").into_iter().next();
+    let skins = elements(root, "skins");
+    let skin = skins.get(skin).or(skins.first()).copied();
     let curvatures = skin
         .map(|skin| {
             elements(skin, "curvature infos")
@@ -543,6 +662,7 @@ pub(crate) fn read_hud_globals(reader: &TagReader) -> HudGlobals {
                             info.read_real("safe frame horizontal ding").unwrap_or(0.0),
                             info.read_real("safe frame vertical ding").unwrap_or(0.0),
                         ],
+                        sensor_origin: point(info, "sensor origin"),
                     }
                 })
                 .collect()
@@ -562,8 +682,10 @@ pub(crate) fn read_hud_globals(reader: &TagReader) -> HudGlobals {
         })
         .unwrap_or_default();
     HudGlobals {
+        skins: skins.len(),
         shader_files,
         curvatures,
         colors,
+        text: skin.and_then(|skin| ref_path(skin, "chud text")),
     }
 }

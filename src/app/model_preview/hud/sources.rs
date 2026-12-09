@@ -1,0 +1,120 @@
+//! The HUDs an object page can preview: a Reach weapon's own and its alt
+//! state's, a vehicle's or biped's HUD interfaces and each seat's, and a
+//! player biped's, which the globals' player representations pair with it.
+
+use blam_tags::TagFile;
+
+use crate::app::model_preview::common::fields::{elements, holder_of, ref_path};
+use crate::app::model_preview::load::TagReader;
+
+/// The game globals, whose player representations give each player biped
+/// its HUD.
+const GAME_GLOBALS_PATH: &str = r"globals\globals";
+
+/// The skins' names, in the order the HUD globals list them.
+pub(crate) const SKIN_NAMES: [&str; 6] =
+    ["Default", "Dervish", "Monitor", "Multiplayer FFA", "Multiplayer Red Team", "Multiplayer Blue Team"];
+
+/// One HUD an object page offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HudChoice {
+    /// What the HUD picker calls it ("Driver Seat").
+    pub(crate) label: String,
+    /// The `chud_definition`'s tag path.
+    pub(crate) path: String,
+    /// The skin it draws in: a player biped's own, else the default.
+    pub(crate) skin: usize,
+}
+
+/// Whether a page of `group_tag` can reference HUDs.
+pub(crate) fn may_reference_huds(group_tag: u32) -> bool {
+    [*b"weap", *b"vehi", *b"bipd"].map(u32::from_be_bytes).contains(&group_tag)
+}
+
+/// The HUDs `tag` (at `tag_path`, a tag path with or without its
+/// extension) references, in the order its fields hold them.
+pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> Vec<HudChoice> {
+    let mut choices = Vec::new();
+    let mut add = |label: String, path: Option<String>, skin: usize| {
+        if let Some(path) = path
+            && !choices.iter().any(|choice: &HudChoice| choice.path == path)
+        {
+            choices.push(HudChoice { label, path, skin });
+        }
+    };
+    let root = tag.root();
+    // A player biped's HUD, and the skin of its representation: the
+    // globals list Spartan, Elite and Monitor as the skins are listed.
+    if let Ok(globals) = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg") {
+        let own = tag_path_key(tag_path);
+        // The block is named with its `@` mark.
+        for (index, representation) in elements(globals.root(), "@player representation").into_iter().enumerate() {
+            if ref_path(representation, "third person unit").is_some_and(|unit| tag_path_key(&unit) == own) {
+                let skin = if index < 3 { index } else { 0 };
+                add("Player HUD".to_owned(), ref_path(representation, "chud reference"), skin);
+            }
+        }
+    }
+    if let Some(weapon) = holder_of(root, "chud interface") {
+        add("HUD".to_owned(), ref_path(weapon, "chud interface"), 0);
+        add("Alt State HUD".to_owned(), ref_path(weapon, "alt state chud interface"), 0);
+    }
+    if let Some(unit) = holder_of(root, "NEW HUD INTERFACES") {
+        for interface in elements(unit, "NEW HUD INTERFACES") {
+            add("HUD".to_owned(), ref_path(interface, "chud interface"), 0);
+        }
+    }
+    if let Some(unit) = holder_of(root, "seats") {
+        for seat in elements(unit, "seats") {
+            let marker = seat.read_string_id("marker name").unwrap_or_default();
+            let label = seat_label(&marker);
+            for interface in elements(seat, "unit hud interface") {
+                add(label.clone(), ref_path(interface, "chud interface"), 0);
+            }
+        }
+    }
+    choices
+}
+
+/// A seat's HUD as the picker names it: "Driver Seat" for `driver`.
+fn seat_label(marker: &str) -> String {
+    let words: Vec<String> = marker
+        .split(['_', ' '])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        })
+        .collect();
+    if words.is_empty() { "Seat".to_owned() } else { format!("{} Seat", words.join(" ")) }
+}
+
+/// A tag path compared without its case, extension or kind of slash.
+fn tag_path_key(path: &str) -> String {
+    let path = path.replace('/', "\\").to_ascii_lowercase();
+    let file_start = path.rfind('\\').map_or(0, |slash| slash + 1);
+    match path[file_start..].rfind('.') {
+        Some(dot) => path[..file_start + dot].to_owned(),
+        None => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seat_is_named_by_its_marker() {
+        assert_eq!(seat_label("driver"), "Driver Seat");
+        assert_eq!(seat_label("warthog_b_d"), "Warthog B D Seat");
+        assert_eq!(seat_label(""), "Seat");
+    }
+
+    #[test]
+    fn tag_paths_match_whatever_their_spelling() {
+        assert_eq!(tag_path_key("objects/Characters/spartans/spartans.biped"), r"objects\characters\spartans\spartans");
+        assert_eq!(tag_path_key(r"objects\characters\spartans\spartans"), r"objects\characters\spartans\spartans");
+        // A dot in a folder name is not an extension.
+        assert_eq!(tag_path_key(r"a.b\c"), r"a.b\c");
+    }
+}

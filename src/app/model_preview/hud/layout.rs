@@ -13,9 +13,19 @@ use super::read::{Animation, Base, Curvature, HudDefinition, Placement, ScreenMo
 pub(crate) type GameStates = HashSet<String>;
 
 /// What the preview opens on: a player on foot with a weapon in hand,
-/// unzoomed, with the screen to themselves.
+/// unzoomed, with the screen to themselves and their shields up.
 pub(crate) fn default_states() -> GameStates {
-    ["weapon is right hand", "unzoomed", "campaign solo"]
+    [
+        "weapon is right hand",
+        "unzoomed",
+        "campaign solo",
+        // A player's own HUD: shields up, motion tracker on, binoculars
+        // down, seen from their own eyes.
+        "shield available",
+        "motion sensor enabled",
+        "binoculars disabled",
+        "first person",
+    ]
         .into_iter()
         .map(str::to_owned)
         .collect()
@@ -76,12 +86,13 @@ fn placement_for(placements: &[Placement], mode: ScreenMode) -> Option<&Placemen
         .or_else(|| placements.first())
 }
 
-/// Where an anchor sits in the virtual screen. Anchors the game moves at
-/// run time (the crosshair, the motion sensor, navpoints) sit at the
-/// centre, as Foundation shows them.
-pub(crate) fn anchor_point(anchor: &str, virtual_size: [f32; 2]) -> [f32; 2] {
-    let [width, height] = virtual_size;
+/// Where an anchor sits in the virtual screen. The motion sensor sits at
+/// the curvature's sensor origin; anchors the game moves at run time (the
+/// crosshair, navpoints) sit at the centre, as Foundation shows them.
+pub(crate) fn anchor_point(anchor: &str, curvature: &Curvature) -> [f32; 2] {
+    let [width, height] = curvature.virtual_size;
     match anchor {
+        "motion sensor" => curvature.sensor_origin,
         "parent" | "top left" => [0.0, 0.0],
         "top center" | "top center savedfilm" => [width * 0.5, 0.0],
         "top right" => [width, 0.0],
@@ -133,6 +144,22 @@ impl Pose {
     pub(crate) const REST: Self = Self { offset: [0.0, 0.0], rotation: 0.0, scale: [1.0, 1.0], alpha: 1.0 };
 }
 
+/// The game values the preview is set to, by external input name; any
+/// not set read as [`default_external`] has them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Values(pub(crate) std::collections::BTreeMap<String, f32>);
+
+impl Values {
+    pub(crate) fn get(&self, name: &str) -> f32 {
+        self.0.get(name).copied().unwrap_or_else(|| default_external(name))
+    }
+
+    /// A widget's external inputs A and B.
+    pub(crate) fn of(&self, base: &super::read::Base) -> [f32; 2] {
+        base.external_inputs.each_ref().map(|name| self.get(name))
+    }
+}
+
 /// What a game value reads when the preview has no game to ask: nothing
 /// targeted, no bloom, damage, heat or charge; ammo, health, shields and
 /// energy full.
@@ -163,8 +190,31 @@ fn sample<T: Copy>(track: &Track<T>, time: f32, rest: T, mix: impl Fn(T, T, f32)
     track.last().map_or(rest, |last| last.1)
 }
 
-/// `animation` posed for its input: an external input's value read as a
-/// share of a second along the keyframes, time and zero at the start.
+/// When the last keyframe of a track that changes falls, or `None` when
+/// the track holds one value throughout.
+fn changes_until<T: PartialEq>(track: &Track<T>) -> Option<f32> {
+    let changes = track.windows(2).any(|pair| pair[0].1 != pair[1].1);
+    changes.then(|| track.last().map(|last| last.0)).flatten()
+}
+
+/// How long `animation` takes to play through: to the last keyframe of
+/// any track that changes. A track held at one value (a crosshair piece's
+/// turn) does not stretch it.
+fn duration(animation: &Animation) -> f32 {
+    [
+        changes_until(&animation.position),
+        changes_until(&animation.rotation),
+        changes_until(&animation.scale),
+        changes_until(&animation.alpha),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(0.0, f32::max)
+}
+
+/// `animation` posed for its input: an external input's value, 0 to 1,
+/// read as that share of the way through it (a crosshair's bloom from its
+/// first keyframes to its last); time and zero at the start.
 pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
     let Some(animation) = animation else {
         return Pose::REST;
@@ -172,9 +222,10 @@ pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
     let input = match animation.input.as_str() {
         "extern 1" => externals[0],
         "extern 2" => externals[1],
+        super::read::BOOTED => 1.0,
         _ => 0.0,
     };
-    let time = input * 1000.0;
+    let time = input.clamp(0.0, 1.0) * duration(animation);
     let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
     let lerp2 = |from: [f32; 2], to: [f32; 2], t: f32| [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
     Pose {
@@ -186,45 +237,72 @@ pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
 }
 
 /// Where a widget of `size` lands: hung from its anchor by its origin,
-/// scaled (a mirrored copy by -1 on that axis), turned about its origin
-/// and moved by `pose`.
+/// scaled, turned about its origin and moved by `pose`. A mirrored copy is
+/// the widget reflected across its parent's point on that axis: its size,
+/// offsets and turn all mirror.
 pub(crate) fn widget_transform(
     collection: Option<&Placement>,
     widget: Option<&Placement>,
     size: [f32; 2],
     mirror: [bool; 2],
-    virtual_size: [f32; 2],
+    curvature: &Curvature,
     pose: &Pose,
+    pixel_origin: bool,
 ) -> Affine {
-    let mut position = [0.0, 0.0];
+    // The anchor, and the widget's whole offset from it: its collection's
+    // and its own. A mirror reflects all of it about the anchor, so the
+    // motion tracker's halves, whose offsets cancel their collection's,
+    // meet on the sensor.
+    let mut parent = [0.0, 0.0];
+    let mut offset = [0.0, 0.0];
     let mut scale = [1.0, 1.0];
     let mut pivot = [size[0] * 0.5, size[1] * 0.5];
     if let Some(collection) = collection {
-        let anchor = anchor_point(&collection.anchor, virtual_size);
-        position = [anchor[0] + collection.offset[0], anchor[1] + collection.offset[1]];
+        parent = anchor_point(&collection.anchor, curvature);
+        offset = collection.offset;
         scale = scale_of(collection);
     }
     if let Some(widget) = widget {
         if widget.anchor != "parent" {
-            position = anchor_point(&widget.anchor, virtual_size);
+            parent = anchor_point(&widget.anchor, curvature);
+            offset = [0.0, 0.0];
             scale = [1.0, 1.0];
         }
         for axis in 0..2 {
-            position[axis] += widget.offset[axis] * scale[axis];
-            pivot[axis] = (widget.origin[axis] * 0.5 + 0.5) * size[axis];
+            offset[axis] += widget.offset[axis] * scale[axis];
             scale[axis] *= scale_of(widget)[axis];
+            pivot[axis] = (widget.origin[axis] * 0.5 + 0.5) * size[axis];
         }
     }
+    let mut position = [0.0, 0.0];
     for axis in 0..2 {
-        position[axis] += pose.offset[axis];
+        offset[axis] += pose.offset[axis];
         scale[axis] *= pose.scale[axis];
-        if mirror[axis] {
-            scale[axis] = -scale[axis];
-        }
+        let sign = if mirror[axis] { -1.0 } else { 1.0 };
+        scale[axis] *= sign;
+        position[axis] = parent[axis] + sign * offset[axis];
     }
-    let (sin, cos) = pose.rotation.sin_cos();
+    // A reflection on one axis turns the other way.
+    let rotation = if mirror[0] != mirror[1] { -pose.rotation } else { pose.rotation };
+    let (sin, cos) = rotation.sin_cos();
     let reach = [scale[0] * size[0], scale[1] * size[1]];
-    let pivot = [scale[0] * pivot[0], scale[1] * pivot[1]];
+    let pivot: [f32; 2] = std::array::from_fn(|axis| {
+        let origin = widget.map_or(0.0, |widget| widget.origin[axis]);
+        if pixel_origin {
+            // A nudge from the centre that the widget's scale leaves alone
+            // (and a mirror reflects).
+            scale[axis] * size[axis] * 0.5 + origin * scale[axis].signum()
+        } else if axis == 1 {
+            // Height reaches the pivot only in proportion to the sprite's
+            // shape: a square sprite (a ring's quarter) turns about its
+            // corner, a flat one (the magnum's dashes, origins of 2) about a
+            // point a fraction of a pixel from its middle.
+            let flatness = (reach[1] / reach[0]).abs().min(1.0);
+            scale[1] * (origin * flatness * 0.5 + 0.5) * size[1]
+        } else {
+            scale[axis] * pivot[axis]
+        }
+    });
     Affine {
         x: [cos * reach[0], -sin * reach[1], position[0] - (cos * pivot[0] - sin * pivot[1])],
         y: [sin * reach[0], cos * reach[1], position[1] - (sin * pivot[0] + cos * pivot[1])],
@@ -242,9 +320,9 @@ pub(crate) struct LaidOut {
     pub(crate) sort_layer: i32,
 }
 
-/// Every quad the HUD draws in `mode` with `states`, back to front, each
-/// posed by its active animation when `animate` is on, else as Foundation
-/// lays it out, unanimated. A
+/// Every quad the HUD draws in `mode` with `states` and `values`, back to
+/// front, each posed by its active animation when `animate` is on, else as
+/// Foundation lays it out, unanimated. A
 /// widget's size comes from `size_of` (a bitmap's sprite, a text's string),
 /// and a mirrored bitmap draws once more for each way it mirrors.
 pub(crate) fn lay_out(
@@ -252,6 +330,7 @@ pub(crate) fn lay_out(
     mode: ScreenMode,
     curvature: &Curvature,
     states: &GameStates,
+    values: &Values,
     animate: bool,
     size_of: &dyn Fn(usize, usize) -> Option<[f32; 2]>,
 ) -> Vec<LaidOut> {
@@ -275,7 +354,7 @@ pub(crate) fn lay_out(
             } else {
                 widget.base.sort_layer
             };
-            let externals = widget.base.external_inputs.each_ref().map(|name| default_external(name));
+            let externals = values.of(&widget.base);
             let animation = widget.base.active_animation.as_ref().filter(|_| animate);
             let posed = pose(animation, externals);
             let mirrors: &[[bool; 2]] = match &widget.kind {
@@ -295,8 +374,9 @@ pub(crate) fn lay_out(
                         placement,
                         size,
                         *mirror,
-                        curvature.virtual_size,
+                        curvature,
                         &posed,
+                        widget.base.active_animation.as_ref().is_some_and(|animation| animation.pixel_origin),
                     ),
                     alpha: posed.alpha,
                     sort_layer,
@@ -429,20 +509,29 @@ mod tests {
     }
 
     /// A widget with its own corner anchor ignores its collection's, and
-    /// its origin is its pivot: (1, 1) puts its bottom-right corner on the
-    /// anchor, and mirroring swings it to the other side.
+    /// its origin is its pivot: (1, 1) puts a square sprite's bottom-right
+    /// corner on the anchor, and mirroring swings it to the other side. A
+    /// flat sprite's height reaches its pivot only in proportion to its
+    /// shape.
     #[test]
     fn a_widget_hangs_from_its_anchor_by_its_origin() {
-        let virtual_size = [1280.0, 720.0];
+        let curvature = Curvature::flat();
         let collection = placement("top right", [0.0, 0.0], [12.0, 31.0]);
         let widget = placement("center", [1.0, 1.0], [0.0, 0.0]);
         let at = |widget: &Placement, mirror| {
-            span(widget_transform(Some(&collection), Some(widget), [20.0, 10.0], mirror, virtual_size, &Pose::REST))
+            span(widget_transform(Some(&collection), Some(widget), [20.0, 20.0], mirror, &curvature, &Pose::REST, false))
         };
-        assert_eq!(at(&widget, [false, false]), [620.0, 350.0, 640.0, 360.0]);
-        assert_eq!(at(&widget, [true, false]), [660.0, 350.0, 640.0, 360.0]);
+        assert_eq!(at(&widget, [false, false]), [620.0, 340.0, 640.0, 360.0]);
+        assert_eq!(at(&widget, [true, false]), [660.0, 340.0, 640.0, 360.0]);
         let parented = placement("parent", [-1.0, -1.0], [5.0, 0.0]);
-        assert_eq!(at(&parented, [false, false]), [1297.0, 31.0, 1317.0, 41.0]);
+        assert_eq!(at(&parented, [false, false]), [1297.0, 31.0, 1317.0, 51.0]);
+        // Its mirrored copy reflects its whole offset, its collection's too,
+        // about the anchor.
+        assert_eq!(at(&parented, [true, false]), [1263.0, 31.0, 1243.0, 51.0]);
+        // Twice as wide as tall: the pivot is a quarter of the height below
+        // the middle, not the whole half.
+        let flat = widget_transform(Some(&collection), Some(&widget), [20.0, 10.0], [false, false], &curvature, &Pose::REST, false);
+        assert_eq!(span(flat), [620.0, 352.5, 640.0, 362.5]);
     }
 
     /// A crosshair piece hung by its right edge left of the centre, turned
@@ -452,14 +541,27 @@ mod tests {
     fn a_turned_piece_turns_about_its_origin() {
         let widget = placement("crosshair", [1.0, 0.0], [-15.0, 0.0]);
         let turned = Pose { rotation: std::f32::consts::PI, ..Pose::REST };
-        let transform = widget_transform(None, Some(&widget), [10.0, 4.0], [false, false], [1280.0, 720.0], &turned);
+        let transform = widget_transform(None, Some(&widget), [10.0, 4.0], [false, false], &Curvature::flat(), &turned, false);
         // Its far end (its left edge before the turn) now lies right of its
         // origin, between it and the centre.
         assert_eq!(span(transform), [635.0, 362.0, 625.0, 358.0]);
     }
 
+    /// Under "do not adjust position for scale", an origin nudges the
+    /// sprite's centre by virtual pixels, whatever its size or scale: the
+    /// assault rifle's pieces, authored a pixel or half a pixel off.
+    #[test]
+    fn a_pixel_origin_nudges_the_centre() {
+        let mut widget = placement("crosshair", [1.0, -1.0], [15.0, 0.0]);
+        widget.scale = [0.5, 1.0];
+        let transform =
+            widget_transform(None, Some(&widget), [24.0, 6.0], [false, false], &Curvature::flat(), &Pose::REST, true);
+        // Centred one pixel left of and below its point (655, 360).
+        assert_eq!(span(transform), [648.0, 358.0, 660.0, 364.0]);
+    }
+
     /// Keyframes are met at their times and blended between; an external
-    /// input of 0.025 is 25 ms along.
+    /// input of 0.5 is halfway through the animation.
     #[test]
     fn an_animation_poses_by_its_input() {
         let animation = Animation {
@@ -469,9 +571,19 @@ mod tests {
             ..Animation::default()
         };
         assert_eq!(pose(Some(&animation), [1.0, 0.0]).alpha, 0.4);
-        let halfway = pose(Some(&animation), [0.0, 0.025]);
+        let halfway = pose(Some(&animation), [0.0, 0.5]);
         assert!((halfway.offset[0] + 13.5).abs() < 1e-4 && (halfway.alpha - 0.7).abs() < 1e-4, "{halfway:?}");
         assert_eq!(pose(Some(&animation), [0.0, 1.0]).offset, [-27.0, 0.0]);
+        // A turn held throughout doesn't stretch the bloom's timeline.
+        let held = Animation {
+            rotation: vec![(0.0, 1.0), (1000.0, 1.0)],
+            ..animation
+        };
+        assert_eq!(pose(Some(&held), [0.0, 1.0]).offset, [-27.0, 0.0]);
+        assert_eq!(pose(Some(&held), [0.0, 1.0]).rotation, 1.0);
+        // A boot animation is read at its end, the HUD booted.
+        let booted = Animation { input: super::super::read::BOOTED.to_owned(), ..held };
+        assert_eq!(pose(Some(&booted), [0.0, 0.0]).alpha, 1.0);
         assert_eq!(default_external("weapon barrel error scale"), 0.0);
         assert_eq!(default_external("weapon ammo loaded"), 1.0);
     }

@@ -1,23 +1,34 @@
-//! The HUD Preview tab of a `chud_definition` page: the HUD drawn by the
-//! kit's own HUD shaders, with the game states that show and hide its
-//! widgets on the right.
+//! The HUD Preview tab of a `chud_definition` page, laid out as the bitmap
+//! and model previews are: a card with the screen mode and View menu in
+//! its header, the screen, and a footer; and a sidebar of cards for the
+//! game values, the game state and the widgets.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 use blam_tags::TagFile;
 
-use super::layout::{GameStates, default_states, missing, shows};
+use super::layout::{GameStates, Values, default_states, missing, shows};
 use super::read::{HudDefinition, HudGlobals, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
-use super::scene::{HudSources, WidgetImage, build_scene, widget_image};
+use super::scene::{HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
+use super::sources::{HudChoice, SKIN_NAMES, object_huds};
+use super::text::HudText;
 use crate::app::editor::DrawRevision;
+use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_resettable_box};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::state::ModelPreviewBackground;
+use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model_preview_section_with_header_wrap};
 use crate::app::TagSource;
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
+use crate::app::ui_kit::dock::{SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_sidebar};
+use crate::app::ui_kit::style::{grid_line, hud_area_guide, hud_title_safe_guide};
+use crate::app::ui_kit::{
+    ButtonIcon, foundation_block_text, foundation_group_bg, foundation_group_edge, foundation_section_bar,
+    plain_railed_slider, right_aligned_icon_text_dropdown_button, style_list_menu, text_dark,
+};
 use crate::core::game::GameId;
 
 /// Whether a page of `group_tag` in `game` has a HUD Preview tab.
@@ -40,6 +51,20 @@ const BACKGROUNDS: [(ModelPreviewBackground, &str); 4] = [
     (ModelPreviewBackground::GreenScreen, "Green Screen"),
 ];
 
+const LOOKS: [(Look, &str, &str); 2] = [
+    (Look::Game, "Game Shaders", "Each widget through the kit's own HUD shader, coloured and bent as in game."),
+    (Look::Bitmaps, "Bitmaps Only", "Each widget's bitmap as it is, flat, as Foundation shows them."),
+];
+
+const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
+    min: 220.0,
+    max: 480.0,
+    min_main: 320.0,
+    gap: 8.0,
+};
+
+const FOOTER_HEIGHT: f32 = 32.0;
+
 /// The screen's shape in `mode`, width over height.
 fn aspect(mode: ScreenMode) -> f32 {
     match mode {
@@ -50,13 +75,28 @@ fn aspect(mode: ScreenMode) -> f32 {
     }
 }
 
+fn mode_label(mode: ScreenMode) -> &'static str {
+    MODES.iter().find(|(known, _)| *known == mode).map_or("", |(_, label)| label)
+}
+
 /// What the tab read from the kit for one revision of the tag.
 struct Built {
     revision: DrawRevision,
+    /// The HUD an object page names, `None` on a HUD's own page.
+    hud_path: Option<String>,
+    /// The skin read.
+    skin: usize,
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
     passes: HashMap<String, Result<Arc<Gen3Pass>, String>>,
+    /// The text widgets' fonts and messages.
+    text: HudText,
+    /// Text written out so far, by font and string: a number changes as
+    /// its value does, and each string is composed once.
+    written: HashMap<(usize, String), Option<WidgetImage>>,
+    /// Every game value a widget reads, in order.
+    inputs: Vec<String>,
 }
 
 /// One page's HUD Preview: the tab, its choices and what it read.
@@ -65,12 +105,25 @@ pub(in crate::app) struct HudPreviewState {
     pub(in crate::app) open: bool,
     mode: ScreenMode,
     states: GameStates,
+    values: Values,
     background: ModelPreviewBackground,
-    /// Pose widgets by their active animations, which Foundation does not.
+    look: Look,
+    /// Pose widgets by their active animations.
     animate: bool,
+    /// Draw the title-safe guide, 10% in from the screen's edges.
+    title_safe: bool,
+    /// Draw the outline of where the game stretches the HUD.
+    hud_area: bool,
     /// The widget picked, by collection and widget.
     selected: Option<(usize, usize)>,
+    sidebar_width: f32,
     built: Option<Built>,
+    /// An object page's HUDs, for one revision of the page.
+    choices: Option<(DrawRevision, Vec<HudChoice>)>,
+    /// The HUD picked among them.
+    choice: usize,
+    /// The skin picked; `None` follows the HUD's own.
+    skin: Option<usize>,
 }
 
 impl Default for HudPreviewState {
@@ -79,49 +132,103 @@ impl Default for HudPreviewState {
             open: false,
             mode: ScreenMode::FullscreenWide,
             states: default_states(),
+            values: Values::default(),
             background: ModelPreviewBackground::Black,
-            animate: false,
+            look: Look::Game,
+            animate: true,
+            title_safe: false,
+            hud_area: false,
             selected: None,
+            sidebar_width: 280.0,
             built: None,
+            choices: None,
+            choice: 0,
+            skin: None,
         }
     }
 }
 
-/// Reads the HUD, the globals, every bitmap widget's image and every
-/// shader file the HUD uses, through `source`.
-fn build(tag: &TagFile, source: &TagSource, revision: DrawRevision) -> Built {
+#[cfg(test)]
+impl HudPreviewState {
+    /// Sets a game value and the look, for the app shots.
+    pub(in crate::app) fn set_for_shot(&mut self, value: Option<(&str, f32)>, bitmaps: bool) {
+        if let Some((name, value)) = value {
+            self.values.0.insert(name.to_owned(), value);
+        }
+        self.look = if bitmaps { Look::Bitmaps } else { Look::Game };
+    }
+
+    /// For screenshots: an object page's `index`th HUD.
+    pub(in crate::app) fn pick_hud_for_shot(&mut self, index: usize) {
+        self.choice = index;
+    }
+
+    /// For screenshots: both guides on, over the theme's background.
+    #[cfg(test)]
+    pub(in crate::app) fn show_guides_for_shot(&mut self) {
+        (self.title_safe, self.hud_area) = (true, true);
+        self.background = ModelPreviewBackground::Theme;
+    }
+}
+
+/// Reads the HUD (`tag`, or the one at `hud_path` an object page names),
+/// the globals in `skin`, every bitmap widget's image and every shader
+/// file the HUD uses, through `source`.
+fn build(tag: &TagFile, hud_path: Option<&str>, source: &TagSource, revision: DrawRevision, skin: usize) -> Built {
     let reader = TagReader::new(source);
-    let hud = read_hud_definition(&reader, tag);
-    let globals = read_hud_globals(&reader);
+    let hud = match hud_path {
+        None => read_hud_definition(&reader, tag),
+        Some(path) => reader
+            .load(path, "chud_definition", *b"chdt")
+            .map(|hud| read_hud_definition(&reader, &hud))
+            .unwrap_or_default(),
+    };
+    let globals = read_hud_globals(&reader, skin);
     let mut images = HashMap::new();
     let mut passes = HashMap::new();
+    let mut inputs = BTreeSet::new();
     let mut sources = Gen3Sources::new(source);
+    let no_render = super::read::Render::default();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
         for (widget_index, widget) in collection.widgets.iter().enumerate() {
-            if let WidgetKind::Bitmap { bitmap: Some(path), sequence, .. } = &widget.kind
-                && let Some(image) = widget_image(&reader, path, *sequence)
+            let shader_file = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render));
+            if let WidgetKind::Bitmap { bitmap: Some(path), sequence, manual, .. } = &widget.kind
+                && let Some(mut image) = widget_image(&reader, path, *sequence, *manual)
             {
+                if shader_file == Some("chud_meter") {
+                    image.meter_rounds = super::scene::meter_rounds(&image);
+                }
                 images.insert((collection_index, widget_index), image);
             }
-            let shader_type = widget.base.render.as_ref().map_or(0, |render| render.shader_type);
-            if let Some(Some(file)) = globals.shader_files.get(shader_type)
+            if let Some(file) = globals.shader_file(widget.base.render.as_ref().unwrap_or(&no_render))
                 && !passes.contains_key(file)
             {
-                passes.insert(file.clone(), sources.chud_pass(file));
+                passes.insert(file.to_owned(), sources.chud_pass(file));
+            }
+            for input in &widget.base.external_inputs {
+                if input != "zero" && !inputs.contains(input) {
+                    inputs.insert(input.clone());
+                }
             }
         }
     }
+    let text = HudText::read(&reader, &hud, &globals);
     Built {
         revision,
+        hud_path: hud_path.map(str::to_owned),
+        skin,
         hud,
         globals,
         images,
         passes,
+        text,
+        written: HashMap::new(),
+        inputs: inputs.into_iter().collect(),
     }
 }
 
-/// The tab's page: the screen on the left, the game states and widgets
-/// on the right.
+/// The tab's page: the screen's card on the left, the sidebar on the
+/// right.
 pub(in crate::app) fn draw_hud_preview(
     ui: &mut Ui,
     tag: &TagFile,
@@ -133,57 +240,167 @@ pub(in crate::app) fn draw_hud_preview(
         ui.label("The HUD Preview needs the tag's kit.");
         return;
     };
-    if state.built.as_ref().is_none_or(|built| built.revision != revision) {
-        state.built = Some(build(tag, source, revision));
+    let skin = state.skin.unwrap_or(0);
+    if state.built.as_ref().is_none_or(|built| {
+        built.revision != revision || built.hud_path.is_some() || built.skin != skin
+    }) {
+        state.built = Some(build(tag, None, source, revision, skin));
     }
-    let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(240.0));
-    let (page, _) = ui.allocate_exact_size(size, Sense::hover());
-    let side_width = 260.0_f32.min(page.width() * 0.4);
-    let screen_area = Rect::from_min_max(page.min, Pos2::new(page.max.x - side_width - 8.0, page.max.y));
-    let side = Rect::from_min_max(Pos2::new(page.max.x - side_width, page.min.y), page.max);
-
-    let mut screen_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen_area));
-    draw_toolbar(&mut screen_ui, state);
-    let rest = Rect::from_min_max(
-        Pos2::new(screen_area.min.x, screen_ui.min_rect().max.y + 6.0),
-        screen_area.max,
-    );
-    draw_screen(&mut screen_ui, rest, state);
-
-    let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(side));
-    egui::ScrollArea::vertical()
-        .id_salt("hud_preview_side")
-        .auto_shrink([false, false])
-        .show(&mut side_ui, |ui| draw_side(ui, state));
+    draw_page(ui, state);
 }
 
-fn draw_toolbar(ui: &mut Ui, state: &mut HudPreviewState) {
-    ui.horizontal(|ui| {
-        let mode_label = MODES.iter().find(|(mode, _)| *mode == state.mode).map_or("", |(_, label)| label);
-        egui::ComboBox::from_id_salt("hud_preview_mode")
-            .selected_text(mode_label)
+/// Whether an object page (`tag`, at `tag_path`) references any HUD:
+/// read once for each revision of the page.
+pub(in crate::app) fn has_object_huds(
+    state: &mut HudPreviewState,
+    tag: &TagFile,
+    tag_path: &str,
+    source: &TagSource,
+    revision: DrawRevision,
+) -> bool {
+    if state.choices.as_ref().is_none_or(|(read, _)| *read != revision) {
+        let choices = object_huds(&TagReader::new(source), tag, tag_path);
+        state.choice = state.choice.min(choices.len().saturating_sub(1));
+        state.choices = Some((revision, choices));
+    }
+    state.choices.as_ref().is_some_and(|(_, choices)| !choices.is_empty())
+}
+
+/// An object page's HUD Preview tab: the HUD picked among those it
+/// references (`has_object_huds` read them), in its skin.
+pub(in crate::app) fn draw_object_hud_preview(
+    ui: &mut Ui,
+    tag: &TagFile,
+    source: Option<&TagSource>,
+    revision: DrawRevision,
+    state: &mut HudPreviewState,
+) {
+    let Some(source) = source else {
+        ui.label("The HUD Preview needs the tag's kit.");
+        return;
+    };
+    let Some(choice) = state.choices.as_ref().and_then(|(_, choices)| choices.get(state.choice)) else {
+        ui.label("This tag names no HUD.");
+        return;
+    };
+    let skin = state.skin.unwrap_or(choice.skin);
+    if state.built.as_ref().is_none_or(|built| {
+        built.revision != revision || built.hud_path.as_deref() != Some(choice.path.as_str()) || built.skin != skin
+    }) {
+        let path = choice.path.clone();
+        state.built = Some(build(tag, Some(&path), source, revision, skin));
+    }
+    draw_page(ui, state);
+}
+
+/// The screen's card and the sidebar, for what `state` has built.
+fn draw_page(ui: &mut Ui, state: &mut HudPreviewState) {
+    let size = Vec2::new(ui.available_width().max(1.0), ui.available_height().max(240.0));
+    let (page, _) = ui.allocate_exact_size(size, Sense::hover());
+    let split = split_sidebar(page, state.sidebar_width, SIDEBAR_LIMITS);
+    draw_sidebar_resize_handle(ui, &split, page.width(), &mut state.sidebar_width, SIDEBAR_LIMITS, "hud_preview_resize");
+    in_rect(ui, split.main, "hud_preview_screen_card", |ui| {
+        draw_model_preview_section_with_header_wrap(ui, SectionKind::Bitmap, "HUD Preview", None, None, |ui, part| {
+            match part {
+                ModelPreviewSectionPart::Header => draw_header(ui, state),
+                ModelPreviewSectionPart::Body => draw_body(ui, state),
+            }
+        });
+    });
+    in_rect(ui, split.sidebar, "hud_preview_sidebar", |ui| {
+        let gutter = sidebar_scroll_gutter(ui);
+        crate::app::ScrollArea::vertical()
+            .id_salt("hud_preview_sidebar_body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin { right: gutter as i8, ..Default::default() })
+                    .show(ui, |ui| {
+                        ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
+                        draw_sidebar(ui, state);
+                    });
+            });
+    });
+}
+
+fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
+    // An object page with more than one HUD (a vehicle's seats, a weapon's
+    // alt state) picks one; a new pick follows its own skin.
+    if let Some((_, choices)) = &state.choices
+        && choices.len() > 1
+    {
+        let mut picked = state.choice;
+        egui::ComboBox::from_id_salt("hud_preview_hud")
+            .selected_text(choices.get(picked).map_or("", |choice| choice.label.as_str()))
             .show_ui(ui, |ui| {
-                for (mode, label) in MODES {
-                    ui.selectable_value(&mut state.mode, mode, label);
+                for (index, choice) in choices.iter().enumerate() {
+                    ui.selectable_value(&mut picked, index, &choice.label).on_hover_text(&choice.path);
                 }
             });
-        let background_label = BACKGROUNDS
-            .iter()
-            .find(|(background, _)| *background == state.background)
-            .map_or("", |(_, label)| label);
-        egui::ComboBox::from_id_salt("hud_preview_background")
-            .selected_text(background_label)
-            .show_ui(ui, |ui| {
-                for (background, label) in BACKGROUNDS {
-                    ui.selectable_value(&mut state.background, background, label);
-                }
-            });
-        ui.baboon_checkbox(&mut state.animate, "Animations (experimental)").on_hover_text(
-            "Pose widgets by their active animations at rest, such as a crosshair's bloom.              Foundation shows them unanimated.",
-        );
-        if ui.button("Default State").on_hover_text("Holding a weapon, unzoomed, in solo campaign.").clicked() {
-            state.states = default_states();
+        if picked != state.choice {
+            (state.choice, state.skin, state.selected) = (picked, None, None);
         }
+    }
+    egui::ComboBox::from_id_salt("hud_preview_mode")
+        .selected_text(mode_label(state.mode))
+        .show_ui(ui, |ui| {
+            for (mode, label) in MODES {
+                ui.selectable_value(&mut state.mode, mode, label);
+            }
+        });
+    let skins = state.built.as_ref().map_or(0, |built| built.globals.skins).min(SKIN_NAMES.len());
+    if skins > 1 {
+        let shown = state.built.as_ref().map_or(0, |built| built.skin);
+        let mut picked = shown;
+        egui::ComboBox::from_id_salt("hud_preview_skin")
+            .selected_text(format!("{} Skin", SKIN_NAMES[shown.min(skins - 1)]))
+            .show_ui(ui, |ui| {
+                for (index, name) in SKIN_NAMES[..skins].iter().enumerate() {
+                    ui.selectable_value(&mut picked, index, *name);
+                }
+            })
+            .response
+            .on_hover_text("The HUD globals' skin the HUD is coloured and bent by. A player biped's HUD opens in its own.");
+        if picked != shown {
+            state.skin = Some(picked);
+        }
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| draw_view_menu(ui, state));
+}
+
+fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
+    const WIDTH: f32 = 240.0;
+    right_aligned_icon_text_dropdown_button(ui, ButtonIcon::View, "View", WIDTH, |ui| {
+        ui.set_width(WIDTH);
+        ui.scope(|ui| {
+            // As the bitmap preview's: the list treatment stays local, or
+            // its clear fill would erase the checkbox below.
+            style_list_menu(ui);
+            ui.label(RichText::new("Shading").strong().color(text_dark()));
+            for (look, label, hint) in LOOKS {
+                ui.selectable_value(&mut state.look, look, label).on_hover_text(hint);
+            }
+            crate::app::browser::context_menu_separator(ui);
+            ui.label(RichText::new("Background Color").strong().color(text_dark()));
+            for (background, label) in BACKGROUNDS {
+                ui.selectable_value(&mut state.background, background, label);
+            }
+        });
+        crate::app::browser::context_menu_separator(ui);
+        ui.label(RichText::new("Options").strong().color(text_dark()));
+        ui.baboon_checkbox(&mut state.animate, "Play Animations").on_hover_text(
+            "Pose widgets by their animations at the game values set in Values, such as a crosshair's bloom. \
+             Foundation shows them unanimated.",
+        );
+        crate::app::browser::context_menu_separator(ui);
+        ui.label(RichText::new("Guides").strong().color(text_dark()));
+        ui.baboon_checkbox(&mut state.title_safe, "Title Safe").on_hover_text(
+            "The screen 10% in from its edges: on a TV that crops its picture, anything outside it may be cut off.",
+        );
+        ui.baboon_checkbox(&mut state.hud_area, "HUD Area").on_hover_text(
+            "Where the game stretches the HUD's virtual screen, as the HUD globals' safe frame and curvature set it. \
+             Anchors such as top right sit on its edges.",
+        );
     });
 }
 
@@ -193,20 +410,69 @@ fn fitted(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), Vec2::new(width, width / aspect))
 }
 
-fn draw_screen(ui: &mut Ui, area: Rect, state: &mut HudPreviewState) {
-    let Some(built) = &state.built else {
-        return;
-    };
-    let rect = fitted(area, aspect(state.mode));
-    let response = ui.allocate_rect(rect, Sense::click());
+/// The screen above the footer.
+fn draw_body(ui: &mut Ui, state: &mut HudPreviewState) {
+    let available = ui.available_size();
+    let (canvas, _) = ui.allocate_exact_size(
+        Vec2::new(available.x.max(1.0), (available.y - FOOTER_HEIGHT).max(1.0)),
+        Sense::hover(),
+    );
+    let hovered = draw_screen(ui, fitted(canvas.shrink(8.0), aspect(state.mode)), state);
+    draw_footer(ui, state, hovered);
+}
+
+/// Each text widget's string for `values`, written in its font: composed
+/// the first time a string shows, then kept.
+fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), WidgetImage> {
+    let no_render = super::read::Render::default();
+    let mut texts = HashMap::new();
+    for (collection_index, collection) in built.hud.collections.iter().enumerate() {
+        for (widget_index, widget) in collection.widgets.iter().enumerate() {
+            let WidgetKind::Text { font, input, format } = &widget.kind else {
+                continue;
+            };
+            let render = widget.base.render.as_ref().unwrap_or(&no_render);
+            // `chud_out_a` to `_f`: which scalar output a number shows.
+            let output = input.strip_prefix("chud_out_").and_then(|letter| letter.bytes().next()).map_or(0, |letter| {
+                usize::from(letter.to_ascii_lowercase().saturating_sub(b'a')).min(5)
+            });
+            let value = super::scene::scalars(render, values.of(&widget.base))[output];
+            let string = built.text.string(input, *format, value);
+            let text = &built.text;
+            let image = built
+                .written
+                .entry((*font, string))
+                .or_insert_with_key(|(font, string)| text.image(*font, string));
+            if let Some(image) = image {
+                texts.insert((collection_index, widget_index), image.clone());
+            }
+        }
+    }
+    texts
+}
+
+/// Draws the screen into `rect`; returns the widget under the pointer.
+fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(usize, usize)> {
+    let texts = write_texts(state.built.as_mut()?, &state.values);
+    let built = state.built.as_ref()?;
+    let response = ui.interact(rect, ui.scope_id().with("hud_preview_screen"), Sense::click());
     let theme = crate::app::model_preview::renderer::preview_background(ui.visuals());
     let sources = HudSources {
         hud: &built.hud,
         globals: &built.globals,
         images: &built.images,
+        texts: &texts,
         passes: &built.passes,
     };
-    let scene = Arc::new(build_scene(&sources, state.mode, &state.states, state.animate, state.background.color(theme)));
+    let settings = SceneSettings {
+        mode: state.mode,
+        states: &state.states,
+        values: &state.values,
+        animate: state.animate,
+        look: state.look,
+        background: state.background.color(theme),
+    };
+    let scene = Arc::new(build_scene(&sources, &settings));
     let painter = ui.painter_at(rect);
     let drawn = Arc::clone(&scene);
     painter.add(egui::PaintCallback {
@@ -216,45 +482,102 @@ fn draw_screen(ui: &mut Ui, area: Rect, state: &mut HudPreviewState) {
         })),
     });
 
-    // Each quad's outline on the page, front first, for picking.
-    let screen = [rect.width(), rect.height()];
-    let outline = |index: usize| -> [Pos2; 4] {
-        let quad = &scene.quads[index];
-        quad.transform.corners().map(|corner| {
-            let [x, y] = scene.project(corner, screen, quad.flat);
-            rect.min + Vec2::new(x, y)
-        })
-    };
+    let widget_of = |index: usize| (scene.quads[index].collection, scene.quads[index].widget);
     let hovered = response.hover_pos().and_then(|pointer| {
-        (0..scene.quads.len()).rev().find(|index| {
-            let corners = outline(*index);
-            Rect::from_points(&corners).contains(pointer)
-        })
+        (0..scene.quads.len()).rev().find(|index| Rect::from_points(&outline(&scene, rect, *index)).contains(pointer))
     });
     if response.clicked() {
-        state.selected = hovered.map(|index| (scene.quads[index].collection, scene.quads[index].widget));
+        state.selected = hovered.map(widget_of);
+    }
+    // The screen's edge, as the bitmap preview's, so it shows on any
+    // background.
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, grid_line()), egui::StrokeKind::Inside);
+    if state.title_safe {
+        let safe = Rect::from_center_size(rect.center(), rect.size() * 0.9);
+        painter.rect_stroke(safe, 0.0, Stroke::new(1.0, hud_title_safe_guide()), egui::StrokeKind::Middle);
+    }
+    if state.hud_area {
+        draw_hud_area(&painter, &scene, rect);
     }
     let stroke_color = ui.visuals().selection.stroke.color;
     let mark = |index: usize, width: f32| {
-        let corners = outline(index);
+        let corners = outline(&scene, rect, index);
         let mut closed = corners.to_vec();
         closed.push(corners[0]);
         painter.add(egui::Shape::line(closed, Stroke::new(width, stroke_color)));
-        let quad = &scene.quads[index];
-        let name = &built.hud.collections[quad.collection].widgets[quad.widget].base.name;
+        let (collection, widget) = widget_of(index);
+        let name = &built.hud.collections[collection].widgets[widget].base.name;
         let top_left = Rect::from_points(&corners).left_top();
         painter.text(top_left - Vec2::new(0.0, 2.0), Align2::LEFT_BOTTOM, name, FontId::proportional(11.0), stroke_color);
     };
     if let Some(selected) = state.selected {
-        for index in (0..scene.quads.len()).filter(|index| (scene.quads[*index].collection, scene.quads[*index].widget) == selected) {
+        for index in (0..scene.quads.len()).filter(|index| widget_of(*index) == selected) {
             mark(index, 2.0);
         }
     }
     if let Some(index) = hovered
-        && Some((scene.quads[index].collection, scene.quads[index].widget)) != state.selected
+        && Some(widget_of(index)) != state.selected
     {
         mark(index, 1.0);
     }
+    hovered.map(widget_of)
+}
+
+/// The virtual screen's edge as the game bends it onto the screen.
+fn draw_hud_area(painter: &egui::Painter, scene: &HudScene, rect: Rect) {
+    const STEPS: usize = 24;
+    let [width, height] = scene.curvature.virtual_size;
+    let screen = [rect.width(), rect.height()];
+    let corners = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
+    let mut points = Vec::with_capacity(4 * STEPS + 1);
+    for side in 0..4 {
+        let (from, to) = (corners[side], corners[(side + 1) % 4]);
+        for step in 0..STEPS {
+            let t = step as f32 / STEPS as f32;
+            let point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+            let [x, y] = scene.project(point, screen, false);
+            points.push(rect.min + Vec2::new(x, y));
+        }
+    }
+    points.push(points[0]);
+    painter.add(egui::Shape::line(points, Stroke::new(1.0, hud_area_guide())));
+}
+
+/// Quad `index`'s corners on the page.
+fn outline(scene: &HudScene, rect: Rect, index: usize) -> [Pos2; 4] {
+    let quad = &scene.quads[index];
+    let screen = [rect.width(), rect.height()];
+    quad.transform.corners().map(|corner| {
+        let [x, y] = scene.project(corner, screen, quad.flat);
+        rect.min + Vec2::new(x, y)
+    })
+}
+
+/// The screen mode and its virtual screen, and the widget hovered or
+/// picked.
+fn draw_footer(ui: &mut Ui, state: &HudPreviewState, hovered: Option<(usize, usize)>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), FOOTER_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, foundation_section_bar());
+    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0_f32, foundation_group_edge()));
+    let Some(built) = &state.built else {
+        return;
+    };
+    let [width, height] = built.globals.curvature(state.mode).virtual_size;
+    let mut text = format!("{}  ·  {width} × {height} virtual", mode_label(state.mode));
+    if let Some((collection, widget)) = hovered.or(state.selected) {
+        let collection = &built.hud.collections[collection];
+        text.push_str("    ");
+        text.push_str(&collection.base.name);
+        text.push_str(" › ");
+        text.push_str(&collection.widgets[widget].base.name);
+    }
+    ui.painter().text(
+        rect.left_center() + Vec2::new(8.0, 0.0),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(10.0),
+        foundation_block_text(),
+    );
 }
 
 /// Why `base` is not drawn in `states`, or `None` when it is.
@@ -270,52 +593,96 @@ fn why_hidden(base: &super::read::Base, states: &GameStates) -> Option<String> {
     }
 }
 
-fn draw_side(ui: &mut Ui, state: &mut HudPreviewState) {
+/// What a game value is called in Values.
+fn value_label(input: &str) -> &str {
+    match input {
+        "weapon barrel error scale" => "Bloom",
+        _ => input,
+    }
+}
+
+fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     let Some(built) = &state.built else {
         return;
     };
+    let values = &mut state.values;
+    let values_changed = !values.0.is_empty();
+    let reset_values = draw_resettable_box(ui, "Values", "hud_preview_values", values_changed, |ui, part| {
+        if part != BoxPart::Body {
+            return;
+        }
+        if built.inputs.is_empty() {
+            ui.weak("This HUD reads no game values.");
+        }
+        for input in &built.inputs {
+            let mut value = values.get(input);
+            let label = value_label(input);
+            let shown = ui.label(label);
+            if label != input {
+                shown.on_hover_text(input.as_str());
+            }
+            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
+            let slider = egui::Slider::new(&mut value, 0.0..=1.0).fixed_decimals(2);
+            if plain_railed_slider(ui, slider, true, foundation_group_bg()).changed() {
+                values.0.insert(input.clone(), value);
+            }
+        }
+    });
+    if reset_values {
+        values.0.clear();
+    }
+
     let mode_conditions: Vec<&str> = MODES.iter().map(|(mode, _)| mode.condition()).collect();
-    ui.strong("Game State");
-    ui.weak("The states this HUD's widgets show and hide by.");
-    for condition in built.hud.conditions() {
-        if mode_conditions.contains(&condition.as_str()) {
-            continue;
+    let game_states = &mut state.states;
+    let states_changed = *game_states != default_states();
+    let reset_states = draw_resettable_box(ui, "Game State", "hud_preview_states", states_changed, |ui, part| {
+        if part != BoxPart::Body {
+            return;
         }
-        let mut on = state.states.contains(&condition);
-        if ui.baboon_checkbox(&mut on, condition.as_str()).changed() {
-            if on {
-                state.states.insert(condition);
-            } else {
-                state.states.remove(&condition);
+        for condition in built.hud.conditions() {
+            if mode_conditions.contains(&condition.as_str()) {
+                continue;
+            }
+            let mut on = game_states.contains(&condition);
+            if ui.baboon_checkbox(&mut on, condition.as_str()).changed() {
+                if on {
+                    game_states.insert(condition);
+                } else {
+                    game_states.remove(&condition);
+                }
             }
         }
+    });
+    if reset_states {
+        *game_states = default_states();
     }
-    ui.add_space(10.0);
-    ui.strong("Widgets");
-    let mut states = state.states.clone();
+
+    let mut states = game_states.clone();
     states.insert(state.mode.condition().to_owned());
-    for (collection_index, collection) in built.hud.collections.iter().enumerate() {
-        let collection_hidden = why_hidden(&collection.base, &states);
-        let label = ui.label(egui::RichText::new(&collection.base.name).strong());
-        if let Some(reason) = &collection_hidden {
-            label.on_hover_text(reason);
+    let selected = &mut state.selected;
+    draw_foundation_box(ui, "Widgets", "hud_preview_widgets", |ui, part| {
+        if part != BoxPart::Body {
+            return;
         }
-        for (widget_index, widget) in collection.widgets.iter().enumerate() {
-            let hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, &states));
-            let kind = match widget.kind {
-                WidgetKind::Bitmap { .. } => "",
-                WidgetKind::Text => " (text, not drawn yet)",
-            };
-            let text = format!("    {}{kind}", widget.base.name);
-            let text = if hidden.is_some() { egui::RichText::new(text).weak() } else { egui::RichText::new(text) };
-            let selected = state.selected == Some((collection_index, widget_index));
-            let mut response = ui.selectable_label(selected, text);
-            if let Some(reason) = &hidden {
-                response = response.on_hover_text(reason);
+        for (collection_index, collection) in built.hud.collections.iter().enumerate() {
+            let collection_hidden = why_hidden(&collection.base, &states);
+            let label = ui.label(RichText::new(&collection.base.name).strong());
+            if let Some(reason) = &collection_hidden {
+                label.on_hover_text(reason);
             }
-            if response.clicked() {
-                state.selected = (!selected).then_some((collection_index, widget_index));
+            for (widget_index, widget) in collection.widgets.iter().enumerate() {
+                let hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, &states));
+                let text = format!("    {}", widget.base.name);
+                let text = if hidden.is_some() { RichText::new(text).weak() } else { RichText::new(text) };
+                let picked = *selected == Some((collection_index, widget_index));
+                let mut response = ui.selectable_label(picked, text);
+                if let Some(reason) = &hidden {
+                    response = response.on_hover_text(reason);
+                }
+                if response.clicked() {
+                    *selected = (!picked).then_some((collection_index, widget_index));
+                }
             }
         }
-    }
+    });
 }

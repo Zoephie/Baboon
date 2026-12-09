@@ -194,8 +194,24 @@ pub(super) fn draw_tag(
             return;
         }
     }
+    // A Reach weapon, vehicle or biped previews the HUDs it references.
+    let has_huds = is_model
+        && source_game == Some(GameId::HaloReach)
+        && crate::app::model_preview::hud::may_reference_huds(entry.group_tag)
+        && drawn.source.is_some_and(|source| {
+            crate::app::model_preview::hud::has_object_huds(
+                &mut model_preview.hud,
+                tag,
+                &entry.display_path,
+                source,
+                document_revision,
+            )
+        });
+    if !has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
+        model_preview.active_tab = ModelTagPanelTab::Fields;
+    }
     if is_model {
-        draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag);
+        draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag, has_huds);
     }
     // A shader page's view: Simplified (one Value column) or Classic
     // (Default and Override columns). Not in the Material Editor, which is
@@ -205,6 +221,16 @@ pub(super) fn draw_tag(
     }
     ui.add_space(6.0);
 
+    if has_huds && model_preview.active_tab == ModelTagPanelTab::HudPreview {
+        crate::app::model_preview::hud::draw_object_hud_preview(
+            ui,
+            tag,
+            drawn.source,
+            document_revision,
+            &mut model_preview.hud,
+        );
+        return;
+    }
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
         draw_model_preview_panel(
             ui,
@@ -224,15 +250,39 @@ pub(super) fn draw_tag(
     draw_tag_fields_scroll(ui, drawn, mode, edit, is_object_family, is_shaderish);
 }
 
-fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
-    draw_preview_panel_toggle(
-        ui,
-        &mut model_preview.active_tab,
-        ModelTagPanelTab::Fields,
-        ModelTagPanelTab::ModelPreview,
-        preview_panel_title(group_tag),
-        ButtonIcon::RenderModel,
-    );
+fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32, has_huds: bool) {
+    if !has_huds {
+        draw_preview_panel_toggle(
+            ui,
+            &mut model_preview.active_tab,
+            ModelTagPanelTab::Fields,
+            ModelTagPanelTab::ModelPreview,
+            preview_panel_title(group_tag),
+            ButtonIcon::RenderModel,
+        );
+        return;
+    }
+    let active = &mut model_preview.active_tab;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let tabs = [
+            (ModelTagPanelTab::Fields, HeaderIcon::Button(ButtonIcon::DefaultTag), "Tag Fields"),
+            (ModelTagPanelTab::ModelPreview, HeaderIcon::Button(ButtonIcon::RenderModel), preview_panel_title(group_tag)),
+            (
+                ModelTagPanelTab::HudPreview,
+                HeaderIcon::Tag(crate::app::ui_kit::tag_icons::tag_icon(
+                    Some(u32::from_be_bytes(*b"chdt")),
+                    Some(GameId::HaloReach),
+                )),
+                "HUD Preview",
+            ),
+        ];
+        for (tab, icon, label) in tabs {
+            if view_tab_button_optional_icon(ui, Some(icon), label, None, *active == tab).clicked() {
+                *active = tab;
+            }
+        }
+    });
 }
 
 /// The Simplified | Classic tabs over a shader page, where a model page has

@@ -806,6 +806,10 @@ color_accessors! {
     help_code_bg => CodeBackground,
     /// The blue "?" beside a field name with documentation.
     help_cue => FieldHelpText,
+    /// The HUD Preview's HUD Area guide: where the game stretches the HUD.
+    hud_area_guide => StatusSuccess,
+    /// The HUD Preview's Title Safe guide, 10% in from the screen's edges.
+    hud_title_safe_guide => StatusWarning,
     /// The filled Import button on the Blam! surface: dark green with white text
     /// in both themes.
     import_button_fill => ButtonPrimaryBackground,

@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
-use super::layout::{Affine, GameStates, curvature_basis, default_external, lay_out, safe_area};
-use super::read::{Curvature, HudDefinition, HudGlobals, Render, ScreenMode, WidgetKind};
+use super::layout::{Affine, GameStates, Values, curvature_basis, lay_out, safe_area};
+use super::read::{Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
+use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::gen3::shaders::Gen3Pass;
 use crate::app::model_preview::load::TagReader;
 use crate::core::shader_translate::SamplerKind;
@@ -21,15 +22,71 @@ pub(crate) struct WidgetImage {
     pub(crate) bitmap: Gen3Bitmap,
     /// The texture coordinates' scale (xy) and offset (zw).
     pub(crate) uv: [f32; 4],
-    /// The sprite's size in texels, which is its size on the virtual screen.
+    /// Its size on the virtual screen: the sprite's size in texels, or a
+    /// half or third of it in a bitmap made double or triple sized (as the
+    /// HUD's meters and reticles are, to stay sharp as they grow).
     pub(crate) size: [f32; 2],
+    /// For a meter's ticks, numbered in the bitmap's blue channel, how many
+    /// whole ones it shows: the rounds it holds.
+    pub(crate) meter_rounds: Option<u32>,
 }
 
-/// The image of `sequence` in the bitmap at `path`: its first sprite where
-/// it has sprites, else its first image whole.
-pub(crate) fn widget_image(reader: &TagReader, path: &str, sequence: usize) -> Option<WidgetImage> {
+/// How many rounds a meter's image shows: its highest tick number (its
+/// blue value, 1 to 255) among ticks lying wholly inside its part of the
+/// bitmap. A tick the crop cuts through is not one of them.
+pub(crate) fn meter_rounds(image: &WidgetImage) -> Option<u32> {
+    let Image::Flat(texture) = image.bitmap.0.as_ref() else {
+        return None;
+    };
+    let (width, height) = (texture.width, texture.height);
+    let [scale_x, scale_y, left, top] = image.uv;
+    let span = |from: f32, to: f32, size: usize| {
+        let start = ((from * size as f32).round().max(0.0) as usize).min(size);
+        let end = (((from + to) * size as f32).round().max(0.0) as usize).clamp(start, size);
+        (start, end)
+    };
+    let (x0, x1) = span(left, scale_x, width);
+    let (y0, y1) = span(top, scale_y, height);
+    let mut whole = [true; 256];
+    let mut seen = [false; 256];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let texel = &texture.rgba[(y * width + x) * 4..][..4];
+            let (blue, alpha) = (usize::from(texel[2]), texel[3]);
+            if blue == 0 || alpha == 0 {
+                continue;
+            }
+            seen[blue] = true;
+            if x == x0 || x + 1 == x1 {
+                whole[blue] = false;
+            }
+        }
+    }
+    (1..256).rev().find(|&tick| seen[tick] && whole[tick]).map(|tick| tick as u32)
+}
+
+/// The image of `sequence` in the bitmap at `path`: the `manual` pixels of
+/// it when given, else its first sprite where it has sprites, else its
+/// first image whole.
+pub(crate) fn widget_image(
+    reader: &TagReader,
+    path: &str,
+    sequence: usize,
+    manual: Option<[f32; 4]>,
+) -> Option<WidgetImage> {
     let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     let definition = BitmapDefinition::from_tag(&tag);
+    // A bitmap made double or triple sized, to stay sharp as it grows,
+    // draws at a half or a third of its texels; manual coordinates count
+    // in those smaller units.
+    let sized = |flag| super::read::has_flag(tag.root(), "Flags", flag);
+    let texels_per_unit = if sized("bitmap is triple sized") {
+        3.0
+    } else if sized("bitmap is double sized") {
+        2.0
+    } else {
+        1.0
+    };
     let found = definition.sequences.get(sequence);
     let sprite = found.and_then(|sequence| sequence.sprites.first());
     let index = match (sprite, found) {
@@ -40,14 +97,31 @@ pub(crate) fn widget_image(reader: &TagReader, path: &str, sequence: usize) -> O
     let stored = Bitmap::new(&tag).ok()?;
     let image = stored.image(index)?;
     let (width, height) = (image.width() as f32, image.height() as f32);
-    let [left, right, top, bottom] = sprite.map_or([0.0, 1.0, 0.0, 1.0], |sprite| sprite.rect());
+    let [left, right, top, bottom] = match manual {
+        Some(rect) => {
+            let [left, top, right, bottom] = rect.map(|unit| unit * texels_per_unit);
+            [left / width, right / width, top / height, bottom / height]
+        }
+        None => sprite.map_or([0.0, 1.0, 0.0, 1.0], |sprite| sprite.rect()),
+    };
     let bitmap = read_gen3_bitmap(reader, path, i16::try_from(index).ok()?, SamplerKind::Texture2D)?;
     Some(WidgetImage {
         key: (path.to_owned(), index),
         bitmap,
         uv: [right - left, bottom - top, left, top],
-        size: [(right - left) * width, (bottom - top) * height],
+        size: [(right - left) * width / texels_per_unit, (bottom - top) * height / texels_per_unit],
+        meter_rounds: None,
     })
+}
+
+/// How the preview draws its widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Look {
+    /// Through the kit's own HUD shaders, coloured and bent as in game.
+    #[default]
+    Game,
+    /// Each widget's bitmap as it is, flat, as Foundation shows them.
+    Bitmaps,
 }
 
 /// How a quad blends over what is under it (`render_blend_mode`).
@@ -79,9 +153,9 @@ impl Blend {
 pub(crate) struct HudQuad {
     pub(crate) collection: usize,
     pub(crate) widget: usize,
-    /// The widget's shader file, which keys its program.
-    pub(crate) file: String,
-    pub(crate) pass: Arc<Gen3Pass>,
+    /// The widget's shader file and its pass, which [`Look::Bitmaps`]
+    /// draws without.
+    pub(crate) shader: Option<(String, Arc<Gen3Pass>)>,
     pub(crate) image: Option<WidgetImage>,
     /// Where its sprite lands on the virtual screen.
     pub(crate) transform: Affine,
@@ -100,6 +174,7 @@ pub(crate) struct HudScene {
     pub(crate) quads: Vec<HudQuad>,
     pub(crate) curvature: Curvature,
     pub(crate) background: [f32; 3],
+    pub(crate) look: Look,
 }
 
 impl HudScene {
@@ -141,7 +216,7 @@ fn color_value(name: &str, render: &Render, globals: &HudGlobals) -> [f32; 4] {
 }
 
 /// The value a scalar output names: a custom scalar, the widget's external
-/// inputs as [`default_external`] reads them, an animation as 1 and the
+/// inputs as the preview's values have them, an animation as 1 and the
 /// flash off.
 fn scalar_value(name: &str, render: &Render, externals: [f32; 2]) -> f32 {
     if let Some(letter) = name.strip_prefix("custom scalar ")
@@ -161,7 +236,25 @@ fn scalar_value(name: &str, render: &Render, externals: [f32; 2]) -> f32 {
 /// The scalar outputs of `render`. A full external input counts against a
 /// maximum in output E (a meter's rounds, say), so where E is more than 1
 /// it reads as that maximum.
-fn scalars(render: &Render, externals: [f32; 2]) -> [f32; 6] {
+/// A meter's scalars with its fill (A over E) counted in rounds, for a
+/// meter the game feeds round counts but whose E reads `zero` here: its
+/// value (0 to 1) fills that share of the `rounds` its ticks number, as
+/// `chud_meter` compares each tick's blue value, n / 255, with A / E.
+fn meter_scalars(mut values: [f32; 6], file: Option<&str>, rounds: Option<u32>) -> [f32; 6] {
+    if file == Some("chud_meter")
+        && values[4] == 0.0
+        && let Some(rounds) = rounds
+    {
+        let filled = (values[0].clamp(0.0, 1.0) * rounds as f32).round();
+        values[0] = filled + 0.5;
+        values[4] = 255.0;
+    }
+    values
+}
+
+/// A widget's scalar outputs A to F, from its render data and its
+/// external inputs' values.
+pub(crate) fn scalars(render: &Render, externals: [f32; 2]) -> [f32; 6] {
     let mut values = render.scalar_outputs.each_ref().map(|name| scalar_value(name, render, externals));
     let maximum = values[4];
     if maximum > 1.0 {
@@ -180,44 +273,59 @@ pub(crate) struct HudSources<'a> {
     pub(crate) globals: &'a HudGlobals,
     /// Each bitmap widget's image, by collection and widget.
     pub(crate) images: &'a HashMap<(usize, usize), WidgetImage>,
+    /// Each text widget's string, written out, for this frame's values.
+    pub(crate) texts: &'a HashMap<(usize, usize), WidgetImage>,
     /// Each shader file's pass, or why it has none.
     pub(crate) passes: &'a HashMap<String, Result<Arc<Gen3Pass>, String>>,
 }
 
-/// The scene for `mode` and `states`, over `background`, posed by the
-/// widgets' animations when `animate` is on.
-pub(crate) fn build_scene(
-    sources: &HudSources<'_>,
-    mode: ScreenMode,
-    states: &GameStates,
-    animate: bool,
-    background: [f32; 3],
-) -> HudScene {
-    let HudSources { hud, globals, images, passes } = *sources;
+/// What a scene is drawn for: the screen mode, game state and values, and
+/// how it looks.
+pub(crate) struct SceneSettings<'a> {
+    pub(crate) mode: ScreenMode,
+    pub(crate) states: &'a GameStates,
+    pub(crate) values: &'a Values,
+    /// Pose widgets by their active animations.
+    pub(crate) animate: bool,
+    pub(crate) look: Look,
+    pub(crate) background: [f32; 3],
+}
+
+/// The scene `settings` ask for.
+pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
+    let HudSources { hud, globals, images, texts, passes } = *sources;
+    let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
+    let SceneSettings { mode, states, values, animate, look, background } = *settings;
     let curvature = globals.curvature(mode);
-    let laid_out = lay_out(hud, mode, &curvature, states, animate, &|collection, widget| {
-        images.get(&(collection, widget)).map(|image| image.size)
+    let laid_out = lay_out(hud, mode, &curvature, states, values, animate, &|collection, widget| {
+        image_of(&(collection, widget)).map(|image| image.size)
     });
     let quads = laid_out
         .into_iter()
         .filter_map(|quad| {
             let widget = &hud.collections[quad.collection].widgets[quad.widget];
             let render = widget.base.render.clone().unwrap_or_default();
-            let file = globals.shader_files.get(render.shader_type)?.clone()?;
-            let pass = passes.get(&file)?.as_ref().ok()?.clone();
-            debug_assert!(matches!(widget.kind, WidgetKind::Bitmap { .. }));
+            let shader = globals
+                .shader_file(&render)
+                .and_then(|file| Some((file.to_owned(), passes.get(file)?.as_ref().ok()?.clone())));
+            if look == Look::Game && shader.is_none() {
+                return None;
+            }
             Some(HudQuad {
                 collection: quad.collection,
                 widget: quad.widget,
-                file,
-                pass,
-                image: images.get(&(quad.collection, quad.widget)).cloned(),
+                shader,
+                image: image_of(&(quad.collection, quad.widget)).cloned(),
                 transform: quad.transform,
                 alpha: quad.alpha,
                 colors: render.color_outputs.each_ref().map(|name| color_value(name, &render, globals)),
-                scalars: scalars(&render, widget.base.external_inputs.each_ref().map(|name| default_external(name))),
-                blend: Blend::of(&render.blend),
-                flat: widget.base.flat,
+                scalars: meter_scalars(
+                    scalars(&render, values.of(&widget.base)),
+                    globals.shader_file(&render),
+                    image_of(&(quad.collection, quad.widget)).and_then(|image| image.meter_rounds),
+                ),
+                blend: if look == Look::Bitmaps { Blend::Alpha } else { Blend::of(&render.blend) },
+                flat: widget.base.flat || look == Look::Bitmaps,
             })
         })
         .collect();
@@ -225,6 +333,7 @@ pub(crate) fn build_scene(
         quads,
         curvature,
         background,
+        look,
     }
 }
 
@@ -244,16 +353,35 @@ mod tests {
         assert_eq!(scalars(&render, [0.0, 0.0])[0], 0.0);
     }
 
+    /// Half of a 32-round meter fills ticks 1 to 16 (blue 1/255 to 16/255).
+    #[test]
+    fn a_meter_fills_its_share_of_its_rounds() {
+        let fill = |value: f32| {
+            let values = meter_scalars([value, 0.0, 1.0, 0.1, 0.0, value], Some("chud_meter"), Some(32));
+            values[0] / values[4]
+        };
+        assert!(fill(0.5) > 16.0 / 255.0 && fill(0.5) < 17.0 / 255.0);
+        assert!(fill(0.0) < 1.0 / 255.0);
+        assert!(fill(1.0) > 32.0 / 255.0);
+        // A crosshair's scalars are left alone.
+        assert_eq!(meter_scalars([0.5; 6], Some("chud_crosshair"), Some(32)), [0.5; 6]);
+    }
+
     #[test]
     fn a_colour_output_reads_its_custom_colour_or_the_skin() {
         let mut render = Render::default();
         render.custom_colors[1] = [0.5, 0.25, 0.0, 1.0];
         let globals = HudGlobals {
-            colors: vec![("crosshair enemy)".to_owned(), [1.0, 0.0, 0.0, 1.0])],
+            colors: vec![
+                ("crosshair enemy)".to_owned(), [1.0, 0.0, 0.0, 1.0]),
+                ("highlight background".to_owned(), [0.0, 0.5, 1.0, 1.0]),
+            ],
             ..HudGlobals::default()
         };
         assert_eq!(color_value("custom color B", &render, &globals), [0.5, 0.25, 0.0, 1.0]);
         assert_eq!(color_value("crosshair enemy", &render, &globals), [1.0, 0.0, 0.0, 1.0]);
+        // Named by its first word, as the meter's render data does.
+        assert_eq!(color_value("highlight", &render, &globals), [0.0, 0.5, 1.0, 1.0]);
         assert_eq!(color_value("color animation A", &render, &globals), [1.0; 4]);
     }
 
@@ -265,6 +393,7 @@ mod tests {
             quads: Vec::new(),
             curvature: Curvature::flat(),
             background: [0.0; 3],
+            look: Look::Game,
         };
         let [x, y] = scene.project([0.0, 0.0], [1000.0, 500.0], false);
         assert!((x - 50.0).abs() < 1e-3 && (y - 25.0).abs() < 1e-3, "{x} {y}");
