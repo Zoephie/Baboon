@@ -227,6 +227,18 @@ pub(crate) struct Widget {
 pub(crate) struct Collection {
     pub(crate) base: Base,
     pub(crate) widgets: Vec<Widget>,
+    /// Whose HUD it came from, when a biped's shows its weapons' too.
+    pub(crate) layer: Layer,
+}
+
+/// Whose HUD a collection is part of: the page's own, or a weapon's the
+/// unit holds in hand or carries on its back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Layer {
+    #[default]
+    Own,
+    Held,
+    Backpacked,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -612,6 +624,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
             Collection {
                 base: read_base(reader, collection),
                 widgets: bitmaps.chain(texts).collect(),
+                layer: Layer::Own,
             }
         })
         .collect();

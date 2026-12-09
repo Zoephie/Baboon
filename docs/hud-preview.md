@@ -8,6 +8,8 @@ A Reach weapon, vehicle or biped that references a HUD gets a third tab beside T
 
 When a tag has more than one HUD, a menu at the header's left picks one.
 
+A biped's HUD Preview has a **Weapons** card at the top of its sidebar, like the Model Preview's: **Primary** and **Backpack** pick from the kit's weapons the biped can hold (listed the first time a picker opens, as listing reads every weapon in the kit). Each picked weapon's own HUD draws over the biped's: the primary as held, the backpack weapon in the `weapon is backpacked` state, not `weapon is right hand`, so it shows as the small stowed version. In the Widgets card each weapon's collections sit under a heading of their own.
+
 Halo 3 and ODST share this HUD system but lay their tags out differently. Their previews are still to come.
 
 The page is laid out like the Bitmap and Model Preview pages: the screen in a card with a header and footer, and a sidebar of cards on the right. Drag the gap between them to widen or narrow the sidebar.

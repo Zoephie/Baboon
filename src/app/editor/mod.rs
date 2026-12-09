@@ -203,6 +203,7 @@ pub(super) fn draw_tag(
                 &mut model_preview.hud,
                 tag,
                 &entry.display_path,
+                entry.group_tag == u32::from_be_bytes(*b"bipd"),
                 source,
                 document_revision,
             )

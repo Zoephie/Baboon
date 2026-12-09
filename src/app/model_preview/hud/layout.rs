@@ -5,9 +5,12 @@
 //! fullscreen wide), which the HUD's shaders then stretch over the safe area
 //! of the real screen and bend through the curvature's nine points.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::read::{Animation, Base, Curvature, HudDefinition, Placement, ScreenMode, StateTree, Track, WidgetKind};
+use super::read::{
+    Animation, Base, Curvature, HudDefinition, Layer, Placement, ScreenMode, StateTree, Track, WidgetKind,
+};
 
 /// The game states that hold, by `chud_state_enum` name.
 pub(crate) type GameStates = HashSet<String>;
@@ -29,6 +32,18 @@ pub(crate) fn default_states() -> GameStates {
         .into_iter()
         .map(str::to_owned)
         .collect()
+}
+
+/// The states a collection of `layer` sees: a backpacked weapon's HUD has
+/// its weapon on the unit's back, not in its hand.
+pub(crate) fn layer_states(layer: Layer, states: &GameStates) -> Cow<'_, GameStates> {
+    if layer != Layer::Backpacked {
+        return Cow::Borrowed(states);
+    }
+    let mut states = states.clone();
+    states.remove("weapon is right hand");
+    states.insert("weapon is backpacked".to_owned());
+    Cow::Owned(states)
 }
 
 /// `states` with the screen mode's own conditions set, as the game sets
@@ -337,6 +352,7 @@ pub(crate) fn lay_out(
     let states = &with_mode(states, mode);
     let mut quads = Vec::new();
     for (collection_index, collection) in hud.collections.iter().enumerate() {
+        let states = &*layer_states(collection.layer, states);
         if !shows(&collection.base, states) {
             continue;
         }
@@ -558,6 +574,17 @@ mod tests {
             widget_transform(None, Some(&widget), [24.0, 6.0], [false, false], &Curvature::flat(), &Pose::REST, true);
         // Centred one pixel left of and below its point (655, 360).
         assert_eq!(span(transform), [648.0, 358.0, 660.0, 364.0]);
+    }
+
+    /// A backpacked weapon's HUD sees its weapon on the back, not in hand;
+    /// the unit's own and the held weapon's see the states as they are.
+    #[test]
+    fn a_backpacked_weapon_is_not_in_hand() {
+        let states: GameStates = ["weapon is right hand", "unzoomed"].map(str::to_owned).into();
+        let backpacked = layer_states(Layer::Backpacked, &states);
+        assert!(backpacked.contains("weapon is backpacked") && !backpacked.contains("weapon is right hand"));
+        assert!(backpacked.contains("unzoomed"));
+        assert_eq!(*layer_states(Layer::Held, &states), states);
     }
 
     /// Keyframes are met at their times and blended between; an external

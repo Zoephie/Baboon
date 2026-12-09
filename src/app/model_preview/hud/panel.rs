@@ -4,14 +4,14 @@
 //! game values, the game state and the widgets.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 use blam_tags::TagFile;
 
-use super::layout::{GameStates, Values, default_states, missing, shows};
-use super::read::{HudDefinition, HudGlobals, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
+use super::layout::{GameStates, Values, default_states, layer_states, missing, shows};
+use super::read::{HudDefinition, HudGlobals, Layer, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
 use super::scene::{HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
 use super::sources::{HudChoice, SKIN_NAMES, object_huds};
 use super::text::HudText;
@@ -19,6 +19,8 @@ use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_resettable_box};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::panel::{CardRows, name_column_width, weapon_dropdown};
+use crate::app::model_preview::weapons::WeaponOption;
 use crate::app::model_preview::state::ModelPreviewBackground;
 use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model_preview_section_with_header_wrap};
 use crate::app::TagSource;
@@ -86,6 +88,8 @@ struct Built {
     hud_path: Option<String>,
     /// The skin read.
     skin: usize,
+    /// The weapons a biped's HUD shows it holding, in hand and on its back.
+    weapons: [Option<String>; 2],
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
@@ -124,7 +128,28 @@ pub(in crate::app) struct HudPreviewState {
     choice: usize,
     /// The skin picked; `None` follows the HUD's own.
     skin: Option<usize>,
+    /// A biped page's own tag path: its HUD shows the weapons it holds.
+    unit: Option<String>,
+    /// The kit's weapons the biped can hold.
+    weapon_list: WeaponList,
+    /// The weapons picked, in hand and on its back, by tag path.
+    weapons: [Option<String>; 2],
 }
+
+/// The weapons a biped can hold: listed on a worker the first time their
+/// picker opens, as listing reads every weapon in the kit.
+#[derive(Default)]
+enum WeaponList {
+    #[default]
+    Unlisted,
+    /// Asked for; the Weapons card starts the listing next frame.
+    Wanted,
+    Listing(mpsc::Receiver<Vec<WeaponOption>>),
+    Listed(Vec<WeaponOption>),
+}
+
+/// The Weapons card's rows: the weapon in hand, and the one on the back.
+const WEAPON_SLOTS: [(&str, Layer); 2] = [("Primary", Layer::Held), ("Backpack", Layer::Backpacked)];
 
 impl Default for HudPreviewState {
     fn default() -> Self {
@@ -144,6 +169,9 @@ impl Default for HudPreviewState {
             choices: None,
             choice: 0,
             skin: None,
+            unit: None,
+            weapon_list: WeaponList::Unlisted,
+            weapons: [None, None],
         }
     }
 }
@@ -156,6 +184,11 @@ impl HudPreviewState {
             self.values.0.insert(name.to_owned(), value);
         }
         self.look = if bitmaps { Look::Bitmaps } else { Look::Game };
+    }
+
+    /// For screenshots: a biped's weapons, in hand and on its back.
+    pub(in crate::app) fn hold_for_shot(&mut self, weapons: [Option<String>; 2]) {
+        self.weapons = weapons;
     }
 
     /// For screenshots: an object page's `index`th HUD.
@@ -174,15 +207,38 @@ impl HudPreviewState {
 /// Reads the HUD (`tag`, or the one at `hud_path` an object page names),
 /// the globals in `skin`, every bitmap widget's image and every shader
 /// file the HUD uses, through `source`.
-fn build(tag: &TagFile, hud_path: Option<&str>, source: &TagSource, revision: DrawRevision, skin: usize) -> Built {
+fn build(
+    tag: &TagFile,
+    hud_path: Option<&str>,
+    weapons: &[Option<String>; 2],
+    source: &TagSource,
+    revision: DrawRevision,
+    skin: usize,
+) -> Built {
     let reader = TagReader::new(source);
-    let hud = match hud_path {
+    let mut hud = match hud_path {
         None => read_hud_definition(&reader, tag),
         Some(path) => reader
             .load(path, "chud_definition", *b"chdt")
             .map(|hud| read_hud_definition(&reader, &hud))
             .unwrap_or_default(),
     };
+    // A biped's weapons add their own HUDs over its own.
+    for (weapon, (_, layer)) in weapons.iter().zip(WEAPON_SLOTS) {
+        let Some(weapon) = weapon.as_deref().and_then(|path| reader.load(path, "weapon", *b"weap").ok()) else {
+            continue;
+        };
+        let Some(chud) = super::sources::weapon_hud(&weapon) else {
+            continue;
+        };
+        if let Ok(chud) = reader.load(&chud, "chud_definition", *b"chdt") {
+            let mut weapon_hud = read_hud_definition(&reader, &chud);
+            for collection in &mut weapon_hud.collections {
+                collection.layer = layer;
+            }
+            hud.collections.append(&mut weapon_hud.collections);
+        }
+    }
     let globals = read_hud_globals(&reader, skin);
     let mut images = HashMap::new();
     let mut passes = HashMap::new();
@@ -217,6 +273,7 @@ fn build(tag: &TagFile, hud_path: Option<&str>, source: &TagSource, revision: Dr
         revision,
         hud_path: hud_path.map(str::to_owned),
         skin,
+        weapons: weapons.clone(),
         hud,
         globals,
         images,
@@ -244,20 +301,25 @@ pub(in crate::app) fn draw_hud_preview(
     if state.built.as_ref().is_none_or(|built| {
         built.revision != revision || built.hud_path.is_some() || built.skin != skin
     }) {
-        state.built = Some(build(tag, None, source, revision, skin));
+        state.built = Some(build(tag, None, &[None, None], source, revision, skin));
     }
     draw_page(ui, state);
 }
 
 /// Whether an object page (`tag`, at `tag_path`) references any HUD:
-/// read once for each revision of the page.
+/// read once for each revision of the page. A biped's (`holds_weapons`)
+/// shows the weapons it holds too.
 pub(in crate::app) fn has_object_huds(
     state: &mut HudPreviewState,
     tag: &TagFile,
     tag_path: &str,
+    holds_weapons: bool,
     source: &TagSource,
     revision: DrawRevision,
 ) -> bool {
+    if holds_weapons && state.unit.is_none() {
+        state.unit = Some(tag_path.to_owned());
+    }
     if state.choices.as_ref().is_none_or(|(read, _)| *read != revision) {
         let choices = object_huds(&TagReader::new(source), tag, tag_path);
         state.choice = state.choice.min(choices.len().saturating_sub(1));
@@ -285,12 +347,90 @@ pub(in crate::app) fn draw_object_hud_preview(
     };
     let skin = state.skin.unwrap_or(choice.skin);
     if state.built.as_ref().is_none_or(|built| {
-        built.revision != revision || built.hud_path.as_deref() != Some(choice.path.as_str()) || built.skin != skin
+        built.revision != revision
+            || built.hud_path.as_deref() != Some(choice.path.as_str())
+            || built.skin != skin
+            || built.weapons != state.weapons
     }) {
         let path = choice.path.clone();
-        state.built = Some(build(tag, Some(&path), source, revision, skin));
+        state.built = Some(build(tag, Some(&path), &state.weapons, source, revision, skin));
     }
+    list_weapons(ui.ctx(), state, source);
     draw_page(ui, state);
+}
+
+/// Starts listing a biped's weapons once their picker asked, and takes the
+/// list when the worker sends it.
+fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSource) {
+    match &state.weapon_list {
+        WeaponList::Wanted => {
+            let Some(unit) = state.unit.clone() else {
+                return;
+            };
+            let (sender, receiver) = mpsc::channel();
+            let (source, ctx) = (source.clone(), ctx.clone());
+            // A panic drops the sender, and the card lists nothing.
+            crate::app::shell::worker::spawn_background("listing a biped's weapons", move || {
+                let reader = TagReader::new(&source);
+                let (path, extension) = unit.rsplit_once('.').unwrap_or((unit.as_str(), "biped"));
+                let listed = reader
+                    .load(path, extension, *b"bipd")
+                    .map(|biped| crate::app::model_preview::weapons::list_unit_weapons(&reader, &biped))
+                    .unwrap_or_default();
+                let _ = sender.send(listed.into_iter().map(|weapon| weapon.option).collect());
+                ctx.request_repaint();
+            });
+            state.weapon_list = WeaponList::Listing(receiver);
+        }
+        WeaponList::Listing(receiver) => match receiver.try_recv() {
+            Ok(listed) => state.weapon_list = WeaponList::Listed(listed),
+            Err(mpsc::TryRecvError::Disconnected) => state.weapon_list = WeaponList::Listed(Vec::new()),
+            Err(mpsc::TryRecvError::Empty) => {}
+        },
+        WeaponList::Unlisted | WeaponList::Listed(_) => {}
+    }
+}
+
+/// A biped's Weapons card: what it holds in hand and on its back, whose
+/// HUDs show over its own.
+fn draw_weapons_card(ui: &mut Ui, state: &mut HudPreviewState) {
+    if state.unit.is_none() {
+        return;
+    }
+    let changed = state.weapons.iter().any(Option::is_some);
+    let reset = draw_resettable_box(ui, "Weapons", "hud_preview_weapons", changed, |ui, part| {
+        if part != BoxPart::Body {
+            return;
+        }
+        let listed: Option<Vec<&WeaponOption>> = match &state.weapon_list {
+            WeaponList::Listed(weapons) => Some(weapons.iter().collect()),
+            _ => None,
+        };
+        let mut wanted = false;
+        let mut rows = CardRows::default();
+        let label_width = name_column_width(ui, WEAPON_SLOTS.map(|(label, _)| label), ui.available_width());
+        for (slot, (label, _)) in WEAPON_SLOTS.into_iter().enumerate() {
+            let pick = weapon_dropdown(
+                ui,
+                &mut rows,
+                label,
+                label_width,
+                ("hud_preview_weapon", label),
+                listed.as_deref(),
+                state.weapons[slot].as_deref(),
+            );
+            wanted |= pick.opened;
+            if let Some(choice) = pick.chosen {
+                state.weapons[slot] = choice.into_path();
+            }
+        }
+        if wanted && matches!(state.weapon_list, WeaponList::Unlisted) {
+            state.weapon_list = WeaponList::Wanted;
+        }
+    });
+    if reset {
+        state.weapons = [None, None];
+    }
 }
 
 /// The screen's card and the sidebar, for what `state` has built.
@@ -602,6 +742,7 @@ fn value_label(input: &str) -> &str {
 }
 
 fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
+    draw_weapons_card(ui, state);
     let Some(built) = &state.built else {
         return;
     };
@@ -664,14 +805,27 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
         if part != BoxPart::Body {
             return;
         }
+        let mut layer = Layer::Own;
         for (collection_index, collection) in built.hud.collections.iter().enumerate() {
-            let collection_hidden = why_hidden(&collection.base, &states);
+            // A weapon's HUD under a heading of its own.
+            if collection.layer != layer {
+                layer = collection.layer;
+                let slot = WEAPON_SLOTS.iter().position(|(_, of)| *of == layer);
+                if let Some(slot) = slot {
+                    let weapon = built.weapons[slot].as_deref().map_or("", crate::core::tag_path::name);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("{}: {weapon}", WEAPON_SLOTS[slot].0)).color(text_dark()).strong());
+                }
+            }
+            let states = layer_states(collection.layer, &states);
+            let states = &*states;
+            let collection_hidden = why_hidden(&collection.base, states);
             let label = ui.label(RichText::new(&collection.base.name).strong());
             if let Some(reason) = &collection_hidden {
                 label.on_hover_text(reason);
             }
             for (widget_index, widget) in collection.widgets.iter().enumerate() {
-                let hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, &states));
+                let hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
                 let text = format!("    {}", widget.base.name);
                 let text = if hidden.is_some() { RichText::new(text).weak() } else { RichText::new(text) };
                 let picked = *selected == Some((collection_index, widget_index));

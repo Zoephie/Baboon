@@ -76,6 +76,11 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
     choices
 }
 
+/// A weapon's own HUD, its `chud interface`.
+pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
+    ref_path(holder_of(weapon.root(), "chud interface")?, "chud interface")
+}
+
 /// A seat's HUD as the picker names it: "Driver Seat" for `driver`.
 fn seat_label(marker: &str) -> String {
     let words: Vec<String> = marker

@@ -1211,6 +1211,9 @@ fn app_shots_of_a_hud_preview() {
     let bitmaps = std::env::var_os("BABOON_SHOT_BITMAPS").is_some();
     hud.set_for_shot(value("BABOON_SHOT_BLOOM").map(|bloom| ("weapon barrel error scale", bloom)), bitmaps);
     hud.set_for_shot(value("BABOON_SHOT_AMMO").map(|ammo| ("weapon ammo loaded", ammo)), bitmaps);
+    // `BABOON_SHOT_PRIMARY` and `BABOON_SHOT_BACKPACK` name a biped's
+    // weapons, by tag path.
+    hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));
     if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
         hud.show_guides_for_shot();
     }
