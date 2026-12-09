@@ -11,15 +11,16 @@ use eframe::egui;
 use eframe::glow::{self, HasContext as _};
 
 use super::layout::{curvature_basis, safe_area};
-use super::scene::{Blend, HudQuad, HudScene, Look};
+use super::scene::{Blend, HudQuad, HudScene, Look, quad_mesh};
 use crate::app::model_preview::gl::program::Linked;
 
 /// What the HUD keeps on the GPU between frames, for one GL context.
 struct HudGl {
     context_id: usize,
     vertex_array: glow::NativeVertexArray,
-    /// One unit quad: position and texture coordinate both 0 to 1.
-    _quad: glow::NativeBuffer,
+    /// Each quad's mesh in turn: position and texture coordinate both its
+    /// local point, 0 to 1 across the sprite.
+    mesh: glow::NativeBuffer,
     /// By shader file; a program that failed to link is not tried again.
     programs: HashMap<String, Option<Linked>>,
     /// By bitmap path and image index.
@@ -46,11 +47,24 @@ uniform vec4 chud_screen_scale_and_offset;
 uniform vec4 chud_widget_transform1;
 uniform vec4 chud_widget_transform2;
 uniform vec4 chud_texture_transform;
+uniform vec4 chud_basis_01;
+uniform vec4 chud_basis_23;
+uniform vec4 chud_basis_45;
+uniform vec4 chud_basis_67;
+uniform vec4 chud_basis_8;
 out vec2 v_uv;
 void main() {
     vec4 local = vec4(a_POSITION0, 0.0, 1.0);
     vec2 share = vec2(dot(local, chud_widget_transform1), dot(local, chud_widget_transform2)) / chud_screen_size.zw;
-    vec2 pixel = chud_screen_scale_and_offset.xz + 2.0 * chud_screen_scale_and_offset.yw * share;
+    // Bent through the curvature's basis, as the game's shaders bend it
+    // (a flat basis leaves it as it is).
+    float x = 2.0 * share.x - 1.0;
+    float y = 2.0 * share.y - 1.0;
+    vec2 bent = x * x * y * y * chud_basis_01.xy + x * x * y * chud_basis_01.zw
+        + x * x * chud_basis_23.xy + x * y * y * chud_basis_23.zw
+        + x * y * chud_basis_45.xy + x * chud_basis_45.zw
+        + y * y * chud_basis_67.xy + y * chud_basis_67.zw + chud_basis_8.xy;
+    vec2 pixel = chud_screen_scale_and_offset.xz + chud_screen_scale_and_offset.yw * (1.0 + bent);
     gl_Position = vec4(2.0 * pixel.x / chud_screen_size.x - 1.0, 1.0 - 2.0 * pixel.y / chud_screen_size.y, 0.0, 1.0);
     v_uv = a_TEXCOORD0 * chud_texture_transform.xy + chud_texture_transform.zw;
 }
@@ -78,9 +92,7 @@ unsafe fn create(gl: &glow::Context, context_id: usize) -> Option<HudGl> {
         let quad = gl.create_buffer().ok()?;
         gl.bind_vertex_array(Some(vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
-        let corners: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-        let bytes: Vec<u8> = corners.iter().flat_map(|value| value.to_ne_bytes()).collect();
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+
         gl.enable_vertex_attrib_array(POSITION);
         gl.vertex_attrib_pointer_f32(POSITION, 2, glow::FLOAT, false, 16, 0);
         gl.enable_vertex_attrib_array(TEXCOORD);
@@ -90,7 +102,7 @@ unsafe fn create(gl: &glow::Context, context_id: usize) -> Option<HudGl> {
         Some(HudGl {
             context_id,
             vertex_array,
-            _quad: quad,
+            mesh: quad,
             programs: HashMap::new(),
             textures: HashMap::new(),
         })
@@ -205,7 +217,13 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.bind_vertex_array(Some(hud.vertex_array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(hud.mesh));
+            let mut bytes = Vec::new();
             for quad in &scene.quads {
+                let mesh = quad_mesh(&quad.transform, scene.curvature.virtual_size, quad.flat);
+                if mesh.is_empty() {
+                    continue;
+                }
                 let texture = hud.texture(gl, quad);
                 let Some(linked) = hud.program(gl, quad, scene.look) else {
                     continue;
@@ -257,9 +275,18 @@ pub(crate) fn paint_hud(info: &egui::PaintCallbackInfo, painter: &eframe::egui_g
                     Some((_, pass)) => pass.textures.iter().for_each(|(name, _)| bind(name)),
                     None => bind("u_bitmap"),
                 }
+                // A sliding window repeats across its bitmap (the compass
+                // past north); others stay off their neighbours.
+                let wrap = if quad.wraps { glow::REPEAT } else { glow::CLAMP_TO_EDGE };
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap as i32);
                 set_blend(gl, quad.blend);
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                // Each point twice: its position and its texture coordinate.
+                bytes.clear();
+                bytes.extend(mesh.iter().flat_map(|[u, v]| [u, v, u, v]).flat_map(|value| value.to_ne_bytes()));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, i32::try_from(mesh.len()).unwrap_or(i32::MAX));
             }
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
             gl.bind_vertex_array(None);
             gl.use_program(None);
             gl.bind_texture(glow::TEXTURE_2D, None);

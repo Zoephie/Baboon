@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use blam_tags::bitmap::{Bitmap, BitmapDefinition};
 
-use super::layout::{Affine, GameStates, Values, curvature_basis, lay_out, safe_area};
+use super::layout::{Affine, GameStates, Motion, Values, curvature_basis, lay_out, safe_area};
 use super::read::{Curvature, HudDefinition, HudGlobals, Render, ScreenMode};
 use crate::app::model_preview::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use crate::app::model_preview::common::image::Image;
@@ -166,6 +166,8 @@ pub(crate) struct HudQuad {
     pub(crate) blend: Blend,
     /// `no curvature (and on top)`: drawn flat.
     pub(crate) flat: bool,
+    /// Its animation slides it along its bitmap, which repeats across.
+    pub(crate) wraps: bool,
 }
 
 /// What one frame of the HUD draws, back to front.
@@ -184,21 +186,122 @@ impl HudScene {
     pub(crate) fn project(&self, point: [f32; 2], screen: [f32; 2], flat: bool) -> [f32; 2] {
         let [width, height] = self.curvature.virtual_size;
         let (x, y) = (2.0 * point[0] / width - 1.0, 2.0 * point[1] / height - 1.0);
-        let bent = if flat {
-            [x, y]
-        } else {
-            let basis = curvature_basis(&self.curvature.points);
-            let monomials = [x * x * y * y, x * x * y, x * x, x * y * y, x * y, x, y * y, y, 1.0];
-            monomials.iter().zip(basis).fold([0.0, 0.0], |sum, (monomial, slot)| {
-                [sum[0] + monomial * slot[0], sum[1] + monomial * slot[1]]
-            })
-        };
+        let bent = if flat { [x, y] } else { self.bend([x, y]) };
         let [left, top, area_width, area_height] = safe_area(screen, &self.curvature);
         [
             left + area_width * 0.5 * (1.0 + bent[0]),
             top + area_height * 0.5 * (1.0 + bent[1]),
         ]
     }
+
+    /// Where the curvature takes a point of the safe area, -1 to 1 from
+    /// edge to edge.
+    pub(crate) fn bend(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let basis = curvature_basis(&self.curvature.points);
+        let monomials = [x * x * y * y, x * x * y, x * x, x * y * y, x * y, x, y * y, y, 1.0];
+        monomials.iter().zip(basis).fold([0.0, 0.0], |sum, (monomial, slot)| {
+            [sum[0] + monomial * slot[0], sum[1] + monomial * slot[1]]
+        })
+    }
+
+    /// The point the curvature takes to `target` (the inverse of
+    /// [`Self::bend`]), found by Newton's method from `target` itself: a
+    /// gentle curvature is near enough to flat that a few steps settle it.
+    pub(crate) fn unbend(&self, target: [f32; 2]) -> [f32; 2] {
+        const STEP: f32 = 1e-3;
+        let mut point = target;
+        for _ in 0..12 {
+            let at = self.bend(point);
+            let miss = [at[0] - target[0], at[1] - target[1]];
+            if miss[0].abs().max(miss[1].abs()) < 1e-5 {
+                break;
+            }
+            let along_x = self.bend([point[0] + STEP, point[1]]);
+            let along_y = self.bend([point[0], point[1] + STEP]);
+            let [a, c] = [(along_x[0] - at[0]) / STEP, (along_x[1] - at[1]) / STEP];
+            let [b, d] = [(along_y[0] - at[0]) / STEP, (along_y[1] - at[1]) / STEP];
+            let determinant = a * d - b * c;
+            if determinant.abs() < 1e-6 {
+                break;
+            }
+            point[0] -= (d * miss[0] - b * miss[1]) / determinant;
+            point[1] -= (a * miss[1] - c * miss[0]) / determinant;
+        }
+        point
+    }
+}
+
+/// How far past the virtual screen's edges a sprite is still drawn, as a
+/// share of its size: the real screen reaches past the safe area the
+/// virtual screen fills.
+const MESH_MARGIN: f32 = 0.25;
+
+/// The longest side, in virtual pixels, of one cell of a bent sprite's
+/// mesh: fine enough that the curvature bends it smoothly.
+const MESH_CELL: f32 = 24.0;
+
+/// The triangles (three local points each, 0 to 1 across the sprite) a quad
+/// placed by `transform` draws as on a virtual screen `virtual_size`
+/// pixels: the part of the sprite near the screen, in cells small enough
+/// to bend with the curvature (unless `flat`). The curvature bends each
+/// corner, so four corners alone leave a sprite's edges straight; and a
+/// sprite reaching far past the screen (the boot-up's grid, 188 screens
+/// wide) would put its corners where the curvature's polynomial runs wild.
+pub(crate) fn quad_mesh(transform: &Affine, virtual_size: [f32; 2], flat: bool) -> Vec<[f32; 2]> {
+    let [width, height] = virtual_size;
+    let ([a, b, _], [c, d, _]) = (transform.x, transform.y);
+    let determinant = a * d - b * c;
+    // The part of the sprite over the screen and its margin, found by
+    // taking the screen's corners back into the sprite.
+    let (mut low, mut high) = ([0.0_f32, 0.0], [1.0_f32, 1.0]);
+    if determinant.abs() > 1e-6 {
+        let [origin_x, origin_y] = transform.apply([0.0, 0.0]);
+        let local = |[x, y]: [f32; 2]| {
+            let (x, y) = (x - origin_x, y - origin_y);
+            [(d * x - b * y) / determinant, (a * y - c * x) / determinant]
+        };
+        let (margin_x, margin_y) = (width * MESH_MARGIN, height * MESH_MARGIN);
+        let corners = [
+            [-margin_x, -margin_y],
+            [width + margin_x, -margin_y],
+            [-margin_x, height + margin_y],
+            [width + margin_x, height + margin_y],
+        ]
+        .map(local);
+        for axis in 0..2 {
+            let least = corners.iter().map(|corner| corner[axis]).fold(f32::INFINITY, f32::min);
+            let most = corners.iter().map(|corner| corner[axis]).fold(f32::NEG_INFINITY, f32::max);
+            low[axis] = least.max(0.0);
+            high[axis] = most.min(1.0);
+        }
+        if low[0] >= high[0] || low[1] >= high[1] {
+            return Vec::new();
+        }
+    }
+    // Cells per axis, by how long that side of the drawn part is on screen.
+    let cells = |axis: usize| {
+        if flat {
+            return 1;
+        }
+        let along = if axis == 0 { [a, c] } else { [b, d] };
+        let length = along[0].hypot(along[1]) * (high[axis] - low[axis]);
+        ((length / MESH_CELL).ceil() as usize).clamp(1, 64)
+    };
+    let (across, down) = (cells(0), cells(1));
+    let point = |column: usize, row: usize| {
+        [
+            low[0] + (high[0] - low[0]) * column as f32 / across as f32,
+            low[1] + (high[1] - low[1]) * row as f32 / down as f32,
+        ]
+    };
+    let mut triangles = Vec::with_capacity(across * down * 6);
+    for row in 0..down {
+        for column in 0..across {
+            let corners = [point(column, row), point(column + 1, row), point(column, row + 1), point(column + 1, row + 1)];
+            triangles.extend([corners[0], corners[1], corners[2], corners[2], corners[1], corners[3]]);
+        }
+    }
+    triangles
 }
 
 const LETTERS: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
@@ -233,21 +336,35 @@ fn scalar_value(name: &str, render: &Render, externals: [f32; 2]) -> f32 {
     }
 }
 
-/// The scalar outputs of `render`. A full external input counts against a
-/// maximum in output E (a meter's rounds, say), so where E is more than 1
-/// it reads as that maximum.
+/// The scalar outputs of `render`. An external input counts against a
+/// maximum in output E (a meter's rounds, or 255 for the energy weapons'
+/// heat), so where E is more than 1 its share, 0 to 1, reads as that share
+/// of the maximum.
 /// A meter's scalars with its fill (A over E) counted in rounds, for a
 /// meter the game feeds round counts but whose E reads `zero` here: its
 /// value (0 to 1) fills that share of the `rounds` its ticks number, as
 /// `chud_meter` compares each tick's blue value, n / 255, with A / E.
+///
+/// `chud_meter_shield` compares each tick's blue value, n, with A and B
+/// themselves: ticks up to B (the shield before its recent damage) fill,
+/// and those past A (the shield now) flash. Its value and recent damage (0
+/// to 1) count in ticks the same way, B as the shield plus its damage.
 fn meter_scalars(mut values: [f32; 6], file: Option<&str>, rounds: Option<u32>) -> [f32; 6] {
-    if file == Some("chud_meter")
-        && values[4] == 0.0
-        && let Some(rounds) = rounds
-    {
-        let filled = (values[0].clamp(0.0, 1.0) * rounds as f32).round();
-        values[0] = filled + 0.5;
-        values[4] = 255.0;
+    let Some(rounds) = rounds.map(|rounds| rounds as f32) else {
+        return values;
+    };
+    let ticks = |share: f32| (share.clamp(0.0, 1.0) * rounds).round() + 0.5;
+    match file {
+        Some("chud_meter") if values[4] == 0.0 => {
+            values[0] = ticks(values[0]);
+            values[4] = 255.0;
+        }
+        Some("chud_meter_shield") => {
+            let shield = values[0];
+            values[0] = ticks(shield);
+            values[1] = ticks(shield + values[1]);
+        }
+        _ => {}
     }
     values
 }
@@ -259,8 +376,8 @@ pub(crate) fn scalars(render: &Render, externals: [f32; 2]) -> [f32; 6] {
     let maximum = values[4];
     if maximum > 1.0 {
         for (value, name) in values.iter_mut().zip(&render.scalar_outputs) {
-            if name.starts_with("external input") && *value == 1.0 {
-                *value = maximum;
+            if name.starts_with("external input") {
+                *value *= maximum;
             }
         }
     }
@@ -285,9 +402,11 @@ pub(crate) struct SceneSettings<'a> {
     pub(crate) mode: ScreenMode,
     pub(crate) states: &'a GameStates,
     pub(crate) values: &'a Values,
-    /// Pose widgets by their active animations.
-    pub(crate) animate: bool,
+    /// How widgets move: animated, and booting up.
+    pub(crate) motion: Motion,
     pub(crate) look: Look,
+    /// Bend the HUD through the globals' curvature, as the game does.
+    pub(crate) curved: bool,
     pub(crate) background: [f32; 3],
 }
 
@@ -295,9 +414,9 @@ pub(crate) struct SceneSettings<'a> {
 pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>) -> HudScene {
     let HudSources { hud, globals, images, texts, passes } = *sources;
     let image_of = |key: &(usize, usize)| images.get(key).or_else(|| texts.get(key));
-    let SceneSettings { mode, states, values, animate, look, background } = *settings;
+    let SceneSettings { mode, states, values, motion, look, curved, background } = *settings;
     let curvature = globals.curvature(mode);
-    let laid_out = lay_out(hud, mode, &curvature, states, values, animate, &|collection, widget| {
+    let laid_out = lay_out(hud, mode, &curvature, states, values, motion, &|collection, widget| {
         image_of(&(collection, widget)).map(|image| image.size)
     });
     let quads = laid_out
@@ -315,7 +434,19 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                 collection: quad.collection,
                 widget: quad.widget,
                 shader,
-                image: image_of(&(quad.collection, quad.widget)).cloned(),
+                image: image_of(&(quad.collection, quad.widget)).cloned().map(|mut image| {
+                    // The animation's window, inside the sprite's own.
+                    if let Some([scale_x, scale_y, left, top]) = quad.texture {
+                        let [sprite_x, sprite_y, sprite_left, sprite_top] = image.uv;
+                        image.uv = [
+                            sprite_x * scale_x,
+                            sprite_y * scale_y,
+                            sprite_left + sprite_x * left,
+                            sprite_top + sprite_y * top,
+                        ];
+                    }
+                    image
+                }),
                 transform: quad.transform,
                 alpha: quad.alpha,
                 colors: render.color_outputs.each_ref().map(|name| color_value(name, &render, globals)),
@@ -325,7 +456,8 @@ pub(crate) fn build_scene(sources: &HudSources<'_>, settings: &SceneSettings<'_>
                     image_of(&(quad.collection, quad.widget)).and_then(|image| image.meter_rounds),
                 ),
                 blend: if look == Look::Bitmaps { Blend::Alpha } else { Blend::of(&render.blend) },
-                flat: widget.base.flat || look == Look::Bitmaps,
+                flat: widget.base.flat || !curved,
+                wraps: quad.texture.is_some(),
             })
         })
         .collect();
@@ -351,6 +483,9 @@ mod tests {
         assert_eq!(scalars(&render, [1.0, 0.0]), [32.0, 0.0, 1.0, 1.0, 32.0, 1.0]);
         // Bloom and the like stay at rest.
         assert_eq!(scalars(&render, [0.0, 0.0])[0], 0.0);
+        // Partway counts its share of the rounds: the focus rifle's heat at
+        // 70% fills 70% of its meter, not one tick.
+        assert_eq!(scalars(&render, [0.75, 0.0])[0], 24.0);
     }
 
     /// Half of a 32-round meter fills ticks 1 to 16 (blue 1/255 to 16/255).
@@ -363,8 +498,56 @@ mod tests {
         assert!(fill(0.5) > 16.0 / 255.0 && fill(0.5) < 17.0 / 255.0);
         assert!(fill(0.0) < 1.0 / 255.0);
         assert!(fill(1.0) > 32.0 / 255.0);
+        // A full shield with no recent damage fills every tick, flashing
+        // none; a half one with a quarter just lost fills three quarters,
+        // flashing the quarter past half.
+        let shield = |value: f32, damage: f32| meter_scalars([value, damage, 0.7, 0.2, 0.0, 1.0], Some("chud_meter_shield"), Some(16));
+        assert_eq!(&shield(1.0, 0.0)[..2], [16.5, 16.5]);
+        assert_eq!(&shield(0.5, 0.25)[..2], [8.5, 12.5]);
         // A crosshair's scalars are left alone.
         assert_eq!(meter_scalars([0.5; 6], Some("chud_crosshair"), Some(32)), [0.5; 6]);
+    }
+
+    /// A small bent sprite splits into cells about 24 pixels across; a flat
+    /// one stays one quad; one reaching far past the screen keeps only its
+    /// part near the screen, and one wholly off it draws nothing.
+    #[test]
+    fn a_quad_meshes_the_part_near_the_screen() {
+        let size = [1280.0, 720.0];
+        let placed = |width: f32, height: f32, left: f32, top: f32| Affine { x: [width, 0.0, left], y: [0.0, height, top] };
+        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, false).len(), 2 * 6);
+        assert_eq!(quad_mesh(&placed(48.0, 24.0, 100.0, 100.0), size, true).len(), 6);
+        // The boot grid: 188 screens wide, centred.
+        let grid = quad_mesh(&placed(240_640.0, 200.0, -119_680.0, 260.0), size, false);
+        let reach = grid.iter().map(|point| point[0]).fold(0.0_f32, f32::max)
+            - grid.iter().map(|point| point[0]).fold(1.0_f32, f32::min);
+        assert!(reach < 0.01, "{reach}");
+        assert!(!grid.is_empty() && grid.len() < 64 * 64 * 6);
+        assert!(quad_mesh(&placed(48.0, 24.0, 5000.0, 100.0), size, false).is_empty());
+    }
+
+    /// Unbending undoes the bend, inside the safe area and out past it.
+    #[test]
+    fn unbend_undoes_the_curvature() {
+        let mut points = Curvature::flat().points;
+        // Reach's widescreen: the edge midpoints pulled in.
+        points[1] = [-0.98, 0.0];
+        points[3] = [0.0, -0.92];
+        points[5] = [0.0, 0.92];
+        points[7] = [0.98, 0.0];
+        let scene = HudScene {
+            quads: Vec::new(),
+            curvature: Curvature { points, ..Curvature::flat() },
+            background: [0.0; 3],
+            look: Look::Game,
+        };
+        for target in [[0.0, -1.0], [0.5, 0.9], [-1.1, 1.08]] {
+            let back = scene.bend(scene.unbend(target));
+            assert!((back[0] - target[0]).abs() < 1e-4 && (back[1] - target[1]).abs() < 1e-4, "{target:?} {back:?}");
+        }
+        // The top edge's middle, bent in to -0.92, comes from past the
+        // virtual screen's edge.
+        assert!(scene.unbend([0.0, -1.0])[1] < -1.0);
     }
 
     #[test]

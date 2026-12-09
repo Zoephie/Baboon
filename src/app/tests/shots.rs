@@ -1206,11 +1206,24 @@ fn app_shots_of_a_hud_preview() {
         hud.pick_hud_for_shot(index);
     }
     // `BABOON_SHOT_BLOOM` sets the bloom, `BABOON_SHOT_AMMO` the ammo
-    // loaded; `BABOON_SHOT_BITMAPS` the Bitmaps Only look.
+    // loaded; `BABOON_SHOT_BITMAPS` the Bitmaps Only look and
+    // `BABOON_SHOT_FLAT` the Flat shape.
     let value = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<f32>().ok());
     let bitmaps = std::env::var_os("BABOON_SHOT_BITMAPS").is_some();
-    hud.set_for_shot(value("BABOON_SHOT_BLOOM").map(|bloom| ("weapon barrel error scale", bloom)), bitmaps);
-    hud.set_for_shot(value("BABOON_SHOT_AMMO").map(|ammo| ("weapon ammo loaded", ammo)), bitmaps);
+    let flat = std::env::var_os("BABOON_SHOT_FLAT").is_some();
+    hud.set_for_shot(value("BABOON_SHOT_BLOOM").map(|bloom| ("weapon barrel error scale", bloom)), bitmaps, flat);
+    hud.set_for_shot(value("BABOON_SHOT_AMMO").map(|ammo| ("weapon ammo loaded", ammo)), bitmaps, flat);
+    // `BABOON_SHOT_VALUE=<name>=<value>` sets any game value.
+    let named = std::env::var("BABOON_SHOT_VALUE").ok();
+    let named = named.as_deref().and_then(|pair| {
+        let (name, value) = pair.rsplit_once('=')?;
+        Some((name, value.parse::<f32>().ok()?))
+    });
+    hud.set_for_shot(named, bitmaps, flat);
+    // `BABOON_SHOT_BOOT=<ms>` holds a moment of the boot-up.
+    if let Some(at) = value("BABOON_SHOT_BOOT") {
+        hud.hold_boot_for_shot(at);
+    }
     // `BABOON_SHOT_PRIMARY` and `BABOON_SHOT_BACKPACK` name a biped's
     // weapons, by tag path.
     hud.hold_for_shot(["BABOON_SHOT_PRIMARY", "BABOON_SHOT_BACKPACK"].map(|name| std::env::var(name).ok()));

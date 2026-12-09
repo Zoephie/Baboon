@@ -122,6 +122,10 @@ pub(crate) enum WidgetKind {
         manual: Option<[f32; 4]>,
         mirror_horizontal: bool,
         mirror_vertical: bool,
+        /// `auto permute external input1`: in a collection drawn once per
+        /// datasource entry, each copy shows the sequence that many past
+        /// `sequence` (the frag's schematic, then the plasma's).
+        permute: bool,
     },
     /// A string from the HUD's messages, or a number the game gives.
     Text {
@@ -194,6 +198,9 @@ pub(crate) struct Base {
     /// The animation it plays while active, which places, turns and fades
     /// it by its input (a crosshair's pieces spreading as it blooms).
     pub(crate) active_animation: Option<Animation>,
+    /// The animation it plays as the HUD boots up (`initializing`), read
+    /// with the input [`BOOTED`]: played when the preview opens.
+    pub(crate) boot_animation: Option<Animation>,
 }
 
 /// One track's keyframes: a time in milliseconds and the value there.
@@ -211,6 +218,11 @@ pub(crate) struct Animation {
     pub(crate) rotation: Track<f32>,
     pub(crate) scale: Track<[f32; 2]>,
     pub(crate) alpha: Track<f32>,
+    /// The part of its bitmap it shows: scale then offset on each axis
+    /// (x scale, y scale, x offset, y offset), in shares of the sprite.
+    /// The compass shows 39% of its strip, slid along it as the camera
+    /// turns.
+    pub(crate) texture: Track<[f32; 4]>,
     /// `do not adjust position for scale (AKA the not broken behavior)`:
     /// the widget's origin is a nudge in virtual pixels from its sprite's
     /// centre, not a fraction of its size.
@@ -229,7 +241,14 @@ pub(crate) struct Collection {
     pub(crate) widgets: Vec<Widget>,
     /// Whose HUD it came from, when a biped's shows its weapons' too.
     pub(crate) layer: Layer,
+    /// The game list it is drawn once per entry of (`"grenades"`), until
+    /// [`HudDefinition::repeat_grenades`] makes the copies.
+    pub(crate) datasource: Option<String>,
 }
+
+/// The placeholder Reach's grenade collection names its grenade by, in
+/// conditions and inputs: `<grenade> selected`, `<grenade> count`.
+const GRENADE: &str = "<grenade>";
 
 /// Whose HUD a collection is part of: the page's own, or a weapon's the
 /// unit holds in hand or carries on its back.
@@ -248,6 +267,32 @@ pub(crate) struct HudDefinition {
 
 impl HudDefinition {
     /// Every condition any widget or collection names, sorted, once each.
+    /// Draws each grenade collection once per grenade the game globals
+    /// list (`grenades`, by name: "frag grenade"), as the game does: each
+    /// copy's conditions and inputs name its grenade in place of
+    /// `<grenade>`, and a permuted bitmap shows that grenade's sequence.
+    pub(crate) fn repeat_grenades(&mut self, grenades: &[String]) {
+        let collections = std::mem::take(&mut self.collections);
+        for collection in collections {
+            if collection.datasource.as_deref() != Some("grenades") {
+                self.collections.push(collection);
+                continue;
+            }
+            for (index, grenade) in grenades.iter().enumerate() {
+                let mut copy = collection.clone();
+                copy.datasource = None;
+                name_grenade(&mut copy.base, grenade);
+                for widget in &mut copy.widgets {
+                    name_grenade(&mut widget.base, grenade);
+                    if let WidgetKind::Bitmap { sequence, permute: true, .. } = &mut widget.kind {
+                        *sequence += index;
+                    }
+                }
+                self.collections.push(copy);
+            }
+        }
+    }
+
     pub(crate) fn conditions(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .collections
@@ -500,9 +545,11 @@ fn track<T>(animation: TagStruct<'_>, name: &str, value: impl Fn(TagStruct<'_>) 
             let time = keyframe
                 .field("base")
                 .and_then(|field| field.as_struct())
+                // Milliseconds, stored as a real or, in most of Reach's
+                // tags (the boot-up's), as a whole number.
                 .and_then(|base| match field_named(base, "time offset")?.value()? {
                     blam_tags::TagFieldData::Real(time) => Some(time),
-                    _ => None,
+                    _ => base.read_int_any("time offset").map(|time| time as f32),
                 })
                 .unwrap_or(0.0);
             Some((time, value(keyframe)?))
@@ -528,6 +575,14 @@ fn read_animation(path: &str, input: String, reader: &TagReader) -> Option<Anima
             _ => None,
         }),
         alpha: track(root, "alpha", |keyframe| keyframe.read_real("scalar value")),
+        texture: track(root, "texture", |keyframe| {
+            let vector = |name: &str| match keyframe.field(name)?.value()? {
+                blam_tags::TagFieldData::RealVector2d(vector) => Some([vector.i, vector.j]),
+                _ => None,
+            };
+            let ([scale_x, scale_y], [left, top]) = (vector("texture scale")?, vector("texture offset")?);
+            Some([scale_x, scale_y, left, top])
+        }),
         pixel_origin: has_flag(root, "flags", "do not adjust position for scale (AKA the not broken behavior)"),
     })
 }
@@ -536,21 +591,21 @@ fn read_animation(path: &str, input: String, reader: &TagReader) -> Option<Anima
 /// preview shows the HUD booted, at that animation's end.
 pub(crate) const BOOTED: &str = "booted";
 
-/// The widget's `active` animation, from its animation data or template.
-/// A widget with none rests where its `initializing` animation (the HUD
-/// booting up) leaves it: the boot sequence's wipes, faded out.
-fn read_active_animation(element: TagStruct<'_>, reader: &TagReader) -> Option<Animation> {
+/// The widget's `active` and `initializing` (boot) animations, from its
+/// animation data or template. A widget with no active animation rests
+/// where its boot animation leaves it: the boot sequence's wipes, faded
+/// out.
+fn read_animations(element: TagStruct<'_>, reader: &TagReader) -> (Option<Animation>, Option<Animation>) {
     let slot = |name: &str| {
         let slot = element.field(name)?.as_struct()?;
         Some((slot, ref_path(slot, "animation")?))
     };
-    match slot("active") {
+    let boot = slot("initializing").and_then(|(_, path)| read_animation(&path, BOOTED.to_owned(), reader));
+    let active = match slot("active") {
         Some((active, path)) => read_animation(&path, enum_name(active, "input type"), reader),
-        None => {
-            let (_, path) = slot("initializing")?;
-            read_animation(&path, BOOTED.to_owned(), reader)
-        }
-    }
+        None => boot.clone(),
+    };
+    (active, boot)
 }
 
 fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
@@ -572,6 +627,16 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
             }
         })
         .unwrap_or_default();
+    let (active_animation, boot_animation) = first_of(
+        reader,
+        base,
+        "animation",
+        "chud_widget_animation_data_template",
+        *b"wadt",
+        |element| Some(read_animations(element, reader)),
+    )
+    .flatten()
+    .unwrap_or_default();
     Base {
         name: base.read_string_id("artist name").unwrap_or_default(),
         sort_layer: base.read_int_any("sort layer").and_then(|value| i32::try_from(value).ok()).unwrap_or(0),
@@ -582,15 +647,8 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
         placements,
         render: first_of(reader, base, "render", "chud_widget_render_data_template", *b"wrdt", read_render),
         external_inputs: [enum_name(base, "external input A"), enum_name(base, "external input B")],
-        active_animation: first_of(
-            reader,
-            base,
-            "animation",
-            "chud_widget_animation_data_template",
-            *b"wadt",
-            |element| read_active_animation(element, reader),
-        )
-        .flatten(),
+        active_animation,
+        boot_animation,
     }
 }
 
@@ -609,6 +667,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                         manual: manual_coordinates(widget),
                         mirror_horizontal: has_flag(widget, "flags", "mirror horizontal"),
                         mirror_vertical: has_flag(widget, "flags", "mirror vertical"),
+                        permute: has_flag(widget, "flags", "auto permute external input1"),
                     },
                 });
             let texts = elements(collection, "text widgets")
@@ -625,10 +684,27 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                 base: read_base(reader, collection),
                 widgets: bitmaps.chain(texts).collect(),
                 layer: Layer::Own,
+                // A `datasource` struct holding a block of the same name.
+                datasource: collection
+                    .field("datasource")
+                    .and_then(|field| field.as_struct())
+                    .and_then(|data| elements(data, "datasource").first().map(|source| enum_name(*source, "type")))
+                    .filter(|name| !name.is_empty()),
             }
         })
         .collect();
     HudDefinition { collections }
+}
+
+/// `base`'s conditions and inputs with `<grenade>` naming `grenade`.
+fn name_grenade(base: &mut Base, grenade: &str) {
+    let states = &mut base.states;
+    for condition in [&mut states.active, &mut states.flash, &mut states.hidden].into_iter().flatten().flatten() {
+        condition.name = condition.name.replace(GRENADE, grenade);
+    }
+    for input in &mut base.external_inputs {
+        *input = input.replace(GRENADE, grenade);
+    }
 }
 
 /// The kit's HUD globals in skin `skin` (the first where it has fewer), or

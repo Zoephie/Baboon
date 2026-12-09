@@ -10,7 +10,9 @@ use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui
 
 use blam_tags::TagFile;
 
-use super::layout::{GameStates, Values, default_states, layer_states, missing, shows};
+use super::layout::{
+    GameStates, Motion, MOST_GRENADES, Values, default_states, is_count, layer_states, missing, safe_area, shows,
+};
 use super::read::{HudDefinition, HudGlobals, Layer, ScreenMode, WidgetKind, read_hud_definition, read_hud_globals};
 use super::scene::{HudScene, HudSources, Look, SceneSettings, WidgetImage, build_scene, widget_image};
 use super::sources::{HudChoice, SKIN_NAMES, object_huds};
@@ -19,7 +21,7 @@ use crate::app::editor::DrawRevision;
 use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_resettable_box};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::panel::{CardRows, name_column_width, weapon_dropdown};
+use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
 use crate::app::model_preview::weapons::WeaponOption;
 use crate::app::model_preview::state::ModelPreviewBackground;
 use crate::app::model_preview::{ModelPreviewSectionPart, SectionKind, draw_model_preview_section_with_header_wrap};
@@ -55,7 +57,7 @@ const BACKGROUNDS: [(ModelPreviewBackground, &str); 4] = [
 
 const LOOKS: [(Look, &str, &str); 2] = [
     (Look::Game, "Game Shaders", "Each widget through the kit's own HUD shader, coloured and bent as in game."),
-    (Look::Bitmaps, "Bitmaps Only", "Each widget's bitmap as it is, flat, as Foundation shows them."),
+    (Look::Bitmaps, "Bitmaps Only", "Each widget's bitmap as it is, as Foundation shows them."),
 ];
 
 const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
@@ -90,6 +92,10 @@ struct Built {
     skin: usize,
     /// The weapons a biped's HUD shows it holding, in hand and on its back.
     weapons: [Option<String>; 2],
+    /// How long the HUD takes to boot up, in milliseconds.
+    boot_length: f32,
+    /// The grenades its grenade collections were drawn for, by name.
+    grenades: Vec<String>,
     hud: HudDefinition,
     globals: HudGlobals,
     images: HashMap<(usize, usize), WidgetImage>,
@@ -112,8 +118,19 @@ pub(in crate::app) struct HudPreviewState {
     values: Values,
     background: ModelPreviewBackground,
     look: Look,
+    /// Bend the HUD through the curvature, as the game does, or lay it
+    /// out flat.
+    curved: bool,
     /// Pose widgets by their active animations.
     animate: bool,
+    /// Play the boot-up next frame: when the preview opens, another HUD is
+    /// picked, or Replay Boot-Up is clicked.
+    boot_wanted: bool,
+    /// When the boot-up playing started, in the UI's seconds.
+    boot_from: Option<f64>,
+    /// For screenshots: a moment of the boot-up to hold, in milliseconds.
+    #[cfg(test)]
+    boot_held: Option<f32>,
     /// Draw the title-safe guide, 10% in from the screen's edges.
     title_safe: bool,
     /// Draw the outline of where the game stretches the HUD.
@@ -134,6 +151,9 @@ pub(in crate::app) struct HudPreviewState {
     weapon_list: WeaponList,
     /// The weapons picked, in hand and on its back, by tag path.
     weapons: [Option<String>; 2],
+    /// The grenade picked as selected, by its index in the globals: the
+    /// others show as carried. `None` selects none.
+    grenade: Option<usize>,
 }
 
 /// The weapons a biped can hold: listed on a worker the first time their
@@ -160,7 +180,12 @@ impl Default for HudPreviewState {
             values: Values::default(),
             background: ModelPreviewBackground::Black,
             look: Look::Game,
+            curved: true,
             animate: true,
+            boot_wanted: true,
+            boot_from: None,
+            #[cfg(test)]
+            boot_held: None,
             title_safe: false,
             hud_area: false,
             selected: None,
@@ -172,6 +197,7 @@ impl Default for HudPreviewState {
             unit: None,
             weapon_list: WeaponList::Unlisted,
             weapons: [None, None],
+            grenade: Some(0),
         }
     }
 }
@@ -179,11 +205,19 @@ impl Default for HudPreviewState {
 #[cfg(test)]
 impl HudPreviewState {
     /// Sets a game value and the look, for the app shots.
-    pub(in crate::app) fn set_for_shot(&mut self, value: Option<(&str, f32)>, bitmaps: bool) {
+    pub(in crate::app) fn set_for_shot(&mut self, value: Option<(&str, f32)>, bitmaps: bool, flat: bool) {
         if let Some((name, value)) = value {
             self.values.0.insert(name.to_owned(), value);
         }
         self.look = if bitmaps { Look::Bitmaps } else { Look::Game };
+        self.curved = !flat;
+        // Shot booted, unless `hold_boot_for_shot` holds a moment of it.
+        self.boot_wanted = false;
+    }
+
+    /// For screenshots: the boot-up held `at` milliseconds in.
+    pub(in crate::app) fn hold_boot_for_shot(&mut self, at: f32) {
+        self.boot_held = Some(at);
     }
 
     /// For screenshots: a biped's weapons, in hand and on its back.
@@ -239,6 +273,13 @@ fn build(
             hud.collections.append(&mut weapon_hud.collections);
         }
     }
+    // Grenade collections, once per grenade.
+    let grenades = if hud.collections.iter().any(|collection| collection.datasource.as_deref() == Some("grenades")) {
+        super::sources::grenade_names(&reader)
+    } else {
+        Vec::new()
+    };
+    hud.repeat_grenades(&grenades);
     let globals = read_hud_globals(&reader, skin);
     let mut images = HashMap::new();
     let mut passes = HashMap::new();
@@ -251,7 +292,7 @@ fn build(
             if let WidgetKind::Bitmap { bitmap: Some(path), sequence, manual, .. } = &widget.kind
                 && let Some(mut image) = widget_image(&reader, path, *sequence, *manual)
             {
-                if shader_file == Some("chud_meter") {
+                if matches!(shader_file, Some("chud_meter" | "chud_meter_shield")) {
                     image.meter_rounds = super::scene::meter_rounds(&image);
                 }
                 images.insert((collection_index, widget_index), image);
@@ -262,7 +303,8 @@ fn build(
                 passes.insert(file.to_owned(), sources.chud_pass(file));
             }
             for input in &widget.base.external_inputs {
-                if input != "zero" && !inputs.contains(input) {
+                // The datasource index is each grenade copy's own, fixed.
+                if !matches!(input.as_str(), "zero" | "datasource data index") && !inputs.contains(input) {
                     inputs.insert(input.clone());
                 }
             }
@@ -274,6 +316,8 @@ fn build(
         hud_path: hud_path.map(str::to_owned),
         skin,
         weapons: weapons.clone(),
+        boot_length: super::layout::boot_length(&hud),
+        grenades,
         hud,
         globals,
         images,
@@ -302,6 +346,7 @@ pub(in crate::app) fn draw_hud_preview(
         built.revision != revision || built.hud_path.is_some() || built.skin != skin
     }) {
         state.built = Some(build(tag, None, &[None, None], source, revision, skin));
+        select_grenade(state);
     }
     draw_page(ui, state);
 }
@@ -354,6 +399,7 @@ pub(in crate::app) fn draw_object_hud_preview(
     }) {
         let path = choice.path.clone();
         state.built = Some(build(tag, Some(&path), &state.weapons, source, revision, skin));
+        select_grenade(state);
     }
     list_weapons(ui.ctx(), state, source);
     draw_page(ui, state);
@@ -391,45 +437,108 @@ fn list_weapons(ctx: &egui::Context, state: &mut HudPreviewState, source: &TagSo
     }
 }
 
-/// A biped's Weapons card: what it holds in hand and on its back, whose
-/// HUDs show over its own.
+/// Sets the game states of the grenade picked as selected, and of the
+/// others as carried.
+fn select_grenade(state: &mut HudPreviewState) {
+    let Some(built) = &state.built else {
+        return;
+    };
+    for (index, grenade) in built.grenades.iter().enumerate() {
+        let selected = state.grenade == Some(index);
+        for (suffix, holds) in [("selected", selected), ("unselected", !selected)] {
+            let name = format!("{grenade} {suffix}");
+            if holds {
+                state.states.insert(name);
+            } else {
+                state.states.remove(&name);
+            }
+        }
+    }
+}
+
+/// The Weapons card: on a biped's page, what it holds in hand and on its
+/// back, whose HUDs show over its own; on any HUD with grenades, which one
+/// is selected.
 fn draw_weapons_card(ui: &mut Ui, state: &mut HudPreviewState) {
-    if state.unit.is_none() {
+    let grenades = state.built.as_ref().map_or(&[][..], |built| built.grenades.as_slice()).to_vec();
+    if state.unit.is_none() && grenades.is_empty() {
         return;
     }
-    let changed = state.weapons.iter().any(Option::is_some);
+    let changed = state.weapons.iter().any(Option::is_some) || state.grenade != Some(0);
+    let mut grenade_picked = false;
     let reset = draw_resettable_box(ui, "Weapons", "hud_preview_weapons", changed, |ui, part| {
         if part != BoxPart::Body {
             return;
         }
-        let listed: Option<Vec<&WeaponOption>> = match &state.weapon_list {
-            WeaponList::Listed(weapons) => Some(weapons.iter().collect()),
-            _ => None,
-        };
-        let mut wanted = false;
         let mut rows = CardRows::default();
-        let label_width = name_column_width(ui, WEAPON_SLOTS.map(|(label, _)| label), ui.available_width());
-        for (slot, (label, _)) in WEAPON_SLOTS.into_iter().enumerate() {
-            let pick = weapon_dropdown(
-                ui,
-                &mut rows,
-                label,
-                label_width,
-                ("hud_preview_weapon", label),
-                listed.as_deref(),
-                state.weapons[slot].as_deref(),
-            );
-            wanted |= pick.opened;
-            if let Some(choice) = pick.chosen {
-                state.weapons[slot] = choice.into_path();
-            }
+        let labels = WEAPON_SLOTS.map(|(label, _)| label).into_iter().chain(["Grenade"]);
+        let label_width = name_column_width(ui, labels, ui.available_width());
+        if state.unit.is_some() {
+            draw_weapon_rows(ui, &mut rows, label_width, state);
         }
-        if wanted && matches!(state.weapon_list, WeaponList::Unlisted) {
-            state.weapon_list = WeaponList::Wanted;
+        if !grenades.is_empty() {
+            rows.row(ui, |ui| {
+                name_cell(ui, "Grenade", label_width);
+                let shown = state.grenade.and_then(|index| grenades.get(index)).map_or("None", String::as_str);
+                egui::ComboBox::from_id_salt("hud_preview_grenade")
+                    .selected_text(title_case(shown))
+                    .width(ui.available_width().max(60.0))
+                    .show_ui(ui, |ui| {
+                        for (index, grenade) in grenades.iter().enumerate() {
+                            grenade_picked |= ui.selectable_value(&mut state.grenade, Some(index), title_case(grenade)).changed();
+                        }
+                        grenade_picked |= ui.selectable_value(&mut state.grenade, None, "None").changed();
+                    })
+                    .response
+                    .on_hover_text("The grenade the HUD shows as selected; the others show as carried.");
+            });
         }
     });
     if reset {
         state.weapons = [None, None];
+        state.grenade = Some(0);
+        grenade_picked = true;
+    }
+    if grenade_picked {
+        select_grenade(state);
+    }
+}
+
+/// "frag grenade" as a menu shows it: "Frag Grenade".
+fn title_case(name: &str) -> String {
+    name.split(' ')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The Weapons card's Primary and Backpack rows.
+fn draw_weapon_rows(ui: &mut Ui, rows: &mut CardRows, label_width: f32, state: &mut HudPreviewState) {
+    let listed: Option<Vec<&WeaponOption>> = match &state.weapon_list {
+        WeaponList::Listed(weapons) => Some(weapons.iter().collect()),
+        _ => None,
+    };
+    let mut wanted = false;
+    for (slot, (label, _)) in WEAPON_SLOTS.into_iter().enumerate() {
+        let pick = weapon_dropdown(
+            ui,
+            rows,
+            label,
+            label_width,
+            ("hud_preview_weapon", label),
+            listed.as_deref(),
+            state.weapons[slot].as_deref(),
+        );
+        wanted |= pick.opened;
+        if let Some(choice) = pick.chosen {
+            state.weapons[slot] = choice.into_path();
+        }
+    }
+    if wanted && matches!(state.weapon_list, WeaponList::Unlisted) {
+        state.weapon_list = WeaponList::Wanted;
     }
 }
 
@@ -479,6 +588,7 @@ fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
             });
         if picked != state.choice {
             (state.choice, state.skin, state.selected) = (picked, None, None);
+            state.boot_wanted = true;
         }
     }
     egui::ComboBox::from_id_salt("hud_preview_mode")
@@ -521,6 +631,12 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
                 ui.selectable_value(&mut state.look, look, label).on_hover_text(hint);
             }
             crate::app::browser::context_menu_separator(ui);
+            ui.label(RichText::new("Shape").strong().color(text_dark()));
+            ui.selectable_value(&mut state.curved, true, "Curved")
+                .on_hover_text("Bent through the HUD globals' curvature, as the game draws it.");
+            ui.selectable_value(&mut state.curved, false, "Flat")
+                .on_hover_text("Laid out on the virtual screen as authored, unbent, as Foundation shows it.");
+            crate::app::browser::context_menu_separator(ui);
             ui.label(RichText::new("Background Color").strong().color(text_dark()));
             for (background, label) in BACKGROUNDS {
                 ui.selectable_value(&mut state.background, background, label);
@@ -532,6 +648,13 @@ fn draw_view_menu(ui: &mut Ui, state: &mut HudPreviewState) {
             "Pose widgets by their animations at the game values set in Values, such as a crosshair's bloom. \
              Foundation shows them unanimated.",
         );
+        let replay = ui
+            .add_enabled(state.animate, egui::Button::new("Replay Boot-Up"))
+            .on_hover_text("Play the HUD's boot-up animations again, as when the preview opened.");
+        if replay.clicked() {
+            state.boot_wanted = true;
+            ui.close();
+        }
         crate::app::browser::context_menu_separator(ui);
         ui.label(RichText::new("Guides").strong().color(text_dark()));
         ui.baboon_checkbox(&mut state.title_safe, "Title Safe").on_hover_text(
@@ -577,7 +700,16 @@ fn write_texts(built: &mut Built, values: &Values) -> HashMap<(usize, usize), Wi
                 usize::from(letter.to_ascii_lowercase().saturating_sub(b'a')).min(5)
             });
             let value = super::scene::scalars(render, values.of(&widget.base))[output];
-            let string = built.text.string(input, *format, value);
+            // A count is written as the number it is, not as a share.
+            let counted = render.scalar_outputs[output]
+                .strip_prefix("external input ")
+                .and_then(|letter| widget.base.external_inputs.get(usize::from(letter.bytes().next()? == b'B')))
+                .is_some_and(|name| is_count(name));
+            let string = if counted && format.number {
+                format!("{}", value.round() as i64)
+            } else {
+                built.text.string(input, *format, value)
+            };
             let text = &built.text;
             let image = built
                 .written
@@ -597,6 +729,19 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     let built = state.built.as_ref()?;
     let response = ui.interact(rect, ui.scope_id().with("hud_preview_screen"), Sense::click());
     let theme = crate::app::model_preview::renderer::preview_background(ui.visuals());
+    // The boot-up plays once, then the HUD stands booted.
+    let now = ui.input(|input| input.time);
+    if std::mem::take(&mut state.boot_wanted) && state.animate {
+        state.boot_from = Some(now);
+    }
+    let boot = state.boot_from.map(|from| ((now - from) * 1000.0) as f32).filter(|at| *at < built.boot_length);
+    #[cfg(test)]
+    let boot = state.boot_held.or(boot);
+    if boot.is_some() {
+        ui.ctx().request_repaint();
+    } else {
+        state.boot_from = None;
+    }
     let sources = HudSources {
         hud: &built.hud,
         globals: &built.globals,
@@ -608,8 +753,9 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
         mode: state.mode,
         states: &state.states,
         values: &state.values,
-        animate: state.animate,
+        motion: Motion { animate: state.animate, boot },
         look: state.look,
+        curved: state.curved,
         background: state.background.color(theme),
     };
     let scene = Arc::new(build_scene(&sources, &settings));
@@ -634,10 +780,12 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, grid_line()), egui::StrokeKind::Inside);
     if state.title_safe {
         let safe = Rect::from_center_size(rect.center(), rect.size() * 0.9);
-        painter.rect_stroke(safe, 0.0, Stroke::new(1.0, hud_title_safe_guide()), egui::StrokeKind::Middle);
+        draw_guide(&painter, &scene, rect, safe, state.curved, hud_title_safe_guide());
     }
     if state.hud_area {
-        draw_hud_area(&painter, &scene, rect);
+        let [left, top, width, height] = safe_area([rect.width(), rect.height()], &scene.curvature);
+        let area = Rect::from_min_size(rect.min + Vec2::new(left, top), Vec2::new(width, height));
+        draw_guide(&painter, &scene, rect, area, state.curved, hud_area_guide());
     }
     let stroke_color = ui.visuals().selection.stroke.color;
     let mark = |index: usize, width: f32| {
@@ -663,24 +811,34 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     hovered.map(widget_of)
 }
 
-/// The virtual screen's edge as the game bends it onto the screen.
-fn draw_hud_area(painter: &egui::Painter, scene: &HudScene, rect: Rect) {
-    const STEPS: usize = 24;
-    let [width, height] = scene.curvature.virtual_size;
-    let screen = [rect.width(), rect.height()];
-    let corners = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
+/// A guide around `bounds`, a rectangle of the screen `rect`. Curved, it is
+/// that rectangle, as the bent HUD meets it. Flat, it is where its edges
+/// fall on the unbent layout (the curvature undone, so they bow out past a
+/// gently bent HUD): what a flat widget must keep inside to stay inside
+/// them once bent.
+fn draw_guide(painter: &egui::Painter, scene: &HudScene, rect: Rect, bounds: Rect, curved: bool, color: egui::Color32) {
+    const STEPS: usize = 32;
+    let stroke = Stroke::new(1.0, color);
+    if curved {
+        painter.rect_stroke(bounds, 0.0, stroke, egui::StrokeKind::Middle);
+        return;
+    }
+    let [left, top, width, height] = safe_area([rect.width(), rect.height()], &scene.curvature);
+    let (half_width, half_height) = (width * 0.5, height * 0.5);
+    let corners = [bounds.left_top(), bounds.right_top(), bounds.right_bottom(), bounds.left_bottom()];
     let mut points = Vec::with_capacity(4 * STEPS + 1);
     for side in 0..4 {
         let (from, to) = (corners[side], corners[(side + 1) % 4]);
         for step in 0..STEPS {
-            let t = step as f32 / STEPS as f32;
-            let point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-            let [x, y] = scene.project(point, screen, false);
-            points.push(rect.min + Vec2::new(x, y));
+            let at = from.lerp(to, step as f32 / STEPS as f32) - rect.min;
+            // The screen point as a share of the safe area, -1 to 1, back
+            // to where the unbent layout puts it.
+            let [x, y] = scene.unbend([(at.x - left) / half_width - 1.0, (at.y - top) / half_height - 1.0]);
+            points.push(rect.min + Vec2::new(left + half_width * (1.0 + x), top + half_height * (1.0 + y)));
         }
     }
     points.push(points[0]);
-    painter.add(egui::Shape::line(points, Stroke::new(1.0, hud_area_guide())));
+    painter.add(egui::Shape::line(points, stroke));
 }
 
 /// Quad `index`'s corners on the page.
@@ -763,7 +921,11 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
                 shown.on_hover_text(input.as_str());
             }
             ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(60.0);
-            let slider = egui::Slider::new(&mut value, 0.0..=1.0).fixed_decimals(2);
+            let slider = if is_count(input) {
+                egui::Slider::new(&mut value, 0.0..=MOST_GRENADES).step_by(1.0).fixed_decimals(0)
+            } else {
+                egui::Slider::new(&mut value, 0.0..=1.0).fixed_decimals(2)
+            };
             if plain_railed_slider(ui, slider, true, foundation_group_bg()).changed() {
                 values.0.insert(input.clone(), value);
             }

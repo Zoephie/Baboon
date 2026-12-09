@@ -153,10 +153,34 @@ pub(crate) struct Pose {
     pub(crate) rotation: f32,
     pub(crate) scale: [f32; 2],
     pub(crate) alpha: f32,
+    /// The part of the sprite it shows, where its animation picks one (see
+    /// [`super::read::Animation::texture`]).
+    pub(crate) texture: Option<[f32; 4]>,
 }
 
 impl Pose {
-    pub(crate) const REST: Self = Self { offset: [0.0, 0.0], rotation: 0.0, scale: [1.0, 1.0], alpha: 1.0 };
+    pub(crate) const REST: Self =
+        Self { offset: [0.0, 0.0], rotation: 0.0, scale: [1.0, 1.0], alpha: 1.0, texture: None };
+}
+
+/// How widgets move: by their active animations at the game values
+/// (`animate`, else unanimated, as Foundation lays them out), and with the
+/// HUD booting up `boot` milliseconds ago, or booted (`None`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Motion {
+    pub(crate) animate: bool,
+    pub(crate) boot: Option<f32>,
+}
+
+/// How long `hud` takes to boot up, in milliseconds: its longest boot
+/// animation.
+pub(crate) fn boot_length(hud: &HudDefinition) -> f32 {
+    hud.collections
+        .iter()
+        .flat_map(|collection| &collection.widgets)
+        .filter_map(|widget| widget.base.boot_animation.as_ref())
+        .map(duration)
+        .fold(0.0, f32::max)
 }
 
 /// The game values the preview is set to, by external input name; any
@@ -178,7 +202,20 @@ impl Values {
 /// What a game value reads when the preview has no game to ask: nothing
 /// targeted, no bloom, damage, heat or charge; ammo, health, shields and
 /// energy full.
+/// Whether an input is a count of things rather than a share from 0 to 1:
+/// a grenade count, which reads as the number of grenades.
+pub(crate) fn is_count(name: &str) -> bool {
+    name.ends_with("grenade count")
+}
+
+/// The most grenades a count's slider reaches.
+pub(crate) const MOST_GRENADES: f32 = 4.0;
+
 pub(crate) fn default_external(name: &str) -> f32 {
+    // A player starts with two of each grenade.
+    if is_count(name) {
+        return 2.0;
+    }
     const AT_REST: &[&str] = &[
         "zero", "autoaim", "error", "recent", "heat", "charge", "reload", "locking", "pickup",
         "distance", "timer", "elevation", "airstrike", "impulse", "camera",
@@ -221,6 +258,7 @@ fn duration(animation: &Animation) -> f32 {
         changes_until(&animation.rotation),
         changes_until(&animation.scale),
         changes_until(&animation.alpha),
+        changes_until(&animation.texture),
     ]
     .into_iter()
     .flatten()
@@ -231,6 +269,12 @@ fn duration(animation: &Animation) -> f32 {
 /// read as that share of the way through it (a crosshair's bloom from its
 /// first keyframes to its last); time and zero at the start.
 pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
+    pose_at(animation, externals, None)
+}
+
+/// [`pose`], or at `at` milliseconds into the animation when given (a boot
+/// animation playing).
+fn pose_at(animation: Option<&Animation>, externals: [f32; 2], at: Option<f32>) -> Pose {
     let Some(animation) = animation else {
         return Pose::REST;
     };
@@ -240,7 +284,15 @@ pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
         super::read::BOOTED => 1.0,
         _ => 0.0,
     };
-    let time = input.clamp(0.0, 1.0) * duration(animation);
+    // A boot animation stands at its last keyframes, even where they all
+    // share time 0 (the grenades' flash: hidden, hidden, then shown).
+    let time = if let Some(at) = at {
+        at
+    } else if animation.input == super::read::BOOTED {
+        f32::INFINITY
+    } else {
+        input.clamp(0.0, 1.0) * duration(animation)
+    };
     let lerp = |from: f32, to: f32, t: f32| from + (to - from) * t;
     let lerp2 = |from: [f32; 2], to: [f32; 2], t: f32| [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
     Pose {
@@ -248,6 +300,10 @@ pub(crate) fn pose(animation: Option<&Animation>, externals: [f32; 2]) -> Pose {
         rotation: sample(&animation.rotation, time, 0.0, lerp),
         scale: sample(&animation.scale, time, [1.0, 1.0], lerp2),
         alpha: sample(&animation.alpha, time, 1.0, lerp),
+        texture: (!animation.texture.is_empty()).then(|| {
+            let lerp4 = |from: [f32; 4], to: [f32; 4], t: f32| std::array::from_fn(|index| lerp(from[index], to[index], t));
+            sample(&animation.texture, time, [1.0, 1.0, 0.0, 0.0], lerp4)
+        }),
     }
 }
 
@@ -307,11 +363,12 @@ pub(crate) fn widget_transform(
             // A nudge from the centre that the widget's scale leaves alone
             // (and a mirror reflects).
             scale[axis] * size[axis] * 0.5 + origin * scale[axis].signum()
-        } else if axis == 1 {
-            // Height reaches the pivot only in proportion to the sprite's
-            // shape: a square sprite (a ring's quarter) turns about its
-            // corner, a flat one (the magnum's dashes, origins of 2) about a
-            // point a fraction of a pixel from its middle.
+        } else if axis == 1 && origin.abs() > 1.0 {
+            // An origin past the sprite's edge reaches it only in
+            // proportion to the sprite's shape: the magnum's flat dashes,
+            // origins of 2, turn about a point a fraction of a pixel from
+            // their middle. One on or inside the edge is the plain
+            // fraction, as the shield frame's top edge (-1) is.
             let flatness = (reach[1] / reach[0]).abs().min(1.0);
             scale[1] * (origin * flatness * 0.5 + 0.5) * size[1]
         } else {
@@ -332,6 +389,8 @@ pub(crate) struct LaidOut {
     pub(crate) widget: usize,
     pub(crate) transform: Affine,
     pub(crate) alpha: f32,
+    /// The part of its sprite it shows, when its animation picks one.
+    pub(crate) texture: Option<[f32; 4]>,
     pub(crate) sort_layer: i32,
 }
 
@@ -346,7 +405,7 @@ pub(crate) fn lay_out(
     curvature: &Curvature,
     states: &GameStates,
     values: &Values,
-    animate: bool,
+    motion: Motion,
     size_of: &dyn Fn(usize, usize) -> Option<[f32; 2]>,
 ) -> Vec<LaidOut> {
     let states = &with_mode(states, mode);
@@ -371,8 +430,22 @@ pub(crate) fn lay_out(
                 widget.base.sort_layer
             };
             let externals = values.of(&widget.base);
-            let animation = widget.base.active_animation.as_ref().filter(|_| animate);
-            let posed = pose(animation, externals);
+            // Booting, a widget plays its boot animation until it ends.
+            // Booted, it plays its active one; unanimated, it still rests
+            // where booting left it when it has no active one.
+            let booting = motion.boot.and_then(|at| {
+                let boot = widget.base.boot_animation.as_ref()?;
+                (at < duration(boot)).then_some((boot, at))
+            });
+            let posed = match booting {
+                Some((boot, at)) => pose_at(Some(boot), externals, Some(at)),
+                None => {
+                    let animation = widget.base.active_animation.as_ref().filter(|animation| {
+                        motion.animate || animation.input == super::read::BOOTED
+                    });
+                    pose(animation, externals)
+                }
+            };
             let mirrors: &[[bool; 2]] = match &widget.kind {
                 WidgetKind::Bitmap { mirror_horizontal: true, mirror_vertical: true, .. } => {
                     &[[false, false], [true, false], [false, true], [true, true]]
@@ -395,6 +468,7 @@ pub(crate) fn lay_out(
                         widget.base.active_animation.as_ref().is_some_and(|animation| animation.pixel_origin),
                     ),
                     alpha: posed.alpha,
+                    texture: posed.texture,
                     sort_layer,
                 });
             }
@@ -526,9 +600,9 @@ mod tests {
 
     /// A widget with its own corner anchor ignores its collection's, and
     /// its origin is its pivot: (1, 1) puts a square sprite's bottom-right
-    /// corner on the anchor, and mirroring swings it to the other side. A
-    /// flat sprite's height reaches its pivot only in proportion to its
-    /// shape.
+    /// corner on the anchor, and mirroring swings it to the other side. An
+    /// origin on a flat sprite's edge is its edge, as the shield frame's
+    /// is; one past it reaches only in proportion to the sprite's shape.
     #[test]
     fn a_widget_hangs_from_its_anchor_by_its_origin() {
         let curvature = Curvature::flat();
@@ -544,10 +618,14 @@ mod tests {
         // Its mirrored copy reflects its whole offset, its collection's too,
         // about the anchor.
         assert_eq!(at(&parented, [true, false]), [1263.0, 31.0, 1243.0, 51.0]);
-        // Twice as wide as tall: the pivot is a quarter of the height below
-        // the middle, not the whole half.
+        // Twice as wide as tall: an origin of 1 is still the bottom edge,
+        // but one of 2 is a quarter of the height below the middle, not
+        // one and a half heights.
         let flat = widget_transform(Some(&collection), Some(&widget), [20.0, 10.0], [false, false], &curvature, &Pose::REST, false);
-        assert_eq!(span(flat), [620.0, 352.5, 640.0, 362.5]);
+        assert_eq!(span(flat), [620.0, 350.0, 640.0, 360.0]);
+        let past = placement("center", [1.0, 2.0], [0.0, 0.0]);
+        let flat = widget_transform(Some(&collection), Some(&past), [20.0, 10.0], [false, false], &curvature, &Pose::REST, false);
+        assert_eq!(span(flat), [620.0, 350.0, 640.0, 360.0]);
     }
 
     /// A crosshair piece hung by its right edge left of the centre, turned
@@ -611,8 +689,20 @@ mod tests {
         // A boot animation is read at its end, the HUD booted.
         let booted = Animation { input: super::super::read::BOOTED.to_owned(), ..held };
         assert_eq!(pose(Some(&booted), [0.0, 0.0]).alpha, 1.0);
+        let flash = Animation { alpha: vec![(0.0, 0.0), (0.0, 0.0), (0.0, 1.0)], ..booted };
+        // The compass slides a 39% window along its strip as the camera
+        // turns: halfway round, the window starts halfway along.
+        let compass = Animation {
+            input: "extern 1".to_owned(),
+            texture: vec![(0.0, [0.39, 0.9, 0.0, 0.0]), (1000.0, [0.39, 0.9, 1.0, 0.0])],
+            ..Animation::default()
+        };
+        assert_eq!(pose(Some(&compass), [0.5, 0.0]).texture, Some([0.39, 0.9, 0.5, 0.0]));
+        assert_eq!(pose(None, [0.5, 0.0]).texture, None);
+        assert_eq!(pose(Some(&flash), [0.0, 0.0]).alpha, 1.0);
         assert_eq!(default_external("weapon barrel error scale"), 0.0);
         assert_eq!(default_external("weapon ammo loaded"), 1.0);
+        assert_eq!(default_external("frag grenade count"), 2.0);
     }
 
     /// Fullscreen wide's safe area: 7% in from each side and 6.5% from the

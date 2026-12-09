@@ -83,7 +83,7 @@ fn dump_hud_tag() {
             let pad = "  ".repeat(depth);
             if let Some(block) = field.as_block() {
                 eprintln!("{pad}{} [{}]", field.name(), block.len());
-                for index in 0..block.len().min(3) {
+                for index in 0..block.len().min(6) {
                     eprintln!("{pad}  #{index}");
                     if let Some(element) = block.element(index) {
                         walk(element, depth + 2, budget);
@@ -98,6 +98,12 @@ fn dump_hud_tag() {
         }
     }
     let mut budget = 1500;
+    // `HUD_DUMP_COLLECTION=<n>`: only that widget collection, whole.
+    if let Some(index) = std::env::var("HUD_DUMP_COLLECTION").ok().and_then(|index| index.parse().ok()) {
+        let collections = tag.root().field("widget collections").and_then(|field| field.as_block()).unwrap();
+        walk(collections.element(index).unwrap(), 0, &mut budget);
+        return;
+    }
     walk(tag.root(), 0, &mut budget);
 }
 
@@ -148,7 +154,7 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
         .filter(|widget| !widget.base.placements.is_empty())
         .count();
     assert!(placed > 0);
-    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), false, &|_, _| Some([32.0, 32.0]));
+    let quads = lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), super::layout::Motion { animate: false, boot: None }, &|_, _| Some([32.0, 32.0]));
     // The crosshair's five and the ammo area's three, the rest waiting on
     // ammo, a backpack or a zoom.
     assert_eq!(quads.len(), 11);
@@ -170,6 +176,34 @@ fn the_assault_rifle_hud_reads_and_lays_out() {
     assert_eq!(icon.size, [135.0, 44.0]);
     assert!(text.image(8, "600").is_some_and(|number| number.size[1] > 20.0));
     assert!(hud.conditions().iter().any(|name| name == "weapon is backpacked"));
+}
+
+/// The Spartan's grenade collection draws once per grenade in the game
+/// globals, frag then plasma, each naming its grenade and showing its own
+/// schematic.
+#[test]
+fn grenades_draw_once_per_grenade() {
+    use super::read::{WidgetKind, read_hud_definition};
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let reader = TagReader::new(&source);
+    let tag = reader.load(r"ui\chud\spartan", "chud_definition", *b"chdt").unwrap();
+    let mut hud = read_hud_definition(&reader, &tag);
+    let grenades = super::sources::grenade_names(&reader);
+    assert_eq!(grenades, ["frag grenade", "plasma grenade"]);
+    hud.repeat_grenades(&grenades);
+    let copies: Vec<_> = hud.collections.iter().filter(|collection| collection.base.name == "grenades").collect();
+    assert_eq!(copies.len(), 2);
+    let sequences = copies.iter().map(|copy| match &copy.widgets[0].kind {
+        WidgetKind::Bitmap { sequence, .. } => *sequence,
+        WidgetKind::Text { .. } => usize::MAX,
+    });
+    assert_eq!(sequences.collect::<Vec<_>>(), [0, 1]);
+    let conditions = hud.conditions();
+    assert!(conditions.iter().any(|name| name == "plasma grenade selected"));
+    assert!(!conditions.iter().any(|name| name.contains("<grenade>")));
 }
 
 /// Each kind of object names its HUDs: a player biped through the globals'
@@ -202,4 +236,38 @@ fn objects_name_their_huds() {
         huds(r"objects\vehicles\human\warthog\warthog", "vehicle", *b"vehi"),
         [("Driver Seat".to_owned(), r"ui\chud\v_driver".to_owned(), 0)]
     );
+}
+
+/// The Spartan's boot-up: its wipes and grid cover the screen partway
+/// through it, and rest hidden (faded out or slid off the screen) once it
+/// is over, whether or not the HUD's animations play.
+#[test]
+fn the_boot_up_plays_then_rests_hidden() {
+    use super::layout::{Motion, default_states, lay_out};
+    use super::read::{ScreenMode, read_hud_definition, read_hud_globals};
+    use crate::app::model_preview::load::TagReader;
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let reader = TagReader::new(&source);
+    let tag = reader.load(r"ui\chud\spartan", "chud_definition", *b"chdt").unwrap();
+    let hud = read_hud_definition(&reader, &tag);
+    let curvature = read_hud_globals(&reader, 0).curvature(ScreenMode::FullscreenWide);
+    assert!(super::layout::boot_length(&hud) > 1000.0);
+    let boot_alpha = |motion: Motion| {
+        lay_out(&hud, ScreenMode::FullscreenWide, &curvature, &default_states(), &super::layout::Values::default(), motion, &|_, _| Some([32.0, 32.0]))
+            .into_iter()
+            .filter(|quad| hud.collections[quad.collection].base.name == "boot_sequence")
+            // Slid off the screen counts as hidden: the wipes end 400
+            // pixels away.
+            .filter(|quad| {
+                let [x, y] = quad.transform.apply([0.5, 0.5]);
+                (0.0..=1280.0).contains(&x) && (0.0..=720.0).contains(&y)
+            })
+            .map(|quad| quad.alpha)
+            .fold(0.0, f32::max)
+    };
+    assert!(boot_alpha(Motion { animate: true, boot: Some(300.0) }) > 0.0);
+    assert_eq!(boot_alpha(Motion { animate: true, boot: None }), 0.0);
+    assert_eq!(boot_alpha(Motion { animate: false, boot: None }), 0.0);
 }

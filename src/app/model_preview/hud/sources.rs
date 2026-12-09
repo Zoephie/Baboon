@@ -76,6 +76,23 @@ pub(crate) fn object_huds(reader: &TagReader, tag: &TagFile, tag_path: &str) -> 
     choices
 }
 
+/// The grenades the game globals list, by name ("frag grenade"), in their
+/// order: the order a HUD's grenade collection is drawn in.
+pub(crate) fn grenade_names(reader: &TagReader) -> Vec<String> {
+    let Ok(globals) = reader.load(GAME_GLOBALS_PATH, "globals", *b"matg") else {
+        return Vec::new();
+    };
+    elements(globals.root(), "grenades")
+        .into_iter()
+        .enumerate()
+        .map(|(index, grenade)| {
+            ref_path(grenade, "equipment")
+                .and_then(|path| path.rsplit('\\').next().map(|name| name.replace('_', " ")))
+                .unwrap_or_else(|| format!("grenade {}", index + 1))
+        })
+        .collect()
+}
+
 /// A weapon's own HUD, its `chud interface`.
 pub(crate) fn weapon_hud(weapon: &TagFile) -> Option<String> {
     ref_path(holder_of(weapon.root(), "chud interface")?, "chud interface")
