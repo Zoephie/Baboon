@@ -21,6 +21,7 @@ pub mod light_shadows;
 pub mod lights;
 pub mod materials;
 pub mod object_frame;
+pub mod object_imposters;
 pub mod objects;
 pub mod patchy_fog;
 pub mod shaders;

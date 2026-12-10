@@ -17,7 +17,7 @@ pub(crate) use playback::*;
 mod skinning;
 pub(in crate::app::model_preview) use skinning::*;
 mod decode;
-pub(in crate::app::model_preview) use decode::decode_held_animation;
+pub(in crate::app::model_preview) use decode::{RestOverlay, decode_held_animation, decode_overlays_at_rest};
 mod graph;
 pub(in crate::app::model_preview) use graph::list_model_animations;
 #[cfg(test)]

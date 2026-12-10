@@ -1,0 +1,910 @@
+//! Halo 4's object imposters on the wgpu renderer (G-H4g; 2-h4-placed §12):
+//! the low `imposter_model` an object's `.model` names, drawn in its
+//! model's place past the imposter render distance, the hand-over between
+//! the two a 16-level stencil stipple.
+//!
+//! # The rules (engine `blam_sim::objects::object_lod_halo4`)
+//!
+//! `model_postprocess_lod` (M `0x1401E0A80`) fills the `.model`'s unset
+//! distances from the runtime radius (half the diagonal of the render
+//! model's `compression info[0]` position bounds) and clears the `imposter
+//! model` unless the `impo` has a mesh with vertices and indices and its
+//! regions, permutations and mesh indices equal the render model's
+//! ([`impo_matches`]). `compute_lod_and_alpha` (M `0x140657DB0`) gives each
+//! object per view a model and an imposter alpha from its LOD distance
+//! `max(0, |centre − camera| − radius) × S`.
+//!
+//! # The draw (`c_imposter_renderer::render` M `0x1408A2900`, read this round)
+//!
+//! Pass 7 (stage 5, after the instance imposters, "object imposters"): cull
+//! mode 2 (back), colour write 15, z mode 0 (tested and written), stencil
+//! mode 9, explicit 116 (`explicit_shaders\imposters\render_imposter`)
+//! vertex type 27 (`s_object_imposter_vertex`) entry 0 (`_default`'s
+//! `object_imposter` pass; entry 1, `albedo`, only for pass 2). Per object
+//! (`s_render_type_imposter::render_object` M `0x1408F54E0`, drawn when the
+//! imposter byte ≠ 0; `sub_1408F5620`):
+//! `setup_per_object_render_state(.., imposter 1, value 160)` (the object's
+//! lighting, and `rasterizer_stipple_set_fade_byte`: mode 20 at `0xA0 | (255
+//! − imposter byte) >> 4`, [`imposter_reference`]), `0x5E0000` = `1 −
+//! byte/255` (`k_ps_imposter_blend_alpha`, read only by `albedo`),
+//! `0x5E0001` = (`impo.brightness adjustment` + 1, 0, 0, 0)
+//! (`k_ps_imposter_adjustment_constants`: `sub_1408A3560`); then per region
+//! with a mesh count, the `impo` mesh at the region's mesh index, part 0,
+//! rigid when the `impo` has at most one node map. The pixel stage writes
+//! `PackRGBk` of the lit colour into the albedo and the normal into the
+//! normal target, and mode 9's 0xA0 sets bit 7, so stage 12's composite
+//! moves it into the light (as the instance imposters, `super::imposters`).
+//!
+//! # The vertex
+//!
+//! Position (model space, decompressed here: the compression constants are
+//! the identity; `w` the node index ÷ 255), normal, and the `raw imposter
+//! data` BRDF: diffuse (TEXCOORD1), ambient (2), specular and shininess (3),
+//! the change colour tints of the diffuse and the specular (4, 5). The
+//! vertex stage squares every colour, so each is stored as its square root
+//! `[inferred]`: the type-27 buffer builder was not found in M (the tag's
+//! diffuse equals its raw vertex colour, the colour the imposter shows);
+//! shininess is stored as is (the pixel stage multiplies it by 100) and
+//! the tints in their `(red, green, blue, alpha)` order `[inferred]`.
+//!
+//! # Here
+//!
+//! - The model's alpha becomes each model instance's [`FadeRange`]
+//!   ([`model_fade`]), the culled set's weight: 0 is not drawn. The model is
+//!   drawn whole where it shows `[deviation, named]`: its stipple (mode 16
+//!   at the object's own reference) needs a reference per object on
+//!   materials its objects share. The imposter takes its own reference per
+//!   view (one material each), so its half of the dissolve is the game's.
+//! - Policy `never` is drawn as no imposter (the model through the band it
+//!   would stipple out alone); LOD scale `S` and the throttle are 1 (as the
+//!   instance imposters'); the distance is to the model instance's sphere
+//!   (mesh bounds), not the object's. The frustum stands in for the
+//!   visibility of the object.
+//! - The object's pose is its bind pose (as the model's): every node is the
+//!   object's transform, so skinned and rigid imposters draw alike.
+//!
+//! A still view holds one moment: nothing here reads time.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use blam_sim::objects::object_lod_halo4::{EPSILON, Halo4ImposterPolicy, Halo4ModelLod, Halo4ModelLodFields, halo4_lod_distance, halo4_model_bounding_radius};
+use blam_tags::{TagFieldData, TagFile};
+
+use super::decorators::{h4_stencil_mode, share_slot_samplers, translated_pass};
+use super::level_frame::{ALBEDO_TARGET, NORMAL_TARGET};
+use super::materials::H4LevelGlobals;
+use super::shaders::H4Shaders;
+use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::h4::lighting::h4_frame_value;
+use crate::app::model_preview::h4::materials::shaders::{ExplicitStage, h4_explicit_path};
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, node_rows, write_member};
+use crate::app::model_preview::next::games::reach::imposters::{IMPOSTER_SELECT, IMPOSTER_STENCIL_REFERENCE, IMPOSTER_TAGS};
+use crate::app::model_preview::next::gpu::{CullKey, PassState, ShaderId};
+use crate::app::model_preview::next::scene::bounds::{Aabb, BoundingSphere, SphereTest, sphere_test};
+use crate::app::model_preview::next::scene::instance::DistanceFade;
+use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::{
+    EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VisibleSet,
+};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
+use crate::core::shader_interface::WgpuInterface;
+use crate::core::source::TagSource;
+
+/// The object imposter stage's entry.
+pub const H4_OBJECT_IMPOSTER: EntryName = EntryName("halo4_object_imposter");
+
+/// `render_imposter`'s place in `rasterizer_globals.explicit shaders`.
+pub const OBJECT_IMPOSTER_EXPLICIT: usize = 116;
+
+/// The pass every `render_imposter` technique draws on.
+pub const OBJECT_IMPOSTER_PASS: &str = "object_imposter";
+
+/// The stage's name in the frame.
+pub const OBJECT_IMPOSTER_STAGE: &str = "object imposters";
+
+/// `s_object_imposter_vertex` as uploaded: semantic, format, offset.
+pub const OBJECT_IMPOSTER_ATTRIBUTES: [(&str, VertexFormat, u32); 7] = [
+    ("POSITION0", VertexFormat::Float32x4, 0),
+    ("NORMAL0", VertexFormat::Float32x3, 16),
+    ("TEXCOORD1", VertexFormat::Float32x3, 28),
+    ("TEXCOORD2", VertexFormat::Float32x3, 40),
+    ("TEXCOORD3", VertexFormat::Float32x4, 52),
+    ("TEXCOORD4", VertexFormat::Float32x4, 68),
+    ("TEXCOORD5", VertexFormat::Float32x4, 84),
+];
+
+/// Bytes of one [`ObjectImposterVertex`] record.
+pub const OBJECT_IMPOSTER_STRIDE: u32 = 100;
+
+/// The object imposter vertex layout, at the translator's locations; why
+/// not when a semantic has none.
+pub fn object_imposter_layout() -> Result<VertexLayout, String> {
+    let mut attributes = Vec::with_capacity(OBJECT_IMPOSTER_ATTRIBUTES.len());
+    for (semantic, format, offset) in OBJECT_IMPOSTER_ATTRIBUTES {
+        let location = crate::core::hlsl::wgpu::attribute_location(semantic).ok_or_else(|| format!("the object imposter vertex's {semantic} is not in the translator's attribute table"))?;
+        attributes.push(VertexAttribute { location, format, offset });
+    }
+    Ok(VertexLayout { stride: OBJECT_IMPOSTER_STRIDE, attributes })
+}
+
+/// One object imposter vertex as the tag holds it (module doc).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ObjectImposterVertex {
+    pub position: [f32; 3],
+    pub node: u8,
+    pub normal: [f32; 3],
+    pub diffuse: [f32; 3],
+    pub ambient: [f32; 3],
+    pub specular: [f32; 3],
+    pub shininess: f32,
+    /// `(red, green, blue, alpha)` of `change color tint of diffuse`.
+    pub change_diffuse: [f32; 4],
+    pub change_specular: [f32; 4],
+}
+
+/// The square root the vertex stage squares back (module doc).
+fn root(v: f32) -> f32 {
+    v.max(0.0).sqrt()
+}
+
+/// `vertices` in [`OBJECT_IMPOSTER_ATTRIBUTES`]' records.
+pub fn object_imposter_vertices(vertices: &[ObjectImposterVertex]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * OBJECT_IMPOSTER_STRIDE as usize);
+    for v in vertices {
+        let mut put = |x: f32| bytes.extend_from_slice(&x.to_le_bytes());
+        let [x, y, z] = v.position;
+        for value in [x, y, z, f32::from(v.node) / 255.0] {
+            put(value);
+        }
+        v.normal.iter().for_each(|&c| put(c));
+        v.diffuse.iter().for_each(|&c| put(root(c)));
+        v.ambient.iter().for_each(|&c| put(root(c)));
+        v.specular.iter().for_each(|&c| put(root(c)));
+        put(v.shininess);
+        v.change_diffuse.iter().for_each(|&c| put(root(c)));
+        v.change_specular.iter().for_each(|&c| put(root(c)));
+    }
+    bytes
+}
+
+/// The mode 20 reference an imposter draws at for its alpha
+/// (`rasterizer_stipple_set_fade_byte(255 − byte, 160, 1)`: `0xA0 | α >>
+/// 4`, the byte `α × 255` truncated). A pixel is kept where the reference's
+/// low nibble is at most its stipple value: a whole imposter (byte 255)
+/// passes everywhere.
+pub fn imposter_reference(alpha: f32) -> u32 {
+    let byte = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+    IMPOSTER_STENCIL_REFERENCE | ((255 - byte) >> 4)
+}
+
+/// The state the object imposters draw in: back faces culled, depth
+/// tested and written, stencil mode 20 (the stipple; its write mask still
+/// stamps bits 4–7 with 0xA, so bit 7 marks the composite as mode 9's
+/// does), both targets written.
+pub fn object_imposter_state() -> PassState {
+    PassState {
+        depth_write: true,
+        cull: CullKey::BACK,
+        stencil: h4_stencil_mode(20),
+        write_mask: [wgpu::ColorWrites::ALL.bits() as u8, wgpu::ColorWrites::ALL.bits() as u8, 0, 0],
+        ..PassState::default()
+    }
+}
+
+/// A model instance's fade (its alpha the model's of `compute_lod_and_alpha`
+/// at throttle 1 and `S` 1, the distance to a sphere of radius `radius`):
+/// past the imposter render distance when `imposter` (the imposter is
+/// drawn), else from begin to disappear; never for policy `always` with an
+/// imposter.
+pub fn model_fade(lod: &Halo4ModelLod, imposter: bool, radius: f32) -> FadeRange {
+    let swaps = imposter && lod.has_imposter && lod.policy != Halo4ImposterPolicy::Never;
+    let linear = |begin: f32, disappear: f32| FadeRange { distance: Some(DistanceFade::Linear { begin: begin + radius, disappear: disappear + radius }), ..FadeRange::default() };
+    if swaps && lod.policy == Halo4ImposterPolicy::Always {
+        // `d ≥ disappear` everywhere: the model is never drawn.
+        return FadeRange { distance: Some(DistanceFade::Linear { begin: -1.0, disappear: 0.0 }), ..FadeRange::default() };
+    }
+    if swaps {
+        // fade(dd, imposter render, 1, 2): w = min(D, 2) + ε, 0 from D; past
+        // begin the model is 0 whatever the fade.
+        let end = lod.imposter_render;
+        let w = end.min(2.0) + EPSILON;
+        if lod.begin_fade < end {
+            let cut = lod.begin_fade.max(0.0);
+            return linear(cut.min(end - w).min(cut - 1e-3), cut);
+        }
+        return linear(end - w, end);
+    }
+    // fade(dd, disappear, (D − B)/D, D − B): w = D − B + ε.
+    let w = (lod.disappear - lod.begin_fade) + EPSILON;
+    linear(lod.disappear - w, lod.disappear)
+}
+
+/// Whether the `impo`'s regions and permutations lie as the render
+/// model's, with equal mesh indices (`model_postprocess_lod`): each list
+/// holds per region its permutations' `(mesh index, mesh count)`.
+pub fn impo_matches(render: &[Vec<(i64, i64)>], impo: &[Vec<(i64, i64)>]) -> bool {
+    render.len() == impo.len() && render.iter().zip(impo).all(|(r, i)| r.len() == i.len() && r.iter().zip(i).all(|(a, b)| a.0 == b.0))
+}
+
+/// Each region's permutations' `(mesh index, mesh count)` of a geometry's
+/// owner (`regions` of a `render_model` or an `impo`).
+pub fn region_meshes(tag: &TagFile) -> Vec<Vec<(i64, i64)>> {
+    elements(tag.root(), "regions")
+        .into_iter()
+        .map(|region| {
+            elements(region, "permutations")
+                .into_iter()
+                .map(|p| (p.read_int_any("mesh index").map_or(-1, |v| v as i64), p.read_int_any("mesh count").map_or(0, |v| v as i64)))
+                .collect()
+        })
+        .collect()
+}
+
+/// A `.model`'s LOD inputs: the distances, the radius from its render
+/// model, the policy, its `imposter model` path.
+#[derive(Debug, Clone, Default)]
+pub struct H4ModelLodRead {
+    pub fields: Halo4ModelLodFields,
+    pub radius: f32,
+    pub policy: Halo4ImposterPolicy,
+    pub imposter: Option<String>,
+}
+
+/// `model`'s LOD inputs (`render` its render model, for the radius).
+pub fn read_model_lod(model: &TagFile, render: Option<&TagFile>) -> H4ModelLodRead {
+    let m = model.root();
+    let real = |name: &str| m.read_real(name).unwrap_or(0.0);
+    let fields = Halo4ModelLodFields {
+        begin_fade: real("begin fade distance"),
+        disappear: real("disappear distance"),
+        shadow_fade: real("shadow fade distance"),
+        imposter_render: real("imposter render distance"),
+        instance_disappear: real("instance disappear distance"),
+        midrange_detail: real("midrange detail disappear distance"),
+        close_detail: real("close detail disappear distance"),
+        tessellation_max: real("tessellation max draw distance"),
+    };
+    // By the option's name (the policy enum's `default` / `never` / `always`).
+    let policy = match m.read_enum_option("imposter policy").as_deref() {
+        Some("never") => Halo4ImposterPolicy::Never,
+        Some("always") => Halo4ImposterPolicy::Always,
+        _ => Halo4ImposterPolicy::Default,
+    };
+    let radius = render.map_or(0.0, |render| {
+        let b = blam_tags::geometry::read_compression_bounds_at_path(&render.root(), "render geometry", 0);
+        halo4_model_bounding_radius([b.px_min, b.px_max, b.py_min, b.py_max, b.pz_min, b.pz_max])
+    });
+    let imposter = m.read_tag_ref_with_group("imposter model").map(|(_, path)| path.trim().to_owned()).filter(|path| !path.is_empty());
+    H4ModelLodRead { fields, radius, policy, imposter }
+}
+
+/// An `impo`'s geometry as the imposter draws it: one record list, and per
+/// region per permutation the index span of its mesh's part 0 (`None`
+/// where the permutation has no mesh).
+#[derive(Debug, Clone)]
+pub struct ImposterGeometry {
+    pub vertices: Arc<[u8]>,
+    pub indices: Arc<[u32]>,
+    pub spans: Vec<Vec<Option<(u32, u32)>>>,
+    pub bounds: Aabb,
+    /// At most one node map: `vs_render_rigid_imposter`.
+    pub rigid: bool,
+    /// `brightness adjustment` + 1.
+    pub brightness: f32,
+}
+
+fn color(element: &blam_tags::TagStruct<'_>, name: &str) -> [f32; 3] {
+    match element.field(name).and_then(|f| f.value()) {
+        Some(TagFieldData::RealRgbColor(c)) => [c.red, c.green, c.blue],
+        _ => [0.0; 3],
+    }
+}
+
+fn argb(element: &blam_tags::TagStruct<'_>, name: &str) -> [f32; 4] {
+    match element.field(name).and_then(|f| f.value()) {
+        Some(TagFieldData::RealArgbColor(c)) => [c.red, c.green, c.blue, c.alpha],
+        _ => [0.0; 4],
+    }
+}
+
+/// `impo`'s geometry (module doc): each mesh's vertices with its `raw
+/// imposter data`, each permutation's mesh's part 0. Why not when no
+/// permutation has a mesh with vertices and indices (the postprocess's
+/// "all vertex or index buffers … are empty").
+pub fn read_imposter_geometry(impo: &TagFile) -> Result<ImposterGeometry, String> {
+    let root = impo.root();
+    let meshes = blam_tags::render_model::extract_render_geometry_meshes_at(&root, "geometry").map_err(|error| error.to_string())?;
+    let raw = crate::app::model_preview::common::fields::elements_at(root, "geometry/per mesh temporary");
+    let mut records: Vec<ObjectImposterVertex> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    // Per mesh: its part 0's span in `indices`.
+    let mut mesh_spans: Vec<Option<(u32, u32)>> = Vec::with_capacity(meshes.len());
+    let mut bounds = Aabb::EMPTY;
+    for (index, mesh) in meshes.iter().enumerate() {
+        let part = mesh.parts.first();
+        let brdf = raw.get(index).map(|m| elements(*m, "raw imposter data")).unwrap_or_default();
+        let (Some(part), false) = (part, mesh.vertices.is_empty()) else {
+            mesh_spans.push(None);
+            continue;
+        };
+        let base = records.len() as u32;
+        for (v, vertex) in mesh.vertices.iter().enumerate() {
+            let position = [vertex.position.x, vertex.position.y, vertex.position.z];
+            bounds = bounds.union(Aabb { min: position, max: position });
+            let mut record = ObjectImposterVertex { position, node: vertex.node_indices[0], normal: [vertex.normal.i, vertex.normal.j, vertex.normal.k], ..ObjectImposterVertex::default() };
+            if let Some(b) = brdf.get(v) {
+                record.diffuse = color(b, "diffuse");
+                record.ambient = color(b, "ambient");
+                record.specular = color(b, "specular");
+                record.shininess = b.read_real("shininess").unwrap_or(0.0);
+                record.change_diffuse = argb(b, "change color tint of diffuse");
+                record.change_specular = argb(b, "change color tint of specular");
+            }
+            records.push(record);
+        }
+        let start = indices.len() as u32;
+        let range = (part.index_start as usize).min(mesh.indices.len())..((part.index_start + part.index_count) as usize).min(mesh.indices.len());
+        let count = mesh.vertices.len() as u32;
+        for triangle in mesh.indices[range].chunks_exact(3) {
+            if triangle.iter().all(|&i| i < count) && triangle[0] != triangle[1] && triangle[1] != triangle[2] && triangle[0] != triangle[2] {
+                indices.extend(triangle.iter().map(|&i| base + i));
+            }
+        }
+        let added = indices.len() as u32 - start;
+        mesh_spans.push((added > 0).then_some((start, added)));
+    }
+    let spans: Vec<Vec<Option<(u32, u32)>>> = region_meshes(impo)
+        .into_iter()
+        .map(|permutations| {
+            permutations
+                .into_iter()
+                .map(|(mesh, count)| if count > 0 { usize::try_from(mesh).ok().and_then(|m| mesh_spans.get(m).copied().flatten()) } else { None })
+                .collect()
+        })
+        .collect();
+    if !spans.iter().flatten().any(Option::is_some) {
+        return Err("all vertex or index buffers are empty".to_owned());
+    }
+    Ok(ImposterGeometry {
+        vertices: Arc::from(object_imposter_vertices(&records)),
+        indices: Arc::from(indices),
+        spans,
+        bounds,
+        rigid: elements(root, "node maps").len() <= 1,
+        brightness: root.read_real("brightness adjustment").unwrap_or(0.0) + 1.0,
+    })
+}
+
+/// One object's imposter material: the pass, its brightness, change
+/// colours and node rule, the lighting of its object's draws, and its
+/// stipple reference (set per view).
+pub struct H4ObjectImposterMaterial {
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+    stages: Arc<[ShaderStage]>,
+    brightness: f32,
+    rigid: bool,
+    change_colors: [[f32; 3]; 4],
+    lighting: Arc<dyn H4LevelGlobals>,
+    reference: Arc<AtomicU32>,
+}
+
+impl H4ObjectImposterMaterial {
+    fn value(&self, name: &str, view: &View, instance: Option<&Instance>, count: usize) -> Option<MemberValue> {
+        let floats = |v: [f32; 4]| Some(MemberValue::Value(Gen3Value::Floats(v)));
+        match name {
+            "vs_view_view_projection_matrix" => {
+                let vp = view.view_projection();
+                return Some(MemberValue::Matrix(std::array::from_fn(|i| vp[i / 4][i % 4])));
+            }
+            "vs_view_camera_position" | "ps_camera_position" => {
+                let [x, y, z] = view.position;
+                return floats([x, y, z, 0.0]);
+            }
+            "vs_view_camera_backward" => {
+                let [x, y, z] = view.forward;
+                return floats([-x, -y, -z, 0.0]);
+            }
+            "vs_mesh_position_compression_scale" => return floats([1.0, 1.0, 1.0, 0.0]),
+            "vs_mesh_position_compression_offset" => return floats([0.0; 4]),
+            "vs_model_skinning_matrices" => return Some(MemberValue::Value(Gen3Value::FloatArray(node_rows(count, &[], instance.map(|i| &i.transform))))),
+            "vs_render_rigid_imposter" => return Some(MemberValue::Value(Gen3Value::Integer(i32::from(self.rigid)))),
+            "ps_material_object_parameters" => return Some(MemberValue::Value(Gen3Value::FloatArray(self.change_colors.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect()))),
+            name if name.contains("imposter_adjustment_constants") => return floats([self.brightness, 0.0, 0.0, 0.0]),
+            _ => {}
+        }
+        self.lighting.global(name, view, instance).or_else(|| h4_frame_value(name)).map(MemberValue::Value)
+    }
+}
+
+impl MaterialPasses for H4ObjectImposterMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == H4_OBJECT_IMPOSTER).then(|| self.pass.clone())
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    /// The level's textures where it has them (the shadow mask), white for
+    /// the rest (`k_ps_texture_vmf_diffuse`, `k_ps_texture_cloud`).
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let _ = entry;
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let mut bindings: Vec<_> = self.interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        let textures = bindings.iter().map(|binding| self.lighting.texture(&binding.name, instance).unwrap_or_else(|| constant_texture(binding.kind, [255; 4]))).collect();
+        share_slot_samplers(&bindings, textures)
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = entry;
+        let Some(block) = self.interface.block.as_ref() else { return Vec::new() };
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let mut bytes = vec![0u8; block.size as usize];
+        for member in &block.members {
+            if let Some(value) = self.value(&member.name, draw.view, instance, member.count as usize) {
+                write_member(&mut bytes, member, &value);
+            }
+        }
+        bytes
+    }
+
+    fn stencil_reference(&self, entry: EntryName) -> Option<u32> {
+        (entry == H4_OBJECT_IMPOSTER).then(|| self.reference.load(Ordering::Relaxed))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+/// Explicit 116's `technique` on its `object_imposter` pass, translated and
+/// patched, on the object imposter layout in the imposter state; the
+/// vertex stage's path (so a gate can name the file).
+pub fn h4_object_imposter_pass(shaders: &mut H4Shaders, source: &TagSource, technique: &str) -> Result<(PassRef, Arc<WgpuInterface>, Vec<ShaderStage>, String), String> {
+    let layout = object_imposter_layout()?;
+    let reader = TagReader::new(source);
+    let vertex_path = h4_explicit_path(&reader, OBJECT_IMPOSTER_EXPLICIT, ExplicitStage::Vertex)?;
+    let pixel_path = h4_explicit_path(&reader, OBJECT_IMPOSTER_EXPLICIT, ExplicitStage::Pixel)?;
+    let (stages, vertex, fragment, interface) =
+        translated_pass(shaders, &vertex_path, &pixel_path, technique, (OBJECT_IMPOSTER_PASS, OBJECT_IMPOSTER_PASS), &[], &|_| 0, "halo4 object imposter")?;
+    let pass = PassRef { vertex, fragment: Some(fragment), layout: layout.id(), interface: Some(interface.clone()), state: object_imposter_state() };
+    Ok((pass, interface, stages, vertex_path))
+}
+
+/// One object with an imposter drawn.
+#[derive(Debug, Clone)]
+pub struct H4ObjectImposterEntry {
+    /// `Halo3LevelObjects::objects` index.
+    pub object: u32,
+    /// The imposter's scene instance.
+    pub scene: u32,
+    /// The model's scene instances.
+    pub model_instances: Vec<u32>,
+    /// The model's first instance's sphere (the LOD distance's).
+    pub sphere: BoundingSphere,
+    pub lod: Halo4ModelLod,
+    reference: Arc<AtomicU32>,
+}
+
+impl H4ObjectImposterEntry {
+    /// The model's and the imposter's alpha from `eye` (`S` and the
+    /// throttle 1).
+    pub fn alphas(&self, eye: [f32; 3]) -> (f32, f32) {
+        self.lod.alphas(halo4_lod_distance(self.sphere.center, self.sphere.radius, eye, 1.0), 1.0)
+    }
+
+    /// Its stipple reference now.
+    pub fn reference(&self) -> u32 {
+        self.reference.load(Ordering::Relaxed)
+    }
+}
+
+/// The level's object imposters, chosen per view.
+#[derive(Debug, Clone, Default)]
+pub struct H4ObjectImposters {
+    pub entries: Vec<H4ObjectImposterEntry>,
+}
+
+impl H4ObjectImposters {
+    /// The imposters `view` draws (imposter alpha above 0, in the frustum),
+    /// each with its alpha; their references set for the frame.
+    pub fn visible(&self, view: &View) -> Vec<(u32, f32)> {
+        let frustum = view.frustum();
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            let (_, imposter) = entry.alphas(view.position);
+            entry.reference.store(imposter_reference(imposter), Ordering::Relaxed);
+            if imposter > 0.0 && sphere_test(&frustum, &entry.sphere) != SphereTest::Outside {
+                out.push((entry.scene, imposter));
+            }
+        }
+        out
+    }
+
+    /// `view`'s stage (into the albedo and the normal, depth tested), none
+    /// when no imposter shows.
+    pub fn stage(&self, view: &View) -> Option<StageDesc> {
+        let visible = self.visible(view);
+        (!visible.is_empty()).then(|| object_imposter_stage(view, visible.into_iter().map(|(i, _)| (i, 1.0)).collect()))
+    }
+}
+
+/// The object imposter stage from `view` over `visible`.
+pub fn object_imposter_stage(view: &View, visible: Vec<(u32, f32)>) -> StageDesc {
+    StageDesc {
+        name: OBJECT_IMPOSTER_STAGE,
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![ALBEDO_TARGET, NORMAL_TARGET], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: IMPOSTER_SELECT, pass: PassFilter::All },
+        entry: H4_OBJECT_IMPOSTER,
+        stencil_reference: IMPOSTER_STENCIL_REFERENCE,
+        view: Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: None })),
+        ..StageDesc::default()
+    }
+}
+
+/// What [`h4_object_imposters_layer`] made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct H4ObjectImpostersBuilt {
+    /// Objects whose model names an imposter, those drawn with one, and
+    /// those whose imposter the postprocess cleared or did not load.
+    pub named: usize,
+    pub drawn: usize,
+    pub cleared: usize,
+    /// Model instances given the Halo 4 fade.
+    pub faded: usize,
+}
+
+/// One object of the level as the layer reads it.
+#[derive(Debug, Clone)]
+pub struct H4ObjectToImpose {
+    /// `Halo3LevelObjects::objects` index.
+    pub object: u32,
+    /// Its object definition (group name, path) and render model path.
+    pub definition: Option<(String, String)>,
+    pub render_model: String,
+    /// Each render-model region's chosen permutation index (`None`: not
+    /// drawn).
+    pub permutations: Vec<Option<usize>>,
+    pub change_colors: [[f32; 3]; 4],
+    pub pick: PickId,
+    /// Its probe (`InstanceLighting::Probe`).
+    pub light: u32,
+}
+
+/// The four-character group of an object definition's group name.
+pub fn object_group_tag(group: &str) -> Option<[u8; 4]> {
+    Some(*match group {
+        "scenery" => b"scen",
+        "biped" => b"bipd",
+        "vehicle" => b"vehi",
+        "weapon" => b"weap",
+        "equipment" => b"eqip",
+        "crate" => b"bloc",
+        "device_machine" => b"mach",
+        "device_control" => b"ctrl",
+        "device_terminal" => b"term",
+        "device_dispenser" => b"dspn",
+        "sound_scenery" => b"ssce",
+        "effect_scenery" => b"efsc",
+        "creature" => b"crea",
+        "giant" => b"gint",
+        "projectile" => b"proj",
+        "spawner" => b"spnr",
+        _ => return None,
+    })
+}
+
+type MadePass = Result<(PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>), String>;
+
+/// Every object of `objects` whose `.model` keeps its imposter after the
+/// postprocess: an imposter instance (its own mesh and material, tagged as
+/// the instance imposters, a RIG bit, so only its stage draws it), and the
+/// Halo 4 fade on its model's instances (`model_instances` by pick). An
+/// object whose imposter does not draw takes the no-imposter fade.
+pub fn h4_object_imposters_layer(
+    scene: &mut Scene,
+    objects: &[H4ObjectToImpose],
+    model_instances: &HashMap<PickId, Vec<u32>>,
+    source: &TagSource,
+    shaders: &mut H4Shaders,
+    lighting: &Arc<dyn H4LevelGlobals>,
+    notes: &mut Vec<String>,
+) -> (H4ObjectImposters, H4ObjectImpostersBuilt) {
+    let mut built = H4ObjectImpostersBuilt::default();
+    let mut out = H4ObjectImposters::default();
+    let reader = TagReader::new(source);
+    let layout = match object_imposter_layout() {
+        Ok(layout) => Some(layout),
+        Err(why) => {
+            notes.push(format!("object imposters left out: {why}"));
+            None
+        }
+    };
+    let mut pass: Option<MadePass> = None;
+    // Per `.model`: its LOD and its imposter's geometry (or why none).
+    let mut models: HashMap<String, (Halo4ModelLod, Option<Arc<ImposterGeometry>>)> = HashMap::new();
+    for object in objects {
+        let Some(instances) = model_instances.get(&object.pick).filter(|i| !i.is_empty()) else { continue };
+        let Some((group, path)) = &object.definition else { continue };
+        let Some(group_tag) = object_group_tag(group) else { continue };
+        let Some(model_path) = reader.load(path, group, group_tag).ok().and_then(|tag| tag.root().read_tag_ref_with_group("model").map(|(_, p)| p.trim().to_owned())).filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let (lod, geometry) = models
+            .entry(model_path.clone())
+            .or_insert_with(|| {
+                let Ok(model) = reader.load(&model_path, "model", *b"hlmt") else { return (Halo4ModelLod::postprocess(&Halo4ModelLodFields::default(), 0.0, false, Halo4ImposterPolicy::Default), None) };
+                let render = reader.load(&object.render_model, "render_model", *b"mode").ok();
+                let read = read_model_lod(&model, render.as_deref());
+                let geometry = read.imposter.as_ref().and_then(|impo_path| {
+                    let impo = reader.load(impo_path, "imposter_model", *b"impo").map_err(|e| notes.push(format!("{model_path}: imposter {impo_path}: {e}"))).ok()?;
+                    let matches = render.as_ref().is_some_and(|render| impo_matches(&region_meshes(render), &region_meshes(&impo)));
+                    if !matches {
+                        notes.push(format!("{model_path}: imposter {impo_path} is out of step with its render model (cleared)"));
+                        return None;
+                    }
+                    read_imposter_geometry(&impo).map_err(|e| notes.push(format!("{model_path}: imposter {impo_path}: {e} (cleared)"))).ok().map(Arc::new)
+                });
+                (Halo4ModelLod::postprocess(&read.fields, read.radius, geometry.is_some(), read.policy), geometry)
+            })
+            .clone();
+        let names_one = reader.load(&model_path, "model", *b"hlmt").ok().is_some_and(|m| m.root().read_tag_ref_with_group("imposter model").is_some_and(|(_, p)| !p.trim().is_empty()));
+        built.named += usize::from(names_one);
+        built.cleared += usize::from(names_one && geometry.is_none());
+        // The imposter, when its geometry and pass are there.
+        let mut drawn = false;
+        if let (Some(geometry), Some(layout)) = (&geometry, &layout) {
+            let made = pass.get_or_insert_with(|| h4_object_imposter_pass(shaders, source, "_default").map(|(pass, interface, stages, _)| (pass, interface, Arc::from(stages))));
+            match made {
+                Ok((pass, interface, stages)) => {
+                    let parts: Vec<(u32, u32)> = geometry.spans.iter().zip(&object.permutations).filter_map(|(spans, chosen)| chosen.and_then(|c| spans.get(c).copied().flatten())).collect();
+                    let first = scene.instances[instances[0] as usize].clone();
+                    if !parts.is_empty() {
+                        let reference = Arc::new(AtomicU32::new(IMPOSTER_STENCIL_REFERENCE));
+                        let material = MaterialId(scene.materials.len() as u32);
+                        scene.materials.push(MaterialEntry {
+                            passes: Arc::new(H4ObjectImposterMaterial {
+                                pass: pass.clone(),
+                                interface: Arc::clone(interface),
+                                stages: Arc::clone(stages),
+                                brightness: geometry.brightness,
+                                rigid: geometry.rigid,
+                                change_colors: object.change_colors,
+                                lighting: Arc::clone(lighting),
+                                reference: reference.clone(),
+                            }),
+                        });
+                        let mesh = MeshId(scene.meshes.len() as u32);
+                        scene.meshes.push(MeshEntry {
+                            desc: MeshDesc {
+                                layout: layout.clone(),
+                                vertices: Arc::clone(&geometry.vertices),
+                                indices: Arc::clone(&geometry.indices),
+                                parts: parts.into_iter().map(|(index_start, index_count)| MeshPart { index_start, index_count, material, kind: PartKind::Opaque, sort: None }).collect(),
+                                streams: Vec::new(),
+                                bounds: geometry.bounds,
+                            },
+                        });
+                        let at = scene.instances.len() as u32;
+                        scene.instances.push(Instance {
+                            mesh,
+                            transform: first.transform,
+                            lighting: InstanceLighting::Probe(object.light),
+                            cubemap: None,
+                            fade: FadeRange::default(),
+                            cluster: first.cluster,
+                            tags: IMPOSTER_TAGS,
+                            pick: object.pick,
+                        });
+                        let sphere = crate::app::model_preview::next::scene::cull::instance_sphere(scene, instances[0]).unwrap_or(BoundingSphere { center: [0.0; 3], radius: 0.0 });
+                        out.entries.push(H4ObjectImposterEntry { object: object.object, scene: at, model_instances: instances.clone(), sphere, lod, reference });
+                        drawn = true;
+                        built.drawn += 1;
+                    }
+                }
+                Err(why) => {
+                    if !why.is_empty() {
+                        notes.push(format!("object imposters (explicit {OBJECT_IMPOSTER_EXPLICIT}): {why}"));
+                        why.clear();
+                    }
+                }
+            }
+        }
+        for &i in instances {
+            let Some(sphere) = crate::app::model_preview::next::scene::cull::instance_sphere(scene, i) else { continue };
+            if let Some(instance) = scene.instances.get_mut(i as usize) {
+                instance.fade = model_fade(&lod, drawn, sphere.radius);
+                built.faded += 1;
+            }
+        }
+    }
+    (out, built)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+    use crate::core::hlsl::wgpu_tests::naga_check;
+
+    fn lod(imposter: bool, policy: Halo4ImposterPolicy) -> Halo4ModelLod {
+        // R 0.5: begin 40, disappear 50, imposter render 12.5.
+        Halo4ModelLod::postprocess(&Halo4ModelLodFields::default(), 0.5, imposter, policy)
+    }
+
+    /// A view at `eye` looking down +x.
+    fn view_at(eye: [f32; 3]) -> View {
+        crate::app::model_preview::next::camera::FreeCamera { position: blam_tags::math::RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, yaw: 0.0, pitch: 0.0, fov_y: 1.2, speed: 1.0 }.view([640, 360])
+    }
+
+    /// The records lie as the attributes say (position, node in `w`, the
+    /// colours stored as square roots the vertex stage squares back, the
+    /// shininess as is); the control: the tag's colour itself is not what
+    /// is stored.
+    #[test]
+    fn imposter_records_follow_the_vertex() {
+        let v = ObjectImposterVertex {
+            position: [1.0, 2.0, 3.0],
+            node: 51,
+            normal: [0.0, 0.0, 1.0],
+            diffuse: [0.25, 0.04, 0.0],
+            ambient: [0.01, 0.0, 0.0],
+            specular: [0.09, 0.0, 0.0],
+            shininess: 1.3,
+            change_diffuse: [0.16, 0.0, 0.0, 1.0],
+            change_specular: [0.0; 4],
+        };
+        let bytes = object_imposter_vertices(&[v]);
+        assert_eq!(bytes.len(), OBJECT_IMPOSTER_STRIDE as usize);
+        let f = |at: u32| f32::from_le_bytes(bytes[at as usize..at as usize + 4].try_into().unwrap());
+        let at = |semantic: &str| OBJECT_IMPOSTER_ATTRIBUTES.iter().find(|a| a.0 == semantic).unwrap().2;
+        assert_eq!((f(0), f(4), f(8)), (1.0, 2.0, 3.0));
+        assert!((f(12) * 255.0 - 51.0).abs() < 1e-3, "the node in w");
+        assert_eq!(f(at("NORMAL0") + 8), 1.0);
+        assert!((f(at("TEXCOORD1")) - 0.5).abs() < 1e-6 && (f(at("TEXCOORD1") + 4) - 0.2).abs() < 1e-6, "√diffuse");
+        assert!((f(at("TEXCOORD1")).powi(2) - 0.25).abs() < 1e-6, "squared back: the tag's diffuse");
+        assert_ne!(f(at("TEXCOORD1")), 0.25, "the control: not stored as is");
+        assert!((f(at("TEXCOORD3")) - 0.3).abs() < 1e-6 && (f(at("TEXCOORD3") + 12) - 1.3).abs() < 1e-6, "√specular, shininess");
+        assert!((f(at("TEXCOORD4")) - 0.4).abs() < 1e-6 && (f(at("TEXCOORD4") + 12) - 1.0).abs() < 1e-6);
+        // Every attribute ends inside the record.
+        for (_, format, offset) in OBJECT_IMPOSTER_ATTRIBUTES {
+            let size = match format {
+                VertexFormat::Float32x3 => 12,
+                _ => 16,
+            };
+            assert!(offset + size <= OBJECT_IMPOSTER_STRIDE);
+        }
+        assert!(object_imposter_layout().is_ok(), "every semantic has a location");
+    }
+
+    /// The reference keeps the complement of the model's stipple: whole at
+    /// alpha 1 (nibble 0: passes over any pattern value), nothing kept but
+    /// the top value at alpha 0's edge (nibble 15), bit 7 always stamped.
+    #[test]
+    fn imposter_references_complement_the_model() {
+        assert_eq!(imposter_reference(1.0), 0xA0);
+        assert_eq!(imposter_reference(0.0), 0xAF);
+        assert_eq!(imposter_reference(0.5), 0xA0 | ((255 - 127) >> 4));
+        let mode = h4_stencil_mode(20).state();
+        assert_eq!((mode.read_mask, mode.write_mask), (0x0F, 0xF0));
+        assert_eq!(object_imposter_state().stencil, h4_stencil_mode(20));
+        assert_ne!(object_imposter_state().stencil, h4_stencil_mode(9), "the control: not the instance imposters' whole stamp");
+    }
+
+    /// The model instance's fade is the model alpha of `compute_lod_and_alpha`
+    /// at every distance (with an imposter drawn: gone past the imposter
+    /// render distance; without: begin to disappear). The control: the Halo
+    /// 3 rule from the same distances disagrees with the imposter case.
+    #[test]
+    fn model_fades_follow_the_alphas() {
+        let radius = 0.7;
+        let sphere_at = |dd: f32| BoundingSphere { center: [dd + radius + 10.0, 0.0, 0.0], radius };
+        let view = view_at([10.0, 0.0, 0.0]);
+        for (imposter, policy) in [(true, Halo4ImposterPolicy::Default), (false, Halo4ImposterPolicy::Default), (true, Halo4ImposterPolicy::Always)] {
+            let l = lod(imposter, policy);
+            let fade = model_fade(&l, true, radius);
+            for k in 0..120 {
+                let dd = k as f32 * 0.5;
+                let want = l.alphas(dd, 1.0).0;
+                let got = fade.alpha(&view, &sphere_at(dd));
+                assert!((want - got).abs() < 2e-3, "{imposter} {policy:?} at {dd}: {want} vs {got}");
+            }
+        }
+        // An imposter that does not draw leaves the model to its far fade.
+        let l = lod(true, Halo4ImposterPolicy::Default);
+        assert_eq!(model_fade(&l, false, radius).alpha(&view, &sphere_at(20.0)), 1.0);
+        let h3 = FadeRange::halo3_object(l.begin_fade, l.disappear);
+        assert_ne!(h3.alpha(&view, &sphere_at(20.0)), model_fade(&l, true, radius).alpha(&view, &sphere_at(20.0)), "the control: the Halo 3 rule keeps the model");
+    }
+
+    /// The selection draws an imposter past the imposter render distance,
+    /// whole, none close (the model's) or past disappear, and a stippled one
+    /// in the band; out of the frustum none (the control).
+    #[test]
+    fn the_selection_hands_over_in_the_band() {
+        let l = lod(true, Halo4ImposterPolicy::Default);
+        let sphere = BoundingSphere { center: [0.0; 3], radius: 0.5 };
+        let entry = H4ObjectImposterEntry { object: 0, scene: 7, model_instances: vec![3], sphere, lod: l, reference: Arc::new(AtomicU32::new(0)) };
+        let imposters = H4ObjectImposters { entries: vec![entry] };
+        let at = |dd: f32| view_at([-(dd + 0.5), 0.0, 0.0]);
+        assert!(imposters.visible(&at(5.0)).is_empty(), "near: the model");
+        assert_eq!(imposters.visible(&at(20.0)), vec![(7, 1.0)]);
+        assert_eq!(imposters.entries[0].reference(), 0xA0);
+        let band = imposters.visible(&at(11.6));
+        assert!(band.len() == 1 && band[0].1 > 0.0 && band[0].1 < 1.0, "{band:?}");
+        assert!(imposters.entries[0].reference() > 0xA0 && imposters.entries[0].reference() < 0xAF);
+        assert!(imposters.visible(&at(55.0)).is_empty(), "past disappear");
+        let behind = view_at([20.5, 0.0, 0.0]);
+        assert!(imposters.visible(&behind).is_empty(), "the control: out of the frustum");
+        assert!(imposters.stage(&at(20.0)).is_some_and(|s| s.name == OBJECT_IMPOSTER_STAGE && s.targets.color == vec![ALBEDO_TARGET, NORMAL_TARGET]));
+    }
+
+    /// The postprocess's layout check: equal regions, permutations and mesh
+    /// indices; the controls: a permutation more, a mesh index apart.
+    #[test]
+    fn impo_layouts_match_by_mesh_index() {
+        let render = vec![vec![(0, 1), (1, 1)], vec![(2, 1)]];
+        assert!(impo_matches(&render, &[vec![(0, 1), (1, 1)], vec![(2, 1)]]));
+        assert!(!impo_matches(&render, &[vec![(0, 1)], vec![(2, 1)]]));
+        assert!(!impo_matches(&render, &[vec![(0, 1), (3, 1)], vec![(2, 1)]]));
+        assert_eq!(object_group_tag("crate"), Some(*b"bloc"));
+        assert_eq!(object_group_tag("scenario"), None);
+    }
+
+    /// With the Halo 4 kit: explicit 116 is `render_imposter`, its
+    /// `_default` technique translates and validates on the
+    /// `object_imposter` pass, reading the brightness constant; a technique
+    /// it lacks is refused (the control). A kit imposter reads (vertices,
+    /// a span per permutation, its own layout as its render model's).
+    #[test]
+    fn halo4_object_imposter_pass_and_geometry() {
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("halo4_object_imposter_pass_and_geometry: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let mut shaders = H4Shaders::new(&source);
+        let (pass, interface, stages, path) = h4_object_imposter_pass(&mut shaders, &source, "_default").unwrap_or_else(|e| panic!("_default: {e}"));
+        let members: Vec<&str> = interface.block.as_ref().map(|b| b.members.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
+        eprintln!("NOTE explicit {OBJECT_IMPOSTER_EXPLICIT}: {path}; members {members:?}; textures {:?}", interface.textures.iter().map(|t| t.name.as_str()).collect::<Vec<_>>());
+        assert!(path.contains("render_imposter"), "explicit {OBJECT_IMPOSTER_EXPLICIT} is {path}");
+        assert_eq!(pass.layout, object_imposter_layout().unwrap().id());
+        assert!(members.iter().any(|m| m.contains("imposter_adjustment_constants")), "the brightness is read: {members:?}");
+        for stage in &stages {
+            let crate::app::model_preview::next::cache::shaders::StageSource::Glsl { source, fragment } = &stage.source else { continue };
+            let kind = if *fragment { crate::core::hlsl::emit::Stage::Pixel } else { crate::core::hlsl::emit::Stage::Vertex };
+            if let Err(e) = naga_check(source, kind) {
+                panic!("_default: {e}");
+            }
+        }
+        assert!(h4_object_imposter_pass(&mut shaders, &source, "no_such_technique").is_err());
+        let reader = TagReader::new(&source);
+        let path = r"environments\shared\crates\cov\cov_antennae2\cov_antennae2";
+        let Ok(impo) = reader.load(path, "imposter_model", *b"impo") else {
+            eprintln!("halo4_object_imposter_pass_and_geometry: {path} not in this kit");
+            return;
+        };
+        let geometry = read_imposter_geometry(&impo).expect("the antenna's imposter reads");
+        let records = geometry.vertices.len() / OBJECT_IMPOSTER_STRIDE as usize;
+        println!("{path}: {records} vertices, {} indices, spans {:?}, bounds {:?}", geometry.indices.len(), geometry.spans, geometry.bounds);
+        assert!(records > 100 && geometry.indices.len() >= 3 && geometry.indices.len() % 3 == 0);
+        assert!(geometry.indices.iter().all(|&i| (i as usize) < records));
+        assert!(geometry.spans.iter().flatten().any(Option::is_some));
+        // Decompressed: the bounds are the compression box's, not 0..1.
+        assert!(geometry.bounds.max[2] - geometry.bounds.min[2] > 1.2, "{:?}", geometry.bounds);
+    }
+}

@@ -199,12 +199,21 @@ mod tests {
     /// Object flares in kit levels (G-H2d): of levels whose scenery palette
     /// names fire scenery (each attaching a `lens_flare`), each prints its
     /// objects' flares; on each that composes one, from 2, 4 or 8 wu off the
-    /// flare (along its forward, then four level directions, a little above;
-    /// inside a cluster, the line back clear), looking back at it, that
-    /// flare's reflections alone change the picture against the frame
-    /// without flares (each try printed), with no failed pipeline. The
-    /// control (must agree on 0): the same view turned away. One level must
-    /// compose an object flare.
+    /// flare (along its forward, then four level directions a little above,
+    /// straight up, then the four steeply above; inside a cluster of the
+    /// active BSPs, the line back clear of the structure), looking back at
+    /// it, that flare's reflections alone change the picture against the
+    /// frame without flares (each try printed), with no failed pipeline.
+    /// The control (must agree on 0): the same view turned away.
+    ///
+    /// A level where views were drawn and none sees a flare fails. A level
+    /// where no eye passes the camera checks (each rejection counted and
+    /// printed: outside every active cluster, the line back blocked, no
+    /// starting cluster) has nothing to judge and is reported, not passed
+    /// (G-H2f: 06b drew none of 14 flares from 15 eyes each; its palette
+    /// names no fire scenery, its flares are weapons' and units'
+    /// attachments `[inferred: tag strings]`). One level must compose an
+    /// object flare AND one must be seen.
     #[cfg(target_os = "macos")]
     #[test]
     fn object_flares_draw() {
@@ -258,6 +267,7 @@ mod tests {
         ];
         let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
         let mut composed_levels = 0usize;
+        let mut seen_levels = 0usize;
         let mut levels = 0usize;
         for scenario in scenarios {
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
@@ -302,20 +312,36 @@ mod tests {
             let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FreeCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
             let mut chosen = None;
             let mut tried = 0usize;
+            // Eyes rejected before drawing: outside the active clusters, the
+            // line back to the flare blocked, no starting cluster.
+            let (mut outside, mut blocked, mut unstarted) = (0usize, 0usize, 0usize);
             'sources: for (index, source) in part.object_flare_sources.iter().enumerate() {
                 if !part.object_flares.iter().any(|(s, _)| *s == index) {
                     continue;
                 }
                 let (p, f) = (source.submit.position, source.submit.forward);
-                let directions = [f, normalize([1.0, 0.0, 0.25]), normalize([-1.0, 0.0, 0.25]), normalize([0.0, 1.0, 0.25]), normalize([0.0, -1.0, 0.25])];
+                let directions = [
+                    f,
+                    normalize([1.0, 0.0, 0.25]),
+                    normalize([-1.0, 0.0, 0.25]),
+                    normalize([0.0, 1.0, 0.25]),
+                    normalize([0.0, -1.0, 0.25]),
+                    [0.0, 0.0, 1.0],
+                    normalize([1.0, 0.0, 1.0]),
+                    normalize([-1.0, 0.0, 1.0]),
+                    normalize([0.0, 1.0, 1.0]),
+                    normalize([0.0, -1.0, 1.0]),
+                ];
                 for direction in directions {
                     for distance in [2.0f32, 4.0, 8.0] {
                         let eye = point3d(std::array::from_fn(|k| p[k] + direction[k] * distance));
                         if level.collision.cluster_at(level.active, eye).is_none() {
+                            outside += 1;
                             continue;
                         }
                         let back = blam_tags::math::RealVector3d { i: -direction[0] * distance * 0.9, j: -direction[1] * distance * 0.9, k: -direction[2] * distance * 0.9 };
                         if level.collision.test_vector(level.active, eye, back, blam_sim::physics::collision_bsp::CollisionTestFlags::front_facing()).is_some() {
+                            blocked += 1;
                             continue;
                         }
                         let camera = look(eye, direction.map(|v| -v));
@@ -323,6 +349,7 @@ mod tests {
                         let mut state = CameraClusterState::default();
                         let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
                         if visible.start.is_none() {
+                            unstarted += 1;
                             continue;
                         }
                         part.set_frame_view(view, visible.start, false);
@@ -341,7 +368,14 @@ mod tests {
                     }
                 }
             }
+            println!("  eyes rejected before drawing: {outside} outside the active clusters, {blocked} with the line back blocked, {unstarted} without a starting cluster");
+            if tried == 0 {
+                // Nothing drawn: no view to judge the flares by (reported).
+                println!("  {scenario}: no eye near any object flare passes the camera checks; not judged");
+                continue;
+            }
             let Some((index, camera, direction, stats)) = chosen else { panic!("{scenario}: of {tried} views of an object flare, none sees it") };
+            seen_levels += 1;
             assert_eq!(stats.pipelines_failed, 0, "{scenario}: object flare pipelines failed: {:?}", stats.errors);
             // Turned away: the flare behind the eye.
             let away = look(camera.position, direction);
@@ -355,9 +389,10 @@ mod tests {
             println!("  object flare {index} turned away: {away_changed} pixels change with it");
             assert_eq!(away_changed, 0, "{scenario}: an object flare behind the eye changed the picture");
         }
-        println!("{composed_levels} of {levels} levels compose an object flare");
+        println!("{composed_levels} of {levels} levels compose an object flare, {seen_levels} see one");
         if levels > 0 {
             assert!(composed_levels > 0, "no level of {scenarios:?} composes an object flare");
+            assert!(seen_levels > 0, "no level of {scenarios:?} has a view that sees an object flare");
         }
     }
 }

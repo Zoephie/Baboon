@@ -710,10 +710,13 @@ mod tests {
     }
 
     /// With the Halo 4 kit: explicit 187's and 204's techniques with the
-    /// shadow bit (2) translate for wgpu and validate in naga, bind the map
-    /// (`ps_shadow_depth_map…`) in the depth's point-clamp sampler slot, and
-    /// declare the Poisson taps and the light constants the block is written
-    /// with (by name: a renamed member would be left at 0).
+    /// shadow bit (2) translate for wgpu and validate in naga. 187's bind the
+    /// map (`ps_shadow_depth_map…`) in the depth's point-clamp sampler slot
+    /// and declare the Poisson taps and the light constants the block is
+    /// written with (by name: a renamed member would be left at 0). 204's
+    /// source ignores `useShadow`: each shadow technique binds its unshadowed
+    /// twin's textures (the disagreeing case: 187's bind a map their
+    /// twins do not).
     #[test]
     fn halo4_shadow_light_techniques_bind_the_map() {
         use super::super::lights::{GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT, light_pixel_stage};
@@ -735,6 +738,22 @@ mod tests {
                 }
                 let names: Vec<&str> = interface.textures.iter().map(|t| t.name.as_str()).collect();
                 eprintln!("NOTE explicit {index} technique {technique}: textures {names:?}");
+                if index == POINT_PHYSICALLY_CORRECT {
+                    // `PointPhysicallyCorrect.fx`'s `default_ps` takes
+                    // `useShadow` and never reads it (no `shadows.fxh`): its
+                    // shadow techniques are its unshadowed ones, so the map
+                    // is drawn (`RenderSpotlight` does not ask the shader)
+                    // and never sampled. A map bound here would mean the
+                    // translation is not the source's.
+                    assert!(!names.iter().any(|n| n.starts_with("ps_shadow_depth_map")), "explicit {index} technique {technique} binds a map its source never reads");
+                    let (_, plain_interface) = light_pixel_stage(&mut shaders, &source, index, technique & !2).unwrap_or_else(|e| panic!("explicit {index} technique {}: {e}", technique & !2));
+                    let plain_names: Vec<&str> = plain_interface.textures.iter().map(|t| t.name.as_str()).collect();
+                    assert_eq!(plain_names, names, "explicit {index}: technique {technique} binds other textures than its unshadowed twin");
+                    continue;
+                }
+                // The disagreeing case: 187's unshadowed twin binds no map.
+                let (_, plain_interface) = light_pixel_stage(&mut shaders, &source, index, technique & !2).unwrap_or_else(|e| panic!("explicit {index} technique {}: {e}", technique & !2));
+                assert!(!plain_interface.textures.iter().any(|t| t.name.starts_with("ps_shadow_depth_map")), "explicit {index} technique {} binds a map without the shadow bit", technique & !2);
                 let map = interface.textures.iter().find(|t| t.name.starts_with("ps_shadow_depth_map")).unwrap_or_else(|| panic!("explicit {index} technique {technique} binds no shadow map"));
                 if let Some(depth) = interface.textures.iter().find(|t| t.name == "depth_samplerTexture") {
                     assert_eq!(map.sampler_slot, depth.sampler_slot, "the map shares the depth's point-clamp slot");

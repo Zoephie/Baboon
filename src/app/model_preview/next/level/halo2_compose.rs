@@ -101,7 +101,9 @@
 //! `combat:<class>:<type>:idle`, or `landing_dead` 4 frames from its end
 //! when placed dead; scenery's `idle`; a device's `device:position` at its
 //! position), its vertices skinned on the CPU; the meshes are keyed by the
-//! pose too.
+//! pose too. A vehicle lays its overlays at rest (G-H2f,
+//! `rest_pose::vehicle_rest_skinning`), its suspensions' ground rays cast
+//! against the level from its placement, so each vehicle's mesh is its own.
 //!
 //! Not composed yet: frustum lights. The water's reflection
 //! target is cleared to the horizon colour and the view's sky drawn into it
@@ -145,7 +147,7 @@ use crate::app::model_preview::next::games::halo2::object_frame::layer_entry;
 use crate::app::model_preview::next::games::halo2::patchy_fog::{H2PatchyShared, H2PatchyView, PATCHY_LAYERS_INDEX, PATCHY_LAYERS_TARGET, layers_size, patchy_entries, patchy_materials};
 use crate::app::model_preview::next::games::halo2::screen::{LINEAR_CLAMP, screen_instance, screen_quad};
 use crate::app::model_preview::next::games::halo2::shadows::H2ShadowShared;
-use crate::app::model_preview::next::games::halo2::rest_pose::{rest_skinning, skin_vertices};
+use crate::app::model_preview::next::games::halo2::rest_pose::{GroundRay, rest_skinning, skin_vertices, vehicle_rest_skinning};
 use crate::app::model_preview::next::games::halo2::objects::{H2ObjectFlare, object_flares, posed_markers};
 use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -1249,7 +1251,17 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             _ => None,
         };
         let rest = halo2_placement_rest_pose(placement, object.device_position, weapon.as_ref()).filter(|_| rest_poses);
-        let key = (definition.path.to_ascii_lowercase(), placement.variant.clone(), rest.as_ref().map(Halo2RestPose::key));
+        // A vehicle at rest lays its overlays (G-H2f, `rest_pose::vehicle_rest_skinning`):
+        // its suspensions read its own ground, so its model is its own.
+        let vehicle = (matches!(placement.kind, ObjectType::Vehicle) && rest.is_some()).then(|| {
+            let p = placement.position;
+            VehicleRest { transform: placement_transform([p.x, p.y, p.z], placement.rotation, placement.scale_or_one()), level }
+        });
+        let key = (
+            definition.path.to_ascii_lowercase(),
+            placement.variant.clone(),
+            rest.as_ref().map(|rest| if vehicle.is_some() { format!("{}#{i}", rest.key()) } else { rest.key() }),
+        );
         let model = match object_meshes.get(&key) {
             Some(model) => model.clone(),
             None => {
@@ -1262,6 +1274,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                     mode: H2LightmapMode::Dynamic,
                     placement: H2Placement::Instance,
                     rest: rest.as_ref(),
+                    vehicle,
                 };
                 let model = match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
                     Ok(built) => {
@@ -1680,6 +1693,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             mode: H2LightmapMode::Default,
             placement,
             rest: None,
+            vehicle: None,
         };
         match model_mesh(&tag_source, &source.definitions_root, &request, &mut materials, &mut scene_materials, &mut notes) {
             Ok(BuiltModel { desc, parts, .. }) => {
@@ -2535,6 +2549,30 @@ struct ModelRequest<'a> {
     placement: H2Placement,
     /// The pose an object rests in (G-H2c); `None` draws the default pose.
     rest: Option<&'a Halo2RestPose>,
+    /// A vehicle's placement and level, for its overlays at rest (G-H2f).
+    vehicle: Option<VehicleRest<'a>>,
+}
+
+/// A vehicle placed in a level (G-H2f): its model-to-world transform and
+/// the level its suspensions' ground rays are cast in.
+struct VehicleRest<'a> {
+    transform: [f32; 12],
+    level: &'a Level,
+}
+
+/// A vehicle suspension's ground ray in `level` (`vehicles.cpp` S
+/// `0xA369A0`, G-H2f): the first hit along `vector` from `start` against
+/// the active BSPs' structure and instances, and with none whether `start`
+/// lies in no leaf (inside the structure). `[divergence: the game casts
+/// through Havok, which also meets objects; objects are not tested]`.
+fn vehicle_ground(level: &Level, start: [f32; 3], vector: [f32; 3]) -> GroundRay {
+    use blam_sim::physics::collision_bsp::CollisionTestFlags;
+    let p = point3d(start);
+    let v = blam_tags::math::RealVector3d { i: vector[0], j: vector[1], k: vector[2] };
+    GroundRay {
+        hit: level.collision.test_vector(level.active, p, v, CollisionTestFlags::front_facing()).map(|hit| hit.t),
+        start_in_solid: level.collision.leaf_at(level.active, p).is_none(),
+    }
 }
 
 /// `request`'s model loaded as the object preview loads it (the variant
@@ -2573,7 +2611,14 @@ fn model_mesh(
     // The pose an object rests in (G-H2c, `games::halo2::rest_pose`): the
     // clip sampled through the object preview's player, then the vertices
     // skinned there.
-    let pose = request.rest.map(|rest| rest_skinning(tag_source, &entry, &tag, &data, &mut state, rest));
+    // A vehicle lays its overlays at rest (G-H2f).
+    let pose = request.rest.map(|rest| match &request.vehicle {
+        Some(vehicle) => {
+            let mut ground = |start: [f32; 3], vector: [f32; 3]| vehicle_ground(vehicle.level, start, vector);
+            vehicle_rest_skinning(tag_source, &entry, &tag, &data, &mut state, rest, &vehicle.transform, &mut ground)
+        }
+        None => rest_skinning(tag_source, &entry, &tag, &data, &mut state, rest),
+    });
     let preview = &data.preview;
     let (posed_vertices, posed_bounds) = match &pose {
         Some(Ok(skinning)) => {

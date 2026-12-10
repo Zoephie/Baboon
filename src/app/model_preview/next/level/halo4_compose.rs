@@ -141,7 +141,9 @@ use crate::app::model_preview::next::games::halo4::light_cones::h4_light_cones_l
 use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings};
 use crate::app::model_preview::next::games::halo4::fog::{FOG_PASSES, H4FogPass, fog_entries, fog_quad};
 use crate::app::model_preview::next::games::halo4::level_frame::FOG_TABLE_TARGET;
-use crate::app::model_preview::next::games::halo4::lights::{H4Gobo, H4ScreenLight, LIGHT, drawn_technique, dynamic_lit_light};
+use crate::app::model_preview::next::games::halo4::light_shadows::{H4LightShadow, H4LightShadows, gobo_aspect, h4_light_shadows_layer};
+use crate::app::model_preview::next::games::halo4::lights::{H4Gobo, H4ScreenLight, LIGHT, dynamic_lit_light, shadowed_technique};
+use crate::app::model_preview::next::games::halo4::object_imposters::{H4ObjectImposters, H4ObjectToImpose, h4_object_imposters_layer};
 use crate::app::model_preview::next::games::halo4::objects::{H4ObjectLighting, H4ObjectMeshes, H4PassLight, level_object_lights};
 use crate::app::model_preview::next::games::halo4::shaders::{H4Shaders, H4Vertex};
 use crate::app::model_preview::next::games::halo3::objects::{Halo3ObjectInputs, Halo3ObjectModel, compose, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes};
@@ -231,6 +233,12 @@ pub struct Halo4ComposeStats {
     /// not drawn (a cluster's, or a material that did not build).
     pub volume_fog_parts: usize,
     pub volume_fog_left_out: usize,
+    /// Shadowed screen-space spots drawn with their map (G-H4f).
+    pub shadowed_lights: usize,
+    /// Object imposters (G-H4g): objects drawn with their `impo`, and those
+    /// whose `.model` names one the postprocess cleared or that did not load.
+    pub object_imposters: usize,
+    pub object_imposters_cleared: usize,
 }
 
 /// A Halo 4 level's game part of its [`LevelScene`].
@@ -284,6 +292,11 @@ pub struct Halo4Part {
     /// The volume fog (G-H4e): stage 10's passes per part and the queued
     /// apply, per view.
     pub volume_fog: Option<H4VolumeFog>,
+    /// The shadowed screen-space spots (G-H4f): per view each one's map, then the spot (stage 13).
+    pub light_shadows: Option<H4LightShadows>,
+    /// The object imposters (G-H4g): per view those past their imposter
+    /// distance, in stage 5 after the instance imposters.
+    pub object_imposters: Option<H4ObjectImposters>,
     pub stats: Halo4ComposeStats,
     pub notes: Vec<String>,
     pub timings: Vec<(&'static str, std::time::Duration)>,
@@ -640,6 +653,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // Objects and the sky, lit by H4-A's samples.
     let mut flares = None;
     let mut object_shadows = None;
+    let mut object_imposters = None;
     if let Some(assembly) = assembly {
         let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
         let objects = halo3_level_objects(level, &Halo3ObjectInputs { lighting: &[], cubemaps: &[] }, &mut provider);
@@ -670,6 +684,49 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         stats.lit_objects = assembly.object_lights.iter().filter(|l| l.sample.is_some()).count();
         notes.extend(builder.notes.iter().take(20).cloned());
         step("halo4 objects and sky", &mut timings);
+        // 5c. Object imposters (G-H4g, `games::halo4::object_imposters`):
+        // each object whose `.model` keeps its `impo` after the postprocess,
+        // drawn per view in stage 5 past its imposter render distance; every
+        // object's model instances take the Halo 4 model alpha as their fade.
+        {
+            let mut model_instances: HashMap<PickId, Vec<u32>> = HashMap::new();
+            for i in placed.instances.clone() {
+                model_instances.entry(scene.scene.instances[i as usize].pick).or_default().push(i);
+            }
+            let to_impose: Vec<H4ObjectToImpose> = objects
+                .objects
+                .iter()
+                .enumerate()
+                .filter_map(|(k, object)| {
+                    let (Some(instance), Some(model)) = (object.instance, object.model) else { return None };
+                    let model = objects.models.get(model as usize)?;
+                    let definition = object.definition.and_then(|d| objects.definitions.get(d as usize)).map(|d| (d.tag.group.clone(), d.tag.path.clone()));
+                    let permutations = (0..model.regions.len())
+                        .map(|r| match object.regions.permutations.get(r) {
+                            Some(Some(index)) => Some(usize::from(*index)),
+                            Some(None) => None,
+                            None => Some(0),
+                        })
+                        .collect();
+                    Some(H4ObjectToImpose {
+                        object: k as u32,
+                        definition,
+                        render_model: model.render_model.clone(),
+                        permutations,
+                        change_colors: object.change_colors,
+                        pick: objects.instances.get(instance as usize)?.pick,
+                        light: object.light,
+                    })
+                })
+                .collect();
+            let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
+            let (made, built) = h4_object_imposters_layer(&mut scene.scene, &to_impose, &model_instances, &tag_source, &mut shaders, &object_lighting, &mut notes);
+            name_layer(scene, OBJECT_IMPOSTER_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
+            notes.push(format!("object imposters: {built:?}"));
+            (stats.object_imposters, stats.object_imposters_cleared) = (built.drawn, built.cleared);
+            object_imposters = (!made.entries.is_empty()).then_some(made);
+            step("halo4 object imposters", &mut timings);
+        }
         // 17. Object shadows (W1c, `games::halo4::shadows`): stage 9, each
         // casting root's depth mirrors and apply box.
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
@@ -718,6 +775,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     // Dynamic `stli` lights (stage 13): one material each on their quad,
     // those that add first.
     let mut lights_quad = None;
+    let mut light_shadows = None;
     let mut gobos = Vec::new();
     if let Some(assembly) = assembly {
         let mut built: Vec<H4ScreenLight> = Vec::new();
@@ -728,10 +786,12 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             };
             // A gobo whose bitmap does not load is none (the game's −1 index).
             let gobo = H4Gobo::of(light, &tag_source, |path| crate::app::export::load_referenced_tag_from_source(&tag_source, path, "bitmap", *b"bitm").is_ok());
-            match H4ScreenLight::new(&mut shaders, &tag_source, lit, drawn_technique(light, gobo.is_some())) {
+            // A shadowed screen-space spot reads its map (G-H4f, `games::halo4::light_shadows`).
+            let shadow = if light.definition.shadows { H4LightShadow::of(light, gobo_aspect(&tag_source, light)) } else { None };
+            match H4ScreenLight::new(&mut shaders, &tag_source, lit, shadowed_technique(light, gobo.is_some(), shadow.is_some())) {
                 Ok(made) => {
                     stats.gobos += usize::from(gobo.is_some());
-                    built.push(made.with_exposure(lighting.exposure.clone()).with_gobo(gobo));
+                    built.push(made.with_exposure(lighting.exposure.clone()).with_gobo(gobo).with_shadow(shadow));
                 }
                 Err(why) => {
                     stats.lights_left_out += 1;
@@ -741,6 +801,16 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         }
         built.sort_by_key(H4ScreenLight::subtracts);
         gobos.extend(built.iter().filter_map(|light| light.gobo().cloned()));
+        // Shadowed spots (G-H4f): each on its own quad, drawn after its map.
+        let (shadowed, built): (Vec<H4ScreenLight>, Vec<H4ScreenLight>) = built.into_iter().partition(|light| light.shadow().is_some());
+        if !shadowed.is_empty() {
+            let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
+            let (made, report) = h4_light_shadows_layer(&mut scene.scene, shadowed);
+            name_layer(scene, LIGHT_SHADOW_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
+            notes.push(format!("light shadows: {report:?}"));
+            stats.shadowed_lights = report.lights;
+            light_shadows = Some(made);
+        }
         stats.lights = built.len();
         if !built.is_empty() {
             let first = scene.scene.materials.len() as u32;
@@ -874,6 +944,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
 
     // 5. Decorators (stage 5) and the single-pass composite (stage 12).
     let mut layers = Vec::new();
+    let mut stipple_added = false;
     let mut decorator_wind_held = None;
     if let Some(assembly) = assembly
         && assembly.decorators.bsps.iter().any(|b| b.placed > 0)
@@ -897,21 +968,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         notes.extend(built.notes.into_iter().take(20));
         if built.blocks > 0 {
             // `rasterizer_stipple_initialize`'s pattern first (explicit 45).
-            match crate::app::model_preview::next::games::halo4::decorators::H4StipplePass::all(&mut shaders, &tag_source) {
-                Ok(passes) => {
-                    let first = scene.scene.materials.len() as u32;
-                    let ids: Vec<MaterialId> = (0..passes.len() as u32).map(|k| MaterialId(first + k)).collect();
-                    scene.scene.materials.extend(passes.into_iter().map(|pass| MaterialEntry { passes: Arc::new(pass) }));
-                    let mesh = MeshId(scene.scene.meshes.len() as u32);
-                    scene.scene.meshes.push(MeshEntry { desc: fog_quad(&ids) });
-                    scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(7) });
-                    let quad = scene.scene.instances.len() as u32;
-                    scene.scene.instances.push(screen_instance(mesh));
-                    scene.origins.push(InstanceOrigin::Layer { layer: 7, pick: PickId::NONE });
-                    layers.push((H4Slot::Decorators, crate::app::model_preview::next::games::halo4::decorators::stipple_stage(quad)));
-                }
-                Err(why) => notes.push(format!("stencil stipple (explicit 45): {why}")),
-            }
+            stipple_added = add_stipple(scene, &mut shaders, &tag_source, &mut layers, &mut notes);
             layers.push((H4Slot::Decorators, decorator_stage()));
             add_single_pass_composite(scene, &mut shaders, &tag_source, &mut layers, &mut stats, &mut notes);
         }
@@ -963,6 +1020,20 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             imposters_held = Some(Arc::new(imposters));
         }
         step("halo4 instance imposters", &mut timings);
+    }
+    if object_imposters.is_some() {
+        // The object imposters stipple against the pattern (mode 20) and
+        // stamp bit 7 for stage 12, as the decorators do: both are added
+        // when the decorators did not add them.
+        if !stipple_added {
+            stipple_added = add_stipple(scene, &mut shaders, &tag_source, &mut layers, &mut notes);
+        }
+        if !stats.single_pass_composite {
+            add_single_pass_composite(scene, &mut shaders, &tag_source, &mut layers, &mut stats, &mut notes);
+        }
+        if !stipple_added {
+            notes.push("object imposters draw with no stipple pattern: only whole imposters pass mode 20".to_owned());
+        }
     }
 
     // 6. Light cones, among the transparents.
@@ -1149,6 +1220,11 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         frame.targets.extend(H4ObjectShadows::targets());
         frame.shaders.extend(shadows.shaders());
     }
+    if let Some(shadowed) = &light_shadows {
+        // The light shadow map (`shadow_1`, 512²), every shadowed spot's in turn.
+        shadowed.set_base(frame.targets.len() as u32);
+        frame.targets.extend(H4LightShadows::targets());
+    }
     if let Some(fog) = &volume_fog {
         // Surfaces 57–59, and the downsample and blur passes.
         fog.set_base(frame.targets.len() as u32);
@@ -1163,7 +1239,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
     if stats.deviations > 0 {
         notes.push(format!("{} parts draw static_probe under the default lighting (vertex_color_lighting, or a technique the shader lacks)", stats.deviations));
     }
-    notes.push("not composed yet: light shadow maps, object imposters, dynamic object shadows".to_owned());
+    notes.push("not composed yet: forward and directional light shadows (none in the kit), dynamic object shadows, the object model's stipple (drawn whole)".to_owned());
     Halo4Part {
         frame,
         lights_quad,
@@ -1184,6 +1260,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         light_shafts,
         object_shadows,
         volume_fog,
+        light_shadows,
+        object_imposters,
         stats,
         notes,
         timings,
@@ -1254,9 +1332,23 @@ impl Halo4Part {
                 frame.stages.insert(at + k, stage);
             }
         }
+        if let Some(stage) = self.object_imposters.as_ref().and_then(|imposters| imposters.stage(&view)) {
+            // Stage 5, pass 7: after the instance imposters
+            // (`c_imposter_renderer::render`, M 0x1408A2900), before the albedo.
+            let at = frame.stages.iter().position(|s| s.name == "instance imposters").map(|i| i + 1).or_else(|| frame.stages.iter().position(|s| s.name == "albedo")).unwrap_or(frame.stages.len());
+            frame.stages.insert(at, stage);
+        }
         if let Some(quad) = self.lights_quad {
             let at = frame.stages.iter().position(|s| s.name == "static lighting").map_or(frame.stages.len(), |i| i + 1);
             frame.stages.insert(at, lights_stage(quad, view));
+        }
+        if let Some(shadowed) = &self.light_shadows {
+            // Stage 13: each shadowed spot's map just before it (`RenderSpotlight`,
+            // M 0x1408DEFC0), after the lights that need none.
+            let at = frame.stages.iter().position(|s| s.name == "dynamic lights").or_else(|| frame.stages.iter().position(|s| s.name == "static lighting")).map_or(frame.stages.len(), |i| i + 1);
+            for (k, stage) in shadowed.stages(&view).into_iter().enumerate() {
+                frame.stages.insert(at + k, stage);
+            }
         }
         if let Some(stage) = self.forward.as_ref().and_then(|forward| forward.stage(view)) {
             // `MidnightLightParfait::Render` draws each light in its list,
@@ -1338,11 +1430,43 @@ const PATCHY_LAYER: u16 = 15;
 const SHAFT_LAYER: u16 = 16;
 const SHADOW_LAYER: u16 = 13;
 const VOLUME_FOG_LAYER: u16 = 17;
+const LIGHT_SHADOW_LAYER: u16 = 18;
+const OBJECT_IMPOSTER_LAYER: u16 = 19;
 
 /// Stage 12's single-pass composite (explicit 144, stencil mode 25:
 /// `apply_lightmap_shadows_to_single_pass`, M `0x1408B55C0`) on its own quad,
 /// at [`H4Slot::SinglePassComposite`]: what the decorators and the instance
 /// imposters stamped into the albedo moved into the light.
+/// `rasterizer_stipple_initialize`'s pattern (explicit 45's four passes)
+/// on its own quad, at the decorators' slot; whether it built.
+fn add_stipple(
+    scene: &mut LevelScene,
+    shaders: &mut H4Shaders,
+    tag_source: &crate::core::source::TagSource,
+    layers: &mut Vec<(H4Slot, crate::app::model_preview::next::stages::StageDesc)>,
+    notes: &mut Vec<String>,
+) -> bool {
+    match crate::app::model_preview::next::games::halo4::decorators::H4StipplePass::all(shaders, tag_source) {
+        Ok(passes) => {
+            let first = scene.scene.materials.len() as u32;
+            let ids: Vec<MaterialId> = (0..passes.len() as u32).map(|k| MaterialId(first + k)).collect();
+            scene.scene.materials.extend(passes.into_iter().map(|pass| MaterialEntry { passes: Arc::new(pass) }));
+            let mesh = MeshId(scene.scene.meshes.len() as u32);
+            scene.scene.meshes.push(MeshEntry { desc: fog_quad(&ids) });
+            scene.meshes.push(super::scene_build::MeshOrigin { bsp: 0, mesh: 0, layer: Some(7) });
+            let quad = scene.scene.instances.len() as u32;
+            scene.scene.instances.push(screen_instance(mesh));
+            scene.origins.push(InstanceOrigin::Layer { layer: 7, pick: PickId::NONE });
+            layers.push((H4Slot::Decorators, crate::app::model_preview::next::games::halo4::decorators::stipple_stage(quad)));
+            true
+        }
+        Err(why) => {
+            notes.push(format!("stencil stipple (explicit 45): {why}"));
+            false
+        }
+    }
+}
+
 fn add_single_pass_composite(
     scene: &mut LevelScene,
     shaders: &mut H4Shaders,
@@ -2021,18 +2145,6 @@ mod tests {
         use crate::app::model_preview::next::harness::{device, shot::shoot_into};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
         use crate::app::model_preview::next::stages::run_frame;
-        /// An IEEE half's value.
-        fn half(bits: u16) -> f32 {
-            let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
-            let exponent = i32::from((bits >> 10) & 0x1f);
-            let mantissa = f32::from(bits & 0x3ff);
-            match exponent {
-                0 => sign * mantissa * 2f32.powi(-24),
-                31 if mantissa == 0.0 => sign * f32::INFINITY,
-                31 => f32::NAN,
-                _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-            }
-        }
         let gpu = device::gpu().expect("a windowless adapter");
         let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
@@ -2049,6 +2161,59 @@ mod tests {
         }
         let bytes = read_back(gpu, &targets.hdr.texture, wgpu::TextureAspect::All, 0, 0);
         bytes.as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|c| half(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))).collect()
+    }
+
+    /// An IEEE half's value.
+    fn half(bits: u16) -> f32 {
+        let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+        let exponent = i32::from((bits >> 10) & 0x1f);
+        let mantissa = f32::from(bits & 0x3ff);
+        match exponent {
+            0 => sign * mantissa * 2f32.powi(-24),
+            31 if mantissa == 0.0 => sign * f32::INFINITY,
+            31 => f32::NAN,
+            _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+        }
+    }
+
+    /// One frame of `loaded` from `camera` (edited by `edit`), its frame
+    /// target `target` (an `Rg16Float` one) read back after the last stage
+    /// as (R, G) floats. Redrawn until the pipelines settle. The texture is
+    /// the frame-target cache's, looked up again after the frame: empty when
+    /// the frame has no such target.
+    fn level_frame_target_rg(
+        loaded: &super::super::load::LoadedLevel,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        size: [u32; 2],
+        target: u32,
+    ) -> Vec<[f32; 2]> {
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::gpu::readback::read_back;
+        use crate::app::model_preview::next::harness::{device, shot::shoot_into};
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::stages::run_frame;
+        let gpu = device::gpu().expect("a windowless adapter");
+        let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, size, true, &mut walk).visible;
+        let view = camera.view(size);
+        let mut frame = loaded.scene.frame(DebugColour::Game);
+        edit(&mut frame, &view);
+        let targets = SceneTargets::new(gpu, size);
+        for _ in 0..12 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
+            if shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0 {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        let Some(desc) = frame.targets.get(target as usize) else { return Vec::new() };
+        assert_eq!(desc.format, wgpu::TextureFormat::Rg16Float, "frame target {target} ({}) is not Rg16Float", desc.name);
+        let nth = frame.target_ordinals(size)[target as usize];
+        let texture = caches.meshes.frame.target_nth(gpu, desc.format, desc.size_at(size), nth);
+        let bytes = read_back(gpu, &texture.texture, wgpu::TextureAspect::All, 0, 0);
+        bytes.as_chunks::<4>().0.iter().map(|t| [half(u16::from_le_bytes([t[0], t[1]])), half(u16::from_le_bytes([t[2], t[3]]))]).collect()
     }
 
     /// Vertex `v`'s position (three floats at the record's start).
@@ -3698,11 +3863,33 @@ mod tests {
         assert_eq!(frame.targets.get(fog.base() as usize).map(|t| t.name), Some("volume_fog"));
     }
 
+    /// The eyes the volume-fog gate tries around `part` (centre `c`, radius
+    /// `r`), each looking at `c`: above it looking down (`c + r·(−0.5, −0.3,
+    /// 1.5)`), and 1.6 r out on `(±0.8, ±0.6, 0.15)` (the first is
+    /// [`volume_fog_cameras`]' eye). A canyon part's side eyes can sit in
+    /// rock, where every fog face fails the depth test.
+    fn volume_fog_eyes(part: &crate::app::model_preview::next::games::halo4::volume_fog::H4VolumeFogPart) -> Vec<(&'static str, [f32; 3])> {
+        let c = part.sphere.center;
+        let r = part.sphere.radius.max(1.0);
+        let at = |scale: f32, d: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| c[k] + scale * r * d[k]) };
+        vec![
+            ("above", at(1.0, [-0.5, -0.3, 1.5])),
+            ("side −x −y", at(1.6, [-0.8, -0.6, 0.15])),
+            ("side +x −y", at(1.6, [0.8, -0.6, 0.15])),
+            ("side −x +y", at(1.6, [-0.8, 0.6, 0.15])),
+            ("side +x +y", at(1.6, [0.8, 0.6, 0.15])),
+        ]
+    }
+
     /// With the Halo 4 kit and a GPU: from cameras framing `ca_rattler`'s
-    /// volume-fog instances, the volume fog changes the picture. The
-    /// control: stage 10 with no part drawn (clear, downsample, blur) and
-    /// the apply kept must equal the frame without volume fog (≤ 4 px): the
-    /// apply draws only what the parts laid in surface 57.
+    /// volume-fog instances (several eyes per part, one above it looking
+    /// down), the volume fog changes the picture. The control, per camera:
+    /// stage 10 with no part drawn (clear, downsample, blur) and the apply
+    /// kept must equal the frame without volume fog (≤ 4 px): the apply
+    /// draws only what the parts laid in surface 57. From the best eye,
+    /// surface 57 is read back and its largest R and G printed: both 0 means
+    /// the parts' depth pass drew nothing (occluded or no pass), G ≥ R
+    /// everywhere that the faces drawn give `R − G ≤ 0` (alpha 0).
     #[test]
     fn rattler_volume_fog_changes_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
@@ -3713,6 +3900,7 @@ mod tests {
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
         let fog = halo4.volume_fog.as_ref().expect("ca_rattler's volume fog builds");
+        println!("ca_rattler: {} volume-fog parts ({} left out)", fog.parts.len(), halo4.stats.volume_fog_left_out);
         let is_fog = |name: &str| name.starts_with("volume fog");
         let insert = |frame: &mut FrameDesc, volumes: Vec<StageDesc>, apply: Option<StageDesc>| {
             frame.stages.retain(|s| !is_fog(s.name));
@@ -3735,20 +3923,180 @@ mod tests {
             let kept = drawn.volumes.into_iter().filter(|s| !matches!(s.name, "volume fog stencil" | "volume fog depth" | "volume fog overlap fix")).collect();
             insert(frame, kept, drawn.apply);
         };
+        // Only the parts' passes, no fix (what the depth pass alone lays in
+        // surface 57).
+        let depth_only = |frame: &mut FrameDesc, view: &View| {
+            let drawn = fog.stages(view, None);
+            let kept = drawn.volumes.into_iter().filter(|s| !matches!(s.name, "volume fog overlap fix")).collect();
+            insert(frame, kept, drawn.apply);
+        };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let mut best = 0;
+        const SIZE: [u32; 2] = [640, 360];
+        let mut best = (0, None);
         for (k, part) in fog.parts.iter().enumerate().take(4) {
-            const SIZE: [u32; 2] = [640, 360];
-            let [camera, _] = volume_fog_cameras(part);
-            let (on, stats) = level_shot_with_stats(&loaded, camera, &with, &all, &mut caches, SIZE);
-            let off = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
-            let control = level_shot(&loaded, camera, &no_parts, &all, &mut caches, SIZE);
-            let (changed, agreed) = (differing(&on, &off), differing(&control, &off));
-            println!("  part {k} (instance {}) {:?}: volume fog changes {changed} px; no parts {agreed} px; {}", part.instance, part.sphere, stats_line(&stats));
-            assert!(agreed <= 4, "the apply changed the picture with no part drawn ({agreed} px)");
+            for (name, eye) in volume_fog_eyes(part) {
+                let camera = camera_at(eye, part.sphere.center);
+                let view = camera.view(SIZE);
+                let framed = fog.stages(&view, None);
+                let d = (0..3).map(|i| (eye[i] - part.sphere.center[i]).powi(2)).sum::<f32>().sqrt();
+                let (on, stats) = level_shot_with_stats(&loaded, camera, &with, &all, &mut caches, SIZE);
+                let (off, off_stats) = level_shot_with_stats(&loaded, camera, &without, &all, &mut caches, SIZE);
+                let control = level_shot(&loaded, camera, &no_parts, &all, &mut caches, SIZE);
+                let (changed, agreed) = (differing(&on, &off), differing(&control, &off));
+                println!(
+                    "  part {k} (instance {}) {:?}, eye {name} {eye:?} ({} the sphere, {d:.1} wu): {} parts framed ({} inside); volume fog changes {changed} px; no parts {agreed} px; with: {}; without: {} parts without pass",
+                    part.instance,
+                    part.sphere,
+                    if d <= part.sphere.radius { "inside" } else { "outside" },
+                    framed.parts,
+                    framed.inside,
+                    stats_line(&stats),
+                    off_stats.parts_without_pass
+                );
+                assert!(agreed <= 4, "the apply changed the picture with no part drawn ({agreed} px, part {k} eye {name})");
+                if changed >= best.0 || best.1.is_none() {
+                    best = (changed, Some(camera));
+                }
+            }
+        }
+        if let Some(camera) = best.1 {
+            // Surface 57 from the best eye: with the fix, and from the depth
+            // pass alone.
+            for (label, edit) in [("with the fix", &with as &dyn Fn(&mut FrameDesc, &View)), ("depth pass alone", &depth_only)] {
+                let rg = level_frame_target_rg(&loaded, camera, edit, &mut caches, SIZE, fog.base());
+                let max_r = rg.iter().map(|t| t[0]).fold(f32::MIN, f32::max);
+                let max_g = rg.iter().map(|t| t[1]).fold(f32::MIN, f32::max);
+                let lit = rg.iter().filter(|t| t[0] != 0.0 || t[1] != 0.0).count();
+                let positive = rg.iter().filter(|t| t[0] - t[1] > 0.0).count();
+                println!("  surface 57 from the best eye ({label}): {} texels, {lit} not 0, {positive} with R > G; max R {max_r}, max G {max_g}", rg.len());
+            }
+        }
+        let best = best.0;
+        assert!(best >= 200, "no camera saw the volume fog change the picture (best {best} px)");
+    }
+
+    /// With the Halo 4 kit (GPU): `ca_canyon`'s shadowed screen-space spots
+    /// (G-H4f) draw their maps. From beside a spot, looking into its pool,
+    /// the frame with the casters differs from the frame whose maps hold none
+    /// (cleared to 1: every pixel lit). The control: the camera turned away
+    /// changes ≤ 4 px.
+    #[test]
+    fn canyon_light_shadows_change_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::harness::device;
+        use std::sync::atomic::Ordering;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_canyon\\ca_canyon", "canyon_light_shadows_change_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_canyon: {} lights, {} shadowed", halo4.stats.lights, halo4.stats.shadowed_lights);
+        for note in halo4.notes.iter().filter(|n| n.starts_with("light")).take(10) {
+            println!("NOTE {note}");
+        }
+        let shadows = halo4.light_shadows.as_ref().expect("ca_canyon has shadowed spots");
+        assert!(shadows.lights.iter().any(|l| !l.mirrors.is_empty()), "no shadowed spot reaches a caster");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let none = |_: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {};
+        let all = |_: u32| true;
+        const SIZE: [u32; 2] = [640, 360];
+        let mut best = 0;
+        for light in shadows.lights.iter().filter(|l| !l.mirrors.is_empty()).take(6) {
+            let (p, d) = (light.position, light.forward);
+            let r = light.sphere.radius;
+            // Beside and behind the light, looking into its pool.
+            let side = if d[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] };
+            let eye: [f32; 3] = std::array::from_fn(|k| p[k] - d[k] * 0.2 * r + side[k] * 0.3 * r);
+            let target: [f32; 3] = std::array::from_fn(|k| p[k] + d[k] * 0.5 * r);
+            let away: [f32; 3] = std::array::from_fn(|k| 2.0 * eye[k] - target[k]);
+            let mut pair = |camera: crate::app::model_preview::next::camera::FreeCamera| {
+                shadows.casters_shown.store(true, Ordering::Relaxed);
+                let with = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
+                shadows.casters_shown.store(false, Ordering::Relaxed);
+                let without = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
+                shadows.casters_shown.store(true, Ordering::Relaxed);
+                (differing(&with, &without), shadows.visible(&camera.view(SIZE)).len())
+            };
+            let (changed, seen) = pair(camera_at(eye, target));
+            let (control, seen_away) = pair(camera_at(eye, away));
+            println!(
+                "  shadowed spot at {p:?} facing {d:?} ({} casters): changes {changed} px ({seen} spots framed); turned away {control} px ({seen_away} spots framed)",
+                light.mirrors.len()
+            );
+            assert!(control <= 4, "a light shadow out of view changed the picture ({control} px)");
             best = best.max(changed);
         }
-        assert!(best >= 200, "no camera saw the volume fog change the picture (best {best} px)");
+        assert!(best >= 100, "no camera saw a light shadow change the picture (best {best} px)");
+    }
+
+    /// With the Halo 4 kit (GPU): `ca_gore_valley`'s objects whose `.model`
+    /// keeps its `impo` (G-H4g) draw it past the imposter render distance.
+    /// From an eye between that distance and the begin fade (imposter alpha
+    /// 1, model alpha 0: the model instance's fade culls it), the frame
+    /// differs from the frame without the object imposter stage. The
+    /// controls: the stage with nothing visible equals the frame without it
+    /// (≤ 4 px), and from inside the imposter distance the same object shows
+    /// its model (fade 1) and no imposter.
+    #[test]
+    fn gore_valley_object_imposters_change_the_picture() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo4::object_imposters::OBJECT_IMPOSTER_STAGE;
+        use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::scene::VisibleSet;
+        use crate::app::model_preview::next::scene::cull::instance_sphere;
+        use crate::app::model_preview::next::stages::StageView;
+        let Some(loaded) = load_halo4("levels\\multi\\ca_gore_valley\\ca_gore_valley", "gore_valley_object_imposters_change_the_picture") else { return };
+        let gpu = device::gpu().expect("a windowless adapter");
+        let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
+        println!("ca_gore_valley: {} objects, {} object imposters, {} cleared", halo4.stats.objects, halo4.stats.object_imposters, halo4.stats.object_imposters_cleared);
+        for note in halo4.notes.iter().filter(|n| n.contains("imposter")).take(12) {
+            println!("NOTE {note}");
+        }
+        let imposters = halo4.object_imposters.as_ref().expect("ca_gore_valley has object imposters");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let all = |_: u32| true;
+        let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != OBJECT_IMPOSTER_STAGE);
+        let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+            for stage in frame.stages.iter_mut().filter(|s| s.name == OBJECT_IMPOSTER_STAGE) {
+                stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
+            }
+        };
+        const SIZE: [u32; 2] = [640, 360];
+        let step = (imposters.entries.len() / 6).max(1);
+        let mut best = 0;
+        for entry in imposters.entries.iter().step_by(step).take(6) {
+            let (c, r, lod) = (entry.sphere.center, entry.sphere.radius, entry.lod);
+            // The plain case: the default policy, the imposter distance short
+            // of the begin fade and wider than the 2 wu band.
+            if lod.policy != blam_sim::objects::object_lod_halo4::Halo4ImposterPolicy::Default || lod.begin_fade <= lod.imposter_render + 0.5 || lod.imposter_render < 3.0 {
+                continue;
+            }
+            let dd = lod.imposter_render + 0.25 * (lod.begin_fade - lod.imposter_render);
+            let near_dd = (lod.imposter_render - 2.5).max(0.0);
+            for d in [[-0.55f32, -0.35, 0.76], [0.6, -0.5, 0.62], [-0.3, 0.7, 0.65]] {
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let eye: [f32; 3] = std::array::from_fn(|k| c[k] + d[k] / length * (dd + r));
+                let near: [f32; 3] = std::array::from_fn(|k| c[k] + d[k] / length * (near_dd + r));
+                // The hand-over on the CPU: far, the imposter whole and the
+                // model's fade 0; near, the model's fade 1 and no imposter.
+                let (model_far, imposter_far) = entry.alphas(eye);
+                let (model_near, imposter_near) = entry.alphas(near);
+                assert!(imposter_far == 1.0 && model_far == 0.0 && model_near == 1.0 && imposter_near == 0.0, "{:?} {:?}", entry.alphas(eye), entry.alphas(near));
+                let first = entry.model_instances[0];
+                let sphere = instance_sphere(&loaded.scene.scene, first).expect("the model instance's sphere");
+                let fade = loaded.scene.scene.instances[first as usize].fade;
+                let (far_view, near_view) = (camera_at(eye, c).view(SIZE), camera_at(near, c).view(SIZE));
+                assert_eq!((fade.alpha(&far_view, &sphere), fade.alpha(&near_view, &sphere)), (0.0, 1.0), "the model hands over");
+                assert!(!imposters.visible(&near_view).iter().any(|(i, _)| *i == entry.scene), "the control: near, no imposter");
+                let camera = camera_at(eye, c);
+                let (with, stats) = level_shot_with_stats(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+                let bare = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
+                let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
+                let (changed, agreed) = (differing(&with, &bare), differing(&control, &bare));
+                println!("  object {} (scene {}) {:?} r {r}, imposter at {} begin {}: eye {eye:?} changes {changed} px; empty stage {agreed} px; {}", entry.object, entry.scene, c, lod.imposter_render, lod.begin_fade, stats_line(&stats));
+                assert!(agreed <= 4, "an empty object imposter stage changed the picture ({agreed} px)");
+                best = best.max(changed);
+            }
+        }
+        assert!(best >= 50, "no camera saw an object imposter change the picture (best {best} px)");
     }
 }
