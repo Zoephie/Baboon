@@ -597,7 +597,7 @@ pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembl
             let placed = ce_place_fog_screen(&reader, Arc::clone(&view), &mut part.scene, &mut notes);
             fog_screen_instances = placed.instance..placed.instance + 1;
             fog_screen = Some(placed);
-            flares = ce_place_flares(&reader, &assembly, &mut part.scene);
+            flares = ce_place_flares(&reader, &assembly, std::mem::take(&mut objects.light_flares), &mut part.scene);
             if let Some(table) = &flares.table {
                 sun_glow = ce_place_sun_glow(&reader, table, &mut part.scene);
             }
@@ -1914,6 +1914,9 @@ mod tests {
                         let cluster = blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster(&level, eye)?;
                         Some((cluster, eye, forward.map(|c| -c)))
                     }
+                    // Object lights have their own gate
+                    // (`ce_object_light_flares_draw_and_walls_hide_them`).
+                    FlarePlace::Light { .. } => None,
                     FlarePlace::Sky { direction } => {
                         let sky = source.sky?;
                         let index = (0..ce.structure_instances as usize).find(|&i| {
@@ -1997,6 +2000,148 @@ mod tests {
         }
         assert!(sources > 0, "no kit level submitted a lens flare (bloodgulch's sky has a sun light)");
         assert!(drawn, "{sources} flare sources, and none changed a level's pixels");
+    }
+
+    /// The object light flare gate (G-CE3; CE kit and a GPU). Every kit
+    /// level's object lights with a lens flare are counted (sources, and
+    /// those lit at rest: `lights_preprocess_scene` submits nothing for a
+    /// black light). For a lit one, a camera inside the level with a clear
+    /// line to it, looking at it, draws its flare alone (> 20 pixels change
+    /// against the frame without it); the must-fail control, the same light
+    /// seen from an eye inside the level whose line to it a structure wall
+    /// crosses (a front-facing, visible collision surface well before the
+    /// light), draws nothing (≤ 2 pixels): its occlusion square is hidden.
+    #[test]
+    fn ce_object_light_flares_draw_and_walls_hide_them() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::games::halo_ce::flares::FlarePlace;
+        use crate::app::model_preview::next::gpu::SceneTargets;
+        use crate::app::model_preview::next::harness::device;
+        use blam_sim::physics::collision_bsp::CollisionTestFlags;
+        use blam_sim::scenario::scenario_level_assembly_halo1::halo1_camera_cluster;
+        use blam_tags::math::{RealPoint3d, RealVector3d};
+        let Some(gpu) = device::gpu_for("ce_object_light_flares_draw_and_walls_hide_them") else { return };
+        let (mut levels, mut sources, mut lit, mut drawn, mut walled) = (0, 0usize, 0usize, 0usize, 0usize);
+        let mut a10_lit = None;
+        for (scenario, name) in LEVELS {
+            let Some((level, scene)) = compose(scenario) else { continue };
+            levels += 1;
+            let ce = scene.ce.as_ref().expect("a CE part");
+            let Some(table) = ce.flares.table.as_ref() else {
+                eprintln!("NOTE {name}: no lens flare sources");
+                continue;
+            };
+            let lights: Vec<usize> = (0..table.sources.len()).filter(|&i| matches!(table.sources[i].place, FlarePlace::Light { .. })).collect();
+            let lit_here: Vec<usize> = lights.iter().copied().filter(|&i| table.source_at(i, 0.0).is_some_and(|s| s.color[3] > 0.0)).collect();
+            sources += lights.len();
+            lit += lit_here.len();
+            if name == "a10" {
+                a10_lit = Some(lit_here.len());
+            }
+            eprintln!(
+                "NOTE {name}: {} object light flares, {} lit at rest ({:?})",
+                lights.len(),
+                lit_here.len(),
+                lit_here.iter().take(6).map(|&i| &table.tags[table.sources[i].tag].path).collect::<Vec<_>>()
+            );
+            let flags = CollisionTestFlags::new(CollisionTestFlags::FRONT_FACING | CollisionTestFlags::IGNORE_INVISIBLE);
+            // The first structure hit on the line from `eye` to `p`, as a
+            // fraction of it.
+            let hit = |eye: [f32; 3], p: [f32; 3]| {
+                level
+                    .collision
+                    .test_vector(level.active, RealPoint3d { x: eye[0], y: eye[1], z: eye[2] }, RealVector3d { i: p[0] - eye[0], j: p[1] - eye[1], k: p[2] - eye[2] }, flags)
+                    .map(|h| h.t)
+            };
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            let targets = SceneTargets::new(gpu, SIZE);
+            // The pixels source `index` alone changes from `eye` looking at
+            // it; `None` with no cluster there or no flare stage.
+            let mut changed_from = |index: usize, eye: [f32; 3], p: [f32; 3]| -> Option<usize> {
+                let cluster = halo1_camera_cluster(&level, eye)?;
+                let toward = normalize(sub(p, eye));
+                let flat = (toward[0] * toward[0] + toward[1] * toward[1]).sqrt();
+                let camera = crate::app::model_preview::next::camera::FreeCamera {
+                    position: RealPoint3d { x: eye[0], y: eye[1], z: eye[2] },
+                    yaw: toward[1].atan2(toward[0]),
+                    pitch: toward[2].atan2(flat.max(1e-6)),
+                    fov_y: 0.0,
+                    speed: 1.0,
+                };
+                let view = camera.view(SIZE);
+                ce.view.set(Some(cluster), &view);
+                let mut frame = ce.frame();
+                let stage = frame.stages.iter_mut().find(|s| s.name == "lens flares")?;
+                *stage.view.as_mut()? = Arc::new(StageView { view, visible: Some(VisibleSet { instances: vec![(table.first_instance + index as u32, 1.0)], objects: Vec::new() }), viewport: None });
+                let (with, stats) = settled_frame(gpu, &mut caches, &targets, &scene, &frame, &view);
+                assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{name}: {:?}", stats.errors);
+                let mut bare = frame.clone();
+                bare.stages.retain(|s| s.name != "lens flares");
+                let (without, _) = settled_frame(gpu, &mut caches, &targets, &scene, &bare, &view);
+                Some(differing_pixels(&with, &without))
+            };
+            let mut directions: Vec<[f32; 3]> = Vec::new();
+            for x in -1i32..=1 {
+                for y in -1i32..=1 {
+                    for z in -1i32..=1 {
+                        if (x, y, z) != (0, 0, 0) {
+                            directions.push(normalize([x as f32, y as f32, z as f32]));
+                        }
+                    }
+                }
+            }
+            for &index in lit_here.iter().take(8) {
+                let source = table.source_at(index, 0.0).expect("a source");
+                let FlarePlace::Light { position: p, forward, .. } = source.place else { continue };
+                let radius = table.tags[source.tag].occlusion_radius;
+                // In view: along the light's forward first, then round it,
+                // a clear line to it.
+                let mut eyes: Vec<[f32; 3]> = [1.5f32, 3.0, 6.0].iter().map(|&d| [0, 1, 2].map(|k| p[k] + forward[k] * d)).collect();
+                eyes.extend(directions.iter().flat_map(|d| [3.0f32, 6.0].map(|r| [0, 1, 2].map(|k| p[k] + d[k] * r))));
+                let mut seen = false;
+                for eye in eyes {
+                    if hit(eye, p).is_some() {
+                        continue;
+                    }
+                    let Some(changed) = changed_from(index, eye, p) else { continue };
+                    eprintln!("NOTE {name}: light flare {} at {p:?} from {eye:?}: {changed} pixels", table.tags[source.tag].path);
+                    if changed > 20 {
+                        seen = true;
+                        drawn += 1;
+                        break;
+                    }
+                }
+                if !seen {
+                    continue;
+                }
+                // The control: an eye in the level behind a wall.
+                let mut walls = directions.iter().flat_map(|d| [4.0f32, 8.0, 16.0, 32.0].map(|r| [0, 1, 2].map(|k| p[k] + d[k] * r)));
+                let behind = walls.find_map(|eye| {
+                    let length = dot(sub(p, eye), sub(p, eye)).sqrt();
+                    let t = hit(eye, p)?;
+                    (t * length < length - radius - 1.0).then_some(eye)
+                });
+                let Some(eye) = behind else {
+                    eprintln!("NOTE {name}: no eye behind a wall from this light");
+                    continue;
+                };
+                let Some(changed) = changed_from(index, eye, p) else { continue };
+                eprintln!("NOTE {name}: the same flare from {eye:?}, behind a wall: {changed} pixels");
+                assert!(changed <= 2, "{name}: a wall between the eye and the light hides its flare ({changed} pixels)");
+                walled += 1;
+                break;
+            }
+        }
+        if levels == 0 {
+            eprintln!("ce_object_light_flares_draw_and_walls_hide_them: kit skipped");
+            return;
+        }
+        eprintln!("object light flares: {sources} sources, {lit} lit at rest, {drawn} drawn in view, {walled} hidden behind a wall");
+        if let Some(a10) = a10_lit {
+            assert!(a10 > 0, "a10 places `scenery\\light lens flare` scenery: its light flares are lit at rest");
+        }
+        assert!(drawn > 0, "{lit} lit object light flares, and none drew in view");
+        assert!(walled > 0, "no lit object light flare was tested behind a wall");
     }
 
     /// The sun glow gate (CE kit and a GPU): on each kit level with a sky

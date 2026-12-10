@@ -97,7 +97,7 @@ use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::decode_image;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
+use crate::app::model_preview::next::effects::flare_occlusion::{OcclusionPatch, flare_taps, flare_taps_wgsl, project};
 use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
@@ -518,6 +518,19 @@ pub fn occlusion_square(tag: &CeFlareTag, source: &FlareSource, camera: &FlareCa
         CeOcclusionOffset::None => position,
     };
     (centre, r)
+}
+
+/// The occlusion share the vertex stage measures, on the CPU (the tests'
+/// reference): the square's 8 × 8 taps against `depth_at` (a texel of a
+/// `view.size` target), half extents at least a pixel, passed over every
+/// tap (`0x862CB0`'s unclipped count, module doc); `None` behind the eye.
+pub fn ce_occlusion_share(tag: &CeFlareTag, source: &FlareSource, view: &View, depth_at: impl Fn([i32; 2]) -> f32) -> Option<f32> {
+    let (centre, r) = occlusion_square(tag, source, &FlareCamera::of(view));
+    let w = view.clip(centre)[3];
+    let (pixel, depth) = project(view, centre)?;
+    let [width, height] = view.size.map(|side| side as f32);
+    let half = [(r * view.projection[0][0].abs() / w * width * 0.5).max(1.0), (r * view.projection[1][1].abs() / w * height * 0.5).max(1.0)];
+    Some(flare_taps(depth_at, view.size, &OcclusionPatch { center: pixel, half, depth }, OCCLUSION_TAPS).visible())
 }
 
 /// The flare stages: the sprite's corners from the block, the occlusion
@@ -1053,12 +1066,101 @@ mod tests {
             no_occlusion_test: false,
             first_person_only: false,
             sun: false,
+            scale_by_marker: false,
             rotation_function: CeCoronaRotation::None,
             rotation_scale: std::f32::consts::TAU,
             corona_scale: [1.0, 1.0],
             reflections,
             images: Vec::new(),
         }
+    }
+
+    /// An object light at `[10, 0, 0]` facing the eye: black lower bound,
+    /// upper `(1, 0.5, 0.25)`; `primary` its `primary scale` slot (with no
+    /// functions an output reads 0).
+    fn light_flare(primary: Option<u8>, marker_scale: f32) -> CeLightFlare {
+        use super::super::dynamic_lights::CeLightLook;
+        use blam_sim::scenario::scenario_level_assembly_halo1::Halo1LightDefinition;
+        CeLightFlare {
+            light: CeDynamicLight {
+                object: 0,
+                definition: Halo1LightDefinition { color_lower: [0.0; 4], color_upper: [0.0, 1.0, 0.5, 0.25], ..Halo1LightDefinition::default() },
+                look: Arc::new(CeLightLook::default()),
+                position: [10.0, 0.0, 0.0],
+                forward: [-1.0, 0.0, 0.0],
+                up: [0.0, 0.0, 1.0],
+                primary,
+                change_color: None,
+                change_colors: [[1.0; 3]; 4],
+                functions: None,
+            },
+            marker_scale,
+        }
+    }
+
+    fn light_table(light: CeLightFlare, t: CeFlareTag) -> FlareTable {
+        let source = FlareSource { place: FlarePlace::Light { position: light.light.position, forward: light.light.forward, light: 0 }, tag: 0, color: [1.0; 4], value: 0.0, scale: 1.0, sky: None };
+        FlareTable { tags: vec![t], sources: vec![source], first_instance: 0, lights: vec![light] }
+    }
+
+    /// `lights_preprocess_scene`: a light with no `primary scale` submits
+    /// its upper colour as bytes, value 1 (255), alpha 1, scale 1 (or the
+    /// marker's under `scale by marker`) and draws; the control, the same
+    /// light reading an output at 0 (black lower bound), is black, submits
+    /// alpha 0 and draws nothing: a light off at rest stays off.
+    #[test]
+    fn an_object_light_submits_its_colour_and_a_black_one_nothing() {
+        let v = view([1.0, 0.0, 0.0]);
+        let mut t = tag(vec![reflection(0.0, [1.0, 1.0], 0)]);
+        let on = light_table(light_flare(None, 2.0), t.clone());
+        let source = on.source_at(0, 0.0).expect("a source");
+        assert_eq!(source.color, [1.0, 127.0 / 255.0, 63.0 / 255.0, 1.0], "(int)(c × 255) bytes");
+        assert_eq!((source.value, source.scale), (1.0, 1.0));
+        assert_eq!(ce_flare_sprites(&on.tags[0], &source, &v, 0.0).len(), 1, "a lit light's flare draws");
+        assert_eq!(on.source_at(0, 0.0).map(|s| s.place), Some(on.sources[0].place), "placed where the marker is");
+        t.scale_by_marker = true;
+        let scaled = light_table(light_flare(None, 2.0), t.clone());
+        let source2 = scaled.source_at(0, 0.0).expect("a source");
+        assert_eq!(source2.scale, 2.0, "scale by marker takes the marker's");
+        let one = ce_flare_sprites(&on.tags[0], &source, &v, 0.0);
+        let two = ce_flare_sprites(&scaled.tags[0], &source2, &v, 0.0);
+        assert!((two[0].corners[3][1] - 2.0 * one[0].corners[3][1]).abs() < 1e-3, "twice the radius");
+        // The control: the output it reads is 0, its colour black.
+        let off = light_table(light_flare(Some(0), 1.0), t);
+        let dark = off.source_at(0, 0.0).expect("a source");
+        assert_eq!((dark.color[3], dark.value), (0.0, 0.0));
+        assert!(ce_flare_sprites(&off.tags[0], &dark, &v, 0.0).is_empty(), "a black light submits nothing");
+    }
+
+    /// CE's occlusion share is the gen3 games' (passed over every tap, the
+    /// expected count the unclipped rectangle, 0x862CB0): open, 1; behind a
+    /// nearer wall, 0; a square centred on the screen's right edge, half
+    /// its taps off screen, 0.5, where the old on-screen share said 1 (the
+    /// control that the two rules differ).
+    #[test]
+    fn the_occlusion_share_counts_the_whole_square() {
+        use crate::app::model_preview::next::effects::flare_occlusion::camera_facing_patch;
+        let v = view([1.0, 0.0, 0.0]);
+        let t = tag(Vec::new());
+        let at = |p: [f32; 3]| FlareSource { place: FlarePlace::Marker { position: p, forward: [-1.0, 0.0, 0.0] }, tag: 0, color: [1.0; 4], value: 0.0, scale: 1.0, sky: None };
+        let open = |_: [i32; 2]| 0.0f32;
+        let wall = |_: [i32; 2]| 1.0f32;
+        assert_eq!(ce_occlusion_share(&t, &at([10.5, 0.0, 0.0]), &v, open), Some(1.0));
+        assert_eq!(ce_occlusion_share(&t, &at([10.5, 0.0, 0.0]), &v, wall), Some(0.0), "behind a wall");
+        assert_eq!(ce_occlusion_share(&t, &at([-10.0, 0.0, 0.0]), &v, open), None, "behind the eye");
+        // The square (moved 0.5 toward the viewer to x = 10) centred on the
+        // right edge: the side whose centre lands at 640 pixels.
+        let reach = 10.0 * (0.6f32).tan() * 640.0 / 480.0;
+        let edge = [reach, -reach]
+            .into_iter()
+            .map(|y| at([10.5, y, 0.0]))
+            .find(|s| camera_facing_patch(&v, occlusion_square(&t, s, &FlareCamera::of(&v)).0, 0.5).is_some_and(|p| (p.center[0] - 640.0).abs() < 0.01))
+            .expect("one side's square is centred on the right edge");
+        let share = ce_occlusion_share(&t, &edge, &v, open).expect("in front");
+        assert!((share - 0.5).abs() < 1e-6, "half the taps off screen count hidden: {share}");
+        let patch = camera_facing_patch(&v, occlusion_square(&t, &edge, &FlareCamera::of(&v)).0, 0.5).expect("in front");
+        let taps = flare_taps(open, v.size, &patch, OCCLUSION_TAPS);
+        assert_eq!(taps.visible_on_screen(), Some(1.0), "the on-screen share disagrees");
     }
 
     /// A sky flare straight ahead sits at the screen's centre, its

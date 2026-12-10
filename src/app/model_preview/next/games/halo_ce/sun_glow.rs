@@ -776,6 +776,7 @@ mod tests {
             no_occlusion_test: false,
             first_person_only: false,
             sun: false,
+            scale_by_marker: false,
             rotation_function: CeCoronaRotation::None,
             rotation_scale: std::f32::consts::TAU,
             corona_scale: [1.0, 1.0],

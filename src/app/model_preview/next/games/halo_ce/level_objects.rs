@@ -34,7 +34,9 @@
 //! as the GL preview's hologram layer does (`render_object_list`); its
 //! dynamic `light` attachments are placed at their markers
 //! (`dynamic_lights`) and the two that reach it light it (c15–c20); a
-//! shadow caster gets a mirror mesh for its shadow map (`shadows`).
+//! shadow caster gets a mirror mesh for its shadow map (`shadows`). G-CE3:
+//! its lights with a `lens flare` (dynamic or not) submit a flare at every
+//! instance of their marker (`flares::ce_object_light_flares`).
 //!
 //! Not here (noted): the bind pose for objects (no animation), a pass's
 //! `numeric` show test at the object's outputs (taken at
@@ -50,6 +52,7 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider as _;
 
 use super::dynamic_lights::{CeDynamicLight, CeLightLooks, ce_object_lights, ce_object_point_lights};
+use super::flares::{CeLightFlare, ce_object_light_flares};
 use super::materials::CeObjectFunctionState;
 use super::sky_animation::{CeSkyAnimation, SkyAnimationRead};
 use super::shadows::{CasterInput, CeShadowMapMaterial, shadow_map_source};
@@ -113,6 +116,10 @@ pub struct CeLevelObjects {
     pub sky_animations: Vec<(u16, Arc<CeSkyAnimation>)>,
     /// The placed objects' dynamic lights, in the world.
     pub(in crate::app::model_preview) lights: Vec<Arc<CeDynamicLight>>,
+    /// The lens flares the placed objects' lights submit, one per marker
+    /// instance (`flares::ce_object_light_flares`; G-CE3), which
+    /// `flares::ce_place_flares` takes.
+    pub(in crate::app::model_preview) light_flares: Vec<CeLightFlare>,
     /// The shadow casters' inputs (`shadows::ce_place_shadows` places them).
     pub casters: Vec<CasterInput>,
     /// Objects drawn with a `modifier shader` over them.
@@ -623,11 +630,12 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
             pick: PickId::object(index as u32),
         });
         out.placed += 1;
-        // Its dynamic lights, at its markers.
+        // Its dynamic lights, at its markers, and its lights' lens flares.
         if facts.attachments.iter().any(|a| a.tag.group == "light")
             && let Some(markers) = builder.markers(&model)
         {
             lights.extend(ce_object_lights(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut looks));
+            out.light_flares.extend(ce_object_light_flares(index, &facts.attachments, assembly, &markers, &transform, change, functions.as_ref(), &builder.reader, &mut looks));
         }
         // A shadow caster's mirror for its map.
         if let Some(light) = assembly.object_lights.get(index).filter(|l| l.casts_shadow)
