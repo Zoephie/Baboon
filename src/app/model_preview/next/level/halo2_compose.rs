@@ -2884,7 +2884,7 @@ mod tests {
             println!("  flares: {} draws, {} failed, errors {:?}; {changed} pixels change with them, {empty_changed} with the stage emptied", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
             if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
                 let name = scenario.rsplit('\\').next().unwrap_or("halo2");
-                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
                     let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_lens_flares.png")));
                 }
             }
@@ -2950,7 +2950,7 @@ mod tests {
             let mut caches = caches_for(gpu);
             let mut chosen = None;
             'lights: for light in part.lights.iter().take(12) {
-                for yaw in [0.0f32, 1.5708, 3.1416, 4.7124] {
+                for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2] {
                     let camera = FreeCamera { position: point3d(light.position), yaw, pitch: -0.5, fov_y: 0.0, speed: 1.0 };
                     let mut state = CameraClusterState::default();
                     let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);

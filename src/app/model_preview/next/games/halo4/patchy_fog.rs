@@ -266,6 +266,9 @@ impl MaterialPasses for H4PatchyPass {
     }
 }
 
+/// Per BSP, its baked sun (direction, intensity).
+pub type BspSuns = Vec<(u8, ([f32; 3], [f32; 3]))>;
+
 /// The level's patchy fog: the engine's inputs, the atmosphere's palette
 /// and clusters, the two passes on their quad, `c_patchy_fog`'s state.
 pub struct H4PatchyFogLayer {
@@ -273,7 +276,7 @@ pub struct H4PatchyFogLayer {
     pub atmosphere: Halo4Atmosphere,
     /// Per BSP, each cluster's atmosphere palette entry, and its baked sun.
     pub atmosphere_index: Vec<(u8, Vec<Option<u16>>)>,
-    pub suns: Vec<(u8, ([f32; 3], [f32; 3]))>,
+    pub suns: BspSuns,
     /// The screen quad (a scene instance) both passes draw on.
     pub quad: u32,
     pub prepass: Arc<H4PatchyPass>,

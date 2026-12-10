@@ -545,7 +545,7 @@ impl CeFogScreen {
         let (screen, density, index, planar_color) = fog_screen_for(&self.view, &self.maps, view)?;
         let bitmaps = self.maps.get(index).map_or(0, Vec::len);
         let frame = self.state.lock().unwrap_or_else(PoisonError::into_inner).step(&screen, view, time, density, bitmaps, planar_color);
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = frame.clone();
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&frame);
         frame
     }
 

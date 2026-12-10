@@ -452,7 +452,7 @@ pub fn h4_water_layer(
     material_path: &dyn Fn(u8, u16) -> Option<String>,
     source: &TagSource,
     shaders: &mut H4Shaders,
-    level: Option<Arc<dyn H4LevelGlobals>>,
+    level: Option<&Arc<dyn H4LevelGlobals>>,
 ) -> (H4Water, H4WaterBuilt) {
     let reader = TagReader::new(source);
     let mut caches = crate::app::model_preview::materials::resolve_caches(source);
@@ -495,7 +495,7 @@ pub fn h4_water_layer(
                     stages,
                     gen3,
                     vertices: StorageData::new(Arc::from(water_vertex_bytes(part))),
-                    level: level.clone(),
+                    level: level.cloned(),
                     copy: Arc::clone(&made.copy),
                 }),
             });

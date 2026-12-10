@@ -966,7 +966,7 @@ mod tests {
         assert!((sprites[2].alpha - expect).abs() < 1e-4, "{} vs {expect}", sprites[2].alpha);
         let behind = FlareSource { place: FlarePlace::Marker { position: [-10.0, 0.0, 0.0], forward: [1.0, 0.0, 0.0] }, ..source };
         assert!(ce_flare_sprites(&t, &behind, &v, 0.0).is_empty());
-        let mut far = t.clone();
+        let mut far = t;
         far.far_fade = 5.0;
         assert!(ce_flare_sprites(&far, &source, &v, 0.0).is_empty(), "past the far fade");
         far.far_fade = 20.0;

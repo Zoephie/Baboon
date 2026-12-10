@@ -420,7 +420,7 @@ mod tests {
         assert!((r[3][1] - 1.0 / (15f32.to_radians().cos() - cutoff)).abs() < 1e-3);
         assert_eq!(r[3][2], ANGLE_FALLOFF_POWER);
         assert_eq!(r[4], [100.0, 10.0, 1.0 / 8.0, 0.0]);
-        let closed = H4ForwardSpot { inner: spot.outer, ..spot.clone() };
+        let closed = H4ForwardSpot { inner: spot.outer, ..spot };
         assert_eq!(closed.registers(1.0)[3][1], f32::MAX);
         assert_eq!(spot.registers(0.5)[2][0], 1.0, "the camera fade scales the colour");
     }
@@ -457,7 +457,7 @@ mod tests {
         struct Level;
         impl H4LevelGlobals for Level {
             fn global(&self, name: &str, _: &View, _: Option<&Instance>) -> Option<Gen3Value> {
-                (name == "ps_dynamic_lights").then(|| Gen3Value::Integer(7))
+                (name == "ps_dynamic_lights").then_some(Gen3Value::Integer(7))
             }
         }
         let spot = H4ForwardSpot::of(&light(Halo4LightType::Spot, false, true)).expect("a spot");
@@ -473,7 +473,7 @@ mod tests {
             tags: DrawableTags::INSTANCE,
             pick: PickId(4),
         };
-        let duplicate = Instance { tags: original.tags.union(FORWARD_TAGS), pick: PickId::new(FORWARD_PICK_KIND, 1), ..original.clone() };
+        let duplicate = Instance { tags: original.tags.union(FORWARD_TAGS), pick: PickId::new(FORWARD_PICK_KIND, 1), ..original };
         let view = View::default();
         assert!(matches!(globals.global("ps_dynamic_lights", &view, Some(&duplicate)), Some(Gen3Value::FloatArray(rows)) if rows.len() == 5));
         assert_eq!(globals.global("ps_dynamic_light_shadowing", &view, Some(&duplicate)), Some(Gen3Value::Integer(0)));

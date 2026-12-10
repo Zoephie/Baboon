@@ -503,7 +503,7 @@ impl CeScenerySet {
             let key = CePartKey { image: Arc::as_ptr(&image) as usize, blend: blend.shader_number(), sort_bias };
             out.push(CeQuad { key, image, blend, corners: ce_world_corners(corners, color, &to_world, normal), secondary });
         };
-        for (effect, system, quad) in self.effects.system_quads(&preview.ce.effects, &local, &pixel_of) {
+        for (effect, system, quad) in self.effects.system_quads(&preview.ce.effects, &local, pixel_of) {
             let image = self
                 .defs
                 .get(&effect)
@@ -514,7 +514,7 @@ impl CeScenerySet {
                 .flatten();
             push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
         }
-        for quad in self.systems.quads(&preview.ce.particle_systems, &local, &pixel_of) {
+        for quad in self.systems.quads(&preview.ce.particle_systems, &local, pixel_of) {
             let image = preview
                 .ce
                 .particle_systems
@@ -525,7 +525,7 @@ impl CeScenerySet {
                 .flatten();
             push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
         }
-        for quad in self.effects.quads(&preview.ce.effects, None, &local, &pixels) {
+        for quad in self.effects.quads(&preview.ce.effects, None, &local, pixels) {
             let image = self.defs.get(&quad.effect).and_then(|def| def.particles.get(quad.def)).and_then(|particle| particle.images.get(quad.image)).cloned().flatten();
             push(image, quad.blend, quad.sort_bias, quad.secondary.is_some(), quad.color, quad.corners);
         }
@@ -840,7 +840,7 @@ mod tests {
         }
         let definitions = crate::core::bundled::locate_definitions_root();
         let mut provider = crate::app::model_preview::next::level::provider::SourceProvider::loose(&tags, game, &definitions);
-        let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).ok().expect("the level loads");
+        let Ok(level) = level_load(&mut provider, scenario, None, &CreationOptions::default()) else { panic!("the level loads") };
         let source = crate::app::model_preview::harness::kit::kit_source_at(&tags, game);
         Some((level, source))
     }

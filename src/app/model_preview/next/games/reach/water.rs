@@ -653,7 +653,7 @@ mod tests {
         let corners = [[0.0, 0.0, 1.0], [6.0, 0.0, 1.0], [0.0, 3.0, 1.0]];
         let water = part(corners);
         let flat = pack_reach_water_triangles(&water);
-        for (k, vertex) in flat.chunks_exact(204).enumerate() {
+        for (k, vertex) in flat.as_chunks::<204>().0.iter().enumerate() {
             assert_eq!(reach_water_position(vertex), corners[k]);
         }
         let mut reversed = flat[..204].to_vec();
@@ -662,7 +662,7 @@ mod tests {
         assert_ne!(reach_water_position(&reversed), corners[0], "the control");
         let (bytes, indices) = pack_reach_water_patches(&water).unwrap();
         assert_eq!((bytes.len() / 204, indices.len()), (PATCH_VERTICES, WATER_PATCH_INDEX_COUNT));
-        let positions: Vec<[f32; 3]> = bytes.chunks_exact(204).map(reach_water_position).collect();
+        let positions: Vec<[f32; 3]> = bytes.as_chunks::<204>().0.iter().map(|vertex| reach_water_position(vertex)).collect();
         assert!(positions.iter().all(|p| (p[2] - 1.0).abs() < 1e-6 && p[0] >= -1e-5 && p[1] >= -1e-5 && p[0] / 6.0 + p[1] / 3.0 <= 1.0 + 1e-5));
         for c in corners {
             assert!(positions.iter().any(|p| p.iter().zip(c).all(|(a, b)| (a - b).abs() < 1e-5)));

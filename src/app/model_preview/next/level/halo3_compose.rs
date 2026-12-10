@@ -871,7 +871,7 @@ mod tests {
                 Some(make) => make(&view),
                 None => loaded.scene.frame(DebugColour::Game),
             };
-            let mut set = visible.visible.clone();
+            let mut set = visible.visible;
             set.instances.retain(|(i, _)| keep(*i));
             let targets = SceneTargets::new(gpu, SIZE);
             let mut last = (Vec::new(), Default::default());

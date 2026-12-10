@@ -175,7 +175,7 @@ impl PlanarFog {
     /// The points the visibility test places: every vertex and every
     /// triangle's centre.
     fn test_points(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
-        let centres = self.vertices.chunks_exact(3).map(|t| std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0));
+        let centres = self.vertices.as_chunks::<3>().0.iter().map(|t| std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0));
         self.vertices.iter().copied().chain(centres)
     }
 

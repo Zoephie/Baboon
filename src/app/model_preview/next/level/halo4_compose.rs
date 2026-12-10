@@ -654,7 +654,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let path = |bsp: u8, material: u16| level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(material))).map(|m| m.path.clone());
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
         let globals: Arc<dyn H4LevelGlobals> = lighting.clone();
-        let (made, built) = h4_water_layer(&mut scene.scene, &found, &path, &tag_source, &mut shaders, Some(globals));
+        let (made, built) = h4_water_layer(&mut scene.scene, &found, &path, &tag_source, &mut shaders, Some(&globals));
         name_layer(scene, WATER_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
         notes.extend(built.notes.iter().take(20).cloned());
         (stats.water_parts, stats.water_triangles, stats.water_left_out) = (built.parts, built.triangles, built.left_out);
@@ -814,7 +814,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let (first_mesh, first_instance) = (scene.scene.meshes.len() as u32, scene.scene.instances.len() as u32);
         let view = super::scene_build::starting_camera(&scene.scene).view([1280, 720]);
         let globals: Arc<dyn H4LevelGlobals> = lighting.clone();
-        effects = crate::app::model_preview::next::games::halo4::effects::h4_effects_layer(level, assembly, source, &mut scene.scene, &mut shaders, &view, Some(globals));
+        effects = crate::app::model_preview::next::games::halo4::effects::h4_effects_layer(level, assembly, source, &mut scene.scene, &mut shaders, &view, Some(&globals));
         name_layer(scene, EFFECTS_LAYER, first_instance..scene.scene.instances.len() as u32, first_mesh);
         if let Some(fx) = &effects {
             notes.extend(fx.notes.iter().take(20).cloned());
@@ -863,7 +863,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let fog_level = Arc::new(blam_sim::sky_atm::patchy_fog_halo4::halo4_patchy_fog_load(&mut provider, &assembly.atmosphere));
         notes.extend(fog_level.warnings.iter().take(10).map(|w| format!("patchy fog: {w}")));
         let atmosphere_index: Vec<(u8, Vec<Option<u16>>)> = assembly.bsps.iter().map(|b| (b.index, b.atmosphere.clone())).collect();
-        let suns: Vec<(u8, ([f32; 3], [f32; 3]))> = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
+        let suns: crate::app::model_preview::next::games::halo4::patchy_fog::BspSuns = assembly.bsps.iter().filter_map(|b| b.lighting.sun.map(|sun| (b.index, sun))).collect();
         let mut next_target = bloom_base + if bloom.is_some() { bloom_targets().len() as u32 } else { 0 };
         let add_quad = |scene: &mut LevelScene, entries: Vec<MaterialEntry>, layer: u16| -> u32 {
             let first = scene.scene.materials.len() as u32;
@@ -2340,6 +2340,68 @@ mod tests {
         assert!(best >= 100, "no camera saw a decal change the picture (best {best} px)");
     }
 
+    /// With the Halo 4 kit and a GPU: the static lighting pass reads the
+    /// albedo stage's targets back (`SampleDeferredBuffers`,
+    /// `entrypoints/static_lighting.fxh`: `ps_view_albedo.Load` at the
+    /// pixel), as decals need. From cameras facing `ca_warhouse`'s decals,
+    /// the albedo target cleared to magenta just before static lighting
+    /// must change far more of the picture than the same clear just after
+    /// it, which only the later readers (the screen-space lights, stage
+    /// 12's decorator composite) see. The control is that second clear:
+    /// the difference between the two is static lighting's own read.
+    #[test]
+    fn warhouse_static_lighting_reads_the_albedo_target() {
+        use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+        use crate::app::model_preview::next::camera::{FreeCamera, View};
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::stages::{ClearValues, StageDesc, StageKind, TargetSet};
+        let Some(loaded) = load_halo4("levels\\multi\\ca_warhouse\\ca_warhouse", "warhouse_static_lighting_reads_the_albedo_target") else { return };
+        let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+        let scene = &loaded.scene.scene;
+        let decal_tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
+        let decals: Vec<([f32; 3], [f32; 3])> = scene
+            .instances
+            .iter()
+            .filter(|i| i.tags.intersects(decal_tags))
+            .map(|i| {
+                let desc = &scene.meshes[i.mesh.0 as usize].desc;
+                let b = desc.bounds;
+                let f = |at: usize| f32::from_le_bytes(desc.vertices[at..at + 4].try_into().unwrap());
+                (std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0), [f(16), f(20), f(24)])
+            })
+            .collect();
+        assert!(!decals.is_empty(), "no decal placed in ca_warhouse");
+        let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+        let all = |_: u32| true;
+        let clear_at = |frame: &mut FrameDesc, after: bool| {
+            let Some(lit) = frame.stages.iter().position(|s| s.name == "static lighting") else { return };
+            let clear = StageDesc {
+                name: "probe albedo clear",
+                kind: StageKind::Clear,
+                targets: TargetSet { color: vec![crate::app::model_preview::next::games::halo4::level_frame::ALBEDO_TARGET], depth: None, inputs: Vec::new() },
+                clear: Some(ClearValues { color: Some([1.0, 0.0, 1.0, 1.0]), depth: None, stencil: None }),
+                ..StageDesc::default()
+            };
+            frame.stages.insert(if after { lit + 1 } else { lit }, clear);
+        };
+        let before = |frame: &mut FrameDesc, _: &View| clear_at(frame, false);
+        let after = |frame: &mut FrameDesc, _: &View| clear_at(frame, true);
+        const SIZE: [u32; 2] = [640, 360];
+        let mut best = 0usize;
+        let step = (decals.len() / 3).max(1);
+        for (centre, n) in decals.iter().step_by(step).take(3) {
+            let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
+            let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
+            let plain = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let early = differing(&level_shot(&loaded, camera, &before, &all, &mut caches, SIZE), &plain);
+            let late = differing(&level_shot(&loaded, camera, &after, &all, &mut caches, SIZE), &plain);
+            println!("  camera at {eye:?}: the albedo cleared before static lighting changes {early} px, after it {late} px");
+            best = best.max(early.saturating_sub(late));
+        }
+        let tenth = (SIZE[0] * SIZE[1] / 10) as usize;
+        assert!(best >= tenth, "static lighting does not read the albedo target: clearing it before the pass changed at most {best} px more than clearing it after (want {tenth})");
+    }
+
     /// With the Halo 4 kit and a GPU: `ca_gore_valley`'s patchy fog
     /// (explicit 56) changes the picture from some yaw at the player start. The
     /// control: the sheets drawn but the apply given nothing to draw must
@@ -2564,6 +2626,28 @@ mod tests {
                 frame.stages.insert(at + k, stage);
             }
         };
+        // Diagnostic: the blurred moments zeroed after each vertical blur,
+        // so every receiver in a box reads an occluder at the light plane
+        // and the apply darkens it fully. A change here with none from the
+        // real moments puts the fault in the generate or the blurs; none
+        // here puts it in the apply or the mask's readers.
+        let zero_moments = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+            let mut k = 0;
+            while k < frame.stages.len() {
+                if frame.stages[k].name == "halo4 shadow variance down" {
+                    let clear = crate::app::model_preview::next::stages::StageDesc {
+                        name: "probe zero moments",
+                        kind: crate::app::model_preview::next::stages::StageKind::Clear,
+                        targets: crate::app::model_preview::next::stages::TargetSet { color: frame.stages[k].targets.color.clone(), depth: None, inputs: Vec::new() },
+                        clear: Some(ClearValues { color: Some([0.0; 4]), depth: None, stencil: None }),
+                        ..crate::app::model_preview::next::stages::StageDesc::default()
+                    };
+                    frame.stages.insert(k + 1, clear);
+                    k += 1;
+                }
+                k += 1;
+            }
+        };
         let step = (shadows.casters.len() / 6).max(1);
         let mut best = 0;
         for caster in shadows.casters.iter().step_by(step).take(6) {
@@ -2586,6 +2670,8 @@ mod tests {
             let dark = level_shot(&loaded, camera, &dark_mask, &all, &mut caches, SIZE);
             let applied = level_shot(&loaded, camera, &applies_lit, &all, &mut caches, SIZE);
             println!("    probes: the mask's G and B cleared to 0 change {} px; the applies drawn onto the accumulation change {} px", differing(&dark, &bare), differing(&applied, &with));
+            let zeroed = level_shot(&loaded, camera, &zero_moments, &all, &mut caches, SIZE);
+            println!("    probe: the moments zeroed change {} px against the bare frame", differing(&zeroed, &bare));
             assert!(agreed <= 4, "the shadow stages changed the picture with no apply ({agreed} px)");
             best = best.max(changed);
         }

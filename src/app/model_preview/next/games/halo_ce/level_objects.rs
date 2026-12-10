@@ -89,6 +89,9 @@ struct LoadedModel {
     indices: Arc<[u32]>,
 }
 
+/// (model, sky, variant, modifier shader): what one object mesh is built from.
+type MeshKey = (String, bool, Option<i32>, Option<String>);
+
 /// The objects and skies of a level, built.
 #[derive(Default)]
 pub struct CeLevelObjects {
@@ -125,7 +128,7 @@ pub(in crate::app::model_preview) struct CeObjectBuilder<'a> {
     models: HashMap<String, Option<Rc<LoadedModel>>>,
     /// (model, sky, variant, modifier shader) → its mesh, or nothing when no
     /// part built.
-    meshes: HashMap<(String, bool, Option<i32>, Option<String>), Option<MeshId>>,
+    meshes: HashMap<MeshKey, Option<MeshId>>,
     /// (model, variant) → its shadow mirror (`shader_model` parts' map pass).
     shadow_meshes: HashMap<(String, Option<i32>), Option<MeshId>>,
     shadow_source: Option<Arc<str>>,

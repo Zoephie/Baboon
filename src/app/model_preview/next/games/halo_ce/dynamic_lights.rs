@@ -557,7 +557,7 @@ mod tests {
     }
 
     /// With the CE kit: the diffuse light pair (`environment_diffuse_light.vsh`
-    /// + `env_diffuse_lights.psh`) translates, links and validates in naga.
+    /// and `env_diffuse_lights.psh`) translates, links and validates in naga.
     /// The psh multiplies a `float3` by a `float4` inside `saturate`
     /// (`saturate((t1.rgb) * (t2))`), which HLSL cuts down and GLSL refuses:
     /// stretch 5's level frames failed every pipeline on it.

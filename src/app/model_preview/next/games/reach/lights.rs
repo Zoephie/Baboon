@@ -997,7 +997,7 @@ mod tests {
         let mut flipped = rows;
         flipped[1] = [0.0, 0.0, -1.0, 0.0];
         assert_eq!(simple_light_radiance(&flipped, [0.0, 0.0, 0.0]).map(|r| r.0), Some([0.0; 3]), "un-negated forward: the control");
-        let mut unset = light.clone();
+        let mut unset = light;
         unset.far = [0.0, 0.0];
         assert_eq!(simple_light_rows(&unset, 1.0)[4][1], DEFAULT_SIMPLE_LIGHT_RANGE);
     }
@@ -1042,7 +1042,7 @@ mod tests {
         assert!((u - 0.5).abs() < 1e-4 && (v - 0.5).abs() < 1e-4 && z > 0.0 && z < 1.0, "{u} {v} {z}");
         let near = crate::app::model_preview::next::camera::projection::mat_vec(&c.shadow_projection, [0.0, 0.0, 2.0, 1.0]);
         assert!(near[2] / near[3] < z, "standard depth grows away from the light");
-        let omni = ReachSimpleLight { spot: false, cone: inline_cone(None, 1.0), ..light.clone() };
+        let omni = ReachSimpleLight { spot: false, cone: inline_cone(None, 1.0), ..light };
         assert!(!rerender_constants(&omni, 1.0, true).shadowing, "omni: the control");
         assert!(!rerender_constants(&light, 1.0, false).shadowing);
         let lights = ReachRerenderLights::new(vec![light, omni], 2, false);

@@ -297,7 +297,7 @@ pub struct H4LightShafts {
     pub level: Arc<Halo4PatchyFogLevel>,
     pub atmosphere: Halo4Atmosphere,
     pub atmosphere_index: Vec<(u8, Vec<Option<u16>>)>,
-    pub suns: Vec<(u8, ([f32; 3], [f32; 3]))>,
+    pub suns: super::patchy_fog::BspSuns,
     pub quad: u32,
     /// Extract, downsample, march.
     pub passes: [Arc<H4ShaftPass>; 3],

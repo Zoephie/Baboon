@@ -64,7 +64,7 @@ pub fn gather(scene: &Scene, structure_instances: u32, meets: impl Fn(&[[f32; 3]
             let end = (part.index_start + part.index_count) as usize;
             let Some(range) = desc.indices.get(part.index_start as usize..end) else { continue };
             let mut indices = Vec::new();
-            for triangle in range.chunks_exact(3) {
+            for triangle in range.as_chunks::<3>().0 {
                 if taken >= MAX_SURFACES {
                     break;
                 }

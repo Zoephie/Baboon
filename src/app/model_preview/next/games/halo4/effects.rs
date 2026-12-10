@@ -158,6 +158,10 @@ pub fn scenery_lighting(sh: &[[f32; 9]; 3]) -> [[f32; 4]; 10] {
     ravi_constants(&Sh9Light { sh: Sh9Rgb(*sh), ..Sh9Light::default() }, 1.0)
 }
 
+/// Particle systems read once per (effect path, facing): the systems, or
+/// why the effect has none.
+type SystemsByEffect = HashMap<(String, Option<[u32; 3]>), Result<Vec<Arc<ParticleSystem>>, String>>;
+
 /// Reads flagged effects' systems, each effect's locations and systems
 /// once (an effect with a named direction once per facing).
 pub struct FlagEffectReader<'a> {
@@ -165,7 +169,7 @@ pub struct FlagEffectReader<'a> {
     definitions: &'a Path,
     game: GameId,
     names: HashMap<String, Result<Vec<String>, String>>,
-    systems: HashMap<(String, Option<[u32; 3]>), Result<Vec<Arc<ParticleSystem>>, String>>,
+    systems: SystemsByEffect,
 }
 
 impl<'a> FlagEffectReader<'a> {
@@ -302,7 +306,7 @@ pub fn h4_effects_layer(
     scene: &mut Scene,
     shaders: &mut H4Shaders,
     view: &View,
-    globals: Option<Arc<dyn H4LevelGlobals>>,
+    globals: Option<&Arc<dyn H4LevelGlobals>>,
 ) -> Option<H4Effects> {
     let tag_source = source.tag_source();
     let mut notes = Vec::new();
@@ -350,7 +354,7 @@ pub fn h4_effects_layer(
     let described: Vec<(String, [f32; 3])> = sets.iter().map(|set| (set.name.clone(), set.origin())).collect();
     let layer = EffectsLayer::attach(sets, scene, view, Some(TargetRef::Depth));
     let parts = H4ParticleParts::attach(&layer, scene, shaders, view, Some(TargetRef::Depth), DepthConvention::Direct);
-    if let Some(globals) = &globals {
+    if let Some(globals) = globals {
         parts.set_level(globals);
     }
     // The layer's own-material note is answered here, by `parts`.

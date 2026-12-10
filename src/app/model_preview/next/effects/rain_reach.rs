@@ -135,6 +135,10 @@ pub(in crate::app::model_preview) fn rain_noise(reader: &TagReader, path: &str) 
         .collect())
 }
 
+/// The last view's corners with the exposure bits they were made at, and
+/// the storage they filled.
+type RainCache = (Option<(View, u32)>, Option<StorageData>);
+
 /// The drops' corners per view: each view's drop cube, occlusion map and
 /// live drops (the engine side's still), kept while the view holds.
 pub struct RainFeed {
@@ -147,7 +151,7 @@ pub struct RainFeed {
     /// ([`Self::set_exposure_stops`]).
     exposure: AtomicU32,
     /// The last view's corners, with the exposure (bits) they were made at.
-    cache: Mutex<(Option<(View, u32)>, Option<StorageData>)>,
+    cache: Mutex<RainCache>,
 }
 
 impl RainFeed {

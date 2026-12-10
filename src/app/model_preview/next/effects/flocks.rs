@@ -179,7 +179,7 @@ pub struct FlockCreature {
 }
 
 /// `flock_choose_source` (module doc); `used` is the flock's used-source set.
-fn choose_source(flock: &FlockInstance, used: &mut Vec<bool>, random: &mut FlockRandom) -> usize {
+fn choose_source(flock: &FlockInstance, used: &mut [bool], random: &mut FlockRandom) -> usize {
     let n = flock.sources.len();
     if flock.one_creature_per_source {
         if used.iter().all(|&u| u) {
@@ -461,7 +461,7 @@ mod tests {
             FlockInstance { has_definition: false, ..base.clone() },
             FlockInstance { creature: None, ..base.clone() },
             FlockInstance { sources: Vec::new(), ..base.clone() },
-            FlockInstance { boid_count: (0, 0), ..base.clone() },
+            FlockInstance { boid_count: (0, 0), ..base },
         ] {
             assert!(place(&[f], BspMask::single(0), 1, false).is_empty());
         }

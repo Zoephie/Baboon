@@ -2283,7 +2283,7 @@ mod tests {
         let (present, _) = stage_report(&frame, &names);
         assert_eq!(present, 5, "the five SSAO stages are in the frame");
         // The SSAO alone into the mask: no caster stages.
-        let mut only_ssao = frame.clone();
+        let mut only_ssao = frame;
         only_ssao.stages.retain(|s| s.name != "reach shadow generate" && s.name != "reach shadow apply");
         let (with, stats) = draw(&gpu, &mut caches, &only_ssao, &scene.scene, &visible, &view);
         assert!(stats.errors.is_empty(), "{:?}", stats.errors);

@@ -1880,7 +1880,7 @@ mod tests {
                 let away_view = away.view(SIZE);
                 ce.view.set(Some(cluster), &away_view);
                 let frame = ce.frame();
-                let mut only_this = frame.clone();
+                let mut only_this = frame;
                 for stage in &mut only_this.stages {
                     if stage.name == "lens flares"
                         && let Some(view) = stage.view.as_mut()

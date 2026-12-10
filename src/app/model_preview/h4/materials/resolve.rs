@@ -513,6 +513,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
 /// functions on entry 2's phases (`render_water`'s refractive entry, M
 /// `0x1408A0010`). `lit` names `wanted` alone and has no sources: nothing
 /// draws it.
+#[cfg(feature = "wgpu-preview")]
 pub(in crate::app::model_preview) fn resolve_h4_water_material(
     reader: &TagReader,
     tag: &TagFile,
