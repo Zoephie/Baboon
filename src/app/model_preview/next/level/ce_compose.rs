@@ -879,7 +879,7 @@ mod tests {
                     for (index, other) in desc.parts.iter().enumerate() {
                         let range = other.index_start as usize..(other.index_start + other.index_count) as usize;
                         let (mut right, mut left, mut plus, mut minus) = (0u32, 0u32, 0u32, 0u32);
-                        for tri in desc.indices.get(range).unwrap_or_default().chunks_exact(3) {
+                        for tri in desc.indices.get(range).unwrap_or_default().as_chunks::<3>().0 {
                             let p: Vec<[f32; 3]> = tri.iter().map(|&v| [0, 1, 2].map(|k| float(&desc.vertices, v as usize * stride + 4 * k))).collect();
                             let normal = [0, 1, 2].map(|k| float(&desc.vertices, tri[0] as usize * stride + 12 + 4 * k));
                             if dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), normal) > 0.0 { right += 1 } else { left += 1 }
