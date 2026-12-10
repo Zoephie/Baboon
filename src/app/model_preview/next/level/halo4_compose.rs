@@ -511,7 +511,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
                 let wanted = [(VOLUME_FOG_STENCIL, "volume_fog_stencil"), (VOLUME_FOG_DEPTH, "volume_fog_depth")];
                 match H4Material::with_entries(&mut shaders, &shader, gen3.clone(), &wanted, &[vertex], DepthConvention::Direct, false) {
                     Ok(material) => {
-                        let material = material.with_entry_state(VOLUME_FOG_STENCIL, stencil_pass_state()).with_entry_state(VOLUME_FOG_DEPTH, depth_pass_state());
+                        let material = material.with_entry_state(VOLUME_FOG_STENCIL, &stencil_pass_state()).with_entry_state(VOLUME_FOG_DEPTH, &depth_pass_state());
                         material.set_level(fog_globals.clone());
                         stats.built += 1;
                         let id = MaterialId(scene.scene.materials.len() as u32);
@@ -690,7 +690,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         // object's model instances take the Halo 4 model alpha as their fade.
         {
             let mut model_instances: HashMap<PickId, Vec<u32>> = HashMap::new();
-            for i in placed.instances.clone() {
+            for i in placed.instances {
                 model_instances.entry(scene.scene.instances[i as usize].pick).or_default().push(i);
             }
             let to_impose: Vec<H4ObjectToImpose> = objects
@@ -1158,7 +1158,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             match made.map(<[Arc<H4ShaftPass>; 3]>::try_from) {
                 Ok(Ok(passes)) => {
                     let quad = add_quad(scene, passes.iter().map(|p| MaterialEntry { passes: p.clone() }).collect(), SHAFT_LAYER);
-                    light_shafts = Some(H4LightShafts { level: fog_level.clone(), atmosphere: assembly.atmosphere.clone(), atmosphere_index, suns, quad, passes, base });
+                    light_shafts = Some(H4LightShafts { level: fog_level, atmosphere: assembly.atmosphere.clone(), atmosphere_index, suns, quad, passes, base });
                     atmosphere_targets.extend(shaft_targets());
                     shaft_shaders = shafted_add_shaders(bloom_layer);
                     stats.light_shafts = true;

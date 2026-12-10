@@ -311,7 +311,7 @@ pub fn triangle_corners(record: &[u8]) -> [[f32; 3]; 3] {
 pub fn pack_water_part(mesh: &LevelMesh, part: usize, water: &MeshWater) -> Result<Vec<u8>, String> {
     let triangles = pack_water_part_instances(mesh, part, water)?;
     let mut bytes = Vec::with_capacity(triangles.len() / WATER_TRIANGLE_BYTES as usize * 3 * WATER_VERTEX_BYTES as usize);
-    for record in triangles.chunks_exact(WATER_TRIANGLE_BYTES as usize) {
+    for record in triangles.as_chunks::<{ WATER_TRIANGLE_BYTES as usize }>().0 {
         for bc in CORNER_BC {
             bytes.extend_from_slice(record);
             push_f32s(&mut bytes, &bc);
@@ -439,7 +439,7 @@ impl WaterPatchMesh {
     /// as its per-instance stream, one part of `material`; its bounds the
     /// triangles' corners padded by `pad` (the displacement's reach).
     pub fn mesh(&self, triangles: Vec<u8>, material: MaterialId, pad: f32) -> MeshDesc {
-        let bounds = Aabb::from_points(triangles.chunks_exact(WATER_TRIANGLE_BYTES as usize).flat_map(|record| {
+        let bounds = Aabb::from_points(triangles.as_chunks::<{ WATER_TRIANGLE_BYTES as usize }>().0.iter().flat_map(|record| {
             triangle_corners(record).into_iter().flat_map(move |p| [p.map(|x| x - pad), p.map(|x| x + pad)])
         }));
         MeshDesc {
@@ -1276,7 +1276,7 @@ pub fn ripple_stages(height: TargetRef, slope: TargetRef) -> Vec<LayerStage> {
 /// 116 bytes at a [`RIPPLE_STORAGE_STRIDE`] step (the same 116: no gaps).
 pub fn ripple_storage_bytes(state: &RippleState) -> Vec<u8> {
     let mut bytes = vec![0u8; state.particles.len() * RIPPLE_STORAGE_STRIDE];
-    for (particle, slot) in state.particles.iter().zip(bytes.chunks_exact_mut(RIPPLE_STORAGE_STRIDE)) {
+    for (particle, slot) in state.particles.iter().zip(bytes.as_chunks_mut::<RIPPLE_STORAGE_STRIDE>().0) {
         slot[..RIPPLE_PARTICLE_BYTES].copy_from_slice(&particle.bytes());
     }
     bytes
@@ -1418,7 +1418,7 @@ pub fn ripple_passes(
     shaders: &mut Halo3Shaders,
     frame: &Arc<WaterFrame>,
     height: TargetRef,
-    pattern: Option<(TagSource, String, f32)>,
+    pattern: Option<&(TagSource, String, f32)>,
 ) -> (Vec<ShaderStage>, Vec<String>) {
     let (mut stages, mut notes) = (Vec::new(), Vec::new());
     let apply = Halo3Explicit::WaterRipple(WaterRippleEntry::Apply);
@@ -1506,7 +1506,7 @@ pub fn halo3_water_layer_with(
     let source = frame.setup.ripples.is_some() && parts > 0;
     if let (Some(shaders), Some(height), Some(slope), true) = (shaders, frame.setup.ripple_height, frame.setup.ripple_slope, source) {
         let before = scene.instances.len();
-        let (made, notes) = ripple_passes(&mut scene, shaders, &frame, height, frame.setup.ripple_pattern.clone());
+        let (made, notes) = ripple_passes(&mut scene, shaders, &frame, height, frame.setup.ripple_pattern.as_ref());
         stages.extend(made);
         output.notes.extend(notes);
         let added = scene.instances.len() - before;
@@ -2825,7 +2825,7 @@ mod tests {
         assert_eq!((a.bounds.min, a.bounds.max), ([0.0, 0.0, 0.0], [1.0, 1.0, 0.5]));
         assert_eq!((b.bounds.min[2], b.bounds.max[2]), (-6.0, 6.5), "padded by the displacement's reach");
         let flat = WaterPatchMesh::flat();
-        let floats: Vec<f32> = flat.vertices.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let floats: Vec<f32> = flat.vertices.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let corners = triangle_corners(&expanded[..triangle]);
         for k in 0..3 {
             let bc = &floats[3 * k..3 * k + 3];
@@ -3082,7 +3082,7 @@ mod tests {
             let at = ((400 * RIPPLE_BUFFER_SIZE + 400) * 4) as usize;
             // Diagnostics: how much of the surface the strip wrote, and the
             // height surface the clear made (half floats, red and green).
-            let written = picture.chunks_exact(4).filter(|p| p.iter().any(|&b| b != 0)).count();
+            let written = picture.as_chunks::<4>().0.iter().filter(|p| p.iter().any(|&b| b != 0)).count();
             let height = caches.meshes.frame.target_nth(&gpu, wgpu::TextureFormat::Rg16Float, [RIPPLE_BUFFER_SIZE; 2], 0);
             let height = crate::app::model_preview::next::gpu::readback::read_back(&gpu, &height.texture, wgpu::TextureAspect::All, 0, 0);
             let half = |k: usize| crate::app::model_preview::next::gpu::readback::half_to_f32(u16::from_le_bytes([height[k], height[k + 1]]));

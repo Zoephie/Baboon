@@ -1486,7 +1486,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
     // stages alone (rig-tagged, listed in no cluster bucket).
     let near_fade = bitmap_texture(&tag_source, NEAR_FADE_MASK, 0, LINEAR_CLAMP);
     let shadow_inputs = ShadowInputs { structure: &structure_sources, objects: &object_records, library: library.as_deref(), near_fade };
-    let (shadows, shadow_blur) = place_lightmap_shadows(level, source, assembly, out, &mut local_mesh, &mut materials, &mut scene_materials, shadow_inputs, &mut counts, &mut notes);
+    let (shadows, shadow_blur) = place_lightmap_shadows(level, source, assembly, out, &mut local_mesh, &mut materials, &mut scene_materials, &shadow_inputs, &mut counts, &mut notes);
     timings.step("halo2 lightmap shadows");
 
     // Decorators: each placement through its set's passes, in its group's
@@ -2380,7 +2380,7 @@ fn place_lightmap_shadows(
     local_mesh: &mut u16,
     materials: &mut Materials,
     scene_materials: &mut Vec<MaterialEntry>,
-    inputs: ShadowInputs<'_>,
+    inputs: &ShadowInputs<'_>,
     counts: &mut Halo2Counts,
     notes: &mut Vec<String>,
 ) -> (Arc<H2ShadowShared>, Option<u32>) {
@@ -2421,7 +2421,7 @@ fn place_lightmap_shadows(
     }
     scene_materials.push(MaterialEntry { passes: Arc::new(H2ShadowGenerateMaterial::new(Arc::clone(&shared))) });
     let generate = MaterialId(scene_materials.len() as u32 - 1);
-    let apply = match H2ShadowApplyMaterial::new(inputs.near_fade, Arc::clone(&shared)) {
+    let apply = match H2ShadowApplyMaterial::new(&inputs.near_fade, Arc::clone(&shared)) {
         Ok(material) => {
             scene_materials.push(MaterialEntry { passes: Arc::new(material) });
             MaterialId(scene_materials.len() as u32 - 1)

@@ -207,7 +207,7 @@ impl H4ShadowFrame {
     }
 
     /// `p` in the view's space.
-    pub fn to_view(&self, p: [f32; 3]) -> [f32; 3] {
+    pub fn to_view(self, p: [f32; 3]) -> [f32; 3] {
         let d = [p[0] - self.eye[0], p[1] - self.eye[1], p[2] - self.eye[2]];
         self.axes.map(|axis| dot(axis, d))
     }
@@ -659,7 +659,7 @@ mod tests {
         let far = frame.map_point([10.0, 0.0, 5.0 - frame.far]).unwrap();
         assert!(near[2].abs() < 1e-4 && (far[2] - 1.0).abs() < 1e-4, "{near:?} {far:?}");
         assert!(frame.map_point([10.0, 0.0, 6.0]).is_none(), "behind the light");
-        let mut clipped = light.clone();
+        let mut clipped = light;
         (clipped.definition.shadow_near, clipped.definition.shadow_far) = (0.5, 8.0);
         let clipped = H4ShadowFrame::of(&clipped, 1.0, SHADOW_RESOLUTION).unwrap();
         assert_eq!((clipped.near, clipped.far), (0.5, 8.0));

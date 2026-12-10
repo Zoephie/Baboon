@@ -990,7 +990,7 @@ mod tests {
             let got = reach_water_vertex_position(&a, k).unwrap();
             assert!(want.iter().zip(got).all(|(w, g)| (w - g).abs() < 1e-5), "vertex {k}: {got:?} vs {want:?}");
         }
-        let flat = MeshDesc { layout: full.clone(), vertices: Arc::from(expanded), indices: Arc::from(vec![0u32, 1, 2]), parts: Vec::new(), streams: Vec::new(), bounds };
+        let flat = MeshDesc { layout: full, vertices: Arc::from(expanded), indices: Arc::from(vec![0u32, 1, 2]), parts: Vec::new(), streams: Vec::new(), bounds };
         assert_eq!(reach_water_vertex_position(&flat, 1), Some(corners[1]));
         let other = MeshDesc { layout: VertexLayout::plain(), ..flat };
         assert_eq!(reach_water_vertex_position(&other, 1), None, "control: not a water mesh");

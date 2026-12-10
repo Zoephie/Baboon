@@ -245,6 +245,7 @@ pub(in crate::app::model_preview) fn decode_held_animation(
 /// the inherited list, `list_model_animations`' order) at a ratio of its
 /// length.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) struct RestOverlay {
     pub(in crate::app::model_preview) animation_index: usize,
     pub(in crate::app::model_preview) ratio: f32,
@@ -256,6 +257,7 @@ pub(in crate::app::model_preview) struct RestOverlay {
 /// its whole frame and the fraction toward the next
 /// (`animation_compute_orientations` S `0x7CABC0` truncates the frame and
 /// keeps the remainder as the blend).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn overlay_frame_at(frame_count: usize, ratio: f32) -> (usize, f32) {
     let last = frame_count.max(1) as f32 - 1.0 + 0.0001;
     let at = last * ratio;
@@ -267,6 +269,7 @@ fn overlay_frame_at(frame_count: usize, ratio: f32) -> (usize, f32) {
 /// `a` toward `b` by `blend`: rotation nlerp on the shorter arc,
 /// translation and scale linear (the overlay's own deltas blend so; the
 /// base is shared, so blending the composed rows is the same).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 fn blend_rows(a: &[blam_tags::NodeTransform], b: &[blam_tags::NodeTransform], blend: f32) -> Vec<blam_tags::NodeTransform> {
     a.iter()
         .zip(b)
@@ -291,6 +294,7 @@ fn blend_rows(a: &[blam_tags::NodeTransform], b: &[blam_tags::NodeTransform], bl
 /// graph decodes against that graph's skeleton and reaches the model's by
 /// node name. One frame. `Err` for an overlay that is not one (not a JMO),
 /// has no payload, or is not listed.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub(in crate::app::model_preview) fn decode_overlays_at_rest(
     source: &TagSource,
     entry: &TagEntry,

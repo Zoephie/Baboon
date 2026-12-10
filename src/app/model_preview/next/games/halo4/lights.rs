@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(drawn_technique(&spot, true), 1 | 4);
         assert_eq!(drawn_technique(&spot, false), 4);
         let mut point = dynamic(true, [1.0; 3], Halo4LightType::Point);
-        point.definition.gobo = spot.definition.gobo.clone();
+        point.definition.gobo = spot.definition.gobo;
         assert_eq!(drawn_technique(&point, true), 0);
     }
 

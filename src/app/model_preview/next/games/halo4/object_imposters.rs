@@ -354,7 +354,7 @@ pub fn read_imposter_geometry(impo: &TagFile) -> Result<ImposterGeometry, String
         let start = indices.len() as u32;
         let range = (part.index_start as usize).min(mesh.indices.len())..((part.index_start + part.index_count) as usize).min(mesh.indices.len());
         let count = mesh.vertices.len() as u32;
-        for triangle in mesh.indices[range].chunks_exact(3) {
+        for triangle in mesh.indices[range].as_chunks::<3>().0 {
             if triangle.iter().all(|&i| i < count) && triangle[0] != triangle[1] && triangle[1] != triangle[2] && triangle[0] != triangle[2] {
                 indices.extend(triangle.iter().map(|&i| base + i));
             }
@@ -901,7 +901,7 @@ mod tests {
         let geometry = read_imposter_geometry(&impo).expect("the antenna's imposter reads");
         let records = geometry.vertices.len() / OBJECT_IMPOSTER_STRIDE as usize;
         println!("{path}: {records} vertices, {} indices, spans {:?}, bounds {:?}", geometry.indices.len(), geometry.spans, geometry.bounds);
-        assert!(records > 100 && geometry.indices.len() >= 3 && geometry.indices.len() % 3 == 0);
+        assert!(records > 100 && geometry.indices.len() >= 3 && geometry.indices.len().is_multiple_of(3));
         assert!(geometry.indices.iter().all(|&i| (i as usize) < records));
         assert!(geometry.spans.iter().flatten().any(Option::is_some));
         // Decompressed: the bounds are the compression box's, not 0..1.

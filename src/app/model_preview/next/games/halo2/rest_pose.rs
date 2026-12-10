@@ -506,7 +506,7 @@ mod tests {
                 display_path: key.clone(),
                 group_tag: u32::from_be_bytes(*b"bipd"),
                 group_name: Some(intern_group_name("biped")),
-                location: TagEntryLocation::LooseFile(file.clone()),
+                location: TagEntryLocation::LooseFile(file),
                 key,
             };
             let data = load_model_preview(&tag, &entry, &names, Some(&source), &PreviewLoadSettings::default()).unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -587,7 +587,7 @@ mod tests {
             let t = (start[2] - 5.0) / -vector[2];
             GroundRay { hit: (0.0..=1.0).contains(&t).then_some(t), start_in_solid: false }
         };
-        let bytes = suspension_bytes(&[suspension("LF_WHEEL"), suspension("no_marker")], &[marker.clone()], &transform, &mut ground);
+        let bytes = suspension_bytes(&[suspension("LF_WHEEL"), suspension("no_marker")], std::slice::from_ref(&marker), &transform, &mut ground);
         assert_eq!(seen, vec![([11.0, 2.0, 5.5], [0.0, 0.0, -1.0])]);
         assert_eq!(bytes, vec![suspension_byte(0.5), 0]);
         let mut far = |_: [f32; 3], _: [f32; 3]| GroundRay { hit: None, start_in_solid: false };
@@ -627,7 +627,7 @@ mod tests {
             display_path: key.clone(),
             group_tag: u32::from_be_bytes(*b"vehi"),
             group_name: Some(intern_group_name("vehicle")),
-            location: TagEntryLocation::LooseFile(file.clone()),
+            location: TagEntryLocation::LooseFile(file),
             key,
         };
         let data = load_model_preview(&tag, &entry, &names, Some(&source), &PreviewLoadSettings::default()).unwrap_or_else(|e| panic!("{path}: {e}"));

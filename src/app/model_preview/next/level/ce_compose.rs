@@ -506,7 +506,7 @@ pub const WEATHER_SEED: u32 = 1;
 /// structure cannot translate its shaders: the scene is then empty and
 /// says why.
 pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Halo1LevelAssembly) -> LevelScene {
-    build_halo1_level_scene_with(level, source, assembly, &CeComposeOptions::default())
+    build_halo1_level_scene_with(level, source, assembly, CeComposeOptions::default())
 }
 
 /// The game state a CE level is composed in beyond what the scenario places.
@@ -518,7 +518,7 @@ pub struct CeComposeOptions {
 }
 
 /// [`build_halo1_level_scene`] in the state `options` names.
-pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembly: Halo1LevelAssembly, options: &CeComposeOptions) -> LevelScene {
+pub fn build_halo1_level_scene_with(level: &Level, source: &LevelSource, assembly: Halo1LevelAssembly, options: CeComposeOptions) -> LevelScene {
     let mut timings = Timings::start();
     let assembly = Arc::new(assembly);
     let view = Arc::new(CeLevelView::new(Arc::clone(&assembly)));
@@ -788,11 +788,11 @@ mod tests {
     /// `scenario` loaded from the CE kit (Sapien's first selection),
     /// assembled and composed; `None` when the kit is missing.
     fn compose(scenario: &str) -> Option<(Level, LevelScene)> {
-        compose_with(scenario, &CeComposeOptions::default())
+        compose_with(scenario, CeComposeOptions::default())
     }
 
     /// [`compose`] in the state `options` names.
-    fn compose_with(scenario: &str, options: &CeComposeOptions) -> Option<(Level, LevelScene)> {
+    fn compose_with(scenario: &str, options: CeComposeOptions) -> Option<(Level, LevelScene)> {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
@@ -2530,7 +2530,7 @@ mod tests {
                 let lit = ce.objects.lights.iter().zip(&ce.specular.per_light).filter(|(light, r)| !r.is_empty() && light.color(0.0) != [0.0; 3]).count();
                 eprintln!("NOTE {name}: at rest, {lit} lit lights reach a specular environment");
             }
-            let Some((level, scene)) = compose_with(scenario, &on) else { continue };
+            let Some((level, scene)) = compose_with(scenario, on) else { continue };
             levels += 1;
             let ce = scene.ce.as_ref().expect("a CE part");
             reaching += ce.objects.lights.iter().zip(&ce.specular.per_light).filter(|(light, r)| !r.is_empty() && light.color(0.0) != [0.0; 3] && light.radius(0.0) > 0.0).count();

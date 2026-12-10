@@ -330,7 +330,7 @@ fn wgpu_code_after_a_return_is_not_written() {
     let helper = done.source[start..call + "half_of".len()].to_owned();
     let at = done.source.find("return clamp(l_f").unwrap_or_else(|| panic!("no saturate return: {}", done.source));
     let end = at + done.source[at..].find('\n').unwrap() + 1;
-    let mut dead = done.source.clone();
+    let mut dead = done.source;
     dead.insert_str(end, &format!("if (!l_notProbe) {{ return {helper}(l_f); }}\n"));
     let error = naga_check(&dead, Stage::Pixel).expect_err("naga refuses a call after a return");
     assert!(error.contains("not visited"), "{error}\n{dead}");

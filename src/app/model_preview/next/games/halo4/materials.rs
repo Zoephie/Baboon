@@ -395,9 +395,9 @@ impl H4Material {
     /// `entry`'s passes with `state` in place of [`Self::with_entries`]'
     /// (the volume fog's passes 14 and 15 draw in fixed engine states).
     #[must_use]
-    pub fn with_entry_state(mut self, entry: EntryName, state: crate::app::model_preview::next::gpu::PassState) -> Self {
+    pub fn with_entry_state(mut self, entry: EntryName, state: &crate::app::model_preview::next::gpu::PassState) -> Self {
         for pass in self.passes.iter_mut().filter(|pass| pass.entry == entry) {
-            pass.pass.state.clone_from(&state);
+            pass.pass.state.clone_from(state);
         }
         self
     }

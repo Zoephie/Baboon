@@ -407,7 +407,7 @@ mod tests {
             pixels
         };
         let differ = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
-        let directions = [(0.0f32, 0.0f32), (1.5708, 0.0), (3.1416, 0.0), (4.7124, 0.0), (0.0, 1.4), (0.0, -1.4)];
+        let directions = [(0.0f32, 0.0f32), (std::f32::consts::FRAC_PI_2, 0.0), (std::f32::consts::PI, 0.0), (3.0 * std::f32::consts::FRAC_PI_2, 0.0), (0.0, 1.4), (0.0, -1.4)];
         let (mut moved, mut period, mut held, mut still) = (0, 0, 0, 0);
         for (yaw, pitch) in directions {
             set(true);

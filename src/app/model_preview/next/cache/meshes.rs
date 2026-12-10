@@ -36,6 +36,9 @@ impl MeshKey {
     }
 }
 
+/// A mesh's vertex, index and stream bytes, kept alive with its GPU buffers.
+type KeptBytes = (Arc<[u8]>, Arc<[u32]>, Vec<Arc<[u8]>>);
+
 /// A mesh's buffers.
 pub struct GpuMesh {
     pub vertices: wgpu::Buffer,
@@ -44,7 +47,7 @@ pub struct GpuMesh {
     /// stream has no bytes).
     pub streams: Vec<Option<wgpu::Buffer>>,
     pub bytes: u64,
-    _keep: (Arc<[u8]>, Arc<[u32]>, Vec<Arc<[u8]>>),
+    _keep: KeptBytes,
 }
 
 /// What a frame streams to the GPU, kept from frame to frame.

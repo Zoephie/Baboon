@@ -390,7 +390,7 @@ pub struct H2ShadowApplyMaterial {
 
 impl H2ShadowApplyMaterial {
     /// With `near_fade` the `near_fade_mask` (the pass's default bitmap).
-    pub fn new(near_fade: MaterialTexture, shared: Arc<H2ShadowShared>) -> Result<Self, String> {
+    pub fn new(near_fade: &MaterialTexture, shared: Arc<H2ShadowShared>) -> Result<Self, String> {
         let stages = link(&apply_vertex_source(), APPLY_PIXEL)?;
         let mut textures = Vec::with_capacity(stages.interface.textures.len());
         for binding in &stages.interface.textures {
@@ -626,7 +626,7 @@ mod tests {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL") };
             naga_check(source, kind).unwrap_or_else(|why| panic!("{kind:?}: {why}"));
         }
-        let material = H2ShadowApplyMaterial::new(MaterialTexture::frame(SHADOW_SCRATCH_TARGET, LINEAR_CLAMP), Arc::new(H2ShadowShared::default())).expect("built");
+        let material = H2ShadowApplyMaterial::new(&MaterialTexture::frame(SHADOW_SCRATCH_TARGET, LINEAR_CLAMP), Arc::new(H2ShadowShared::default())).expect("built");
         let s = apply_state();
         assert_eq!(s.depth_compare.function(), wgpu::CompareFunction::Equal);
         assert!(!s.depth_write);

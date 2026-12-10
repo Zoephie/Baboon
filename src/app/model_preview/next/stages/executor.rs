@@ -1252,12 +1252,14 @@ pub(crate) mod tests {
         let with_stream = instanced.desc.layout_id();
         assert_eq!(instanced.desc.stream_instances(), Some(3));
         let bare = cube(MaterialId(2), PartKind::Opaque, 1.0);
-        let mut scene = Scene::default();
-        scene.materials = vec![
-            material([1.0; 4]),
-            MaterialEntry { passes: Arc::new(Picky { layout: with_stream }) },
-            MaterialEntry { passes: Arc::new(Picky { layout: VertexLayout::plain().id() }) },
-        ];
+        let mut scene = Scene {
+            materials: vec![
+                material([1.0; 4]),
+                MaterialEntry { passes: Arc::new(Picky { layout: with_stream }) },
+                MaterialEntry { passes: Arc::new(Picky { layout: VertexLayout::plain().id() }) },
+            ],
+            ..Scene::default()
+        };
         let mut mismatched = instanced.clone();
         mismatched.desc.parts[0].material = MaterialId(2);
         scene.meshes = vec![instanced, bare, mismatched];
@@ -2394,7 +2396,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) colour: vec4<f32> 
         let (expanded, expanded_stats) = run(expanded_patches(&triangles));
         let (instanced, instanced_stats) = run(instanced_patches(&triangles));
         let (one, _) = run(instanced_patches(&triangles[..1]));
-        let mut recoloured = triangles.clone();
+        let mut recoloured = triangles;
         recoloured[1][9..].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
         let (other, _) = run(expanded_patches(&recoloured));
         let (red, green) = (dominant(&expanded, 0), dominant(&expanded, 1));
