@@ -93,14 +93,7 @@ fn run_window() -> Result<()> {
         viewport = viewport.with_icon(icon);
     }
 
-    let native_options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        // The shared model viewport renders through an egui Glow callback and
-        // relies on hardware depth testing for dense, overlapping geometry.
-        depth_buffer: 24,
-        ..Default::default()
-    };
+    let native_options = native_options(viewport);
 
     eframe::run_native(
         "Baboon",
@@ -108,6 +101,58 @@ fn run_window() -> Result<()> {
         Box::new(move |cc| Ok(Box::new(crate::app::Baboon::new(cc, tracker, startup_arguments)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Glow, unless the `wgpu-preview` build is run with `BABOON_RENDERER=wgpu`.
+#[cfg(not(feature = "wgpu-preview"))]
+fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        // The shared model viewport renders through an egui Glow callback and
+        // relies on hardware depth testing for dense, overlapping geometry.
+        depth_buffer: 24,
+        ..Default::default()
+    }
+}
+
+/// Glow, unless `BABOON_RENDERER=wgpu` asks for eframe's wgpu backend, on
+/// which the scenario preview's renderer is installed. Both backends are
+/// compiled in; one is chosen per run.
+#[cfg(feature = "wgpu-preview")]
+fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe::NativeOptions {
+    use crate::app::model_preview::next::{gpu::Gpu, host::state::wgpu_requested};
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    if !wgpu_requested() {
+        return eframe::NativeOptions {
+            viewport,
+            renderer: eframe::Renderer::Glow,
+            // The shared model viewport renders through an egui Glow callback
+            // and relies on hardware depth testing for dense, overlapping
+            // geometry.
+            depth_buffer: 24,
+            ..Default::default()
+        };
+    }
+    eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        // The new renderer's views draw into their own depth targets (route
+        // A); egui's pass needs none, and has one sample.
+        depth_buffer: 0,
+        wgpu_options: WgpuConfiguration {
+            surface: SurfaceConfig {
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: Some(1),
+            },
+            wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+                device_descriptor: std::sync::Arc::new(Gpu::device_descriptor),
+                ..WgpuSetupCreateNew::without_display_handle()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 #[cfg(windows)]

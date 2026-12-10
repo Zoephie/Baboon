@@ -1,2 +1,623 @@
-//! The egui callback (route A) and registered snapshot textures (route B).
-//! Owned by B-4.
+//! The egui callback (route A). Owned by B-4.
+//!
+//! Route A (design §2.5): an [`egui_wgpu::CallbackTrait`] whose `prepare`
+//! renders the view into its own targets on egui's encoder (HDR colour and
+//! reversed depth, then a tone map into an sRGB-encoded LDR target), and
+//! whose `paint` draws one triangle sampling the LDR target into egui's pass.
+//! The targets are the view's own, so nothing here depends on egui's depth
+//! buffer or sample count: egui's pass has no depth (`depth_buffer: 0`) and
+//! one sample, and only the last pipeline is built against it.
+//!
+//! Until the level view (stage 2) the view draws a synthetic scene made in
+//! the vertex shader: a ground slab and a 5×5 grid of boxes, one of them
+//! emissive well above 1.0 so the tone map has something to do.
+//!
+//! egui's surface is `Bgra8Unorm`, a gamma-space target, so the LDR target
+//! already holds sRGB-encoded values and the last pass copies them; on an
+//! sRGB surface it decodes them first (`target_format.is_srgb()`).
+//!
+//! Route B (snapshots through a registered native texture) is not built yet.
+
+use std::collections::HashMap;
+
+use eframe::egui_wgpu;
+use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+use eframe::epaint::PaintCallbackInfo;
+
+use crate::app::model_preview::next::gpu::{
+    DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, Gpu, GpuTexture, SceneTargets, with_error_scope,
+};
+
+/// The HDR target's format.
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The LDR target's format: sRGB-encoded by the tone map, not an `*Srgb`
+/// format, so read-back and the last pass see the encoded bytes.
+pub const LDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Frames a view's targets are kept after it was last drawn.
+const VIEW_KEEP_FRAMES: u64 = 120;
+
+/// The bytes of [`SceneUniforms`]: a 4×4 matrix and two vectors.
+const SCENE_UNIFORM_BYTES: u64 = 96;
+
+/// What the scene pass reads: the camera and the light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneUniforms {
+    /// Column-major view-projection, reversed depth (GL clip orientation).
+    pub view_proj: [f32; 16],
+    /// The camera's position (w unused).
+    pub eye: [f32; 4],
+    /// Towards the light, normalized (w: ambient).
+    pub light: [f32; 4],
+}
+
+impl SceneUniforms {
+    fn bytes(&self) -> Vec<u8> {
+        self.view_proj
+            .iter()
+            .chain(&self.eye)
+            .chain(&self.light)
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    }
+}
+
+/// One view's frame: which view, its size in pixels, and its uniforms.
+pub struct ViewCallback {
+    /// Which view's targets to draw into; one per panel on screen.
+    pub view: u64,
+    pub size_px: [u32; 2],
+    pub uniforms: SceneUniforms,
+    /// egui's frame number, to let go of views no longer drawn.
+    pub frame_nr: u64,
+}
+
+impl CallbackTrait for ViewCallback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _screen_descriptor: &ScreenDescriptor,
+        egui_encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(resources) = callback_resources.get_mut::<ViewportResources>() {
+            resources.prepare(self, egui_encoder);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &CallbackResources,
+    ) {
+        if let Some(resources) = callback_resources.get::<ViewportResources>() {
+            resources.paint(self.view, render_pass);
+        }
+    }
+}
+
+/// A view's targets and the bind groups that read them.
+struct ViewTargets {
+    targets: SceneTargets,
+    uniforms: wgpu::Buffer,
+    scene_group: wgpu::BindGroup,
+    tonemap_group: wgpu::BindGroup,
+    blit_group: wgpu::BindGroup,
+    last_frame: u64,
+}
+
+/// The viewport's shaders, layouts and pipelines.
+struct Pipelines {
+    scene_layout: wgpu::BindGroupLayout,
+    hdr_layout: wgpu::BindGroupLayout,
+    ldr_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    scene: wgpu::RenderPipeline,
+    tonemap: wgpu::RenderPipeline,
+    blit: wgpu::RenderPipeline,
+}
+
+/// The viewport's GPU state, kept in egui-wgpu's `CallbackResources`.
+pub struct ViewportResources {
+    gpu: Gpu,
+    depth_format: wgpu::TextureFormat,
+    /// The pipelines, or the validation error that stopped them: then
+    /// nothing is drawn and the panel says why.
+    pipelines: Result<Pipelines, String>,
+    views: HashMap<u64, ViewTargets>,
+    /// A validation error making a view's targets; nothing is drawn after.
+    target_failure: Option<String>,
+}
+
+const SHADER: &str = r"
+struct Scene {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,
+    light: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> scene: Scene;
+
+struct Box {
+    center: vec3<f32>,
+    half: vec3<f32>,
+    color: vec3<f32>,
+};
+
+fn hue(h: f32) -> vec3<f32> {
+    let k = vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0);
+    return clamp(abs(fract(vec3<f32>(h) + k) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Instance 0 is the ground slab; 1..=25 a 5x5 grid of boxes, Z up. The
+// middle box is emissive, well above 1.0.
+fn instance_box(i: u32) -> Box {
+    var b: Box;
+    if i == 0u {
+        b.center = vec3<f32>(0.0, 0.0, -0.1);
+        b.half = vec3<f32>(6.0, 6.0, 0.1);
+        b.color = vec3<f32>(0.32, 0.33, 0.35);
+        return b;
+    }
+    let n = i - 1u;
+    let x = f32(n % 5u) - 2.0;
+    let y = f32(n / 5u) - 2.0;
+    let height = 0.3 + 0.25 * f32((n * 7u) % 5u);
+    b.center = vec3<f32>(x * 2.0, y * 2.0, height);
+    b.half = vec3<f32>(0.6, 0.6, height);
+    b.color = hue(f32(n) / 25.0) * 0.8 + vec3<f32>(0.1);
+    if n == 12u {
+        b.color = vec3<f32>(6.0, 4.5, 2.0);
+    }
+    return b;
+}
+
+fn axis(a: u32) -> vec3<f32> {
+    var v = vec3<f32>(0.0);
+    v[a] = 1.0;
+    return v;
+}
+
+struct SceneOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) @interpolate(flat) emissive: u32,
+};
+
+@vertex
+fn vs_scene(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SceneOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let face = v / 6u;
+    let a = face / 2u;
+    let sign = select(-1.0, 1.0, face % 2u == 0u);
+    let n = axis(a) * sign;
+    let t = axis((a + 1u) % 3u);
+    let bt = axis((a + 2u) % 3u);
+    let c = corners[v % 6u];
+    let b = instance_box(i);
+    let local = n + t * c.x + bt * c.y;
+    let world = b.center + local * b.half;
+    var out: SceneOut;
+    out.position = scene.view_proj * vec4<f32>(world, 1.0);
+    out.normal = n;
+    out.color = b.color;
+    out.emissive = select(0u, 1u, i == 13u);
+    return out;
+}
+
+@fragment
+fn fs_scene(in: SceneOut) -> @location(0) vec4<f32> {
+    if in.emissive == 1u {
+        return vec4<f32>(in.color, 1.0);
+    }
+    let lambert = max(dot(normalize(in.normal), scene.light.xyz), 0.0);
+    let lit = in.color * (scene.light.w + lambert * 1.6);
+    return vec4<f32>(lit, 1.0);
+}
+
+struct ScreenOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_screen(@builtin(vertex_index) v: u32) -> ScreenOut {
+    let x = f32((v << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(v & 2u) * 2.0 - 1.0;
+    var out: ScreenOut;
+    out.position = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return out;
+}
+
+@group(0) @binding(0) var hdr: texture_2d<f32>;
+
+fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_tonemap(in: ScreenOut) -> @location(0) vec4<f32> {
+    let c = textureLoad(hdr, vec2<i32>(in.position.xy), 0).rgb;
+    let mapped = c / (vec3<f32>(1.0) + c);
+    return vec4<f32>(srgb_encode(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+}
+
+@group(0) @binding(0) var ldr: texture_2d<f32>;
+@group(0) @binding(1) var ldr_sampler: sampler;
+
+@fragment
+fn fs_blit_gamma(in: ScreenOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(ldr, ldr_sampler, in.uv).rgb, 1.0);
+}
+
+@fragment
+fn fs_blit_linear(in: ScreenOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(srgb_decode(textureSample(ldr, ldr_sampler, in.uv).rgb), 1.0);
+}
+";
+
+/// The boxes the synthetic scene draws: the ground and a 5×5 grid.
+const SCENE_INSTANCES: u32 = 26;
+
+fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+fn color_target(format: wgpu::TextureFormat) -> [Option<wgpu::ColorTargetState>; 1] {
+    [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })]
+}
+
+impl ViewportResources {
+    /// The viewport's shaders, layouts and pipelines on `gpu`, the last one
+    /// for egui's `target_format`. A validation error is caught (inside
+    /// winit it would abort) and kept as [`Self::failure`].
+    pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat) -> Self {
+        let depth_format = if gpu.features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
+            DEPTH_FORMAT
+        } else {
+            wgpu::TextureFormat::Depth32Float
+        };
+        let pipelines = with_error_scope(gpu, || Pipelines::make(gpu, target_format, depth_format))
+            .map_err(|error| error.to_string());
+        Self { gpu: gpu.clone(), depth_format, pipelines, views: HashMap::new(), target_failure: None }
+    }
+
+}
+
+impl Pipelines {
+    fn make(gpu: &Gpu, target_format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat) -> Self {
+        let device = &gpu.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("next host viewport"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("next host scene"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(SCENE_UNIFORM_BYTES),
+                },
+                count: None,
+            }],
+        });
+        let hdr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("next host hdr"),
+            entries: &[texture_entry(0, false)],
+        });
+        let ldr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("next host ldr"),
+            entries: &[
+                texture_entry(0, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("next host ldr"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let layout = |label, group: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(group)],
+                immediate_size: 0,
+            })
+        };
+        let pipeline = |label,
+                        layout: &wgpu::PipelineLayout,
+                        vertex: &str,
+                        fragment: &str,
+                        format: wgpu::TextureFormat,
+                        depth: Option<wgpu::DepthStencilState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    // The OpenGL clip orientation the renderer keeps
+                    // (design §2.2); nothing is culled here.
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets: &color_target(format),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let scene_pipeline = pipeline(
+            "next host scene",
+            &layout("next host scene", &scene_layout),
+            "vs_scene",
+            "fs_scene",
+            HDR_FORMAT,
+            Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(DEPTH_COMPARE),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+        );
+        let tonemap_pipeline = pipeline(
+            "next host tone map",
+            &layout("next host tone map", &hdr_layout),
+            "vs_screen",
+            "fs_tonemap",
+            LDR_FORMAT,
+            None,
+        );
+        let blit_pipeline = pipeline(
+            "next host blit",
+            &layout("next host blit", &ldr_layout),
+            "vs_screen",
+            if target_format.is_srgb() { "fs_blit_linear" } else { "fs_blit_gamma" },
+            target_format,
+            None,
+        );
+        Self {
+            scene_layout,
+            hdr_layout,
+            ldr_layout,
+            sampler,
+            scene: scene_pipeline,
+            tonemap: tonemap_pipeline,
+            blit: blit_pipeline,
+        }
+    }
+}
+
+impl ViewportResources {
+    /// Why nothing can be drawn, if so.
+    pub fn failure(&self) -> Option<&str> {
+        self.pipelines.as_ref().err().or(self.target_failure.as_ref()).map(String::as_str)
+    }
+
+    /// Views with targets alive.
+    pub fn view_count(&self) -> usize {
+        self.views.len()
+    }
+
+    /// A view's targets, for read-back in tests.
+    pub fn targets(&self, view: u64) -> Option<&SceneTargets> {
+        self.views.get(&view).map(|view| &view.targets)
+    }
+
+    fn texture(&self, label: &str, size: [u32; 2], format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> GpuTexture {
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        GpuTexture { texture, view, format, size: [size[0], size[1], 1], mips: 1 }
+    }
+
+    fn make_view(&self, pipelines: &Pipelines, size: [u32; 2]) -> ViewTargets {
+        let target = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let hdr = self.texture("next host hdr", size, HDR_FORMAT, target);
+        let depth = self.texture("next host depth", size, self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let ldr = self.texture("next host ldr", size, LDR_FORMAT, target);
+        let device = &self.gpu.device;
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("next host scene"),
+            size: SCENE_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("next host scene"),
+            layout: &pipelines.scene_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+        });
+        let tonemap_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("next host tone map"),
+            layout: &pipelines.hdr_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr.view) }],
+        });
+        let blit_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("next host blit"),
+            layout: &pipelines.ldr_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&ldr.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&pipelines.sampler) },
+            ],
+        });
+        ViewTargets {
+            targets: SceneTargets { size, hdr, depth, ldr },
+            uniforms,
+            scene_group,
+            tonemap_group,
+            blit_group,
+            last_frame: 0,
+        }
+    }
+
+    /// Render `call`'s view into its targets on `encoder`: the scene into
+    /// HDR and depth, then the tone map into LDR.
+    pub fn prepare(&mut self, call: &ViewCallback, encoder: &mut wgpu::CommandEncoder) {
+        let (Ok(pipelines), None) = (&self.pipelines, &self.target_failure) else {
+            return;
+        };
+        // Views not drawn for a while let go of their targets.
+        self.views.retain(|_, view| view.last_frame + VIEW_KEEP_FRAMES >= call.frame_nr);
+        let max = self.gpu.limits.max_texture_dimension_2d.max(1);
+        let size = [call.size_px[0].clamp(1, max), call.size_px[1].clamp(1, max)];
+        if self.views.get(&call.view).is_none_or(|view| view.targets.size != size) {
+            match with_error_scope(&self.gpu, || self.make_view(pipelines, size)) {
+                Ok(view) => {
+                    self.views.insert(call.view, view);
+                }
+                Err(error) => {
+                    self.target_failure = Some(error.to_string());
+                    self.views.clear();
+                    return;
+                }
+            }
+        }
+        let Some(view) = self.views.get_mut(&call.view) else {
+            return;
+        };
+        view.last_frame = call.frame_nr;
+        self.gpu.queue.write_buffer(&view.uniforms, 0, &call.uniforms.bytes());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("next host scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view.targets.hdr.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.05, g: 0.06, b: 0.08, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view.targets.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(DEPTH_CLEAR),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: self.depth_format.has_stencil_aspect().then_some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipelines.scene);
+            pass.set_bind_group(0, &view.scene_group, &[]);
+            pass.draw(0..36, 0..SCENE_INSTANCES);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("next host tone map"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view.targets.ldr.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipelines.tonemap);
+            pass.set_bind_group(0, &view.tonemap_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Draw `view`'s LDR target into egui's pass, over the viewport egui set
+    /// for the callback.
+    pub fn paint(&self, view: u64, render_pass: &mut wgpu::RenderPass<'static>) {
+        let (Ok(pipelines), None) = (&self.pipelines, &self.target_failure) else {
+            return;
+        };
+        let Some(view) = self.views.get(&view) else {
+            return;
+        };
+        render_pass.set_pipeline(&pipelines.blit);
+        render_pass.set_bind_group(0, &view.blit_group, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+}
+
+/// The callback for egui's painter: `view` drawn into `rect`.
+pub fn paint_callback(rect: eframe::egui::Rect, call: ViewCallback) -> eframe::egui::PaintCallback {
+    egui_wgpu::Callback::new_paint_callback(rect, call)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_uniforms_are_the_size_the_layout_declares() {
+        let uniforms = SceneUniforms { view_proj: [0.0; 16], eye: [0.0; 4], light: [0.0; 4] };
+        assert_eq!(uniforms.bytes().len() as u64, SCENE_UNIFORM_BYTES);
+    }
+
+    #[test]
+    fn the_viewport_shader_validates() {
+        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("the viewport's WGSL parses");
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::empty())
+            .validate(&module)
+            .expect("the viewport's WGSL validates");
+    }
+}
