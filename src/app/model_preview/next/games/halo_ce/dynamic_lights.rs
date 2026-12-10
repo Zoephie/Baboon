@@ -531,14 +531,55 @@ mod tests {
         assert_eq!(other[2][..3], [1.0, 1.0, 1.0]);
     }
 
-    /// A light whose `primary scale` reads an object without functions is
-    /// 0: black, no rows; with none it is 1.
+    /// A light whose `primary scale` reads an object without functions
+    /// takes value 0: its colour is the lower bound's
+    /// (`lights_preprocess_scene` MCC `0x7FB590`: `object_get_function_value`
+    /// `0x803500` reads the object's stored output, 0, then
+    /// `rgb_colors_interpolate_and_scale` `0x4E7030`), so a light whose lower
+    /// bound is black is off (the game skips a black light), and one whose
+    /// bounds agree stays on (the must-disagree case: value 0 alone turns
+    /// nothing off). With no `primary scale` the value is 1.
     #[test]
     fn a_light_scaled_by_a_missing_output_is_off() {
         let mut l = light([0.0, 1.0, 1.0, 1.0], 4.0);
-        assert!(l.point_rows(0.0).is_some());
+        l.definition.color_lower = [0.0; 4];
+        assert_eq!(l.value(0.0), 1.0);
+        assert!(l.point_rows(0.0).is_some(), "value 1: the upper bound, lit");
         l.primary = Some(1);
         assert_eq!(l.value(0.0), 0.0);
-        assert!(l.point_rows(0.0).is_none());
+        assert_eq!(l.color(0.0), [0.0; 3]);
+        assert!(l.point_rows(0.0).is_none(), "value 0: the black lower bound, off");
+        // The control: bounds that agree keep their colour at value 0.
+        let mut steady = light([0.0, 1.0, 1.0, 1.0], 4.0);
+        steady.primary = Some(1);
+        assert_eq!(steady.value(0.0), 0.0);
+        assert!(steady.point_rows(0.0).is_some(), "value 0 with a lit lower bound stays on");
+    }
+
+    /// With the CE kit: the diffuse light pair (`environment_diffuse_light.vsh`
+    /// + `env_diffuse_lights.psh`) translates, links and validates in naga.
+    /// The psh multiplies a `float3` by a `float4` inside `saturate`
+    /// (`saturate((t1.rgb) * (t2))`), which HLSL cuts down and GLSL refuses:
+    /// stretch 5's level frames failed every pipeline on it.
+    #[test]
+    fn the_diffuse_light_stages_validate_in_naga() {
+        use crate::app::model_preview::next::cache::shaders::StageSource;
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        let Some(source) = crate::app::model_preview::harness::kit::kit_source(crate::core::game::GameId::HaloCe) else {
+            eprintln!("the_diffuse_light_stages_validate_in_naga: kit skipped (no Halo CE kit)");
+            return;
+        };
+        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
+        let linked = builder.shaders.pass(DIFFUSE_LIGHT_VERTEX, DIFFUSE_LIGHT_PIXEL).expect("the diffuse light pair links");
+        for (stage, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
+            let StageSource::Glsl { source, .. } = &stage.source else { panic!("GLSL stages") };
+            if let Err(why) = naga_check(source, kind) {
+                panic!("{why}\n{source}");
+            }
+        }
+        let registers: Vec<_> = ["c0", "c1"].into_iter().filter(|name| linked.pixel_shader.register(name).is_some()).collect();
+        eprintln!("NOTE diffuse light block: {:?}; pixel registers {registers:?}", linked.block.members.iter().map(|m| &m.name).collect::<Vec<_>>());
+        assert_eq!(registers.len(), 2, "the light's colour and the material colour reach the pixel stage");
     }
 }

@@ -712,6 +712,7 @@ mod tests {
 
     mod w4 {
         use super::*;
+        use crate::app::model_preview::next::scene::bounds::Aabb;
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::camera::FreeCamera;
         use crate::app::model_preview::next::camera::View;
@@ -806,7 +807,11 @@ mod tests {
             FreeCamera { position: engine_point([at[0] - back, at[1], at[2] + up]), yaw: 0.0, pitch, fov_y: 1.2, speed: 1.0 }
         }
 
-        /// Up to `n` scene instances tagged `tags`, and where each stands.
+        /// Up to `n` scene instances tagged `tags`, and where each stands:
+        /// its mesh's bounds placed by its transform, centred. Decals,
+        /// decorators and patchy fog keep world-space vertices under the
+        /// identity transform, so the transform alone puts every one at the
+        /// origin.
         fn tagged(loaded: &LoadedLevel, tags: DrawableTags, n: usize) -> Vec<(u32, [f32; 3])> {
             let scene = &loaded.scene.scene;
             scene
@@ -814,17 +819,65 @@ mod tests {
                 .iter()
                 .enumerate()
                 .filter(|(_, i)| i.tags.intersects(tags))
-                .map(|(k, i)| (k as u32, [i.transform[9], i.transform[10], i.transform[11]]))
+                .map(|(k, i)| (k as u32, scene.meshes[i.mesh.0 as usize].desc.bounds.transformed(&i.transform).center()))
                 .step_by(7)
                 .take(n)
                 .collect()
         }
 
-        /// One layer's pixel control: from cameras at some of its instances,
-        /// the frame with the layer's instances drawn changes at least `bar`
-        /// pixels against the frame without them; the control, the same
-        /// frame drawn twice, changes at most 4. Prints what it saw.
-        fn layer_changes_the_picture(levels: &[&str], tags: DrawableTags, what: &str, bar: usize, test: &str) {
+        /// A camera `back` units off `at` along `side` (a unit vector in the
+        /// ground plane), `up` above, aimed at it.
+        fn camera_toward(at: [f32; 3], side: [f32; 2], back: f32, up: f32) -> FreeCamera {
+            let yaw = (-side[1]).atan2(-side[0]);
+            let pitch = -(up / back).atan();
+            FreeCamera { position: engine_point([at[0] + side[0] * back, at[1] + side[1] * back, at[2] + up]), yaw, pitch, fov_y: 1.2, speed: 1.0 }
+        }
+
+        /// No cameras beyond the layer's own.
+        fn no_cameras(_: &LoadedLevel) -> Vec<FreeCamera> {
+            Vec::new()
+        }
+
+        /// Cameras inside the clusters whose atmosphere setting draws patchy
+        /// fog (`Patchy Fog` set, sheet density above 0.001: the callback's
+        /// test, `render_patchy_fog.cpp:221-224`), at the middle of each
+        /// such cluster's placed instances, looking two ways. Patchy fog
+        /// draws for the camera's cluster's setting alone
+        /// (`setting_weights`), so a camera outside them sees none.
+        fn patchy_fog_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
+            let Some(halo3) = loaded.scene.halo3.as_ref() else { return Vec::new() };
+            let Some(settings) = halo3.frame.patchy_fog.as_ref().and_then(|fog| fog.lock().ok().map(|fog| fog.settings.clone())) else { return Vec::new() };
+            let fogged = |setting: u16| settings.get(usize::from(setting)).is_some_and(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
+            let scene = &loaded.scene.scene;
+            let mut cameras = Vec::new();
+            for (bsp, selections) in &halo3.state.clusters {
+                for (cluster, setting) in selections.atmosphere.iter().enumerate() {
+                    if !setting.is_some_and(fogged) {
+                        continue;
+                    }
+                    let Some(listed) = loaded.scene.bucket_instances.get(&(*bsp, cluster as u16)) else { continue };
+                    let bounds = listed.iter().filter_map(|&i| scene.instances.get(i as usize)).fold(Aabb::EMPTY, |all, i| {
+                        all.union(scene.meshes[i.mesh.0 as usize].desc.bounds.transformed(&i.transform))
+                    });
+                    if bounds.is_empty() {
+                        continue;
+                    }
+                    println!("  patchy fog cluster {bsp}:{cluster} (setting {setting:?}) about {:?}", bounds.center());
+                    for yaw in [0.0, std::f32::consts::PI] {
+                        cameras.push(FreeCamera { position: engine_point(bounds.center()), yaw, pitch: -0.1, fov_y: 1.2, speed: 1.0 });
+                    }
+                }
+            }
+            cameras.truncate(8);
+            cameras
+        }
+
+        /// One layer's pixel control: from cameras at some of its instances
+        /// (from four sides each), and those `extra` gives, the frame with the
+        /// layer's instances drawn changes at least `bar` pixels against the
+        /// frame without them; the control, the same frame drawn twice,
+        /// changes at most 4. Prints what it saw.
+        fn layer_changes_the_picture(levels: &[&str], tags: DrawableTags, what: &str, bar: usize, test: &str, extra: &dyn Fn(&LoadedLevel) -> Vec<FreeCamera>) {
             let mut seen = None::<usize>;
             for scenario in levels {
                 let Some((loaded, gpu)) = kit_level(scenario, test) else { return };
@@ -835,17 +888,38 @@ mod tests {
                     continue;
                 }
                 let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-                let mut cameras: Vec<FreeCamera> = tagged(&loaded, tags, 5).iter().map(|(_, at)| camera_at(*at, 6.0, 1.5)).collect();
+                // The transform's place first (what water's gate was seen from),
+                // then each instance's bounds from four sides, the starting
+                // camera and the layer's own.
+                let placed: Vec<(u32, [f32; 3])> = tagged(&loaded, tags, 4);
+                let mut cameras: Vec<FreeCamera> = Vec::new();
+                for (i, _) in &placed {
+                    let t = loaded.scene.scene.instances[*i as usize].transform;
+                    let camera = camera_at([t[9], t[10], t[11]], 6.0, 1.5);
+                    if !cameras.contains(&camera) {
+                        cameras.push(camera);
+                    }
+                }
+                for (_, at) in &placed {
+                    for side in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
+                        cameras.push(camera_toward(*at, side, 4.0, 2.5));
+                    }
+                }
                 cameras.push(crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene));
+                cameras.extend(extra(loaded.as_ref()));
                 let mut best = 0;
                 for camera in cameras {
                     let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
                     let again = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
                     let without = shoot(&loaded, gpu, &mut caches, camera, None, &|i| !layer.contains(&i));
                     let (changed, control) = (differing(&with, &without), differing(&with, &again));
-                    println!("  {what} at {:?}: {changed} px; the redrawn control {control} px", camera.position);
+                    let cluster = loaded.scene.halo3.as_ref().and_then(|h| h.state.view().cluster);
+                    println!("  {what} at {:?} (cluster {cluster:?}): {changed} px; the redrawn control {control} px", camera.position);
                     assert!(control <= 4, "the same frame twice must agree ({control} px)");
                     best = best.max(changed);
+                    if best >= bar {
+                        break;
+                    }
                 }
                 seen = Some(seen.unwrap_or(0).max(best));
                 if best >= bar {
@@ -859,7 +933,7 @@ mod tests {
         #[test]
         fn halo3_decals_change_the_level_picture() {
             let tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
-            layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture");
+            layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture", &no_cameras);
         }
 
         #[test]
@@ -870,12 +944,13 @@ mod tests {
                 "decorators",
                 100,
                 "halo3_decorators_change_the_level_picture",
+                &no_cameras,
             );
         }
 
         #[test]
         fn halo3_water_changes_the_level_picture() {
-            layer_changes_the_picture(&["levels\\multi\\riverworld\\riverworld", "levels\\multi\\zanzibar\\zanzibar"], DrawableTags::WATER, "water", 200, "halo3_water_changes_the_level_picture");
+            layer_changes_the_picture(&["levels\\multi\\riverworld\\riverworld", "levels\\multi\\zanzibar\\zanzibar"], DrawableTags::WATER, "water", 200, "halo3_water_changes_the_level_picture", &no_cameras);
         }
 
         #[test]
@@ -893,6 +968,7 @@ mod tests {
                 "patchy fog",
                 200,
                 "halo3_patchy_fog_changes_the_level_picture",
+                &patchy_fog_cameras,
             );
         }
 

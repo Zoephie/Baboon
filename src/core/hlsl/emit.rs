@@ -2412,7 +2412,9 @@ impl<'a> Emitter<'a> {
                     // value). The value lands in a temporary, evaluated once.
                     let temporary = self.temporary();
                     self.before.push(format!("{} = {};\n", declaration(&ty, &temporary), value.text));
-                    let text = format!("(({} = trunc({temporary})), ({temporary} - trunc({temporary})))", out.text);
+                    // An `out int` takes the whole part converted to its type.
+                    let whole = self.convert(Code::new(format!("trunc({temporary})"), ty.clone()), &out.ty)?;
+                    let text = format!("(({} = {}), ({temporary} - trunc({temporary})))", out.text, whole.text);
                     return Ok(Code::new(text, ty));
                 }
                 let text = format!("{name}({}, {})", value.text, out.text);
@@ -2711,21 +2713,25 @@ impl<'a> Emitter<'a> {
             "Gather" | "GatherRed" | "GatherGreen" | "GatherBlue" | "GatherAlpha" => {
                 let coordinate = next("a coordinate")?;
                 let coordinate = self.coordinate(coordinate, kind)?;
-                let sampled = self.sampled(&texture, kind)?;
                 let component = match name {
                     "GatherGreen" => 1,
                     "GatherBlue" => 2,
                     "GatherAlpha" => 3,
                     _ => 0,
                 };
-                let text = match parts.next() {
-                    Some(offset) => {
-                        let offset = self.convert(offset, &Type::Vector(Scalar::Int, 2))?;
-                        format!(
-                            "textureGatherOffset({sampled}, {}, {}, {component})",
-                            coordinate.text, offset.text
-                        )
-                    }
+                let offset = parts.next().map(|offset| self.convert(offset, &Type::Vector(Scalar::Int, 2))).transpose()?;
+                if self.backend == Backend::Wgpu450 {
+                    let size = self.temporary();
+                    let corner = self.temporary();
+                    self.before.push(format!("ivec2 {size} = textureSize({texture}, 0);\n"));
+                    let shift = offset.as_ref().map_or(String::new(), |offset| format!(" + {}", offset.text));
+                    self.before.push(format!("ivec2 {corner} = ivec2(floor({}.xy * vec2({size}) - 0.5)){shift};\n", coordinate.text));
+                    let at = |dx: i32, dy: i32| format!("texelFetch({texture}, clamp({corner} + ivec2({dx}, {dy}), ivec2(0), {size} - 1), 0)[{component}]");
+                    return Ok(Code::new(format!("vec4({}, {}, {}, {})", at(0, 1), at(1, 1), at(1, 0), at(0, 0)), vec4()));
+                }
+                let sampled = self.sampled(&texture, kind)?;
+                let text = match offset {
+                    Some(offset) => format!("textureGatherOffset({sampled}, {}, {}, {component})", coordinate.text, offset.text),
                     None => format!("textureGather({sampled}, {}, {component})", coordinate.text),
                 };
                 Ok(Code::new(text, vec4()))

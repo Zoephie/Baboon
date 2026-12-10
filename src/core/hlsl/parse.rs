@@ -438,7 +438,7 @@ impl Parser<'_> {
         match name {
             "void" => return Ok(Type::Void),
             "sampler" | "SamplerState" | "SamplerComparisonState" => return Ok(Type::Sampler),
-            "StructuredBuffer" | "RWStructuredBuffer" => {
+            "StructuredBuffer" | "RWStructuredBuffer" | "Buffer" | "RWBuffer" => {
                 self.expect("<")?;
                 let element = self.type_name()?;
                 self.expect(">")?;

@@ -917,25 +917,37 @@ mod tests {
     }
 
     /// Halo CE: a level's objects' effects and particle systems run to one
-    /// moment (two fresh loads give the same sprites from the same views,
-    /// another time others); gen3 sets are none there.
+    /// moment (two fresh loads give the same sprites from the same views);
+    /// a load run on half a second before it draws gives others. A fresh load starts
+    /// its pre-roll `PRE_ROLL` short of the time from fixed seeds
+    /// (`CeParticleField::advance`), so its picture does not depend on the
+    /// time it is loaded at: time is seen by running on, as a frame does.
+    /// Gen3 sets are none there.
     #[test]
     fn ce_effect_scenery_runs_to_one_moment() {
-        let corners = |time: f32| {
-            let (level, source, mut sets, _) = ce_level_with_sets(time)?;
-            let gen3 = EffectSceneryLoader::new(&source, GameId::HaloCe).sets(&level, time, None).len();
-            let places: Vec<Vec<[f32; 3]>> = sets.iter_mut().map(|set| set.quads(&behind(set.origin()).view([640, 360])).iter().flat_map(|q| q.corners.iter().map(|c| c.place)).collect()).collect();
-            Some((sets.len(), gen3, places))
+        let places = |sets: &mut [CeScenerySet]| -> Vec<Vec<[f32; 3]>> {
+            sets.iter_mut().map(|set| set.quads(&behind(set.origin()).view([640, 360])).iter().flat_map(|q| q.corners.iter().map(|c| c.place)).collect()).collect()
         };
-        let Some((count, gen3, first)) = corners(STILL_TIME) else { return };
+        let Some((level, source, mut sets, _)) = ce_level_with_sets(STILL_TIME) else { return };
+        let gen3 = EffectSceneryLoader::new(&source, GameId::HaloCe).sets(&level, STILL_TIME, None).len();
+        let first = places(&mut sets);
+        let count = sets.len();
         let total: usize = first.iter().map(Vec::len).sum();
         println!("Halo CE: {count} sets, {total} corners at {STILL_TIME} s");
         assert!(count > 0, "a10 or b40 places objects that attach effects or particle systems");
         assert!(total > 0, "something is in flight at the still's moment");
         assert_eq!(gen3, 0, "Halo CE's systems are its own, not gen3 sets");
-        let (_, _, again) = corners(STILL_TIME).expect("the kit is there");
-        assert_eq!(first, again, "the same moment twice is the same sprites");
-        let (_, _, later) = corners(STILL_TIME + 0.5).expect("the kit is there");
+        let (_, _, mut fresh, _) = ce_level_with_sets(STILL_TIME).expect("the kit is there");
+        assert_eq!(first, places(&mut fresh), "the same moment twice is the same sprites");
+        // A third load, run on before it draws: its sprites draw from the
+        // same draw-random state as the first's (`quads` advances it, a run
+        // does not), so only the simulation's time can tell them apart.
+        let (_, _, mut run_on, _) = ce_level_with_sets(STILL_TIME).expect("the kit is there");
+        for set in &mut run_on {
+            set.advance_to(STILL_TIME + 0.5);
+        }
+        let later = places(&mut run_on);
+        println!("Halo CE: {} corners at {} s", later.iter().map(Vec::len).sum::<usize>(), STILL_TIME + 0.5);
         assert_ne!(first, later, "another moment is other sprites");
     }
 

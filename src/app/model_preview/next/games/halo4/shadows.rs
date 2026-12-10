@@ -106,8 +106,10 @@ pub const MIRROR_SELECT: DrawableTags = DrawableTags(1 << 15);
 pub const VOLUME_SELECT: DrawableTags = DrawableTags(1 << 14);
 pub const MIRROR_TAGS: DrawableTags = MIRROR_SELECT.union(DrawableTags::SHADOW_CASTER);
 pub const VOLUME_TAGS: DrawableTags = VOLUME_SELECT.union(DrawableTags::SHADOW_VOLUME);
-/// The apply boxes' pick kind.
-pub const SHADOW_PICK_KIND: u8 = 16;
+/// The apply boxes' pick kind (four bits, 1..=15: the old 16 wrapped to 0,
+/// `Picked::Nothing`).
+pub const SHADOW_PICK_KIND: u8 = 11;
+const _: () = assert!(SHADOW_PICK_KIND != 0 && SHADOW_PICK_KIND < 16);
 /// The apply's entry.
 pub const H4_SHADOW_APPLY: EntryName = EntryName("halo4_shadow_apply");
 

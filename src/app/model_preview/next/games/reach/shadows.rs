@@ -338,7 +338,7 @@ impl ReachShadowSettings {
             Ok(tag) => {
                 let root = tag.root();
                 let path = |name: &str, extension: &str| root.read_tag_ref_path(name).filter(|s| !s.is_empty()).map(|s| strip_extension(s, extension));
-                (path("performance throttles", "performance_throttles"), path("global ssao", "ssao"))
+                (path("performance throttles", "performance_throttles"), path("global ssao", "ssao_definition"))
             }
             Err(error) => {
                 notes.push(format!("shadows: scenario {}: {error}", level.scenario.path));
@@ -368,7 +368,8 @@ impl ReachShadowSettings {
             Err(error) => notes.push(format!("shadows: throttles {throttles}: {error}")),
         }
         if let Some(path) = ssao {
-            match p.read_tag("ssao", &path) {
+            // The group is `ssao_definition` (the kit's `globals\defaults\*.ssao_definition`).
+            match p.read_tag("ssao_definition", &path) {
                 Ok(tag) => {
                     let definition = ReachSsaoDefinition::read(&tag.root());
                     out.channel_transform = definition.runtime()[6];

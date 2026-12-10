@@ -407,18 +407,23 @@ mod tests {
 
     /// Per view: the drops' colour takes the exposure set for the view
     /// (`g_exposure.x` at its stops); the control: the colour at the first
-    /// exposure differs.
+    /// exposure differs. The feed starts at `g_exposure.x` 1, which is 3
+    /// stops (`2^3 / HDR_TARGET_DARK`), so the view's stops must not be 3.
     #[test]
     fn the_drops_take_the_views_exposure() {
+        const STOPS: f32 = 1.0;
         let view = ViewFrame { eye: [0.0; 3], forward: [1.0, 0.0, 0.0], right: [0.0, -1.0, 0.0], up: [0.0, 0.0, 1.0] };
         let rain = feed(Vec::new());
+        let first = rain.exposure();
         let before = rain.corners_for(&view);
-        rain.set_exposure_stops(3.0);
-        assert_eq!(rain.exposure(), stops_exposure(3.0)[0]);
+        rain.set_exposure_stops(STOPS);
+        let second = stops_exposure(STOPS)[0];
+        assert_eq!(rain.exposure(), second);
+        assert!((first - second).abs() > 1e-3, "the two exposures differ ({first} vs {second})");
         let after = rain.corners_for(&view);
         assert!(!before.is_empty() && before.len() == after.len());
         let ratio = after[0].color[0] / before[0].color[0];
-        assert!((ratio - stops_exposure(3.0)[0]).abs() < 1e-4, "exposure 1 → {}: ratio {ratio}", stops_exposure(3.0)[0]);
+        assert!((ratio - second / first).abs() < 1e-4, "exposure {first} → {second}: ratio {ratio}");
         assert_ne!(before[0].color, after[0].color, "control: the first exposure's colour");
     }
 

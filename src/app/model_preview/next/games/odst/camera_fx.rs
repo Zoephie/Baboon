@@ -116,7 +116,8 @@ mod tests {
 
     /// The overlay wins over every other level while it is passed; a
     /// parameter it leaves at `use default` falls through to the cluster;
-    /// without it the values are Halo 3's selection (the control).
+    /// without it the values are Halo 3's selection less Halo 3's later
+    /// passes (the control; `odst_turns_off_halo3_post` gates those).
     #[test]
     fn the_vision_overlay_comes_before_the_cluster() {
         let cluster = layer(2.0, 3.0);
@@ -128,7 +129,7 @@ mod tests {
         assert_eq!(on.bloom_point, 3.0, "its use-default bloom point falls to the cluster");
         let off = odst_camera_fx_values(None, Some(&cluster), Some(&scenario), None, None);
         assert_eq!(off.exposure.stops, 2.0);
-        assert_eq!(off, camera_fx_values(Some(&cluster), Some(&scenario), None, None));
+        assert_eq!(off, camera_fx_values(Some(&cluster), Some(&scenario), None, None).without_halo3_post());
     }
 
     /// ODST never applies the palette's bloom override, Halo 3 does (the

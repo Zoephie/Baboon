@@ -560,7 +560,8 @@ mod tests {
         }
         let fog = shaders.explicit(Halo3Explicit::WaterRipple(WaterRippleEntry::Underwater), &[]).unwrap();
         let interface = fog.interface.as_deref().unwrap();
-        let textures: Vec<&str> = interface.textures.iter().map(|t| t.name.as_str()).collect();
+        // Globals come out of the translator as `GlobalTexture_<name>`.
+        let textures: Vec<&str> = interface.textures.iter().map(|t| t.name.strip_prefix("GlobalTexture_").unwrap_or(t.name.as_str())).collect();
         let members: Vec<&str> = interface.block.iter().flat_map(|b| b.members.iter().map(|m| m.name.as_str())).collect();
         eprintln!("NOTE underwater fog: textures {textures:?}; members {members:?}; attributes {}", interface.attributes.len());
         assert!(textures.contains(&"tex_ldr_buffer") && textures.contains(&"tex_depth_buffer"), "{textures:?}");

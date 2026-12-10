@@ -11,10 +11,13 @@
 //! `Screenspace Light` (+93) or its lighting mode (+72, the definition's
 //! `Lighting Mode`) is not 1 (`Artistic`, `midnight_lighting_mode_definition`'s
 //! second option), and otherwise the forward pass `RenderSpotlightInternal`
-//! (X `0x83AE0488`): [`draws_forward`]. The kit's Dynamic instances hold 287
-//! such spots in 15 multiplayer, DLC and firefight roots (census in
-//! notes-w1c.md); H4-A's `screen_space` (`Point` or `Screenspace Light`)
-//! agrees on every one, since no kit spot is physically correct.
+//! (X `0x83AE0488`): [`draws_forward`]. Of the kit's `stli` Dynamic
+//! instances (every `levels/**` lighting info, each instance through its
+//! `Light Definition Index`), one is such a spot: `ca_rattler` instance 783
+//! (notes-f-h4.md; the 287 of notes-w1c.md were not the Dynamic
+//! instances' own definitions: `ca_redoubt`'s Dynamic spots are all
+//! `Screenspace Light`). H4-A's `screen_space` (`Point` or `Screenspace
+//! Light`) agrees on every one, since no kit spot is physically correct.
 //!
 //! # The pass (`RenderSpotlightInternal`)
 //!
@@ -76,8 +79,13 @@ pub const FORWARD_SELECT: DrawableTags = DrawableTags(1 << 23);
 /// The duplicates' tags beyond their original's.
 pub const FORWARD_TAGS: DrawableTags = FORWARD_SELECT.union(DrawableTags::SHADOW_VOLUME);
 
-/// The pick kind a duplicate carries, its index the spot's.
-pub const FORWARD_PICK_KIND: u8 = 19;
+/// The pick kind a duplicate carries, its index the spot's. A kind is four
+/// bits (`PickId::new` takes 1..=15): the old 19 kept only its low bits and
+/// decoded as kind 3, so no duplicate found its spot. Free in a Halo 4
+/// scene (1 instance, 2 object, 4 decal, 9 water, 11 shadow boxes, 13 cones,
+/// 14 sky, 15 decorators).
+pub const FORWARD_PICK_KIND: u8 = 12;
+const _: () = assert!(FORWARD_PICK_KIND != 0 && FORWARD_PICK_KIND < 16);
 
 /// The angle falloff power (`MidnightLightFromDefinition` +112).
 pub const ANGLE_FALLOFF_POWER: f32 = 2.0;

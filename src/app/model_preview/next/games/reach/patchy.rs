@@ -84,8 +84,14 @@ pub const SHEET_TYPES: u32 = 100;
 pub const DENSITY_FLOOR: f32 = 0.001;
 /// `evaluate_shader_constants`' attenuation floor.
 pub const ATTENUATION_FLOOR: f32 = 0.000_1;
-/// The pick kind of the fog's triangle.
-const PATCHY_PICK_KIND: u8 = 16;
+/// The pick kind of the fog's triangle: Halo 3's patchy fog kind
+/// (`pick_kind::PATCHY_FOG`, 6). A kind is four bits (`PickId::new` takes
+/// 1..=15): the old 16 kept only its low bits and decoded as nothing. Free
+/// in a Reach scene (1 instance, 2 object, 3 water, 4 decal, 7 planar fog,
+/// 10 flares, 11 shadow prisms, 12 `stli` lights, 13 sky, 14 screen fog,
+/// 15 decorators and the SSAO quad).
+const PATCHY_PICK_KIND: u8 = crate::app::model_preview::next::games::halo3::transparents::pick_kind::PATCHY_FOG;
+const _: () = assert!(PATCHY_PICK_KIND != 0 && PATCHY_PICK_KIND < 16);
 
 /// The `atmosphere_globals` fields patchy fog reads.
 #[derive(Debug, Clone, Default, PartialEq)]

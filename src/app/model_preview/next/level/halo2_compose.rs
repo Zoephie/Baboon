@@ -66,8 +66,13 @@
 //! cluster names, its systems' still fields drawn by an `h2 weather` stage
 //! before the transparents for the entries the view's clusters name.
 //!
-//! Not composed yet: lights and lightmap shadows, lens flares, background
-//! weather plates, objects' poses (notes-w9b.md). The water's reflection
+//! Lens flares (W9c, `games::halo2::lens_flares`): every scenario sky's
+//! lights with a `lens flare`, one material and placeholder instance per
+//! reflection, drawn by an `h2 lens flares` stage before the postprocess
+//! for the sky the view's fog draws (`render_scene` step 26).
+//!
+//! Not composed yet: lights and lightmap shadows, background weather
+//! plates, objects' poses (notes-w9c.md). The water's reflection
 //! target is cleared to the horizon colour and the view's sky drawn into it
 //! from the mirrored camera before the water stage.
 
@@ -121,7 +126,8 @@ use crate::core::source::TagSource;
 pub const H2_Z_FAR: f32 = 1024.0;
 
 /// The composed layers' names, as [`InstanceOrigin::Layer`] numbers them.
-pub const LAYERS: [&str; 9] = ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals", "halo2 decorators", "halo2 water", "halo2 effect scenery", "halo2 weather"];
+pub const LAYERS: [&str; 10] =
+    ["halo2 structure", "halo2 skies", "halo2 screen", "halo2 objects", "halo2 decals", "halo2 decorators", "halo2 water", "halo2 effect scenery", "halo2 weather", "halo2 lens flares"];
 const STRUCTURE_LAYER: u16 = 0;
 const SKY_LAYER: u16 = 1;
 const SCREEN_LAYER: u16 = 2;
@@ -131,6 +137,7 @@ const DECORATOR_LAYER: u16 = 5;
 const WATER_LAYER: u16 = 6;
 const EFFECT_LAYER: u16 = 7;
 const WEATHER_LAYER: u16 = 8;
+const LENS_FLARE_LAYER: u16 = 9;
 
 /// The planar fog layer's two entries: implementation 0 (atmospheric and
 /// planar) is the level frame's `h2 fog layer` stage; implementation 1
@@ -166,6 +173,8 @@ pub struct H2FrameToggles {
     pub bloom: bool,
     /// The weather particles (W9b).
     pub weather: bool,
+    /// The sky's lens flares (W9c).
+    pub lens_flares: bool,
     /// The bloom's values in place of the view's.
     pub bloom_override: Option<H2Bloom>,
     /// The patchy fog's density bounds in place of the view's.
@@ -174,7 +183,7 @@ pub struct H2FrameToggles {
 
 impl Default for H2FrameToggles {
     fn default() -> Self {
-        Self { fog: true, water: true, decorators: true, patchy: true, bloom: true, weather: true, bloom_override: None, patchy_density: None }
+        Self { fog: true, water: true, decorators: true, patchy: true, bloom: true, weather: true, lens_flares: true, bloom_override: None, patchy_density: None }
     }
 }
 
@@ -264,6 +273,10 @@ pub struct Halo2Counts {
     /// built (one material and instance each) and the systems left out.
     pub weather_entries: usize,
     pub weather_systems: usize,
+    /// Sky lights with a lens flare (every sky), and the reflections built
+    /// (one material and instance each, W9c).
+    pub lens_flare_lights: usize,
+    pub lens_flare_reflections: usize,
 }
 
 /// What the Halo 2 frame adds to a level's scene.
@@ -312,6 +325,9 @@ pub struct Halo2Part {
     pub cluster_weather: HashMap<(BspIndex, u16), usize>,
     pub weather_shared: Arc<crate::app::model_preview::next::games::halo2::weather::H2WeatherShared>,
     pub portals: Arc<blam_sim::visibility::visibility_collection::PortalGraph>,
+    /// Each lens flare reflection's sky (scenario sky index) and instance
+    /// (W9c).
+    pub lens_flares: Vec<(u16, u32)>,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -535,7 +551,21 @@ impl Halo2Part {
         if toggles.weather && settings.options.world {
             self.add_weather(&mut frame, &inputs);
         }
+        if toggles.lens_flares && settings.options.world {
+            self.add_lens_flares(&mut frame, &inputs, &view_fog);
+        }
         frame
+    }
+
+    /// `render_sky_submit_lens_flares` then `lens_flares_draw` (step 26,
+    /// W9c): the reflections of the sky the view's fog draws, staged before
+    /// the postprocess. `[inferred]` the game's sky (`Code_26`) is the view's
+    /// `render_fog` sky when it draws.
+    pub fn add_lens_flares(&self, frame: &mut FrameDesc, inputs: &H2FrameInputs, view_fog: &Halo2RenderFog) -> bool {
+        use crate::app::model_preview::next::games::halo2::lens_flares::lens_flare_stage_at;
+        let Some(sky) = view_fog.sky.filter(|_| view_fog.draw_sky) else { return false };
+        let instances: Vec<u32> = self.lens_flares.iter().filter(|(s, _)| *s == sky).map(|&(_, i)| i).collect();
+        lens_flare_stage_at(frame, inputs.view, instances)
     }
 
     /// `render_weather` (step 19, W9b): the palette entries the view's
@@ -1475,8 +1505,79 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
             }
         }
     }
-    counts.materials = out.scene.materials.len();
     timings.step("halo2 weather");
+
+    // Lens flares (W9c): each scenario sky's lights with a flare, one
+    // material and placeholder instance per reflection (each sprite sets its
+    // own pixel constants), drawn by the `h2 lens flares` stage for the
+    // view's sky.
+    let mut lens_flares: Vec<(u16, u32)> = Vec::new();
+    {
+        use blam_sim::render::render_lens_flares_halo2::{LensFlareDefinition, halo2_lens_flare_load, read_sky_lens_flares};
+        use blam_sim::tag_files::TagProvider as _;
+        use crate::app::model_preview::next::games::halo2::lens_flares::{H2LensFlareMaterial, SPRITE_CORNERS};
+        use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
+        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        let mut definitions: HashMap<String, Option<Arc<LensFlareDefinition>>> = HashMap::new();
+        for (index, sky) in assembly.fog.skies.iter().enumerate() {
+            let Some(sky) = sky else { continue };
+            let flares = match provider.read_tag("sky", &sky.tag.path) {
+                Ok(tag) => read_sky_lens_flares(&tag.root()),
+                Err(why) => {
+                    notes.push(format!("lens flares: sky {}: {why}", sky.tag.path));
+                    continue;
+                }
+            };
+            counts.lens_flare_lights += flares.len();
+            for flare in flares {
+                let key = flare.flare.path.to_ascii_lowercase();
+                let definition = definitions
+                    .entry(key)
+                    .or_insert_with(|| match halo2_lens_flare_load(&mut provider, &flare.flare) {
+                        Ok(d) => Some(Arc::new(d)),
+                        Err(why) => {
+                            notes.push(why);
+                            None
+                        }
+                    })
+                    .clone();
+                let Some(definition) = definition else { continue };
+                let Some(library) = &library else {
+                    notes.push("lens flares: no kit executables, no lens flare blob".to_owned());
+                    break;
+                };
+                for reflection in 0..definition.reflections.len() {
+                    match H2LensFlareMaterial::new(library, &tag_source, flare.clone(), sky.global_sky_rotation, Arc::clone(&definition), reflection) {
+                        Ok(material) => {
+                            out.scene.materials.push(MaterialEntry { passes: Arc::new(material) });
+                            let id = MaterialId(out.scene.materials.len() as u32 - 1);
+                            let mut mesh = crate::app::model_preview::next::effects::layer::placeholder_mesh(SPRITE_CORNERS as u32, id, [0.0; 3], Aabb { min: [-1.0e6; 3], max: [1.0e6; 3] });
+                            for part in &mut mesh.parts {
+                                part.kind = PartKind::Opaque;
+                                part.sort = None;
+                            }
+                            let mesh = push_mesh(out, LENS_FLARE_LAYER, &mut local_mesh, mesh);
+                            let instance = Instance {
+                                mesh,
+                                transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                                lighting: InstanceLighting::None,
+                                cubemap: None,
+                                fade: FadeRange::default(),
+                                cluster: None,
+                                tags: H2_SCREEN,
+                                pick: PickId::NONE,
+                            };
+                            lens_flares.push((index as u16, push_instance(out, LENS_FLARE_LAYER, instance)));
+                            counts.lens_flare_reflections += 1;
+                        }
+                        Err(why) => notes.push(format!("lens flare: {why}")),
+                    }
+                }
+            }
+        }
+    }
+    counts.materials = out.scene.materials.len();
+    timings.step("halo2 lens flares");
     let _ = instances.set(data);
     let default_inputs = H2FrameInputs { view: starting_camera(&out.scene).view([1280, 720]), camera: None, all_clusters: true };
     Halo2Part {
@@ -1501,6 +1602,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         cluster_weather,
         weather_shared,
         portals: Arc::new(level.portals.clone()),
+        lens_flares,
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,
@@ -2151,7 +2253,8 @@ mod tests {
         /// no failed pipeline, and changes the picture against the frame
         /// without patchy fog; the control, the same view with the patchy
         /// density bounds 0, gives that frame back.
-        fn gate_patchy(scenario: &str) {
+        fn gate_patchy(scenario: &str, bsp: Option<u8>) {
+            use blam_sim::scenario::scenario_zone_sets::BspSelection;
             let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
             let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
             if !file.exists() {
@@ -2161,12 +2264,20 @@ mod tests {
             let Some(gpu) = device::gpu_for(scenario) else { return };
             let definitions = crate::core::bundled::locate_definitions_root();
             let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
-            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let level = level_load(&mut provider, scenario, bsp.map(BspSelection::SingleBsp), &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
             let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            // The clusters' palette indices come from the cluster data
+            // (Sapien's copy): count the clusters whose entry names patchy fog.
+            let patchy_clusters: usize = assembly
+                .fog
+                .bsps
+                .iter()
+                .map(|b| b.clusters.iter().filter(|c| c.atmospheric_fog >= 0 && assembly.fog.palette.get(c.atmospheric_fog as usize).is_some_and(|e| e.patchy.tag.is_some() && e.patchy.density.1 > 0.0)).count())
+                .sum();
             let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
             let scene = build_halo2_level_scene(&level, &source, &assembly);
             let part = scene.halo2.as_ref().expect("a Halo 2 part");
-            println!("{scenario}: {} patchy fog tags, {} patchy passes", part.counts.patchy_definitions, part.counts.patchy_passes);
+            println!("{scenario} (bsp {bsp:?}): {} patchy fog tags, {} patchy passes, {patchy_clusters} clusters name patchy fog", part.counts.patchy_definitions, part.counts.patchy_passes);
             for (path, definition) in &part.patchy_definitions {
                 println!("  patchy {path}: {} noise images, separate {}, behind transparents {}, period {}", definition.noise_images, definition.separate_layer_depths, definition.sort_behind_transparents, definition.animation_period);
             }
@@ -2175,6 +2286,7 @@ mod tests {
             }
             assert!(part.counts.patchy_definitions > 0, "{scenario}: no patchy fog tag read");
             assert_eq!(part.counts.patchy_passes, 4, "{scenario}: the kit's patchy passes did not all build");
+            assert!(patchy_clusters > 0, "{scenario}: no cluster's fog entry names patchy fog");
             let mut chosen = None;
             let mut tried = 0;
             for (i, origin) in scene.origins.iter().enumerate() {
@@ -2226,9 +2338,14 @@ mod tests {
             ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX })
         }
 
+        /// 06a's `sentinelhq_1b`: 200 clusters take `interior_atmos_fog_med`
+        /// or `_short` (patchy `research_indoor_fog`, density 0..1) from the
+        /// cluster data resource. (03a's first BSP names no fog entry in any
+        /// cluster, and its `bridge_fog`, the patchy one, is named by none of
+        /// 03a's clusters.)
         #[test]
-        fn oldmombasa_03a_draws_its_patchy_fog() {
-            gate_patchy("scenarios\\solo\\03a_oldmombasa\\03a_oldmombasa");
+        fn sentinelwalls_06a_draws_its_patchy_fog() {
+            gate_patchy("scenarios\\solo\\06a_sentinelwalls\\06a_sentinelwalls", Some(1));
         }
 
         /// Weather (W9b): the level's clusters name weather and its systems
@@ -2314,6 +2431,127 @@ mod tests {
         #[test]
         fn deltacliffs_08a_draws_its_rain() {
             gate_weather("scenarios\\solo\\08a_deltacliffs\\08a_deltacliffs");
+        }
+
+        /// Lens flares (W9c): the level's sky lights with a flare build their
+        /// reflections; from a cluster centre whose fog draws that sky, the
+        /// camera turned to the light, the `h2 lens flares` stage sits after
+        /// the transparents and before the postprocess, draws with no failed
+        /// pipeline and changes the picture against the frame without
+        /// flares. The controls: the stage with its instance list emptied
+        /// changes nothing, and with the camera turned away from the light
+        /// (the sprites behind the eye) the flares change nothing.
+        fn gate_lens_flares(scenario: &str) {
+            use blam_sim::render::render_lens_flares_halo2::read_sky_lens_flares;
+            use blam_sim::tag_files::TagProvider as _;
+            use crate::app::model_preview::next::games::halo2::lens_flares::LENS_FLARE_STAGE;
+            let tags = crate::core::test_kits::kit_tags(GameId::Halo2);
+            let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+            if !file.exists() {
+                crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &file);
+                return;
+            }
+            let Some(gpu) = device::gpu_for(scenario) else { return };
+            let definitions = crate::core::bundled::locate_definitions_root();
+            let mut provider = SourceProvider::loose(&tags, GameId::Halo2, &definitions);
+            let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
+            let assembly = halo2_level_assembly_with(&level, &mut provider, &Halo2AssemblyOptions::default());
+            let source = LevelSource { tags_root: tags, game: GameId::Halo2, definitions_root: definitions };
+            let scene = build_halo2_level_scene(&level, &source, &assembly);
+            let part = scene.halo2.as_ref().expect("a Halo 2 part");
+            println!("{scenario}: {} sky lights with a flare, {} reflections built", part.counts.lens_flare_lights, part.counts.lens_flare_reflections);
+            for note in part.notes.iter().filter(|note| note.contains("lens flare")).take(8) {
+                println!("  note: {note}");
+            }
+            assert!(part.counts.lens_flare_reflections > 0, "{scenario}: no lens flare reflection built");
+            // Each flare sky's first light direction, turned by the sky.
+            let mut light_of: HashMap<u16, [f32; 3]> = HashMap::new();
+            for &(sky, _) in &part.lens_flares {
+                if light_of.contains_key(&sky) {
+                    continue;
+                }
+                let Some(Some(definition)) = assembly.fog.skies.get(usize::from(sky)) else { continue };
+                let tag = provider.read_tag("sky", &definition.tag.path).expect("the sky");
+                let Some(first) = read_sky_lens_flares(&tag.root()).into_iter().next() else { continue };
+                let (sin, cos) = definition.global_sky_rotation.sin_cos();
+                let d = first.direction;
+                light_of.insert(sky, [cos * d[0] - sin * d[1], sin * d[0] + cos * d[1], d[2]]);
+            }
+            let look = |position: blam_tags::math::RealPoint3d, d: [f32; 3]| FreeCamera { position, yaw: d[1].atan2(d[0]), pitch: d[2].clamp(-1.0, 1.0).asin(), fov_y: 0.0, speed: 1.0 };
+            let mut chosen = None;
+            for (i, origin) in scene.origins.iter().enumerate() {
+                let InstanceOrigin::Cluster { bsp, cluster } = origin else { continue };
+                let instance = &scene.scene.instances[i];
+                let point = point3d(scene.scene.meshes[instance.mesh.0 as usize].desc.bounds.center());
+                if level.collision.cluster_at(BspMask::single(*bsp), point).is_none_or(|c| (c.bsp, c.cluster) != (*bsp, *cluster)) {
+                    continue;
+                }
+                for (&sky, &direction) in &light_of {
+                    let camera = look(point, direction);
+                    let mut state = CameraClusterState::default();
+                    let visible = visible_level(&level, &scene, &camera, SIZE, false, &mut state);
+                    part.set_frame_view(camera.view(SIZE), visible.start, false);
+                    let fog = part.view_fog(&part.frame_inputs());
+                    if visible.start.is_some() && fog.draw_sky && fog.sky == Some(sky) {
+                        chosen = Some((camera, visible, direction));
+                        break;
+                    }
+                }
+                if chosen.is_some() {
+                    break;
+                }
+            }
+            let Some((camera, visible, direction)) = chosen else { panic!("{scenario}: no cluster centre whose fog draws a sky with a flare") };
+            let view = camera.view(SIZE);
+            part.set_frame_view(view, visible.start, false);
+            let desc = part.frame_toggled(H2FrameToggles::default());
+            let at = |name: &str| desc.stages.iter().position(|stage| stage.name == name);
+            let (flares, transparent, resolve) = (at(LENS_FLARE_STAGE), at("h2 transparent"), at("resolve"));
+            println!("  flare view at {:?} looking {direction:?}: stage {flares:?}, transparent {transparent:?}, resolve {resolve:?}", camera.position);
+            let (Some(flares), Some(transparent), Some(resolve)) = (flares, transparent, resolve) else { panic!("{scenario}: no lens flare stage") };
+            assert!(transparent < flares && flares + 1 == resolve, "{scenario}: the flares draw after the transparents, right before the postprocess");
+            let mut caches = caches_for(gpu);
+            let (with, stats) = draw_desc(gpu, &mut caches, &desc, &scene.scene, &visible.visible, &view);
+            let (off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { lens_flares: false, ..H2FrameToggles::default() }), &scene.scene, &visible.visible, &view);
+            let mut emptied = part.frame_toggled(H2FrameToggles::default());
+            if let Some(stage) = emptied.stages.iter_mut().find(|stage| stage.name == LENS_FLARE_STAGE) {
+                stage.view = Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: Vec::new(), objects: Vec::new() }), viewport: None }));
+            }
+            let (empty, _) = draw_desc(gpu, &mut caches, &emptied, &scene.scene, &visible.visible, &view);
+            let (changed, empty_changed) = (differing(&with, &off), differing(&empty, &off));
+            println!("  flares: {} draws, {} failed, errors {:?}; {changed} pixels change with them, {empty_changed} with the stage emptied", stats.draws, stats.pipelines_failed, stats.errors.iter().take(4).collect::<Vec<_>>());
+            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                let name = scenario.rsplit('\\').next().unwrap_or("halo2");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with.clone()) {
+                    let _ = image.save(std::path::Path::new(&dir).join(format!("level_h2_{name}_lens_flares.png")));
+                }
+            }
+            assert_eq!(stats.pipelines_failed, 0, "{scenario}: flare pipelines failed: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{scenario}: flare layouts");
+            assert!(changed > 0, "{scenario}: the lens flares changed nothing");
+            assert_eq!(empty_changed, 0, "{scenario}: an empty lens flare stage changed the picture");
+            // Turned away: the flare sits behind the eye, its axis is 0, every
+            // sprite is clipped.
+            let away = look(camera.position, direction.map(|v| -v));
+            let away_view = away.view(SIZE);
+            let mut state = CameraClusterState::default();
+            let away_visible = visible_level(&level, &scene, &away, SIZE, false, &mut state);
+            part.set_frame_view(away_view, away_visible.start, false);
+            let (away_with, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles::default()), &scene.scene, &away_visible.visible, &away_view);
+            let (away_off, _) = draw_desc(gpu, &mut caches, &part.frame_toggled(H2FrameToggles { lens_flares: false, ..H2FrameToggles::default() }), &scene.scene, &away_visible.visible, &away_view);
+            let away_changed = differing(&away_with, &away_off);
+            println!("  turned away: {away_changed} pixels change with the flares");
+            assert_eq!(away_changed, 0, "{scenario}: a flare behind the eye changed the picture");
+        }
+
+        #[test]
+        fn headlong_draws_its_sun_flare() {
+            gate_lens_flares("scenarios\\multi\\headlong\\headlong");
+        }
+
+        #[test]
+        fn waterworks_draws_its_sun_flare() {
+            gate_lens_flares("scenarios\\multi\\waterworks\\waterworks");
         }
 
         /// Decorators (H2-D): a camera framing the first decorator instance

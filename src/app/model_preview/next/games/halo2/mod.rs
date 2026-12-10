@@ -19,12 +19,15 @@
 //!   kit's fog blobs, fed by the engine's animation (W9);
 //! - [`weather`]: the weather particles through the kit's weather blobs,
 //!   fed by the engine's still field (W9b);
+//! - [`lens_flares`]: the sky's lens flares through the kit's flare blob,
+//!   fed by the engine's sprites (W9c);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
 
 pub mod decals;
 pub mod decorators;
+pub mod lens_flares;
 pub mod level;
 pub mod level_frame;
 pub mod materials;

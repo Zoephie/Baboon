@@ -85,8 +85,14 @@ pub const PLANAR_FOG_FULL: EntryName = EntryName("reach_planar_fog_full");
 /// stages, which name their instances per view (no frame stage selects it).
 pub const PLANAR_FOG_TAGS: DrawableTags = DrawableTags::PATCHY_FOG;
 
-/// The pick kind of a planar fog's drawables.
-pub const PLANAR_FOG_PICK_KIND: u8 = 18;
+/// The pick kind of a planar fog's drawables. A kind is four bits
+/// (`PickId::new` takes 1..=15): the old 18 kept only its low bits and
+/// decoded as an object pick (kind 2). 7 is free in a Reach scene (1
+/// instance, 2 object, 3 water, 4 decal, 6 patchy fog, 10 flares, 11 shadow
+/// prisms, 12 `stli` lights, 13 sky, 14 screen fog, 15 decorators and the
+/// SSAO quad).
+pub const PLANAR_FOG_PICK_KIND: u8 = 7;
+const _: () = assert!(PLANAR_FOG_PICK_KIND != 0 && PLANAR_FOG_PICK_KIND < 16);
 
 /// `check_object_against_visible_fogs`' radius for the camera.
 pub const CAMERA_RADIUS: f32 = 0.1;
@@ -253,7 +259,7 @@ fn active_designs(p: &mut dyn TagProvider, level: &Level, warnings: &mut Vec<Str
             let name = level.scenario.zone_sets.get(usize::from(index)).map(|z| z.name.clone());
             let sets = root.field("zone sets").and_then(|f| f.as_block());
             let found = sets.and_then(|b| b.iter().find(|e| e.read_string_id("name").or_else(|| e.read_string("name")) == name));
-            found.and_then(|e| e.field("structure design zone flags").and_then(|f| f.flag_bits())).unwrap_or(0)
+            found.and_then(|e| e.field("structure design zone flags")).and_then(|f| block_flag_bits(&f)).unwrap_or(0)
         }
         BspSelection::SingleBsp(_) => u64::MAX,
     };
@@ -263,6 +269,19 @@ fn active_designs(p: &mut dyn TagProvider, level: &Level, warnings: &mut Vec<Str
         .filter(|(i, _)| *i < 64 && mask & (1u64 << i) != 0)
         .filter_map(|(i, path)| Some((i as u16, path?)))
         .collect()
+}
+
+/// A flags field's bits, block flags included: `structure design zone
+/// flags` is a `long block flags` (one bit per `structure designs` element),
+/// which `TagField::flag_bits` (plain flags only) reads as `None`.
+fn block_flag_bits(field: &blam_tags::TagField<'_>) -> Option<u64> {
+    use blam_tags::TagFieldData;
+    field.flag_bits().or_else(|| match field.value()? {
+        TagFieldData::ByteBlockFlags(v) => Some(u64::from(v)),
+        TagFieldData::WordBlockFlags(v) => Some(u64::from(v)),
+        TagFieldData::LongBlockFlags(v) => Some(u64::from(v)),
+        _ => None,
+    })
 }
 
 /// The planar fogs `level` lists (module doc: the zone set's designs, each

@@ -530,10 +530,11 @@ mod tests {
     /// **Kit + GPU gate**: a Halo 3 level's distortion effect bends the level
     /// picture. Docks places `broiler_steam` (its `distortion_shimmer`
     /// particle), s3d_avalanche `av_haze_small`; the first level whose
-    /// effect scenery composes a distortion is drawn from cameras six units
-    /// behind each such set, with the distortion stages added the way the
-    /// compose notes give them (the accumulate before the particles, at the
-    /// game's half size, the apply after the transparents). Control that
+    /// effect scenery composes a distortion is drawn from cameras four units
+    /// off each such set on four sides and five above (one side can be
+    /// behind a wall), aimed at it, with the distortion stages added the way
+    /// the compose notes give them (the accumulate before the particles, at
+    /// the game's half size, the apply after the transparents). Control that
     /// must disagree: the same stages with nothing to accumulate leave the
     /// picture exactly as without them.
     #[test]
@@ -632,22 +633,32 @@ mod tests {
         };
         let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).filter(|(x, y)| x != y).count();
         let mut best = 0;
+        // Docks' steam stands in its broiler room: a camera from one side
+        // can stand behind a wall, where the soft fade (the scene's depth in
+        // front of the particle) kills every pixel. Each set is looked at
+        // from four sides and from above, aimed at it.
+        let offsets: [[f32; 3]; 5] = [[-4.0, 0.0, 1.0], [4.0, 0.0, 1.0], [0.0, -4.0, 1.0], [0.0, 4.0, 1.0], [0.5, 0.0, 5.0]];
         for place in &places {
-            let camera = FreeCamera { position: engine_point([place[0] - 6.0, place[1], place[2] + 1.5]), yaw: 0.0, pitch: -0.2, fov_y: 1.2, speed: 1.0 };
-            let without = draw(camera, 0);
-            let with = draw(camera, 1);
-            let empty = draw(camera, 2);
-            let changed = differing(&with, &without);
-            let control = differing(&empty, &without);
-            println!("  at {place:?}: the distortion changes {changed} px; nothing accumulated changes {control} px");
-            if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
-                let path = std::path::Path::new(&dir).join(format!("level_halo3_distortion_{:.0}_{:.0}.png", place[0], place[1]));
-                if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
-                    let _ = image.save(&path);
+            for offset in offsets {
+                let eye = [place[0] + offset[0], place[1] + offset[1], place[2] + offset[2]];
+                let yaw = (-offset[1]).atan2(-offset[0]);
+                let pitch = (-offset[2]).atan2(offset[0].hypot(offset[1]));
+                let camera = FreeCamera { position: engine_point(eye), yaw, pitch, fov_y: 1.2, speed: 1.0 };
+                let without = draw(camera, 0);
+                let with = draw(camera, 1);
+                let empty = draw(camera, 2);
+                let changed = differing(&with, &without);
+                let control = differing(&empty, &without);
+                println!("  at {place:?} from {offset:?}: the distortion changes {changed} px; nothing accumulated changes {control} px");
+                if let Ok(dir) = std::env::var("BABOON_APP_SHOTS") {
+                    let path = std::path::Path::new(&dir).join(format!("level_halo3_distortion_{:.0}_{:.0}_{:.0}_{:.0}.png", place[0], place[1], offset[0], offset[1]));
+                    if let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with) {
+                        let _ = image.save(&path);
+                    }
                 }
+                assert_eq!(control, 0, "with nothing accumulated the stages must change nothing ({control} px)");
+                best = best.max(changed);
             }
-            assert_eq!(control, 0, "with nothing accumulated the stages must change nothing ({control} px)");
-            best = best.max(changed);
         }
         assert!(best >= 100, "no camera saw the distortion bend the picture (best {best} px)");
     }

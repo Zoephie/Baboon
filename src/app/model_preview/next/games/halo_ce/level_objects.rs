@@ -44,7 +44,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blam_sim::objects::object_attachments_halo1::{Halo1Attachment, Halo1ShadowMatrix, halo1_attachments_read, halo1_device_power};
-use blam_sim::render::render_objects_static_lighting::placement_bounding_sphere;
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, halo1_camera_cluster};
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider as _;
@@ -111,6 +110,9 @@ pub struct CeLevelObjects {
     pub casters: Vec<CasterInput>,
     /// Objects drawn with a `modifier shader` over them.
     pub modified: usize,
+    /// Per level object: its bounding sphere `(centre, radius)`
+    /// (`halo1_object_sphere`), which the lights and the shadows read.
+    pub spheres: Vec<([f32; 3], f32)>,
     pub notes: Vec<String>,
 }
 
@@ -554,10 +556,9 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
         let placement = level.scenario.placements.get(object.placement as usize);
         let lighting = assembly.object_lights.get(index).map(|light| CeLighting::of(&light.lighting));
         let change = placement.map_or([[1.0; 3]; 4], change_colors);
-        let sphere = placement.map_or(([0.0; 3], 0.0), |p| {
-            let (c, r) = placement_bounding_sphere(p);
-            ([c.x, c.y, c.z], r)
-        });
+        // The object's sphere as CE-E read it (the definition's bounding
+        // offset and radius: the placement carries none in Halo CE).
+        let sphere = assembly.object_lights.get(index).map_or(([0.0; 3], 0.0), |light| light.sphere);
         spheres.push(sphere);
         let facts = placement.and_then(|p| p.definition.as_ref()).and_then(|definition| {
             facts_of
@@ -624,6 +625,7 @@ pub(in crate::app::model_preview) fn ce_place_level_objects(
         value.points = ce_object_point_lights(&lights, index, center, reach, 0.0);
     }
     out.lights = lights.into_iter().map(Arc::new).collect();
+    out.spheres = spheres;
     let values = Arc::new(values.into_iter().map(Arc::new).collect::<Vec<_>>());
     for material in &builder.materials {
         material.set_objects(Arc::clone(&values));

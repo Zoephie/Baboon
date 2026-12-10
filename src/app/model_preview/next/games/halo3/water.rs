@@ -448,11 +448,13 @@ pub fn water_frame_textures(targets: &LayerTargets) -> Vec<(String, MaterialText
 
 /// The underwater fog's textures by name (`render_underwater_fog`): sampler
 /// 0 `tex_ldr_buffer` the scene copy (`_surface_post_LDR`, clamp,
-/// bilinear), sampler 1 `tex_depth_buffer` the depth (point).
+/// bilinear), sampler 1 `tex_depth_buffer` the depth (point). The
+/// translator names globals `GlobalTexture_<name>`; the match is on the
+/// bare name.
 pub fn underwater_fog_textures(names: &[String], targets: &LayerTargets) -> Vec<MaterialTexture> {
     names
         .iter()
-        .map(|name| match name.as_str() {
+        .map(|name| match name.strip_prefix("GlobalTexture_").unwrap_or(name.as_str()) {
             "tex_ldr_buffer" => MaterialTexture::frame(targets.scene_copy, bilinear_clamp()),
             "tex_depth_buffer" => MaterialTexture::frame(targets.depth, SamplerState::point_clamp()),
             other => missing_texture(other),

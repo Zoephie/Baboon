@@ -25,11 +25,12 @@
 //! | 17 / 24 | `h2 patchy fog layers`, `h2 patchy fog` | added by `halo2_compose` ([`super::patchy_fog`]) |
 //! | 19 | `h2 weather` | added by `halo2_compose` ([`super::weather`]), before the transparents |
 //! | 25 | `h2 selfibloomination clear`, `h2 selfibloomination` | added by `halo2_compose`: alpha cleared to 0, render layer 17 |
+//! | 26 | `h2 lens flares` | added by `halo2_compose` ([`super::lens_flares`]), before the postprocess |
 //! | 29 | bloom, gamma | `rasterizer_postprocess_scene` (`M 0x90CCA0`) |
 //!
 //! Weather (step 19, `h2 weather`) is added by `halo2_compose`
-//! ([`super::weather`]). Lights (step 9), lightmap shadows (7), lens flares
-//! and first-person models are not in the table yet (notes-w9b.md). Halo 2 draws nothing of the world while
+//! ([`super::weather`]). Lights (step 9), lightmap shadows (7) and
+//! first-person models are not in the table yet (notes-w9c.md). Halo 2 draws nothing of the world while
 //! the camera is outside every cluster ([`h2_world_visible`]); the level
 //! view's all-clusters toggle draws it anyway.
 

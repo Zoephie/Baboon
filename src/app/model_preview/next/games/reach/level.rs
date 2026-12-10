@@ -243,6 +243,37 @@ impl MaterialPasses for StructureMaterial {
     }
 }
 
+/// What a structure part lit by `part` binds of its BSP's `lighting` (the
+/// per-pixel maps and scalar, or the per-vertex block and the direction
+/// LUT), with the light table index `sky_light` a draw lit by no probe
+/// reads. Water's parts bind the same (`reach::water`).
+pub fn reach_level_bindings(source: &TagSource, lighting: Option<&ReachBspLighting>, part: ReachPartLighting, sky_light: Option<u32>) -> ReachLevelBindings {
+    let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    let point = SamplerState { filter: Filter::Point, ..clamp };
+    let bitmap = |reference: &TagRef, kind: InterfaceTextureKind, sampler: SamplerState| -> MaterialTexture {
+        BitmapSource { source: source.clone(), path: reference.path.clone(), image: 0, kind }.texture(sampler)
+    };
+    let mut out = ReachLevelBindings { sky_light, ..Default::default() };
+    match part {
+        ReachPartLighting::PerPixel => {
+            if let Some((direction, intensity, scalar)) = lighting.and_then(|l| l.per_pixel.as_ref()) {
+                out.direction = Some(bitmap(direction, InterfaceTextureKind::D2, clamp));
+                out.intensity = Some(bitmap(intensity, InterfaceTextureKind::D2Array, clamp));
+                out.compress = per_pixel_compress_constant(*scalar);
+            }
+        }
+        ReachPartLighting::PerVertex { block } => {
+            if let Some(buffer) = lighting.and_then(|l| l.per_vertex.get(usize::from(block))).and_then(Option::as_ref) {
+                out.per_vertex = Some((StorageData::new(Arc::from(buffer.bytes.as_slice())), buffer.hdr_scale));
+            }
+            let lut = TagRef { group: "bitmap".to_owned(), path: DIRECTION_LUT.to_owned() };
+            out.direction_lut = Some(bitmap(&lut, InterfaceTextureKind::D2, point));
+        }
+        ReachPartLighting::Probe | ReachPartLighting::Default => {}
+    }
+    out
+}
+
 /// A structure material a part asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StructureKey {
@@ -417,30 +448,7 @@ impl ReachStructureBuilder {
     }
 
     fn bindings(&self, lighting: Option<&ReachBspLighting>, part: ReachPartLighting, sky_light: Option<u32>) -> ReachLevelBindings {
-        let clamp = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
-        let point = SamplerState { filter: Filter::Point, ..clamp };
-        let bitmap = |reference: &TagRef, kind: InterfaceTextureKind, sampler: SamplerState| -> MaterialTexture {
-            BitmapSource { source: self.source.clone(), path: reference.path.clone(), image: 0, kind }.texture(sampler)
-        };
-        let mut out = ReachLevelBindings { sky_light, ..Default::default() };
-        match part {
-            ReachPartLighting::PerPixel => {
-                if let Some((direction, intensity, scalar)) = lighting.and_then(|l| l.per_pixel.as_ref()) {
-                    out.direction = Some(bitmap(direction, InterfaceTextureKind::D2, clamp));
-                    out.intensity = Some(bitmap(intensity, InterfaceTextureKind::D2Array, clamp));
-                    out.compress = per_pixel_compress_constant(*scalar);
-                }
-            }
-            ReachPartLighting::PerVertex { block } => {
-                if let Some(buffer) = lighting.and_then(|l| l.per_vertex.get(usize::from(block))).and_then(Option::as_ref) {
-                    out.per_vertex = Some((StorageData::new(Arc::from(buffer.bytes.as_slice())), buffer.hdr_scale));
-                }
-                let lut = TagRef { group: "bitmap".to_owned(), path: DIRECTION_LUT.to_owned() };
-                out.direction_lut = Some(bitmap(&lut, InterfaceTextureKind::D2, point));
-            }
-            ReachPartLighting::Probe | ReachPartLighting::Default => {}
-        }
-        out
+        reach_level_bindings(&self.source, lighting, part, sky_light)
     }
 
     fn material(&mut self, shaders: &mut ReachShaders, method: &Method, key: &StructureKey, level: Arc<ReachLevelBindings>) -> Result<ReachMaterial, String> {

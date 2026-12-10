@@ -1699,7 +1699,11 @@ mod tests {
         let mut bare = super::super::scene_build::build_level_scene(&level);
         let control = dress_halo4(&level, &mut bare, &source, Some(&assembly));
         assert_eq!(control.stats.decorator_blocks, 0);
-        assert!(!control.frame.stages.iter().any(|s| s.name == "decorators" || s.name == "single-pass composite"), "the control has no decorator stage");
+        assert!(!control.frame.stages.iter().any(|s| s.name == "decorators" || s.name == "stipple"), "the control has no decorator stage");
+        // The composite stays only for what the imposters stamp (stage 12 is
+        // added for them when the decorators did not).
+        println!("control: {} imposters, composite {}", control.stats.imposters, control.stats.single_pass_composite);
+        assert_eq!(control.frame.stages.iter().any(|s| s.name == "single-pass composite"), control.stats.imposters > 0, "the control composites only for imposters");
     }
 
     /// One frame of `loaded` from `camera`: `edit` changes the frame,
@@ -1726,11 +1730,23 @@ mod tests {
         edit(&mut frame, &view);
         let targets = SceneTargets::new(gpu, size);
         let mut last = Vec::new();
+        let mut told = std::collections::HashSet::new();
         for _ in 0..12 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
             let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
-            if !shot.stats.errors.is_empty() {
-                println!("  errors {:?}", shot.stats.errors.iter().take(4).collect::<Vec<_>>());
+            // Each distinct error once, on one line, its head (the label) and
+            // its tail (naga's reason follows the source excerpt).
+            for error in &shot.stats.errors {
+                let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
+                if told.insert(flat.clone()) {
+                    let chars: Vec<char> = flat.chars().collect();
+                    let text = if chars.len() <= 360 {
+                        flat
+                    } else {
+                        format!("{} … {}", chars[..180].iter().collect::<String>(), chars[chars.len() - 180..].iter().collect::<String>())
+                    };
+                    println!("  error: {text}");
+                }
             }
             last = shot.ldr;
             if settled {
@@ -1968,29 +1984,30 @@ mod tests {
         assert_eq!(control.lighting.exposure.stops(), crate::app::model_preview::h4::lighting::H4_PREVIEW_STOPS);
     }
 
-    /// With the Halo 4 kit: `ca_blood_crash`'s instances whose records name an
-    /// `stli` light (1,395 records name index 0) carry that analytic light
-    /// into their draws. The control: the same level with H4-A's `stli` taken
-    /// away resolves none.
+    /// With the Halo 4 kit: `z05_cliffside`'s instances whose `Lbsp` records
+    /// name an `stli` light (9 records name instance 102, an Analytic light;
+    /// `ca_blood_crash`'s records name only −1 or the sun's 0xFFFF) carry
+    /// that analytic light into their draws. The control: the same level with
+    /// H4-A's `stli` taken away resolves none.
     #[test]
-    fn blood_crash_instances_take_their_analytic_lights() {
+    fn cliffside_instances_take_their_analytic_lights() {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
-        let file = tags.join("levels/multi/ca_blood_crash/ca_blood_crash.scenario");
+        let file = tags.join("levels/multi/z05_cliffside/z05_cliffside.scenario");
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_blood_crash\\ca_blood_crash", None, &CreationOptions::default()).expect("ca_blood_crash loads");
+        let level = level_load(&mut provider, "levels\\multi\\z05_cliffside\\z05_cliffside", None, &CreationOptions::default()).expect("z05_cliffside loads");
         let mut assembly = halo4_level_assembly(&level, &mut provider);
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
-        println!("ca_blood_crash: {} instances with an analytic light; stli for {} BSPs", part.stats.analytic_lights, assembly.lighting_info.len());
+        println!("z05_cliffside: {} instances with an analytic light; stli for {} BSPs", part.stats.analytic_lights, assembly.lighting_info.len());
         assert!(part.stats.analytic_lights > 0, "no instance resolved its analytic light");
         let lit = part.lighting.analytic.iter().position(Option::is_some).expect("one analytic instance");
         let instance = &scene.scene.instances[lit];
@@ -2034,7 +2051,12 @@ mod tests {
         let names: Vec<&str> = part.frame.stages.iter().map(|s| s.name).collect();
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("no {name} in {names:?}"));
         assert!(at("transparents") < at("halo4 bloom downsample") && at("halo4 bloom small down") < at("composite"));
-        assert_eq!(part.frame.targets.len() as u32, bloom.base + 7);
+        // The bloom's seven surfaces from its base (the patchy fog, shafts,
+        // water copy and shadow targets follow them).
+        let base = bloom.base as usize;
+        let named = |targets: &[crate::app::model_preview::next::stages::desc::TargetDesc]| targets.iter().map(|t| t.name).collect::<Vec<_>>();
+        assert!(part.frame.targets.len() >= base + 7, "{} targets, bloom base {base}", part.frame.targets.len());
+        assert_eq!(named(&part.frame.targets[base..base + 7]), named(&bloom_targets()));
         assert!(part.frame.target_size(bloom.base + 2, [1280, 720]).is_some_and(|s| s == [320, 180]));
         let tag_source = source.tag_source();
         let reader = TagReader::new(&tag_source);
@@ -2256,7 +2278,7 @@ mod tests {
     }
 
     /// With the Halo 4 kit and a GPU: `ca_gore_valley`'s patchy fog
-    /// (explicit 56) changes the picture from some yaw at the start. The
+    /// (explicit 56) changes the picture from some yaw at the player start. The
     /// control: the sheets drawn but the apply given nothing to draw must
     /// equal the frame without it (≤ 4 px).
     #[test]
@@ -2294,7 +2316,16 @@ mod tests {
         };
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
+        // At the player start, eye high: the sheets fade by height
+        // (`attenuation_data`, full at 0, half at 50 wu here), and the
+        // overview's starting camera stands far above the valley, where
+        // `evaluate` rightly draws nothing.
+        let tags = crate::core::test_kits::kit_tags(crate::core::game::GameId::Halo4);
+        let scenario = blam_tags::TagFile::read(tags.join("levels/multi/ca_gore_valley/ca_gore_valley.scenario")).expect("ca_gore_valley's scenario reads");
+        let spawn = scenario.root().field("player starting locations").and_then(|f| f.as_block()).and_then(|b| b.iter().next()).map(|e| e.read_point3d("position")).expect("a player start");
         let start = super::super::scene_build::starting_camera(&loaded.scene.scene);
+        let start = FreeCamera { position: crate::app::model_preview::next::level::debug_frame::engine_point([spawn.x, spawn.y, spawn.z + 0.6]), pitch: -0.05, ..start };
+        println!("  player start {spawn:?}");
         let mut best = 0;
         for (k, yaw) in [0.0f32, 1.6, 3.2, 4.8].into_iter().enumerate() {
             const SIZE: [u32; 2] = [640, 360];
@@ -2560,36 +2591,38 @@ mod tests {
         assert!(best >= 200, "no view saw the imposters change the picture (best {best} px)");
     }
 
-    /// With the Halo 4 kit: `ca_redoubt`'s forward spots (artistic, not
-    /// screen-space) each re-draw what they reach: duplicates on the forward
-    /// bit, each with an opaque part whose material built
-    /// `midnight_spotlight`, every spot counted by `draws_forward`. The
-    /// control: the same lights made screen-space give no forward pass.
+    /// With the Halo 4 kit: `ca_rattler`'s forward spot (artistic, not
+    /// screen-space: the kit's only Dynamic one, stli instance 783; every
+    /// other Dynamic spot in `levels/**` is `Screenspace Light`) re-draws
+    /// what it reaches: duplicates on the forward bit, each with an opaque
+    /// part whose material built `midnight_spotlight`, every spot counted by
+    /// `draws_forward`. The control: the same lights made screen-space give
+    /// no forward pass.
     #[test]
-    fn redoubt_forward_spots_reach_what_they_light() {
+    fn rattler_forward_spots_reach_what_they_light() {
         use crate::app::model_preview::next::games::halo4::forward_lights::{FORWARD_SELECT, H4ForwardSpot, draws_forward};
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_zone_state::level_load;
         use blam_tags::game::GameId;
         let tags = crate::core::test_kits::kit_tags(GameId::Halo4);
-        let file = tags.join("levels/multi/ca_redoubt/ca_redoubt.scenario");
+        let file = tags.join("levels/dlc/ca_rattler/ca_rattler.scenario");
         if !file.exists() {
             crate::core::test_kits::skip_missing("BLAM_TEST_H4EK", &file);
             return;
         }
         let definitions_root = crate::core::bundled::locate_definitions_root();
         let mut provider = super::super::provider::SourceProvider::loose(&tags, GameId::Halo4, &definitions_root);
-        let level = level_load(&mut provider, "levels\\multi\\ca_redoubt\\ca_redoubt", None, &CreationOptions::default()).expect("ca_redoubt loads");
+        let level = level_load(&mut provider, "levels\\dlc\\ca_rattler\\ca_rattler", None, &CreationOptions::default()).expect("ca_rattler loads");
         let mut assembly = halo4_level_assembly(&level, &mut provider);
         let lights: Vec<_> = assembly.bsps.iter().flat_map(|b| b.lights.iter()).collect();
         let forward_count = lights.iter().filter(|l| draws_forward(l)).count();
         let drawn_count = lights.iter().filter(|l| H4ForwardSpot::of(l).is_some()).count();
-        println!("ca_redoubt: {} Dynamic lights, {forward_count} forward, {drawn_count} with light and reach", lights.len());
+        println!("ca_rattler: {} Dynamic lights, {forward_count} forward, {drawn_count} with light and reach", lights.len());
         let source = LevelSource { tags_root: tags, game: GameId::Halo4, definitions_root };
         let mut scene = super::super::scene_build::build_level_scene(&level);
         let part = dress_halo4(&level, &mut scene, &source, Some(&assembly));
-        println!("ca_redoubt forward: {} spots drawn, {} duplicates; {} screen-space lights", part.stats.forward_spots, part.stats.forward_duplicates, part.stats.lights);
-        assert!(forward_count > 0, "the census counts 34 forward spots in ca_redoubt");
+        println!("ca_rattler forward: {} spots drawn, {} duplicates; {} screen-space lights", part.stats.forward_spots, part.stats.forward_duplicates, part.stats.lights);
+        assert!(forward_count > 0, "ca_rattler's stli holds one Dynamic artistic spot that is not screen-space");
         let forward = part.forward.as_ref().expect("forward spots dressed");
         assert_eq!(forward.spots.len(), drawn_count, "every forward spot with light and reach kept");
         assert!(part.stats.forward_spots > 0 && part.stats.forward_duplicates > 0);
@@ -2611,21 +2644,22 @@ mod tests {
         assert!(control.forward.is_none() && control.stats.forward_duplicates == 0, "the control: every light screen-space");
     }
 
-    /// With the Halo 4 kit and a GPU: from above a `ca_redoubt` forward spot
+    /// With the Halo 4 kit and a GPU: from above a `ca_rattler` forward spot
     /// looking along it, the forward stage changes the picture (against the
-    /// frame without it) at one of six spots. The control: the stage with
-    /// nothing visible must agree with the frame without it (≤ 4 px).
+    /// frame without it) at one of up to six spots (the kit has one). The
+    /// control: the stage with nothing visible must agree with the frame
+    /// without it (≤ 4 px).
     #[test]
-    fn redoubt_forward_spots_change_the_picture() {
+    fn rattler_forward_spots_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::StageView;
-        let Some(loaded) = load_halo4("levels\\multi\\ca_redoubt\\ca_redoubt", "redoubt_forward_spots_change_the_picture") else { return };
+        let Some(loaded) = load_halo4("levels\\dlc\\ca_rattler\\ca_rattler", "rattler_forward_spots_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
         let halo4 = loaded.scene.halo4.as_ref().expect("a Halo 4 level has its game frame");
-        println!("ca_redoubt: {:?}", halo4.stats);
-        let forward = halo4.forward.as_ref().expect("ca_redoubt has forward spots");
+        println!("ca_rattler: {:?}", halo4.stats);
+        let forward = halo4.forward.as_ref().expect("ca_rattler has a forward spot");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
         let without = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "forward lights");

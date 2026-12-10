@@ -581,6 +581,10 @@ mod tests {
     /// imposters change the picture (B ≠ C), and B is nearer A than C is:
     /// they stand where the geometry stood (the control: misplaced or empty
     /// imposters leave B no nearer A than C).
+    ///
+    /// The compose builds the layer and the fades (`dress_reach` step 5b) and
+    /// `ReachPart::frame` adds the stage: B is that frame, A and C the same
+    /// frame with its imposter stages taken out (one layer, drawn once).
     #[test]
     fn sword_slayer_imposters_stand_in_for_far_instances() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
@@ -593,7 +597,6 @@ mod tests {
         use blam_sim::objects::object_placement::CreationOptions;
         use blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly;
         use blam_sim::scenario::scenario_zone_state::level_load;
-        use blam_sim::structures::structure_instance_imposters_reach::instance_imposters_load;
         use blam_tags::game::GameId;
         const SIZE: [u32; 2] = [640, 360];
         let scenario = "levels\\multi\\20_sword_slayer\\20_sword_slayer";
@@ -608,12 +611,12 @@ mod tests {
         let level = level_load(&mut provider, scenario, None, &CreationOptions::default()).unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
         let assembly = reach_level_assembly(&level, &mut provider);
         let mut scene = build_reach_level_scene(&level, &source, &assembly);
-        let found = instance_imposters_load(&mut provider, &level);
-        let changed = apply_instance_fades(&mut scene.scene, &scene.origins, &level, &found);
-        let mut shaders = ReachShaders::new(&source.tag_source());
-        let (imposters, built) = reach_imposters_layer(&mut scene.scene, &found, &source.tag_source(), &mut shaders);
-        println!("sword_slayer imposters: {:?}; fades changed {changed}; notes {:?}", built.placed, built.notes);
-        assert!(built.placed.polygons > 100 && built.placed.notes.is_empty(), "{:?}", built.placed);
+        let part = scene.reach.as_ref().expect("a Reach part");
+        let imposter_notes: Vec<&String> = part.notes.iter().filter(|n| n.contains("imposter")).collect();
+        println!("sword_slayer imposters: {imposter_notes:?}");
+        let imposters = Arc::clone(part.imposters.as_ref().unwrap_or_else(|| panic!("sword_slayer composes no imposters: {imposter_notes:?}")));
+        let placed = imposters.selection.entries.len();
+        assert!(placed > 100, "{placed} imposters placed");
         let Ok(gpu) = Gpu::windowless() else {
             eprintln!("{scenario}: skip the frame: no wgpu adapter");
             return;
@@ -633,23 +636,22 @@ mod tests {
             speed: 1.0,
         };
         let view = camera.view(SIZE);
-        let part = scene.reach.as_ref().expect("a Reach part");
         part.set_frame_view(view);
+        let imposter_stage_names: Vec<&'static str> = imposters.stages(&view).iter().map(|(_, stage)| stage.name).collect();
+        assert!(!imposter_stage_names.is_empty(), "the far view draws no imposter stage");
+        let with_imposters = part.frame();
+        let mut without_imposters = part.frame();
+        without_imposters.stages.retain(|stage| !imposter_stage_names.contains(&stage.name));
+        let removed = with_imposters.stages.len() - without_imposters.stages.len();
+        println!("sword_slayer: {removed} imposter stages in the frame");
+        assert_eq!(removed, imposter_stage_names.len(), "the frame holds the imposter stages once");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
-        let mut draw = |scene: &Scene, with_imposters: bool| -> Vec<u8> {
+        let mut draw = |scene: &Scene, frame: &crate::app::model_preview::next::stages::FrameDesc| -> Vec<u8> {
             let visible = crate::app::model_preview::next::scene::cull::cull(scene, &view, None);
-            let mut frame = part.frame();
-            if with_imposters {
-                let at = frame.stages.iter().position(|s| s.name == "clear albedo first").unwrap_or(frame.stages.len());
-                for (k, (_, stage)) in imposters.stages(&view).into_iter().enumerate() {
-                    frame.stages.insert(at + k, stage);
-                }
-                frame.shaders.extend(built.stages.iter().cloned());
-            }
             let targets = SceneTargets::new(&gpu, SIZE);
             let mut last = Vec::new();
             for _ in 0..40 {
-                let shot = shoot_into(&gpu, &targets, |encoder| run_frame(&gpu, &frame, scene, &visible, &mut caches, &view, encoder, &targets));
+                let shot = shoot_into(&gpu, &targets, |encoder| run_frame(&gpu, frame, scene, &visible, &mut caches, &view, encoder, &targets));
                 let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
                 last = shot.ldr;
                 if settled {
@@ -661,20 +663,21 @@ mod tests {
         };
         let differing = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x[..3] != y[..3]).count();
         let shown = imposters.selection.visible(&view).len();
-        let game = draw(&scene.scene, true);
-        let holes = draw(&scene.scene, false);
+        let game = draw(&scene.scene, &with_imposters);
+        let holes = draw(&scene.scene, &without_imposters);
         let faded: Vec<FadeRange> = scene.scene.instances.iter().map(|i| i.fade).collect();
+        let fading = faded.iter().zip(&scene.origins).filter(|(f, o)| matches!(o, InstanceOrigin::Instance { .. }) && **f != FadeRange::default()).count();
         for (instance, origin) in scene.scene.instances.iter_mut().zip(&scene.origins) {
             if matches!(origin, InstanceOrigin::Instance { .. }) {
                 instance.fade = FadeRange::default();
             }
         }
-        let whole = draw(&scene.scene, false);
+        let whole = draw(&scene.scene, &without_imposters);
         for (instance, fade) in scene.scene.instances.iter_mut().zip(faded) {
             instance.fade = fade;
         }
         let (b_c, a_b, a_c) = (differing(&game, &holes), differing(&whole, &game), differing(&whole, &holes));
-        println!("sword_slayer from outside: {shown} imposters shown; imposters change {b_c} px; whole vs imposters {a_b} px, whole vs holes {a_c} px");
+        println!("sword_slayer from outside: {shown} imposters shown, {fading} instances fade; imposters change {b_c} px; whole vs imposters {a_b} px, whole vs holes {a_c} px");
         assert!(shown > 100, "the far view shows {shown} imposters");
         assert!(b_c > 0, "the imposters changed nothing");
         assert!(a_b < a_c, "the imposters stand no nearer the geometry than holes do ({a_b} vs {a_c} px)");

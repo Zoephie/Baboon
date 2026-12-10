@@ -620,8 +620,72 @@ fn splat_scalars(code: &str, widths: &HashMap<String, usize>) -> String {
     out
 }
 
+/// Calls whose result keeps their arguments' width, component by component:
+/// a cut to three wide passes through them to their arguments.
+const COMPONENT_WISE: [&str; 7] = ["saturate", "abs", "frac", "lerp", "min", "max", "clamp"];
+
+/// The `float4` words of `value` a cut to three wide can reach, each as
+/// `(end, depth)`: outside every other call (whose parameter decides), `depth`
+/// the brackets and [`COMPONENT_WISE`] calls around it; and whether the value
+/// reads something three wide where the cut reaches (a three-letter swizzle or
+/// a `float3` local).
+fn reachable_float4s(value: &str, widths: &HashMap<String, usize>) -> (Vec<(usize, usize)>, bool) {
+    let bytes = value.as_bytes();
+    let mut words = Vec::new();
+    let mut three = false;
+    // Per open bracket, whether the cut passes through it; and, for the word
+    // just read, whether a `(` after it opens a call that passes it.
+    let mut open: Vec<bool> = Vec::new();
+    let mut call: Option<bool> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let end = word_end(bytes, at);
+            let word = &value[at..end];
+            let member = at > 0 && bytes[at - 1] == b'.';
+            if open.iter().all(|&through| through) {
+                if member {
+                    three |= word.len() == 3 && word.bytes().all(|b| b"rgbaxyzw".contains(&b));
+                } else if !matches!(bytes.get(end), Some(b'.' | b'(' | b'[')) {
+                    three |= widths.get(word) == Some(&3);
+                    if widths.get(word) == Some(&4) {
+                        words.push((end, open.len()));
+                    }
+                }
+            }
+            call = Some(!member && COMPONENT_WISE.contains(&word));
+            at = end;
+            continue;
+        }
+        if byte.is_ascii_digit() {
+            at = word_end(bytes, at);
+            call = None;
+            continue;
+        }
+        match byte {
+            b'(' => open.push(call.unwrap_or(true)),
+            b')' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            call = None;
+        }
+        at += 1;
+    }
+    (words, three)
+}
+
 /// In `x.rgb = ...`, HLSL cuts a `float4` down to fit the `float3`s beside it.
-/// Inside a call the parameter decides, so those are left alone.
+/// At the top level every `float4` is cut. Inside brackets and
+/// [`COMPONENT_WISE`] calls one is cut when the value also reads something
+/// three wide there (`saturate((t1.rgb) * (t2))`, `env_diffuse_lights.psh`);
+/// otherwise the bracket stays four wide and the assignment's `to3` cuts the
+/// result (`saturate(t0 * c0)` keeps working: `c0` is a uniform no width
+/// names). Inside any other call the parameter decides, so those are left
+/// alone.
 fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
     let Some((target, value)) = code.split_once('=') else {
         return code.to_owned();
@@ -629,33 +693,17 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
     if !target.trim_end().ends_with(".rgb") || value.starts_with('=') {
         return code.to_owned();
     }
-    let bytes = value.as_bytes();
-    let mut out = String::with_capacity(code.len());
-    let mut at = 0;
-    let mut depth = 0usize;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-            let end = word_end(bytes, at);
-            let word = &value[at..end];
-            out.push_str(word);
-            let bare = depth == 0 && !matches!(bytes.get(end), Some(b'.' | b'(' | b'['));
-            if bare && widths.get(word) == Some(&4) && (at == 0 || bytes[at - 1] != b'.') {
-                out.push_str(".rgb");
-            }
-            at = end;
-        } else if bytes[at].is_ascii_digit() {
-            let end = word_end(bytes, at);
-            out.push_str(&value[at..end]);
-            at = end;
-        } else {
-            at = copy_char(&mut out, value, at);
+    let (words, three) = reachable_float4s(value, widths);
+    let mut out = String::with_capacity(value.len() + 4 * words.len());
+    let mut last = 0;
+    for (end, depth) in words {
+        if depth == 0 || three {
+            out.push_str(&value[last..end]);
+            out.push_str(".rgb");
+            last = end;
         }
     }
+    out.push_str(&value[last..]);
     format!("{target}={out}")
 }
 
@@ -1296,6 +1344,14 @@ mod tests {
         assert_eq!(truncate_to_rgb("r0.rgb = t2.aaa;", &widths), "r0.rgb = t2.aaa;");
         assert_eq!(truncate_to_rgb("r0 = t2;", &widths), "r0 = t2;");
         assert_eq!(truncate_to_rgb("r0.rgb = mix(t2, 1);", &widths), "r0.rgb = mix(t2, 1);");
+        let widths = HashMap::from([("t1".to_owned(), 4), ("t2".to_owned(), 4), ("m".to_owned(), 3)]);
+        // Through brackets and saturate, beside a three-wide read.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate((t1.rgb) * (t2));", &widths), "r0.rgb = saturate((t1.rgb) * (t2.rgb));");
+        assert_eq!(truncate_to_rgb("r0.rgb = lerp(t2, m, 0.5);", &widths), "r0.rgb = lerp(t2.rgb, m, 0.5);");
+        // Must disagree: nothing three wide inside, the bracket stays four wide.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate(t2 * c0);", &widths), "r0.rgb = saturate(t2 * c0);");
+        // An opaque call is not entered, whatever is beside it.
+        assert_eq!(truncate_to_rgb("r0.rgb = saturate(dot(t2, t1) * t1.rgb);", &widths), "r0.rgb = saturate(dot(t2, t1) * t1.rgb);");
     }
 
     #[test]

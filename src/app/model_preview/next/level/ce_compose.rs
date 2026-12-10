@@ -219,6 +219,13 @@ impl CePart {
                 .map(|stage| {
                     let mut copy = stage.clone();
                     copy.name = "mirror view";
+                    // A stage drawing only into targets of its own (the
+                    // shadow map and its blur) keeps its view and targets:
+                    // the mirrored camera's receivers read that map.
+                    let main_view = copy.targets.color.contains(&TargetRef::Ldr) || copy.targets.depth == Some(TargetRef::Depth);
+                    if !main_view {
+                        return copy;
+                    }
                     copy.targets.color = copy.targets.color.iter().map(|&t| if t == TargetRef::Ldr { MIRROR_COLOR } else { t }).collect();
                     if copy.targets.depth == Some(TargetRef::Depth) {
                         copy.targets.depth = Some(MIRROR_DEPTH);
@@ -926,7 +933,9 @@ mod tests {
         assert!(stats.pipelines_failed == 0 && stats.errors.is_empty() && stats.layout_mismatches == 0, "{:?}", stats.errors);
         let mut plain = frame.clone();
         plain.stages.retain(|s| s.name != "mirror view" && s.name != "mirror reflections" && s.name != "mirror glass");
-        plain.targets.truncate(1);
+        // The level's own targets stay (the shadow stages draw into 1 and
+        // 2); the mirror's pair after them goes.
+        plain.targets.truncate(crate::app::model_preview::next::games::halo_ce::structure::ce_frame_targets().len());
         let (without, _) = draw(&plain);
         let differ = |a: &[u8], b: &[u8]| a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(p, q)| p.abs_diff(*q) > 2)).count();
         let changed = differ(&with, &without);
@@ -1917,7 +1926,6 @@ mod tests {
     #[test]
     fn ce_objects_take_functions_lights_and_shadows() {
         use crate::app::model_preview::next::games::halo_ce::level_objects::input_names;
-        use blam_sim::render::render_objects_static_lighting::placement_bounding_sphere;
         use blam_sim::tag_files::TagProvider as _;
         let (mut levels, mut switched_off) = (0, 0usize);
         for (scenario, name) in LEVELS {
@@ -1950,10 +1958,15 @@ mod tests {
                     }
                 }
             }
+            // Each object's sphere: the definition's bounding offset and
+            // radius (a Halo CE placement carries no bounds, so its own
+            // sphere is a point of radius 0, against which every marker
+            // light read as misplaced).
+            let with_radius = ce.objects.spheres.iter().filter(|(_, r)| *r > 0.0).count();
+            assert!(with_radius > 0, "{name}: no object has a bounding radius");
             for light in &ce.objects.lights {
-                let placement = &level.scenario.placements[level.objects[light.object].placement as usize];
-                let (c, r) = placement_bounding_sphere(placement);
-                let d = [light.position[0] - c.x, light.position[1] - c.y, light.position[2] - c.z];
+                let (c, r) = ce.objects.spheres[light.object];
+                let d = [light.position[0] - c[0], light.position[1] - c[1], light.position[2] - c[2]];
                 let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 assert!(distance <= 4.0 * r + 1.0, "{name}: light of object {} is {distance} from its sphere (r {r})", light.object);
             }
@@ -1962,7 +1975,7 @@ mod tests {
                 assert!(ce.view.assembly.object_lights[caster.object].casts_shadow, "{name}: caster {} does not cast", caster.object);
             }
             eprintln!(
-                "NOTE {name}: {with_functions} objects with functions, {} modified, {} dynamic lights ({:?} triangles), {lit} objects lit by them, {} casters ({:?} triangles)",
+                "NOTE {name}: {with_functions} objects with functions, {with_radius} with a bounding radius, {} modified, {} dynamic lights ({:?} triangles), {lit} objects lit by them, {} casters ({:?} triangles)",
                 ce.objects.modified,
                 ce.objects.lights.len(),
                 ce.lights.triangles,

@@ -1210,15 +1210,25 @@ mod tests {
         assert_ne!(camera_fx_values(None, None, None, None).stops(), 2.5);
     }
 
+    /// `frame` drawn until its pipelines are built, then once more: the
+    /// picture returned follows a settled round of the same frame, so a
+    /// frame target one frame leaves for the next (the executor keeps them
+    /// between frames) cannot carry the previous, different frame's picture
+    /// into a comparison.
     fn draw(gpu: &Gpu, caches: &mut ResourceCaches, frame: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
         let targets = SceneTargets::new(gpu, SIZE);
         let mut last = None;
+        let mut settled_rounds = 0;
         for _ in 0..40 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, frame, scene, visible, caches, view, encoder, &targets));
             let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
             last = Some((shot.ldr, shot.stats));
             if settled {
-                break;
+                settled_rounds += 1;
+                if settled_rounds == 2 {
+                    break;
+                }
+                continue;
             }
             caches.pipelines.wait_idle();
         }
@@ -2237,6 +2247,32 @@ mod tests {
                 lower.position.z -= drop;
                 cameras.push(lower);
             }
+            // The starting camera frames the whole structure, far above the
+            // fog's heights (35_island: 2373 wu, the attenuation stops it
+            // past ~226). Cameras over the structure at the fog's own
+            // heights: its full height (+ the reference plane) and above,
+            // looking across the level toward its centre.
+            let fog = patchy.state.patchy_at([start.position.x, start.position.y, start.position.z]);
+            let full = fog.full_intensity_height + fog.reference_plane_height;
+            let structure = scene
+                .scene
+                .instances
+                .iter()
+                .filter(|i| i.tags.intersects(DrawableTags::STRUCTURE) && !i.tags.intersects(DrawableTags::SKY))
+                .map(|i| scene.scene.meshes[i.mesh.0 as usize].desc.bounds.transformed(&i.transform))
+                .fold(Aabb::EMPTY, Aabb::union);
+            if !structure.is_empty() {
+                let centre = structure.center();
+                let half: [f32; 2] = std::array::from_fn(|k| (structure.max[k] - structure.min[k]) * 0.25);
+                for (dx, dy) in [(0.0f32, 0.0f32), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    for above in [2.0f32, 10.0, 30.0] {
+                        let at = [centre[0] + dx * half[0], centre[1] + dy * half[1], full + above];
+                        let toward = if dx == 0.0 && dy == 0.0 { [1.0, 0.0, -0.2] } else { [centre[0] - at[0], centre[1] - at[1], -0.2 * half[0].max(half[1])] };
+                        cameras.push(looking(at, toward));
+                    }
+                }
+            }
+            println!("  fog full height {full}; {} cameras", cameras.len());
             for camera in &cameras {
                 let (frame, visible, view) = framed(&level, &scene, camera);
                 println!("  camera {:?}: patchy at the eye {:?}", camera.position, patchy.state.patchy_at(view.position));
@@ -2308,9 +2344,14 @@ mod tests {
         assert!(!groups.is_empty(), "the boids' meshes are in the scene");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let (frame, visible, view) = framed(&level, &scene, &starting_camera(&scene.scene));
-        let (a, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
-        let (b, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
-        assert!(differing(&a, &b) <= 4, "control: the same frame twice");
+        let (a, a_stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+        let (b, b_stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+        let twice = differing(&a, &b);
+        println!(
+            "  the same frame twice: {twice} px differ (draws {} / {}, waiting {} / {}, pending {} / {}, missing textures {} / {})",
+            a_stats.draws, b_stats.draws, a_stats.draws_waiting, b_stats.draws_waiting, a_stats.pipelines_pending, b_stats.pipelines_pending, a_stats.missing_textures, b_stats.missing_textures
+        );
+        assert!(twice <= 4, "control: the same frame twice ({twice} px)");
         let shown = own_views_change(&level, &scene, &part.frame(), &gpu, &mut caches, &groups, "boid");
         assert!(shown > 0, "no boid changed its own view");
     }

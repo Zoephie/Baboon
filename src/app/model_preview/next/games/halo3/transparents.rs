@@ -878,7 +878,8 @@ pub fn patchy_fog_layer(
     let mut textures = Vec::new();
     let bilinear_wrap = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
     for name in &material.texture_names() {
-        let texture = match name.as_str() {
+        // The translator names global samplers `GlobalTexture_<name>`.
+        let texture = match name.strip_prefix("GlobalTexture_").unwrap_or(name.as_str()) {
             "tex_noise" => materials.bitmap(&bitmap, bilinear_wrap),
             // Sampler 1: `_surface_depth_stencil`, clamp, point.
             "tex_scene_depth" => Some(MaterialTexture::frame(targets.depth, SamplerState::point_clamp())),
