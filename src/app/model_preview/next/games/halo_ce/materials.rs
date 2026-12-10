@@ -903,7 +903,7 @@ mod tests {
         assert_eq!((mips, bytes.len()), (2, 16 + 4), "the chain to 1 × 1");
         let wrong = unit_texture(Some(&unit), InterfaceTextureKind::Cube);
         assert!(wrong.key.tag.starts_with("<ce solid"), "a flat image in a cube unit is the placeholder");
-        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization };
+        let normal = Dx9DrawTexture { slot: 3, kind: crate::core::shader_translate::SamplerKind::Cube, source: Dx9TextureSource::Normalization, mips: None };
         let Ok(OwnedTexture::Raw { kind, bytes, .. }) = unit_texture(Some(&normal), InterfaceTextureKind::Cube).source.load() else { panic!() };
         assert_eq!((kind, bytes.len()), (TextureKind::Cube, 6 * 64 * 64 * 4));
     }

@@ -39,11 +39,12 @@
 //!   `[inferred: the submit's packing of the index was not read; the GL
 //!   preview's reading]`. The record never relights: no lighting record.
 //!
-//! Drawn: each placement in its group's cluster, so the portal walk keeps
-//! it. The game's own gather (`decorator_visibility_gather` M `0x6D07E0`:
-//! leaf cells inside the camera ± 40 wu box and the frustum, at most 256,
-//! no portals) is not applied: the walk stands in for it (a divergence,
-//! notes-lv-2-halo2.md).
+//! Drawn: by the game's own gather (`decorator_visibility_gather` M
+//! `0x6D07E0`: leaf cells inside the camera ± 40 wu box and the frustum, at
+//! most 256, no portals), each instance knowing its leaf; `halo2_compose`
+//! draws them in their own copy of each world layer stage. The gather's clip
+//! of the box to the projection's world bounds (`+244`) is not applied (the
+//! frustum test stands in).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -456,6 +457,8 @@ pub struct DecoratorInstanceDesc {
     pub transform: [f32; 12],
     /// The group's cluster.
     pub cluster: u16,
+    /// Its octree leaf, which the game's gather culls by.
+    pub cell: u16,
     /// A model's c203 and c207.
     pub rows: Option<[[f32; 4]; 2]>,
 }
@@ -689,7 +692,7 @@ pub(in crate::app::model_preview) fn decorator_drawables(decorators: &Halo2Decor
                     let transform = model_transform(&p.record, perm.align_to_normal, scale, decoded.position);
                     let [r, g, b] = colour;
                     let light = model_light_row(decoded.light_direction, decoded.light_scale, entry.terms);
-                    out.instances.push(DecoratorInstanceDesc { mesh, transform, cluster, rows: Some([light, [r, g, b, 1.0]]) });
+                    out.instances.push(DecoratorInstanceDesc { mesh, transform, cluster, cell, rows: Some([light, [r, g, b, 1.0]]) });
                     out.drawn += 1;
                     continue;
                 }
@@ -729,7 +732,7 @@ pub(in crate::app::model_preview) fn decorator_drawables(decorators: &Halo2Decor
                     bounds: Aabb::from_points(quad_points),
                 });
                 let transform = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, root[0], root[1], root[2]];
-                out.instances.push(DecoratorInstanceDesc { mesh: out.meshes.len() - 1, transform, cluster, rows: None });
+                out.instances.push(DecoratorInstanceDesc { mesh: out.meshes.len() - 1, transform, cluster, cell, rows: None });
             }
         }
     }

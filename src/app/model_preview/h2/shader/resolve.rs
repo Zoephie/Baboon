@@ -582,3 +582,56 @@ pub(in crate::app::model_preview) fn h2_stored_mips(
     };
     mips.map(Arc::from)
 }
+
+#[cfg(test)]
+mod stored_mip_tests {
+    use super::*;
+    use crate::app::model_preview::gl::texture::generated_mips;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+
+    /// With the Halo 2 kit: its bitmaps store whole chains, which a pass's
+    /// map carries level for level (masterchief's 512² diffuse 9 levels past
+    /// the top, the 128² `metal_dirty` detail both objects tile 7, the 64²
+    /// armor cube 6). The control: the stored level 1 is not the chain a
+    /// renderer would generate from the top (`metal_dirty`'s is its own DXT5
+    /// compression of the source, not a box filter of level 0).
+    #[test]
+    fn halo2_bitmaps_carry_their_stored_levels() {
+        let Some(source) = kit_source(GameId::Halo2) else {
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let mut caches = ResolveCaches::default();
+        let mut read = |path: &str, kind| cached_h2_map(&reader, &mut caches, path, kind).expect(path);
+        let sides = |mips: &[Image]| -> Vec<usize> {
+            mips.iter()
+                .map(|level| match level {
+                    Image::Flat(flat) => flat.width,
+                    Image::Cube { size, .. } => *size,
+                    Image::Volume { .. } => 0,
+                })
+                .collect()
+        };
+        let (detail, detail_mips) = read("objects\\bitmaps\\detail_maps\\metal_dirty", SamplerKind::Texture2D);
+        let detail_mips = detail_mips.expect("metal_dirty's levels");
+        eprintln!("metal_dirty: {} levels past the top", detail_mips.len());
+        assert_eq!(sides(&detail_mips), [64, 32, 16, 8, 4, 2, 1]);
+        let (_, chief) = read("objects\\characters\\masterchief\\bitmaps\\masterchief", SamplerKind::Texture2D);
+        let chief = chief.expect("masterchief's levels");
+        eprintln!("masterchief: {} levels past the top", chief.len());
+        assert_eq!(sides(&chief), [256, 128, 64, 32, 16, 8, 4, 2, 1]);
+        let (_, armor) = read("objects\\bitmaps\\reflection_maps\\masterchief_armor", SamplerKind::Cube);
+        let armor = armor.expect("the armor cube's levels");
+        eprintln!("masterchief_armor: {} cube levels past the top", armor.len());
+        assert_eq!(sides(&armor), [32, 16, 8, 4, 2, 1]);
+        // The control.
+        let generated = generated_mips(&detail).unwrap();
+        let (Image::Flat(stored), Image::Flat(made)) = (&detail_mips[0], &generated[0]) else {
+            panic!("flat levels");
+        };
+        let differing = stored.rgba.iter().zip(made.rgba.iter()).filter(|(a, b)| a != b).count();
+        eprintln!("metal_dirty level 1: {differing} of {} bytes differ from the generated", stored.rgba.len());
+        assert!(differing > stored.rgba.len() / 8, "the stored level is its own, not a box filter");
+    }
+}

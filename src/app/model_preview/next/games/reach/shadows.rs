@@ -354,6 +354,39 @@ struct ModelShadow {
     slope_bias: f32,
 }
 
+/// `model_postprocess_lod` (X `0x831EA968`) for the shadow fade distance:
+/// with neither `disappear distance` nor `begin fade distance` set, the
+/// disappear is `max(100 · runtime bounding radius, 25)` (2.5 with no
+/// radius, the begin 2) and the begin 0.8 of it; with one set, the other
+/// from it (begin 0.8 · disappear, disappear 1.2 · begin); a `shadow fade
+/// distance` of 0 is 0.75 · begin.
+pub fn model_shadow_fade_distance(disappear: f32, begin: f32, shadow: f32, runtime_radius: f32) -> f32 {
+    const E: f32 = 0.000_1;
+    let (has_begin, has_disappear) = (begin > E, disappear > E);
+    let begin = match (has_begin, has_disappear) {
+        (true, _) => begin,
+        (false, true) => 0.8 * disappear,
+        (false, false) if runtime_radius >= E => 0.8 * (100.0 * runtime_radius).max(25.0),
+        (false, false) => 2.0,
+    };
+    if shadow <= E { begin * 0.75 } else { shadow }
+}
+
+/// `model_postprocess_bounding_sphere` (X `0x831F0530`): the render model's
+/// first `compression info` position bounds' sphere (`rectangle3d_bounding_
+/// sphere`: centre to the max corner). The fields are mislabelled (the
+/// tag's own note): `position bounds 0` holds x0 x1 y0, `1` holds y1 z0 z1.
+fn runtime_bounding_radius(p: &mut dyn TagProvider, render_model: &str) -> f32 {
+    let Ok(tag) = p.read_tag("render_model", render_model) else { return 0.0 };
+    let root = tag.root();
+    let geometry = root.field("render geometry").and_then(|f| f.as_struct());
+    let first = geometry.and_then(|g| g.field("compression info")).and_then(|f| f.as_block()).and_then(|b| b.iter().next());
+    let Some(info) = first else { return 0.0 };
+    let (a, b) = (info.read_point3d("position bounds 0"), info.read_point3d("position bounds 1"));
+    let (x, y, z) = ((a.y - a.x) * 0.5, (b.x - a.z) * 0.5, (b.z - b.y) * 0.5);
+    (x * x + y * y + z * z).sqrt()
+}
+
 fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<ModelShadow> {
     let object = p.read_tag(group, path).ok()?;
     let holder = crate::app::model_preview::common::fields::object_block(&object, "model")?;
@@ -363,7 +396,13 @@ fn model_shadow(p: &mut dyn TagProvider, group: &str, path: &str) -> Option<Mode
     let root = tag.root();
     let slope = root.read_real("shadow slope scale bias").unwrap_or(0.0);
     let (depth_bias, slope_bias) = if slope != 0.0 { (root.read_real("shadow depth compare bias").unwrap_or(0.0), slope) } else { (DEFAULT_DEPTH_BIAS, DEFAULT_SLOPE_BIAS) };
-    Some(ModelShadow { fade_distance: root.read_real("shadow fade distance").unwrap_or(0.0), depth_bias, slope_bias })
+    let disappear = root.read_real("disappear distance").unwrap_or(0.0);
+    let begin = root.read_real("begin fade distance").unwrap_or(0.0);
+    let shadow = root.read_real("shadow fade distance").unwrap_or(0.0);
+    let render_model = root.read_tag_ref_path("render model").filter(|s| !s.is_empty()).map(|s| strip_extension(s, "render_model"));
+    drop(tag);
+    let radius = render_model.map_or(0.0, |r| runtime_bounding_radius(p, &r));
+    Some(ModelShadow { fade_distance: model_shadow_fade_distance(disappear, begin, shadow, radius), depth_bias, slope_bias })
 }
 
 /// Per object of `objects` (by index), its part in the shadows: who casts,
@@ -918,6 +957,21 @@ mod tests {
         let halo3 = crate::app::model_preview::next::games::halo3::shadows::shadow_alpha(18.5, 1.0, 20.0, 1.0, 8.0);
         assert_ne!(halo3, shadow_alpha_byte(18.5, 20.0, 1.0, 0.0), "Halo 3's rule must disagree here");
         assert!(shadow_alpha_byte(19.9, 20.0, 1.0, 0.0) <= ALPHA_BYTE_MIN, "a sliver of fade is not drawn");
+    }
+
+    /// The kit's models leave `shadow fade distance` 0: the postprocess
+    /// makes it 0.75 of the begin fade, itself rebuilt when unset (the
+    /// control: the raw 0 casts nothing at any distance).
+    #[test]
+    fn an_unset_shadow_fade_distance_comes_from_the_lod() {
+        assert_eq!(model_shadow_fade_distance(0.0, 75.0, 0.0, 1.0), 56.25, "the spartan: 0.75 · 75");
+        assert!((model_shadow_fade_distance(100.0, 0.0, 0.0, 1.0) - 60.0).abs() < 1e-4, "begin 0.8 · disappear");
+        assert!((model_shadow_fade_distance(0.0, 0.0, 0.0, 2.0) - 120.0).abs() < 1e-4, "0.75 · 0.8 · 100r");
+        assert!((model_shadow_fade_distance(0.0, 0.0, 0.0, 0.1) - 15.0).abs() < 1e-4, "the 25 floor");
+        assert_eq!(model_shadow_fade_distance(0.0, 0.0, 0.0, 0.0), 1.5);
+        assert_eq!(model_shadow_fade_distance(0.0, 75.0, 30.0, 1.0), 30.0, "a set value stands");
+        assert_eq!(shadow_alpha_byte(20.0, 0.0, 1.0, 0.0), 0, "the raw 0: the control");
+        assert!(shadow_alpha_byte(20.0, model_shadow_fade_distance(0.0, 75.0, 0.0, 1.0), 1.0, 0.0) > ALPHA_BYTE_MIN);
     }
 
     /// `default` casts for bipeds and vehicles only; the control: Halo 3's

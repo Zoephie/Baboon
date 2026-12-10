@@ -54,11 +54,14 @@
 //!   clip` when farz, near, far and `far − near` all exceed 1e-4, else 0;
 //!   c25 the sun spot colour, `w` 1. [`water_vertex_rows`],
 //!   [`water_pixel_constants`].
-//! - Textures: extern 19 `GLOBAL water reflection` is target 21, cleared to
-//!   the horizon colour and the sky drawn into it mirrored about the plane;
-//!   extern 20 `GLOBAL water refraction` the frame copy. The mirrored sky is
-//!   not drawn: the reflection binds the target's clear colour alone (a
-//!   divergence, notes-lv-2-halo2.md).
+//! - Textures: extern 19 `GLOBAL water reflection` is target 21 (here
+//!   [`WATER_REFLECTION_TARGET`], scene-sized `[inferred]`): `render_water`
+//!   clears it to the horizon colour and draws `render_sky` into it from the
+//!   camera whose up is negated and whose z is mirrored about `height`
+//!   (`src[7..9]` negated, `src[12] = 2h − src[12]`, then the inverse
+//!   rebuilt, `sub_4B9DA0`): [`mirrored_view`]. `halo2_compose` adds that
+//!   clear and sky stage before the water. Extern 20 `GLOBAL water
+//!   refraction` is the frame copy.
 //!
 //! The `+ c[18 + n]` rows the vertex shader reads besides (c20, c23's
 //! neighbours) are the pass's texture rows, written before the water's own
@@ -70,15 +73,14 @@ use std::sync::Arc;
 
 use blam_sim::render::render_water_halo2::Halo2Water;
 use blam_tags::TagStruct;
-use blam_tags::bitmap::SubresourceOrder;
 
 use super::decorators::{DecoratorVertex, decorator_layout};
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::gpu::{Filter, SamplerState, TextureKind};
+use crate::app::model_preview::next::gpu::{Filter, SamplerState};
+use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::{Aabb, MeshDesc, MeshPart};
 
@@ -275,21 +277,34 @@ pub fn water_mesh(water: &Halo2Water, parts: Vec<MeshPart>) -> MeshDesc {
     MeshDesc { layout: decorator_layout(), vertices: Arc::from(bytes), indices: Arc::from(indices), parts, streams: Vec::new(), bounds: Aabb { min: [-1.0e5; 3], max: [1.0e5; 3] } }
 }
 
-/// A 1×1 colour: the reflection target holding its clear colour.
-struct ClearColour([u8; 4]);
+/// Where the reflection target sits among the level frame's own targets:
+/// after `level_frame::h2_level_targets`' eight.
+pub const WATER_REFLECTION_INDEX: usize = 8;
+/// Target 21, the reflection (module doc).
+pub const WATER_REFLECTION_TARGET: TargetRef = TargetRef::Frame(WATER_REFLECTION_INDEX as u32);
 
-impl TextureSource for ClearColour {
-    fn load(&self) -> Result<OwnedTexture, String> {
-        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D2, width: 1, height: 1, mips: 1, order: SubresourceOrder::ChainMajor, bytes: self.0.to_vec() })
-    }
+/// The reflection target as the water samples it: bilinear, clamped
+/// `[inferred: the pass's address and filter states were not read]`.
+pub fn reflection_texture() -> MaterialTexture {
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    MaterialTexture::frame(WATER_REFLECTION_TARGET, sampler)
 }
 
-/// The reflection target as the draw finds it without the mirrored sky:
-/// cleared to the horizon colour (`sub_4B7E50`, a byte a channel).
-pub fn reflection_texture(water: &Halo2Water) -> MaterialTexture {
-    let [r, g, b] = water.horizon_color.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8);
-    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
-    MaterialTexture { key: TextureKey::new(&format!("<halo2 water reflection {r} {g} {b}>"), 0), sampler, source: Arc::new(ClearColour([r, g, b, 255])) }
+/// `render_water`'s reflection camera: up negated, z mirrored about
+/// `height`, forward kept. As a view: `diag(1, −1, 1)` (the view space's up
+/// row, `[inferred: the renderer's view y is the camera's up]`) times the
+/// view times the move from the mirrored eye to the real one.
+pub fn mirrored_view(view: &View, height: f32) -> View {
+    let mut out = *view;
+    let dz = 2.0 * (view.position[2] - height);
+    for r in 0..4 {
+        out.view[3][r] += view.view[2][r] * dz;
+    }
+    for column in out.view.iter_mut() {
+        column[1] = -column[1];
+    }
+    out.position[2] = 2.0 * height - view.position[2];
+    out
 }
 
 /// The water's pass (`render_water`: layer 3, its first pass,
@@ -482,6 +497,24 @@ mod tests {
         let along_x = water_pixel_constants(&water, [1.0, 0.0, 0.0]);
         assert!((along_x[0][1] - 2.0).abs() < 1e-5 && (along_x[0][2] + 2.0).abs() < 1e-5, "{:?}", along_x[0]);
         assert_eq!(along_y[3], [0.5, 0.25, 0.0, 1.0]);
+    }
+
+    /// The reflection camera of a level view sees a point where the real
+    /// camera sees its mirror image (the control: the real view does not);
+    /// the target follows the frame's own eight.
+    #[test]
+    fn the_reflection_camera_mirrors_the_plane() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use blam_tags::math::RealPoint3d;
+        let view = FreeCamera { position: RealPoint3d { x: 0.0, y: 0.0, z: 5.0 }, yaw: 0.0, pitch: 0.0, ..FreeCamera::default() }.view([64, 64]);
+        let mirrored = mirrored_view(&view, 0.0);
+        assert_eq!(mirrored.position[2], -5.0);
+        let q = [10.0 * view.forward[0], 10.0 * view.forward[1] + 1.0, 7.0];
+        let image = [q[0], q[1], -7.0];
+        let (a, b) = (mirrored.clip(q), view.clip(image));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
+        assert!((view.clip(q)[1] - b[1]).abs() > 1e-2);
+        assert_eq!(super::super::level_frame::h2_level_targets([64, 64]).len(), WATER_REFLECTION_INDEX);
     }
 
     /// The table: 4:3 and 5:4 resolutions are not widescreen, 16:9 and

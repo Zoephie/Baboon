@@ -26,9 +26,10 @@
 //!   (reversed: `Less` is `Greater`), depth write, decal bias (in the vertex
 //!   stage, [`DEPTH_BIAS_MEMBER`]), channels and culling (`Frame` is the
 //!   view's: back faces unless Render Backfaces);
-//! - its textures: the material's decoded maps (a generated mip chain,
-//!   trilinear, repeating per the image's flags, a cube clamped, as
-//!   `upload_image` uploads them), the 64-texel normalization cube, the
+//! - its textures: the material's decoded maps (the levels the bitmap
+//!   stores, else one CPU-generated chain, trilinear, repeating per the
+//!   image's flags, a cube clamped, as `upload_dx9_image` uploads them), the
+//!   64-texel normalization cube, the
 //!   texaccum target and the frame copy as the frame's own targets, and the
 //!   GL placeholders where a unit has nothing (white flat, black cube and
 //!   volume, a white volume for the falloff, white for a gel).
@@ -40,7 +41,7 @@ use blam_tags::bitmap::SubresourceOrder;
 
 use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, pass_stages};
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
-use crate::app::model_preview::common::image::{Image, ImageTexels};
+use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Clock, Dx9Compare, Dx9Cull, Dx9DrawPass, Dx9Light,
@@ -49,7 +50,8 @@ use crate::app::model_preview::dx9::passes::{
 use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
-use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, next_level, skinned_layout};
+use crate::app::model_preview::gl::texture::mip_below;
+use crate::app::model_preview::next::games::halo3::materials::{SKINNED_STRIDE, skinned_layout};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
@@ -659,6 +661,9 @@ impl MaterialPasses for H2PassMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model_preview::common::image::ImageTexels;
+    use crate::app::model_preview::gl::texture::generated_mips;
+    use crate::app::model_preview::next::games::halo3::materials::next_level;
     use crate::app::model_preview::dx9::passes::Dx9Depth;
     use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 
@@ -745,6 +750,50 @@ mod tests {
         assert_eq!(first(MipTies::Up), vec![2, 3, 1, 2]);
         assert_eq!(first(MipTies::Down), vec![1, 2, 1, 2]);
         assert_eq!(first(MipTies::Even), vec![2, 2, 1, 2]);
+    }
+
+    /// A map with stored levels loads them after its top, level for level
+    /// (a cube each face's, in storage order); one stored without mips
+    /// loads its top alone; with none known, the generated chain, which is
+    /// `gl::texture::generated_mips`' (the GL preview's). The control: the
+    /// stored chain is not the generated one.
+    #[test]
+    fn a_map_loads_its_stored_levels() {
+        let flat = |rgba: Vec<u8>, side: usize| {
+            Image::Flat(crate::app::model_preview::materials::TextureImage { rgba: rgba.into(), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
+        };
+        let top: Vec<u8> = (0..4 * 4).flat_map(|at| if at % 2 == 0 { [10, 20, 30, 255] } else { [11, 21, 31, 255] }).collect();
+        let stored: Arc<[Image]> = Arc::from(vec![flat([200, 100, 50, 255].repeat(4), 2), flat(vec![7, 8, 9, 255], 1)]);
+        let load = |image: Image, mips: Option<Arc<[Image]>>| match (H2ImageSource { image: Arc::new(image), mips, ties: MipTies::Up }).load().unwrap() {
+            OwnedTexture::Raw { mips, bytes, .. } => (mips, bytes),
+            OwnedTexture::Bitmap { .. } => panic!("raw"),
+        };
+        let (mips, bytes) = load(flat(top.clone(), 4), Some(stored));
+        let mut chained = top.clone();
+        chained.extend([200u8, 100, 50, 255].repeat(4));
+        chained.extend([7u8, 8, 9, 255]);
+        assert_eq!((mips, &bytes), (3, &chained), "top, then the stored levels");
+        assert_eq!(load(flat(top.clone(), 4), Some(Arc::from(Vec::new()))), (1, top.clone()), "stored without mips: the top alone");
+        let (mips, generated) = load(flat(top.clone(), 4), None);
+        let gl_chain: Vec<u8> = std::iter::once(top.clone())
+            .chain(generated_mips(&flat(top.clone(), 4)).unwrap().into_iter().map(|level| match level {
+                Image::Flat(level) => level.rgba.to_vec(),
+                _ => unreachable!(),
+            }))
+            .flatten()
+            .collect();
+        assert_eq!((mips, &generated), (3, &gl_chain), "none known: the GL preview's CPU chain");
+        assert_ne!(generated, chained, "the control: stored is not generated");
+        // A cube: each storage face's top and its stored levels together.
+        let cube = |size: usize, base: u8| Image::Cube { size, faces: std::array::from_fn(|face| vec![base + face as u8; size * size * 4]) };
+        let (mips, bytes) = load(cube(2, 0), Some(Arc::from(vec![cube(1, 100)])));
+        assert_eq!(mips, 2);
+        let face = |at: usize| bytes[at * 20..at * 20 + 20].to_vec();
+        // Storage face 1 is the image's face 2 (+Y).
+        assert_eq!(face(1), [vec![2u8; 16], vec![102u8; 4]].concat());
+        // A stored level of the wrong shape is no chain: generated instead.
+        let (mips, fallback) = load(cube(2, 0), Some(Arc::from(vec![flat(vec![99; 4], 1)])));
+        assert_eq!((mips, &fallback[16..20]), (2, &[0u8; 4][..]), "face 0's own mean");
     }
 
     /// Members land at their offsets past the header; arrays on their

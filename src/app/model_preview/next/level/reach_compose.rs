@@ -1129,6 +1129,14 @@ mod tests {
         (part.frame(), visible, view)
     }
 
+    /// How many stages named in `names` the frame holds and how many
+    /// instances their own visible sets name (the lead's per-gate report).
+    fn stage_report(frame: &FrameDesc, names: &[&str]) -> (usize, usize) {
+        let stages: Vec<&StageDesc> = frame.stages.iter().filter(|s| names.contains(&s.name)).collect();
+        let instances = stages.iter().filter_map(|s| s.view.as_ref()).filter_map(|v| v.visible.as_ref()).map(|v| v.instances.len()).sum();
+        (stages.len(), instances)
+    }
+
     /// Each per-view stage named in `names` with its visible set emptied.
     fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
         let mut out = frame.clone();
@@ -1166,10 +1174,20 @@ mod tests {
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
             let mut bare = frame.clone();
             bare.stages.retain(|s| s.name != "reach shadow generate" && s.name != "reach shadow apply");
-            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+            let (without, bare_stats) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
             let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &["reach shadow generate"]), &scene.scene, &visible, &view);
             let (changed, control) = (differing(&with, &without), differing(&empty, &without));
-            println!("  caster {object}: {} casters in view (scale {}), {changed} px darkened; empty-map control {control} px", drawn.casters.len(), drawn.fade_scale);
+            let (present, listed) = stage_report(&frame, &["reach shadow generate", "reach shadow apply"]);
+            println!(
+                "  caster {object}: {} casters in view (scale {}, fade distance {}), {present} stages naming {listed} instances, draws {} vs {} without, {} without pass, {} missing textures; {changed} px darkened; empty-map control {control} px",
+                drawn.casters.len(),
+                drawn.fade_scale,
+                shadows.shadow[object as usize].fade_distance,
+                stats.draws,
+                bare_stats.draws,
+                stats.parts_without_pass,
+                stats.missing_textures
+            );
             assert!(control <= 4, "with an empty map the mask must not change the picture ({control} px)");
             if changed > 0 {
                 shown += 1;
@@ -1219,7 +1237,9 @@ mod tests {
                 assert!(stats.errors.is_empty(), "{:?}", stats.errors);
                 let mut bare = frame.clone();
                 bare.stages.retain(|s| s.name != "reach screen lights");
-                let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+                let (without, bare_stats) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+                let (present, listed) = stage_report(&frame, &["reach screen lights"]);
+                println!("    camera: {present} light stages naming {listed} quads, draws {} vs {} without, {} without pass, {} missing textures", stats.draws, bare_stats.draws, stats.parts_without_pass, stats.missing_textures);
                 let mut dark = frame.clone();
                 for stage in dark.stages.iter_mut().filter(|s| s.name == "reach screen lights") {
                     if let Some(own) = stage.view.clone() {
@@ -1270,9 +1290,11 @@ mod tests {
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
             let mut bare = frame.clone();
             bare.stages.retain(|s| !names.contains(&s.name));
-            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+            let (without, bare_stats) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
             let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &names), &scene.scene, &visible, &view);
             let (changed, control) = (differing(&with, &without), differing(&empty, &without));
+            let (present, listed) = stage_report(&frame, &names);
+            println!("    {present} flare stages naming {listed} quads, draws {} vs {} without, {} without pass, {} missing textures", stats.draws, bare_stats.draws, stats.parts_without_pass, stats.missing_textures);
             println!("  flare {k} ({}): {changed} px; empty control {control} px", flares.flares.tags[source.tag as usize].path);
             assert!(control <= 4, "flare stages drawing nothing must change nothing ({control} px)");
             if changed > 0 {

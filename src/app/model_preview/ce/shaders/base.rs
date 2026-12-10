@@ -203,6 +203,7 @@ pub(super) fn normalization(slot: u32) -> Dx9DrawTexture {
         slot,
         kind: SamplerKind::Cube,
         source: Dx9TextureSource::Normalization,
+        mips: None,
     }
 }
 

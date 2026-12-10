@@ -4,7 +4,7 @@ use crate::app::model_preview::dx9::draw::sort_points;
 use crate::app::model_preview::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
 use crate::app::model_preview::gl::buffer::slice_bytes;
 use crate::app::model_preview::common::image::Image;
-use crate::app::model_preview::gl::texture::upload_image;
+use crate::app::model_preview::gl::texture::{upload_dx9_image, upload_image};
 use crate::app::model_preview::load::vertex_streams;
 use crate::app::model_preview::particles::{sprite_maps, upload_cheap_render_texture};
 use crate::app::model_preview::{
@@ -682,7 +682,7 @@ impl ModelGpuSlot {
                                         Arc::as_ptr(image) as usize,
                                         || Arc::clone(image),
                                         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-                                        || unsafe { upload_image(gl, image) },
+                                        || unsafe { upload_dx9_image(gl, image, texture.mips.as_deref()) },
                                     )
                                 })
                                 .collect()

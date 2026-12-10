@@ -147,7 +147,16 @@ pub fn light_pixel_stage(shaders: &mut H4Shaders, reader_source: &crate::core::s
     let found = program.techniques.get(technique).ok_or_else(|| format!("{path}: no technique {technique}"))?;
     let (_, passes) = found.passes.iter().find(|(name, _)| &**name == "tiny_position").ok_or_else(|| format!("{path}: no tiny_position pass"))?;
     let shader = passes.iter().find(|shader| &*shader.stage == "ps").ok_or_else(|| format!("{path}: no pixel shader"))?;
-    let translated = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })?;
+    // Textures share sampler slots: the G-buffer and depth (point,
+    // clamped), and the rest, which bind white; so a pass binds ≤ 16.
+    let first = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, ..TranslateOptions::default() })?;
+    let groups: Vec<(String, u32)> = first
+        .textures
+        .iter()
+        .map(|(name, _)| (name.clone(), u32::from(!matches!(name.as_str(), "depth_samplerTexture" | "albedo_samplerTexture" | "normal_samplerTexture"))))
+        .collect();
+    let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+    let translated = translate(&program, &shader.function, Stage::Pixel, &TranslateOptions { arguments: &shader.arguments, backend: Backend::Wgpu450, sampler_states: &states, ..TranslateOptions::default() })?;
     let interface = translated.interface.clone().ok_or("a pass without an interface")?;
     let text = patch_stage(&translated.source, Stage::Pixel, DepthConvention::Direct)?;
     let stage = ShaderStage { label: "halo4 screen light", source: StageSource::Glsl { source: Arc::from(text), fragment: true }, entry: "main".to_owned() };
@@ -242,7 +251,7 @@ impl MaterialPasses for H4ScreenLight {
         }
         let mut bindings: Vec<_> = self.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        bindings
+        let textures = bindings
             .iter()
             .map(|binding| match binding.name.as_str() {
                 "depth_samplerTexture" => MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
@@ -250,7 +259,8 @@ impl MaterialPasses for H4ScreenLight {
                 "normal_samplerTexture" => MaterialTexture::frame(NORMAL_TARGET, SamplerState::point_clamp()),
                 _ => constant_texture(binding.kind, [255; 4]),
             })
-            .collect()
+            .collect();
+        super::decorators::share_slot_samplers(&bindings, textures)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {

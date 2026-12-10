@@ -471,7 +471,7 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             Some(index) => {
                 let mut passes = Vec::new();
                 for (entry, technique) in FOG_PASSES {
-                    match H4FogPass::new(&mut shaders, index, entry, technique) {
+                    match H4FogPass::new(&mut shaders, &tag_source, index, entry, technique) {
                         Ok(pass) => passes.push(Arc::new(pass)),
                         Err(why) => notes.push(format!("screen fog technique {technique}: {why}")),
                     }
@@ -975,8 +975,9 @@ mod tests {
         assert!(placed > 0, "H4-A placed no decorator in ca_gore_valley");
         assert!(part.stats.decorator_blocks > 0, "no decorator block dressed");
         assert!(part.stats.single_pass_composite, "explicit 144 did not build");
-        let tagged = scene.scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::DECORATOR)).count();
-        assert_eq!(tagged, part.stats.decorator_blocks);
+        // One instance per block and LOD model, one pick per block.
+        let picks: std::collections::BTreeSet<u32> = scene.scene.instances.iter().filter(|i| i.tags.intersects(DrawableTags::DECORATOR)).map(|i| i.pick.0).collect();
+        assert_eq!(picks.len(), part.stats.decorator_blocks);
         let names: Vec<&str> = part.frame.stages.iter().map(|s| s.name).collect();
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("no {name} stage in {names:?}"));
         assert!(at("clear") < at("decorators") && at("decorators") < at("albedo"));

@@ -523,6 +523,56 @@ mod signed_tests {
         );
         assert_eq!(&*signed_bytes(&[128, 255], ImageTexels::Srgb), &[128, 255]);
     }
+
+    fn flat_of(rgba: Vec<u8>, side: usize) -> Image {
+        Image::Flat(crate::app::model_preview::materials::TextureImage {
+            rgba: rgba.into(),
+            width: side,
+            height: side,
+            repeat_x: true,
+            repeat_y: false,
+            scale: [2.0, 3.0],
+        })
+    }
+
+    /// A ½ rounds up, an odd edge repeats its last texel; and the control:
+    /// a sum that is no tie rounds to nearest (5/4 down, 7/4 up).
+    #[test]
+    fn a_level_below_rounds_halves_up() {
+        // Channels: sums 6 (1.5), 10 (2.5), 5 (1.25), 7 (1.75).
+        let level = [1, 2, 1, 1, 2, 3, 1, 2, 1, 2, 2, 2, 2, 3, 1, 2];
+        assert_eq!(mip_below(&level, 2, 2), (vec![2, 3, 1, 2], 1, 1));
+        // 3 × 1: the last column pairs with itself.
+        let row = [0, 0, 0, 0, 4, 4, 4, 4, 9, 9, 9, 9];
+        assert_eq!(mip_below(&row, 3, 1), (vec![2, 2, 2, 2], 1, 1));
+    }
+
+    /// A chain to 1×1, each level `mip_below` the one above, keeping the
+    /// top's addressing; a cube's six faces each; a volume none (its upload
+    /// keeps its own), nor an image short of its size.
+    #[test]
+    fn a_generated_chain_halves_to_one_texel() {
+        let top: Vec<u8> = (0..4 * 4 * 4).map(|at| (at * 7 % 256) as u8).collect();
+        let levels = generated_mips(&flat_of(top.clone(), 4)).unwrap();
+        let sides: Vec<usize> = levels.iter().map(|level| match level {
+            Image::Flat(flat) => {
+                assert!(flat.repeat_x && !flat.repeat_y && flat.scale == [2.0, 3.0]);
+                flat.width
+            }
+            _ => panic!("flat"),
+        }).collect();
+        assert_eq!(sides, [2, 1]);
+        let Image::Flat(first) = &levels[0] else { unreachable!() };
+        assert_eq!(*first.rgba, mip_below(&top, 4, 4).0);
+        let cube = Image::Cube { size: 2, faces: std::array::from_fn(|face| vec![face as u8 * 10; 16]) };
+        let levels = generated_mips(&cube).unwrap();
+        assert_eq!(levels.len(), 1, "2 to 1: one level past the top");
+        let Image::Cube { size, faces } = &levels[0] else { panic!("a cube level") };
+        assert_eq!((*size, &faces[3]), (1, &vec![30; 4]));
+        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![0; 32] };
+        assert!(generated_mips(&volume).is_none());
+        assert!(generated_mips(&flat_of(vec![0; 4], 4)).is_none(), "short of its size");
+    }
 }
 
 // Only where the harness makes a GL context.
@@ -568,6 +618,52 @@ mod tests {
         assert_eq!(max_level(Some(&[])), 0, "stored without mips: one level");
         assert_eq!(max_level(Some(&[flat(4), flat(2), flat(1)])), 3, "its stored levels");
         assert!(max_level(None) >= 3, "none stored: generated");
+    }
+
+    /// A dx9 map goes up with the levels its bitmap stores, level for
+    /// level, and stops at the last; with none known, its levels are
+    /// `generated_mips`' (the CPU rule the wgpu path shares, no driver
+    /// chain). The control: the stored level is not the generated one.
+    #[test]
+    fn a_dx9_map_uploads_its_stored_levels() {
+        let gl = crate::app::model_preview::harness::gl::headless_gl();
+        let version = gl.version();
+        if (version.major, version.minor) < (4, 1) {
+            eprintln!("skipped: GL {}.{}", version.major, version.minor);
+            return;
+        }
+        let solid = |side: usize, texel: [u8; 4]| texel.repeat(side * side);
+        let image = |rgba: Vec<u8>, side: usize| {
+            Image::Flat(TextureImage { rgba: rgba.into(), width: side, height: side, repeat_x: true, repeat_y: true, scale: [1.0, 1.0] })
+        };
+        // A top whose 2×2 means are all ties, and stored levels of their own.
+        let top: Vec<u8> = (0..4 * 4).flat_map(|at| if at % 2 == 0 { [10, 20, 30, 255] } else { [11, 21, 31, 255] }).collect();
+        let stored = [image(solid(2, [200, 100, 50, 255]), 2), image(solid(1, [7, 8, 9, 255]), 1)];
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        let levels = |mips: Option<&[Image]>| unsafe {
+            let texture = upload_dx9_image(&gl, &image(top.clone(), 4), mips).unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let max = gl.get_tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL);
+            let read = |level: i32, side: usize| {
+                let mut texels = vec![0u8; side * side * 4];
+                let pixels = glow::PixelPackData::Slice(Some(&mut texels));
+                gl.get_tex_image(glow::TEXTURE_2D, level, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+                texels
+            };
+            let read = (read(1, 2), read(2, 1));
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.delete_texture(texture);
+            (max, read)
+        };
+        let (max, (first, second)) = levels(Some(&stored));
+        assert_eq!(max, 2, "its stored levels");
+        assert_eq!((first, second), (solid(2, [200, 100, 50, 255]), solid(1, [7, 8, 9, 255])), "level for level");
+        let (max, (generated, last)) = levels(None);
+        let (below, _, _) = mip_below(&top, 4, 4);
+        assert_eq!((max, &generated), (2, &below), "none known: the CPU chain");
+        assert_eq!(last, mip_below(&below, 2, 2).0);
+        assert_eq!(&below[..4], &[11, 21, 31, 255], "ties round up");
+        assert_ne!(generated, solid(2, [200, 100, 50, 255]), "the control: stored is not generated");
     }
 
     /// A cube map takes its bake's addressing (U from x, V from y, W from

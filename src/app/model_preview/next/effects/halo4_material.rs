@@ -1652,6 +1652,66 @@ mod gate {
         (union, matched)
     }
 
+    /// Where the pictures disagree: pixels only GL draws, only ours draws,
+    /// both draw but differ; over the last, the mean of ours − GL per channel
+    /// (bytes) and how many differ by more than 8 steps (coverage-sized, not
+    /// rounding). Both pictures and the difference are written as PNGs.
+    fn breakdown(model: &str, label: &str, gl: &[u8], ours: &[u8], background: [u8; 3]) {
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let (mut gl_only, mut ours_only, mut both, mut large) = (0usize, 0usize, 0usize, 0usize);
+        let mut sum = [0i64; 4];
+        let mut diff = vec![0u8; gl.len()];
+        for ((a, b), out) in gl.chunks_exact(4).zip(ours.chunks_exact(4)).zip(diff.chunks_exact_mut(4)) {
+            let differs = a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > tolerance);
+            if !differs {
+                out[3] = 255;
+                continue;
+            }
+            let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            out.copy_from_slice(&[worst.saturating_mul(8), if drawn(a) { 255 } else { 0 }, if drawn(b) { 255 } else { 0 }, 255]);
+            match (drawn(a), drawn(b)) {
+                (true, false) => gl_only += 1,
+                (false, true) => ours_only += 1,
+                _ => {
+                    both += 1;
+                    for (k, total) in sum.iter_mut().enumerate() {
+                        *total += i64::from(b[k]) - i64::from(a[k]);
+                    }
+                    if worst > 8 {
+                        large += 1;
+                    }
+                }
+            }
+        }
+        let mean = sum.map(|total| total as f64 / both.max(1) as f64);
+        eprintln!(
+            "NOTE {model} [{label}]: differing: {gl_only} GL only, {ours_only} ours only, {both} both drawn ({large} by more than 8 steps); mean ours-GL over both {mean:.2?}"
+        );
+        let [width, height] = SHOT_SIZE;
+        let dir = std::env::temp_dir();
+        let stem = format!("halo4_particles_{}_{label}", model.rsplit('\\').next().unwrap_or("model"));
+        for (name, bytes) in [("gl", gl), ("ours", ours), ("diff", &diff[..])] {
+            let path = dir.join(format!("{stem}_{name}.png"));
+            match image::save_buffer(&path, bytes, width, height, image::ExtendedColorType::Rgba8) {
+                Ok(()) => eprintln!("NOTE {model} [{label}]: wrote {}", path.display()),
+                Err(why) => eprintln!("NOTE {model} [{label}]: {} not written: {why}", path.display()),
+            }
+        }
+    }
+
+    /// A copy of `scene` (meshes, instances, materials) to attach to again.
+    fn copy_scene(scene: &Scene) -> Scene {
+        Scene {
+            meshes: scene.meshes.clone(),
+            instances: scene.instances.clone(),
+            objects: Vec::new(),
+            materials: scene.materials.iter().map(|entry| MaterialEntry { passes: entry.passes.clone() }).collect(),
+            constants: Default::default(),
+            bounds: scene.bounds,
+        }
+    }
+
     struct Outcome {
         union: usize,
         drawn: f64,
@@ -1719,6 +1779,7 @@ mod gate {
         let at = desc.stages.iter().position(|stage| stage.name == "composite").unwrap_or(desc.stages.len());
         desc.stages.insert(at, particle_stage(TargetRef::Hdr, TargetRef::Depth));
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+        let (base, base_visible) = (copy_scene(&scene), visible.clone());
         let layer = EffectsLayer::attach(vec![frame_set(frame)], &mut scene, &view, Some(TargetRef::Depth));
         let parts = H4ParticleParts::attach(&layer, &mut scene, &mut shaders, &view, Some(TargetRef::Depth), DepthConvention::GlFixup);
         notes.extend(parts.notes.iter().cloned());
@@ -1729,6 +1790,31 @@ mod gate {
         let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &scene, &visible, &view);
         let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
         let (union, matched) = drawn_match(&gl, &ours, background);
+        breakdown(model, "frame", &gl, &ours, background);
+        // The same particles with no soft fade (no depth bound): if the misses
+        // go, the fade's decode is what differs.
+        {
+            let mut plain = copy_scene(&base);
+            let mut plain_visible = base_visible.clone();
+            let plain_layer = EffectsLayer::attach(vec![frame_set(frame)], &mut plain, &view, None);
+            let plain_parts = H4ParticleParts::attach(&plain_layer, &mut plain, &mut shaders, &view, None, DepthConvention::GlFixup);
+            plain_parts.register(&mut caches.shaders);
+            bake(&plain_parts, frame);
+            plain_visible.instances.extend(plain_layer.instances());
+            plain_visible.instances.extend(plain_parts.instances());
+            let (unfaded, _) = draw_scene(gpu, &mut caches, &desc, &plain, &plain_visible, &view);
+            let (plain_union, plain_matched) = drawn_match(&gl, &unfaded, background);
+            eprintln!("NOTE {model}: without the soft fade {:.2}% match", 100.0 * plain_matched as f64 / plain_union.max(1) as f64);
+            breakdown(model, "no_fade", &gl, &unfaded, background);
+            // Each slot alone, for which system the misses belong to.
+            for (at, instance) in parts.instances().into_iter().enumerate() {
+                let mut alone = visible.clone();
+                alone.instances.retain(|entry| !parts.instances().contains(entry) || *entry == instance);
+                let (one, _) = draw_scene(gpu, &mut caches, &desc, &scene, &alone, &view);
+                let changed = one.chunks_exact(4).zip(ours.chunks_exact(4)).filter(|(a, b)| a != b).count();
+                eprintln!("NOTE {model}: slot {at} alone leaves {changed} pixels unlike the whole frame");
+            }
+        }
         let dropped: usize = parts.feeds.iter().map(|feed| feed.dropped()).sum();
         if dropped > 0 {
             notes.push(format!("{dropped} particles past their slots' capacity"));

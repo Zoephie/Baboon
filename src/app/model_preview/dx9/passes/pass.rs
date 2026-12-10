@@ -81,6 +81,9 @@ pub(crate) struct Dx9DrawTexture {
     pub(crate) slot: u32,
     pub(crate) kind: SamplerKind,
     pub(crate) source: Dx9TextureSource,
+    /// The levels the map's bitmap stores past it (Halo 2's `h2_stored_mips`): empty for a
+    /// bitmap built without mips; `None` where not known, so both renderers generate one chain.
+    pub(crate) mips: Option<std::sync::Arc<[Image]>>,
 }
 
 /// What a pass's texture unit is bound to: one of the material's images, or
@@ -109,6 +112,7 @@ impl Dx9DrawTexture {
             slot,
             kind,
             source: Dx9TextureSource::Image(image),
+            mips: None,
         }
     }
 

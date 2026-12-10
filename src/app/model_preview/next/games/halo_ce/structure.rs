@@ -513,6 +513,7 @@ fn normalization() -> MaterialTexture {
         slot: 3,
         kind: SamplerKind::Cube,
         source: crate::app::model_preview::dx9::passes::Dx9TextureSource::Normalization,
+        mips: None,
     };
     super::materials::unit_texture(Some(&unit), InterfaceTextureKind::Cube)
 }

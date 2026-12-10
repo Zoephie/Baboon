@@ -588,10 +588,42 @@ pub(crate) fn translated_pass(
     group: &dyn Fn(&str) -> u32,
     label: &'static str,
 ) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
+    translated_pass_by(shaders, vertex_path, pixel_path, TechniqueRef::Named(technique), passes, integer_inputs, group, label)
+}
+
+/// A technique by name, or by place (explicit shaders' unnamed ones).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TechniqueRef<'a> {
+    Named(&'a str),
+    Place(usize),
+}
+
+fn pass_shader<'p>(program: &'p crate::core::hlsl::parse::Program, technique: TechniqueRef<'_>, pass: &str, stage: &str) -> Option<&'p crate::core::hlsl::parse::PassShader> {
+    match technique {
+        TechniqueRef::Named(name) => program.pass_function(name, pass, stage),
+        TechniqueRef::Place(index) => {
+            let (_, shaders) = program.techniques.get(index)?.passes.iter().find(|(name, _)| &**name == pass)?;
+            shaders.iter().find(|shader| &*shader.stage == stage)
+        }
+    }
+}
+
+/// [`translated_pass`] with the technique by name or place.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn translated_pass_by(
+    shaders: &mut H4Shaders,
+    vertex_path: &str,
+    pixel_path: &str,
+    technique: TechniqueRef<'_>,
+    passes: (&str, &str),
+    integer_inputs: &[&str],
+    group: &dyn Fn(&str) -> u32,
+    label: &'static str,
+) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
     let vertex_program = shaders.program(vertex_path)?;
     let pixel_program = shaders.program(pixel_path)?;
-    let vs = vertex_program.pass_function(technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique}/{}", passes.0))?;
-    let ps = pixel_program.pass_function(technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique}/{}", passes.1))?;
+    let vs = pass_shader(&vertex_program, technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique:?}/{}", passes.0))?;
+    let ps = pass_shader(&pixel_program, technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique:?}/{}", passes.1))?;
     let stages_with = |states: &[(&str, u32)]| -> Result<(crate::core::hlsl::emit::Translated, crate::core::hlsl::emit::Translated), String> {
         let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
         let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
@@ -1076,7 +1108,7 @@ mod tests {
         assert!(apply(&albedo_stencil().state(), ALBEDO_STENCIL_REFERENCE, 9).is_some());
         assert!(apply(&albedo_stencil().state(), 0, 9).is_none());
         assert_eq!((0..8).flat_map(|y| (0..8).map(move |x| stipple_pattern(x, y))).collect::<std::collections::BTreeSet<_>>().len(), 16, "the pattern holds all 16 levels");
-        assert_eq!((stipple_pattern(0, 0), stipple_pattern(1, 0), stipple_pattern(0, 1), stipple_pattern(0, 2)), (0, 8, 1 | 4 | 8, 1 | 2));
+        assert_eq!((stipple_pattern(0, 0), stipple_pattern(1, 0), stipple_pattern(0, 1), stipple_pattern(0, 2)), (0, 8, 4 | 8, 1 | 2));
         // A decorator faded to 0x7F (nibble 7) on stipple value 9 fails;
         // the inverted next LOD (mode 20) passes there.
         assert!(apply(&decorator, 0xA7, 9).is_none());

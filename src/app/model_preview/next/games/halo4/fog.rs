@@ -44,9 +44,8 @@ use crate::app::model_preview::gen3::shaders::Gen3Value;
 use crate::app::model_preview::h4::lighting::h4_frame_value;
 use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::games::halo3::level_frame::constant_texture;
-use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, write_member};
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, write_member};
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::Aabb;
@@ -170,24 +169,51 @@ pub struct H4FogPass {
 impl H4FogPass {
     /// Technique `technique` of explicit shader `index` (the level's
     /// `screen_atmospheric_fog`) for `entry`.
-    pub fn new(shaders: &mut H4Shaders, index: usize, entry: EntryName, technique: usize) -> Result<Self, String> {
+    pub fn new(shaders: &mut H4Shaders, source: &crate::core::source::TagSource, index: usize, entry: EntryName, technique: usize) -> Result<Self, String> {
         let table = technique < 4;
-        let linked = shaders.explicit(index, technique, "screen", fog_layout().id(), &[])?;
-        let interface = linked.interface.clone().ok_or("a pass without an interface")?;
+        // Textures share sampler slots: the depth (point), the table
+        // (bilinear, clamped), and the rest, which bind white.
+        let group = |name: &str| -> u32 {
+            if name.starts_with("ps_depth_sampler") {
+                0
+            } else if name.starts_with("ps_atmosphere_fog_table") {
+                1
+            } else {
+                2
+            }
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(source);
+        let vertex_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, crate::app::model_preview::h4::materials::shaders::ExplicitStage::Vertex)?;
+        let pixel_path = crate::app::model_preview::h4::materials::shaders::h4_explicit_path(&reader, index, crate::app::model_preview::h4::materials::shaders::ExplicitStage::Pixel)?;
+        let (made, vertex, fragment, interface) = super::decorators::translated_pass_by(
+            shaders,
+            &vertex_path,
+            &pixel_path,
+            super::decorators::TechniqueRef::Place(technique),
+            ("screen", "screen"),
+            &[],
+            &group,
+            "halo4 screen fog",
+        )?;
+        // The table is a lookup, not the picture: its rows stay where the
+        // source writes them (the quad's D3D convention, M 0x140890280).
         let mut stages = Vec::new();
-        let mut patched = |id: ShaderId, kind: crate::core::hlsl::emit::Stage| -> Result<ShaderId, String> {
-            let kept = shaders.stage(id).ok_or("a stage the translator did not keep")?;
-            let text = patch_stage(&kept.source, kind, DepthConvention::Direct)?;
-            // The table is a lookup, not the picture: its rows stay where
-            // the source writes them (v 0 at the top, as it is read).
-            let text = if table { text.replace("    gl_Position.y = -gl_Position.y;\n", "") } else { text };
-            let stage = ShaderStage { label: "halo4 screen fog", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == crate::core::hlsl::emit::Stage::Pixel }, entry: "main".to_owned() };
+        let mut keep = |id: ShaderId| -> Option<ShaderId> {
+            let stage = made.iter().find(|stage| stage.id() == id)?.clone();
+            let unturned: Option<Arc<str>> = match &stage.source {
+                StageSource::Glsl { source, fragment: false } if table => Some(Arc::from(source.replace("    gl_Position.y = -gl_Position.y;\n", ""))),
+                _ => None,
+            };
+            let stage = match unturned {
+                Some(text) => ShaderStage { source: StageSource::Glsl { source: text, fragment: false }, ..stage },
+                None => stage,
+            };
             let id = stage.id();
             stages.push(stage);
-            Ok(id)
+            Some(id)
         };
-        let vertex = patched(linked.vertex, crate::core::hlsl::emit::Stage::Vertex)?;
-        let fragment = linked.fragment.map(|id| patched(id, crate::core::hlsl::emit::Stage::Pixel)).transpose()?;
+        let vertex = keep(vertex).ok_or("a fog stage not kept")?;
+        let fragment = Some(keep(fragment).ok_or("a fog stage not kept")?);
         let state = if table {
             PassState { depth_write: false, cull: CullKey::NONE, write_mask: [wgpu::ColorWrites::ALL.bits() as u8; 4], ..PassState::default() }
         } else {
@@ -281,14 +307,15 @@ impl MaterialPasses for H4FogPass {
         }
         let mut bindings: Vec<_> = self.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        bindings
+        let textures = bindings
             .iter()
             .map(|binding| match binding.name.as_str() {
                 name if name.starts_with("ps_depth_sampler") => MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
                 name if name.starts_with("ps_atmosphere_fog_table") => MaterialTexture::frame(FOG_TABLE_TARGET, BILINEAR_CLAMP),
                 _ => constant_texture(binding.kind, [255; 4]),
             })
-            .collect()
+            .collect();
+        super::decorators::share_slot_samplers(&bindings, textures)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {

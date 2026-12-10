@@ -81,6 +81,7 @@ pub(in crate::app::model_preview) fn ce_camo_pass(
         slot: 2,
         kind: SamplerKind::Texture2D,
         source: Dx9TextureSource::FrameCopy,
+        mips: None,
     };
     let mut rows = [[0.0; 4]; DX9_TEXTURE_ROWS];
     rows[0] = [settings.refraction / HALF_WIDTH, settings.falloff, 0.0, 0.0];

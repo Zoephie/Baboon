@@ -698,7 +698,14 @@ impl ReachMaterial {
 
     /// Whether any of its passes samples a dynamic environment map.
     pub fn reads_dynamic_cubemaps(&self) -> bool {
-        !self.dynamic.is_empty() && self.passes.iter().any(|pass| pass.interface.textures.iter().any(|t| self.dynamic.contains(&t.name)))
+        self.passes.iter().any(|pass| pass.interface.textures.iter().any(|t| self.is_dynamic(&t.name)))
+    }
+
+    /// Whether texture binding `name` is a dynamic environment map: a method
+    /// parameter on that extern (Halo 3's form) or the globals Reach's
+    /// templated sources sample (`dynamic_environment_map_0` / `_1`, slots 20 / 21).
+    fn is_dynamic(&self, name: &str) -> bool {
+        self.dynamic.iter().any(|d| d.as_str() == name) || matches!(engine_name(name), "dynamic_environment_map_0" | "dynamic_environment_map_1")
     }
 
     /// The level's cubemaps (`None`: the material's own default cube).
@@ -786,7 +793,7 @@ impl ReachMaterial {
         let resolved: Vec<_> = bindings
             .iter()
             .map(|binding| {
-                let dynamic = cubemap.filter(|_| self.dynamic.contains(&binding.name)).cloned();
+                let dynamic = cubemap.filter(|_| self.is_dynamic(&binding.name)).cloned();
                 let mask = (engine_name(&binding.name) == "shadow_mask_texture")
                     .then(|| *self.shadow_mask.lock().unwrap_or_else(PoisonError::into_inner))
                     .flatten()
