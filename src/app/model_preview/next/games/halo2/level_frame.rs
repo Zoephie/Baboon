@@ -331,7 +331,10 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
         name: "clear",
         kind: StageKind::Clear,
         targets: on_picture,
-        clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+        // The game begins the scene cleared to alpha 0 (`rasterizer_scene_begin`):
+        // the water's blend (inverse dst alpha / dst alpha) keeps the frame
+        // only where earlier passes wrote alpha.
+        clear: Some(ClearValues { color: Some([r, g, b, 0.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
         ..StageDesc::default()
     }];
     let shared = |name: &'static str| super::object_frame::layer_entry(layer_named(name), None).expect("an object frame layer");

@@ -22,8 +22,11 @@
 //! radius scale` is a real fraction where Halo 3's is an enum, and its
 //! occlusion box grows from that fraction toward the whole flare as the flare
 //! shrinks on screen (`reach_occlusion_share`).
-//! [`reach_flare_tag`] reads both into Halo 3's tag at scale 1 (a light's
-//! flare at its full scale `[inferred]`). Not drawn: Reach's near and far
+//! [`reach_flare_tag_at`] reads both into Halo 3's tag at the flare's scale:
+//! an `stli` light's is its colour's brightest channel past 1
+//! (`lens_flares_create_internal`, X `0x826A8950`; the light's own scale 1),
+//! an attachment's 1. The colour itself (normalised) is not drawn: Halo 3's
+//! draw takes the tag's. Not drawn: Reach's near and far
 //! fade distances and its falloff / cutoff cone on the corona.
 //!
 //! What is Halo 3's and not read for Reach (`lens_flares_create`, occlusion
@@ -52,14 +55,29 @@ use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc, 
 /// of Halo 3's (module doc): the radius and brightness from their curves at
 /// scale 1, the inner share as Reach's fraction.
 pub fn reach_flare_tag(path: &str, root: &blam_tags::TagStruct<'_>) -> Halo3FlareTag {
+    reach_flare_tag_at(path, root, 1.0)
+}
+
+/// The flare scale `lens_flares_create_internal` (X `0x826A8950`) keeps for
+/// a light's colour: a colour brighter than 1 in any channel is divided by
+/// that channel and the scale multiplied by it; `base` is the light's own
+/// scale (`light_submit_lens_flares` passes the datum's, 1 at rest
+/// `[inferred]`).
+pub fn flare_scale_of_colour(base: f32, colour: [f32; 3]) -> f32 {
+    let peak = colour[0].max(colour[1]).max(colour[2]);
+    if peak > 1.0 { base * peak } else { base }
+}
+
+/// [`reach_flare_tag`] with the curves taken at `scale`.
+pub fn reach_flare_tag_at(path: &str, root: &blam_tags::TagStruct<'_>, scale: f32) -> Halo3FlareTag {
     use crate::app::model_preview::common::named_function::tag_function_at;
     let mut tag = Halo3FlareTag::read(path, root);
     let reflection = root.field("reflections").and_then(|f| f.as_block()).and_then(|b| b.iter().next());
     if let Some(reflection) = reflection {
         let curve = |name: &str| reflection.descend(name).and_then(|c| tag_function_at(&c, "function"));
         if let (Some(radius), Some(brightness)) = (curve("radius curve"), curve("brightness curve")) {
-            let r = radius.evaluate(1.0, 0.0);
-            let b = brightness.evaluate(1.0, 0.0);
+            let r = radius.evaluate(scale, 0.0);
+            let b = brightness.evaluate(scale, 0.0);
             tag.radius = [r, r];
             tag.brightness = [b, b];
             // Reach's occlusion box (`lens_flare_render_internal`, X
@@ -108,22 +126,25 @@ pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly:
             let index = light_index;
             light_index += 1;
             let Some(reference) = &light.lens_flare else { continue };
-            let tag = match flares.tags.iter().position(|t| t.path.eq_ignore_ascii_case(&reference.path)) {
+            // The light's colour sets the flare's scale, at which its curves
+            // are read: a tag per (path, scale).
+            let scale = flare_scale_of_colour(1.0, [light.color.red, light.color.green, light.color.blue]);
+            let flare = match p.read_tag("lens_flare", &reference.path) {
+                Ok(read) => reach_flare_tag_at(&reference.path, &read.root(), scale),
+                Err(error) => {
+                    flares.warnings.push(format!("lens_flare {}: {error}", reference.path));
+                    continue;
+                }
+            };
+            if flare.first_person_only {
+                continue;
+            }
+            let tag = match flares.tags.iter().position(|t| *t == flare) {
                 Some(known) => known as u32,
-                None => match p.read_tag("lens_flare", &reference.path) {
-                    Ok(read) => {
-                        let flare = reach_flare_tag(&reference.path, &read.root());
-                        if flare.first_person_only {
-                            continue;
-                        }
-                        flares.tags.push(flare);
-                        (flares.tags.len() - 1) as u32
-                    }
-                    Err(error) => {
-                        flares.warnings.push(format!("lens_flare {}: {error}", reference.path));
-                        continue;
-                    }
-                },
+                None => {
+                    flares.tags.push(flare);
+                    (flares.tags.len() - 1) as u32
+                }
             };
             let at = light.lens_flare_position;
             flares.sources.push(FlareSource {
@@ -248,6 +269,14 @@ mod tests {
         assert_eq!(reach_occlusion_share(0.125, 1200.0), 0.125);
         assert!((reach_occlusion_share(0.125, 300.0) - 0.5625).abs() < 1e-6);
         assert_ne!(reach_occlusion_share(0.125, 60.0), 0.125, "Halo 3's fixed share must disagree for a small flare");
+    }
+
+    /// A light brighter than 1 scales its flare by its brightest channel; a
+    /// dim one keeps scale 1 (the control).
+    #[test]
+    fn a_bright_light_scales_its_flare() {
+        assert_eq!(flare_scale_of_colour(1.0, [8.0, 4.0, 2.0]), 8.0);
+        assert_eq!(flare_scale_of_colour(1.0, [0.5, 0.9, 0.2]), 1.0);
     }
 
     /// The rig's flare stages land at stage 16 in Reach's table, and its

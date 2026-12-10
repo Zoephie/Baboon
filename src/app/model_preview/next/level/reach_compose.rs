@@ -1198,6 +1198,11 @@ mod tests {
         out
     }
 
+    /// Halo 3's shadow camera for `b` at `side` (the generate stage's view).
+    fn shadow_view_of(b: &crate::app::model_preview::next::games::halo3::shadows::ShadowBox, side: u32) -> View {
+        crate::app::model_preview::next::games::halo3::shadows::shadow_view(b, side)
+    }
+
     /// Each per-view stage named in `names` with its visible set emptied.
     fn emptied(frame: &FrameDesc, names: &[&str]) -> FrameDesc {
         let mut out = frame.clone();
@@ -1248,6 +1253,45 @@ mod tests {
             let drawn = shadows.casters(&view);
             let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
             assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+            // Read back what the frame left in the shadow map and the mask
+            // (the executor's own targets, by ordinal): the map's depths over
+            // the last caster's viewport, the caster's centre in the map's
+            // depth, and the mask's darkest red and alpha.
+            {
+                use crate::app::model_preview::next::gpu::readback::read_back;
+                let ordinals = frame.target_ordinals(SIZE);
+                let mut texture_of = |index: usize| {
+                    let t = &frame.targets[index];
+                    caches.meshes.frame.target_nth(&gpu, t.format, t.size.unwrap_or(SIZE), ordinals[index])
+                };
+                let map_index = match shadow_map_target() {
+                    crate::app::model_preview::next::stages::TargetRef::Frame(i) => i as usize,
+                    _ => unreachable!("the map is a frame target"),
+                };
+                let map = texture_of(map_index);
+                let mask = texture_of(2);
+                let map_bytes = read_back(&gpu, &map.texture, wgpu::TextureAspect::DepthOnly, 0, 0);
+                let mask_bytes = read_back(&gpu, &mask.texture, wgpu::TextureAspect::All, 0, 0);
+                let width = map.texture.width() as usize;
+                if let Some(last) = drawn.casters.last() {
+                    let side = last.side as usize;
+                    let depths: Vec<f32> = (0..side).flat_map(|y| (0..side).map(move |x| (y, x))).filter_map(|(y, x)| map_bytes.get((y * width + x) * 4..(y * width + x) * 4 + 4)).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                    let written = depths.iter().filter(|d| **d > 0.0).count();
+                    let (lo, hi) = depths.iter().filter(|d| **d > 0.0).fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(*d), hi.max(*d)));
+                    let caster_box = shadows.caster_box(last.object).expect("a box");
+                    let c = shadow_view_of(&caster_box, last.side).clip(shadows.objects.objects[last.object as usize].sphere.center);
+                    println!(
+                        "    map: side {side}, {written} of {} texels written, depth {lo}..{hi}; caster centre at map depth {}; box forward {:?} extents {:?}",
+                        depths.len(),
+                        c[2] / c[3],
+                        caster_box.forward,
+                        caster_box.extents
+                    );
+                }
+                let shaded = mask_bytes.chunks_exact(4).filter(|p| p[0] < 255 || p[3] < 255).count();
+                let darkest = mask_bytes.chunks_exact(4).fold((255u8, 255u8), |(r, a), p| (r.min(p[0]), a.min(p[3])));
+                println!("    mask: {shaded} texels under 1, darkest r {} a {}", darkest.0, darkest.1);
+            }
             let mut bare = frame.clone();
             bare.stages.retain(|s| s.name != "reach shadow generate" && s.name != "reach shadow apply");
             let (without, bare_stats) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);

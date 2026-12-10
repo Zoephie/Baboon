@@ -65,7 +65,7 @@ use crate::app::model_preview::next::stages::desc::{StageKind, StageView, Target
 use crate::app::model_preview::next::stages::StageDesc;
 use crate::app::model_preview::next::camera::projection::{Mat4, look_along};
 use crate::app::model_preview::next::scene::bounds::normalize;
-use crate::app::model_preview::next::games::halo_ce::structure::{MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
+use crate::app::model_preview::next::games::halo_ce::structure::{CeStructureMaterial, MIRROR_COLOR, MIRROR_DEPTH, ce_mirror_glass_stage, ce_mirror_reflection_stage, mirror_targets};
 use blam_sim::scenario::scenario_level_assembly_halo1::halo1_render_camera_mirror;
 use crate::app::model_preview::next::effects::layer::particle_stage;
 use crate::app::model_preview::next::effects::weather::CeWeatherLayer;
@@ -99,6 +99,9 @@ pub struct CePart {
     pub weather: Vec<CeWeatherLayer>,
     /// The scene's instance count (a mirror view draws every one).
     pub instance_count: u32,
+    /// The opaque environments as built (the mirror gate's probes read
+    /// their passes).
+    pub structure_materials: Vec<Arc<CeStructureMaterial>>,
     /// What was left out, and why.
     pub notes: Vec<String>,
     /// Wall time per step.
@@ -481,6 +484,7 @@ pub fn build_halo1_level_scene(level: &Level, source: &LevelSource, assembly: Ha
         details,
         weather,
         instance_count: part.scene.instances.len() as u32,
+        structure_materials: part.structure.clone(),
         notes,
         timings: timings.done(),
     };
@@ -806,6 +810,71 @@ mod tests {
                 // blend constant (red), so only whether fragments land shows.
                 ("dst × red, depth ALWAYS", PassState { blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4], depth_compare: always, ..mirror_pass_state() }),
             ];
+            // The draw itself: its triangles through the frame's matrix as
+            // the pass computes them (then the y turn), and the uniform rows
+            // its block carries beside the lightmap pass's of the same part.
+            {
+                use crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_STRIDE;
+                use crate::app::model_preview::next::scene::material::DrawContext;
+                let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                let found = scene.scene.instances.iter().enumerate().take(ce.structure_instances as usize).find_map(|(i, instance)| {
+                    let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+                    desc.parts.iter().position(|part| scene.scene.materials.get(part.material.0 as usize).is_some_and(|m| m.passes.pass(entry, VertexKind::World).is_some())).map(|p| (i as u32, instance.mesh, p as u32))
+                });
+                if let Some((instance, mesh, part_index)) = found {
+                    let desc = &scene.scene.meshes[mesh.0 as usize].desc;
+                    let part = &desc.parts[part_index as usize];
+                    let stride = desc.layout.stride as usize;
+                    let (mut inside, mut behind, mut front, mut back) = (0, 0, 0, 0);
+                    let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
+                    for (t, tri) in desc.indices.get(range).unwrap_or_default().chunks_exact(3).enumerate() {
+                        let clips: Vec<[f32; 4]> = tri.iter().map(|&v| view.clip([0, 1, 2].map(|k| float(&desc.vertices, v as usize * stride + 4 * k)))).collect();
+                        let ndc: Vec<[f32; 3]> = clips.iter().map(|c| [c[0] / c[3], -c[1] / c[3], c[2] / c[3]]).collect();
+                        if clips.iter().any(|c| c[3] <= 0.0) {
+                            behind += 1;
+                        }
+                        if ndc.iter().any(|n| n[0].abs() <= 1.0 && n[1].abs() <= 1.0 && (0.0..=1.0).contains(&n[2])) {
+                            inside += 1;
+                        }
+                        // Signed area in framebuffer axes (x right, y down).
+                        let area = (ndc[1][0] - ndc[0][0]) * (-(ndc[2][1] - ndc[0][1])) - (-(ndc[1][1] - ndc[0][1])) * (ndc[2][0] - ndc[0][0]);
+                        if area > 0.0 { front += 1 } else { back += 1 }
+                        if t < 3 {
+                            eprintln!("NOTE {name}: probe: triangle {t} clip {clips:?} ndc (turned) {ndc:?}");
+                        }
+                    }
+                    eprintln!(
+                        "NOTE {name}: probe: instance {instance} mesh {} part {part_index} (stride {stride}, structure records {}): {inside} triangles reach the viewport, {behind} have a vertex behind the eye, signed area + {front} / − {back}",
+                        mesh.0,
+                        desc.layout.stride == STRUCTURE_STRIDE
+                    );
+                    let pass_ref = scene.scene.materials[part.material.0 as usize].passes.pass(entry, VertexKind::World);
+                    if let Some(pass_ref) = pass_ref {
+                        let instances = [instance];
+                        let draw_context = DrawContext { stage: "mirror probe", view: &view, scene: &scene.scene, instance, instances: &instances, mesh, part: part_index, pass: &pass_ref };
+                        for material in &ce.structure_materials {
+                            let Some(mirror) = material.pass_probe(entry, &draw_context) else { continue };
+                            for (label, probe) in [("mirror", Some(mirror)), ("lightmap", material.pass_probe(LIGHTMAP, &draw_context))] {
+                                let Some((block, bytes, [vertex, pixel])) = probe else { continue };
+                                let members: Vec<String> = block.members.iter().map(|m| format!("{} @{} ×{} /{}", m.name, m.offset, m.count, m.stride)).collect();
+                                eprintln!("NOTE {name}: probe: {label} pass ({}): block {} bytes, written {} bytes, members {members:?}", material.shader, block.size, bytes.len());
+                                if let Some(c) = block.members.iter().find(|m| m.name == "c") {
+                                    for row in [0u32, 1, 2, 3, 4, 5, 10, 11, 12] {
+                                        let at = (c.offset + row * c.stride) as usize;
+                                        let values: Vec<f32> = (0..4).map(|k| float(&bytes, at + 4 * k)).collect();
+                                        eprintln!("NOTE {name}: probe: {label} c{row} = {values:?}");
+                                    }
+                                }
+                                let wanted = ["gl_Position", "invariant", "r0", "tc3", "T3", "layout(location"];
+                                for line in vertex.lines().filter(|l| wanted.iter().any(|w| l.contains(w))) {
+                                    eprintln!("NOTE {name}: probe: {label} vertex | {line}");
+                                }
+                                eprintln!("NOTE {name}: probe: {label} pixel GLSL:\n{pixel}");
+                            }
+                        }
+                    }
+                }
+            }
             // What the reflection lands on: the frame without the mirror
             // stages (a near-black floor hides a zero or NaN output).
             let count = (without.len() / 4).max(1) as f64;

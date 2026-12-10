@@ -461,6 +461,16 @@ impl CeStructureMaterial {
     fn of(&self, entry: EntryName) -> Option<&StructurePass> {
         self.passes.iter().find(|pass| pass.entry == entry)
     }
+
+    /// The pass of `entry`: its uniform layout, the block it writes for
+    /// `draw`, and its vertex and pixel GLSL (the mirror gate's probes).
+    pub fn pass_probe(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<(UniformBlock, Vec<u8>, [String; 2])> {
+        let pass = self.of(entry)?;
+        let text = |stage: &ShaderStage| match &stage.source {
+            StageSource::Glsl { source, .. } | StageSource::Wgsl(source) => source.to_string(),
+        };
+        Some((pass.linked.block.clone(), pass.block_for(draw), [text(&pass.linked.vertex), text(&pass.linked.pixel)]))
+    }
 }
 
 impl MaterialPasses for CeStructureMaterial {
