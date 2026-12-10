@@ -418,6 +418,8 @@ struct RegisterConstant {
     base: u32,
     array: bool,
     boolean: bool,
+    /// A single `float`/`half` in one register: read as its `.x`.
+    scalar: bool,
 }
 
 fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
@@ -445,7 +447,8 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
         };
         let base = constant.base;
         if !constant.array {
-            let _ = write!(out, "{REGISTER_ARRAY}[{base}]");
+            let swizzle = if constant.scalar && bytes.get(end) != Some(&b'.') { ".x" } else { "" };
+            let _ = write!(out, "{REGISTER_ARRAY}[{base}]{swizzle}");
             at = end;
             continue;
         }
@@ -763,7 +766,8 @@ pub(crate) fn translate_fx_for(
             if base as usize >= REGISTER_COUNT {
                 return Err(format!("Register c{base} of {name} is past the {REGISTER_COUNT} the preview binds"));
             }
-            registers.push(RegisterConstant { name: name.to_owned(), base, array, boolean });
+            let scalar = !array && matches!(kind, "float" | "half");
+            registers.push(RegisterConstant { name: name.to_owned(), base, array, boolean, scalar });
             continue;
         }
         let texture = [
@@ -982,9 +986,9 @@ mod tests {
     #[test]
     fn a_register_constant_lands_in_the_array_and_a_bool_compares() {
         let constants = [
-            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false },
-            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true },
-            RegisterConstant { name: "one".to_owned(), base: 16, array: false, boolean: false },
+            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false, scalar: false },
+            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true, scalar: false },
+            RegisterConstant { name: "one".to_owned(), base: 16, array: false, boolean: false, scalar: false },
         ];
         assert_eq!(rewrite_registers("table[6*(p)-3 + 0].x", &constants), "ce_registers[int(1 + (6*(p)-3 + 0))].x");
         assert_eq!(rewrite_registers("flags[1].y ? a : one.x", &constants), "(ce_registers[int(19 + (1))].y != 0.0) ? a : ce_registers[16].x");
@@ -995,8 +999,8 @@ mod tests {
     #[test]
     fn odd_register_shapes_are_rewritten_without_panicking() {
         let constants = [
-            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false },
-            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true },
+            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false, scalar: false },
+            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true, scalar: false },
         ];
         assert_eq!(
             rewrite_registers("table[flags[0]]", &constants),

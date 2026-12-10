@@ -374,7 +374,9 @@ fn split_assignments(statement: &str) -> Vec<&str> {
 
 /// The width of an assignment target: its swizzle, or its declared type.
 fn target_width(target: &str, widths: &HashMap<String, usize>) -> Option<usize> {
-    let target = target.trim();
+    // A compound assignment (`x *= v`) converts `v` to the target's width
+    // too: HLSL truncates `float3 *= float4`, which GLSL and WGSL refuse.
+    let target = target.trim().trim_end_matches(['*', '/', '+', '-']).trim_end();
     match target.split_once('.') {
         Some((_, swizzle)) if swizzle.bytes().all(|byte| b"rgbaxyzw".contains(&byte)) => {
             Some(swizzle.len())
@@ -434,4 +436,18 @@ pub(super) fn word_end(bytes: &[u8], start: usize) -> usize {
 pub(crate) fn float_literal(value: f32) -> String {
     let value = if value.is_nan() { 0.0 } else { value.clamp(f32::MIN, f32::MAX) };
     format!("{value:?}")
+}
+
+#[cfg(test)]
+mod compound_assignment_tests {
+    use super::*;
+
+    /// `x *= v` narrows `v` to the target's width, as HLSL truncates
+    /// `float3 *= float4` (CE's `env_lm_no_illumination.psh`).
+    #[test]
+    fn a_compound_assignment_converts_to_the_targets_width() {
+        let mut widths = HashMap::from([("final_color".to_owned(), 3usize)]);
+        assert_eq!(convert_assignments("final_color *= c0;", &mut widths), "final_color *= to3(c0);");
+        assert_eq!(convert_assignments("final_color.rg += v;", &mut widths), "final_color.rg += to2(v);");
+    }
 }

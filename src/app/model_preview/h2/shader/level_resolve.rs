@@ -1,0 +1,501 @@
+//! Halo 2 shaders resolved for a level (package LV-2): a structure part's or
+//! a level model's passes on the layers the level frame draws, with render
+//! layer 3's implementation chosen by the part's lightmap mode
+//! (`render_visible_section_get_lightmap_mode` M `0x6C2830`,
+//! `rasterizer_visible_section_build_rendered_geometry` M `0x9493D0`;
+//! 1-h2-level §2.4): 0 per-pixel, 1 per-vertex, 2 an object's own record,
+//! 3 default lighting. Every other layer draws implementation 0
+//! (`[inferred]`, as the engine's `render_primitive_halo2::implementation`).
+//!
+//! The world's lightmap passes (implementations 0 and 1) draw through vertex
+//! shaders the object preview never needed, `lightmap_perpixel_*` and
+//! `lightmap_pervertex_*`. Each has a `lightmap_dynamic_*` twin of the same
+//! suffix, and the kit's HLSL (`geometry classifications dx9[0]` and `[1]`,
+//! read for `_tex_detail` and `_tex_env`) shows the twins agree on every
+//! output but three:
+//!
+//! | Output | dynamic (objects) | per-pixel | per-vertex |
+//! |---|---|---|---|
+//! | `oT3` | direct light, tangent space | `secondary texcoord` (the lightmap UV) | `incident radiosity`, tangent space, unnormalised |
+//! | `oD0.xyz` | eye vector, tangent space | `c[6]` in tangent space ×½+½ | the same |
+//! | `oD1` | indirect light ×½+½ | normalised incident radiosity in tangent space ×½+½, `w` its length | `color`, `w` the incident length |
+//!
+//! So a world stage is its twin's GL stage (`Dx9VertexStage::source`, which
+//! the object preview draws and the gate checks) with those three outputs
+//! written last. `c[6]` is a per-view constant whose meaning was not read: in
+//! `lightmap_dynamic_tex_detail` `c[7]` is the eye and `c[6].w` the
+//! reflection scale; it is taken as the vector toward the viewer
+//! (`u_view_back`), which makes the combine's `2((N·L)(N·E) − ½ L·E)` the
+//! reflected light toward the eye `[inferred]`.
+//!
+//! What the level binds that the object preview does not: texture extern 11
+//! `LIGHTMAP` (recorded per pass, [`H2LevelPass::lightmap_slot`]), and an
+//! object's lighting record in place of the `LIGHTMAP object …` defaults
+//! (recorded per constant component, [`H2LevelPass::object_externs`];
+//! 2-h2-placed §2.1).
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use blam_tags::{TagFile, TagStruct};
+
+use super::template::{Dx9ParameterValue, Dx9Pass};
+use super::{prepare_draw_pass, resolve_h2_layer_passes};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, animation_function};
+use crate::app::model_preview::dx9::stage::Dx9VertexStage;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::materials::decode_image;
+use crate::core::shader_translate::SamplerKind;
+use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
+
+/// A part's lightmap mode: render layer 3's implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::app::model_preview) enum H2LightmapMode {
+    PerPixel,
+    PerVertex,
+    /// An object's own lighting record (`lightmap_dynamic_*`).
+    Dynamic,
+    /// No lightmap: the structure's NULL record, or the fallback.
+    Default,
+}
+
+impl H2LightmapMode {
+    /// From the engine's mode number (`SectionPartDraw::lightmap_mode`).
+    pub(in crate::app::model_preview) fn from_mode(mode: u8) -> Self {
+        match mode {
+            0 => Self::PerPixel,
+            1 => Self::PerVertex,
+            2 => Self::Dynamic,
+            _ => Self::Default,
+        }
+    }
+
+    /// The implementation it draws on layer 3.
+    pub(in crate::app::model_preview) fn implementation(self) -> usize {
+        match self {
+            Self::PerPixel => 0,
+            Self::PerVertex => 1,
+            Self::Dynamic => 2,
+            Self::Default => 3,
+        }
+    }
+}
+
+/// What a resolve is for: which layers it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::app::model_preview) enum H2LevelUse {
+    /// A cluster's or an instance's part: the opaque layers with the
+    /// lightmap layer at `Dx9Layer::Lightmap`, and the transparent layer.
+    Structure,
+    /// An object: the lightmap layer at `Dx9Layer::ObjectLightmap`.
+    Object,
+    /// A sky's part: render layer 15 alone (1-h2-level §4.3).
+    Sky,
+}
+
+impl H2LevelUse {
+    /// The layers drawn, in `render_scene`'s order.
+    pub(in crate::app::model_preview) fn layers(self) -> &'static [Dx9Layer] {
+        match self {
+            Self::Structure => &[
+                Dx9Layer::Texaccum,
+                Dx9Layer::LightAlbedo,
+                Dx9Layer::Lightmap,
+                Dx9Layer::Environment,
+                Dx9Layer::SelfIllumination,
+                Dx9Layer::Overlay,
+                Dx9Layer::Transparent,
+            ],
+            Self::Object => &[
+                Dx9Layer::Texaccum,
+                Dx9Layer::LightAlbedo,
+                Dx9Layer::ObjectLightmap,
+                Dx9Layer::Environment,
+                Dx9Layer::SelfIllumination,
+                Dx9Layer::Overlay,
+                Dx9Layer::Transparent,
+            ],
+            Self::Sky => &[Dx9Layer::Transparent],
+        }
+    }
+}
+
+/// One resolved pass of a level shader.
+#[derive(Clone)]
+pub(in crate::app::model_preview) struct H2LevelPass {
+    pub(in crate::app::model_preview) layer: Dx9Layer,
+    pub(in crate::app::model_preview) pass: Dx9DrawPass,
+    /// The texture stage bound to extern `LIGHTMAP` (extern 11).
+    pub(in crate::app::model_preview) lightmap_slot: Option<u32>,
+    /// Pixel constant components an object's lighting record fills:
+    /// register, component, the extern's name.
+    pub(in crate::app::model_preview) object_externs: Vec<(u32, usize, String)>,
+}
+
+/// A shader resolved for one use and lightmap mode.
+#[derive(Clone, Default)]
+pub(in crate::app::model_preview) struct H2LevelShader {
+    pub(in crate::app::model_preview) path: String,
+    /// In layer order, each layer's passes in template order. A layer whose
+    /// passes did not all prepare is left out whole (`dx9_material_ready`).
+    pub(in crate::app::model_preview) passes: Vec<H2LevelPass>,
+    pub(in crate::app::model_preview) specular_brightness: f32,
+    /// Layers left out, and why.
+    pub(in crate::app::model_preview) notes: Vec<String>,
+}
+
+/// The texture externs the level binds; any other draws its unit's
+/// placeholder (noted).
+const BOUND_EXTERNS: [&str; 10] = [
+    "GLOBAL vector-normalization",
+    "LIGHTMAP",
+    "GLOBAL target texaccum",
+    "GLOBAL active camo",
+    "GLOBAL water refraction",
+    "GLOBAL texture camera",
+    "FIRST-PERSON scope",
+    "SHADER active camo bump",
+    "LIGHT falloff",
+    "LIGHT gel",
+];
+
+/// The externs an object's lighting record fills (2-h2-placed §2.1).
+pub(in crate::app::model_preview) fn is_object_lighting_extern(name: &str) -> bool {
+    name.starts_with("LIGHTMAP object") || name == "GLOBAL lightmap shadow darkening"
+}
+
+/// Resolves level shaders, each (path, use, mode) once.
+pub(in crate::app::model_preview) struct H2LevelResolver {
+    reader: TagReader,
+    images: HashMap<(String, SamplerKind), Option<Arc<Image>>>,
+    shaders: HashMap<(String, H2LevelUse, H2LightmapMode), Arc<H2LevelShader>>,
+}
+
+impl H2LevelResolver {
+    pub(in crate::app::model_preview) fn new(source: &crate::core::source::TagSource) -> Self {
+        Self { reader: TagReader::new(source), images: HashMap::new(), shaders: HashMap::new() }
+    }
+
+    /// The reader, for a model load sharing its reads.
+    pub(in crate::app::model_preview) fn reader(&self) -> &TagReader {
+        &self.reader
+    }
+
+    /// `path` (a `shader` tag) resolved for `level_use` in `mode`.
+    pub(in crate::app::model_preview) fn shader(&mut self, path: &str, level_use: H2LevelUse, mode: H2LightmapMode) -> Arc<H2LevelShader> {
+        let key = (path.to_ascii_lowercase(), level_use, mode);
+        if let Some(known) = self.shaders.get(&key) {
+            return Arc::clone(known);
+        }
+        let resolved = Arc::new(match self.reader.load(path, "shader", *b"shad") {
+            Ok(tag) => self.resolve(path, &tag, level_use, mode),
+            Err(error) => H2LevelShader { path: path.to_owned(), notes: vec![format!("{path}: {error}")], ..H2LevelShader::default() },
+        });
+        self.shaders.insert(key, Arc::clone(&resolved));
+        resolved
+    }
+
+    fn resolve(&mut self, path: &str, shader: &TagFile, level_use: H2LevelUse, mode: H2LightmapMode) -> H2LevelShader {
+        let root = shader.root();
+        let mut out = H2LevelShader {
+            path: path.to_owned(),
+            specular_brightness: root.read_real("lightmap specular brightness").unwrap_or(1.0),
+            ..H2LevelShader::default()
+        };
+        let Some(kit) = self.reader.source.loose_root().map(std::path::Path::to_path_buf) else {
+            out.notes.push(format!("{path}: not a loose kit: no pixel shader sources"));
+            return out;
+        };
+        let template_path = root.read_tag_ref_path("template").filter(|p| !p.is_empty());
+        let template = template_path.as_deref().and_then(|t| self.reader.load(t, "shader_template", *b"stem").ok());
+        let scales = BitmapScales::read(root, template.as_ref().map(|t| t.root()));
+        let directory = kit.join("rasterizer").join("pixel_shaders_dx9");
+        let mut cases = HashMap::from(["specular", "lightmap"].map(|name| (format!("{name}_type"), root.read_int_any(&format!("{name} type")).unwrap_or(0) as i32)));
+        cases.insert("light_definition_specular_enabled".to_owned(), 1);
+        let specular = out.specular_brightness;
+        for &layer in level_use.layers() {
+            let implementation = match layer {
+                Dx9Layer::Lightmap | Dx9Layer::ObjectLightmap => mode.implementation(),
+                _ => 0,
+            };
+            let reader = &self.reader;
+            let load = |p: &str, extension: &str, group: &[u8; 4]| reader.load(p, extension, *group).ok();
+            let passes = match resolve_h2_layer_passes(shader, load, layer.tag_name(), implementation) {
+                Ok(passes) => passes,
+                Err(why) => {
+                    out.notes.push(format!("{path} {layer:?}: {why}"));
+                    continue;
+                }
+            };
+            let mut cases = cases.clone();
+            cases.insert("light_diffuse_contrast".to_owned(), layer.diffuse_contrast());
+            let mut prepared = Vec::with_capacity(passes.len());
+            let mut failure = None;
+            for pass in &passes {
+                match self.prepare(pass, layer, &directory, &cases, specular, &scales) {
+                    Ok(level_pass) => prepared.push(level_pass),
+                    Err(why) => {
+                        failure = Some(why);
+                        break;
+                    }
+                }
+            }
+            match failure {
+                Some(why) => out.notes.push(format!("{path} {layer:?}: {why}")),
+                None => out.passes.extend(prepared),
+            }
+        }
+        out
+    }
+
+    fn prepare(
+        &mut self,
+        pass: &Dx9Pass,
+        layer: Dx9Layer,
+        directory: &std::path::Path,
+        cases: &HashMap<String, i32>,
+        specular_brightness: f32,
+        scales: &BitmapScales,
+    ) -> Result<H2LevelPass, String> {
+        let file = directory.join(pass.pixel_shader_file());
+        let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let psh = String::from_utf8_lossy(&bytes).into_owned();
+        let vertex = world_lightmap_stage(&pass.vertex_shader).map(|(stage, source)| (stage, Arc::<str>::from(source)));
+        // The constants' bindings, read once more to learn which components
+        // an object's record fills (`prepare_draw_pass` keeps only values).
+        let options = PixelShaderOptions { cases: cases.clone(), alpha_test: pass.alpha_test };
+        let bindings = translate(&psh, PASS_GLSL_VERSION, &options)?.constants;
+        let mut object_externs = Vec::new();
+        for binding in &bindings {
+            let Some((_, Dx9ParameterValue::Extern(name))) = pass.parameters.iter().find(|(parameter, _)| *parameter == binding.source) else { continue };
+            if !is_object_lighting_extern(name) {
+                continue;
+            }
+            for component in binding.components.chars() {
+                let index = match component {
+                    'r' | 'x' => 0,
+                    'g' | 'y' => 1,
+                    'b' | 'z' => 2,
+                    _ => 3,
+                };
+                object_externs.push((binding.register, index, name.clone()));
+            }
+        }
+        let lightmap_slot = pass.textures.iter().position(|t| matches!(&t.value, Dx9ParameterValue::Extern(name) if name == "LIGHTMAP")).map(|i| i as u32);
+        if let Some(name) = pass.textures.iter().find_map(|t| match &t.value {
+            Dx9ParameterValue::Extern(name) if !BOUND_EXTERNS.contains(&name.as_str()) => Some(name.clone()),
+            _ => None,
+        }) {
+            return Err(format!("{}: texture extern {name} has no level source", pass.path));
+        }
+        let images = &mut self.images;
+        let reader = &self.reader;
+        let drawn = prepare_draw_pass(
+            pass,
+            &psh,
+            cases.clone(),
+            specular_brightness,
+            |p, kind| images.entry((p.to_owned(), kind)).or_insert_with(|| decode_image(reader, p, kind, 0).map(Arc::new)).clone(),
+            |name| scales.scale(name),
+            vertex,
+        )
+        .map_err(|error| format!("{}: {error}", pass.path))?;
+        Ok(H2LevelPass { layer, pass: drawn, lightmap_slot, object_externs })
+    }
+}
+
+/// Each parameter's tiling: the shader's animation over the template's
+/// default (`h2_bitmap_scale`'s rule in `resolve.rs`).
+struct BitmapScales {
+    /// The shader's own per-axis values, by parameter name.
+    authored: HashMap<String, [Option<f32>; 2]>,
+    /// The template's `bitmap scale`, by parameter name.
+    defaults: HashMap<String, f32>,
+}
+
+impl BitmapScales {
+    fn read(shader: TagStruct<'_>, template: Option<TagStruct<'_>>) -> Self {
+        let mut authored = HashMap::new();
+        if let Some(block) = shader.field("parameters").and_then(|f| f.as_block()) {
+            for parameter in block.iter() {
+                let Some(name) = parameter.read_string_id("name") else { continue };
+                if authored.contains_key(&name) {
+                    continue;
+                }
+                if let Some(axes) = scale_animation(&parameter) {
+                    authored.insert(name, axes);
+                }
+            }
+        }
+        let mut defaults = HashMap::new();
+        if let Some(categories) = template.and_then(|t| t.field("categories")).and_then(|f| f.as_block()) {
+            for category in categories.iter() {
+                let Some(block) = category.field("parameters").and_then(|f| f.as_block()) else { continue };
+                for parameter in block.iter() {
+                    if let Some(name) = parameter.read_string_id("name") {
+                        defaults.entry(name).or_insert_with(|| parameter.read_real("bitmap scale").unwrap_or(0.0));
+                    }
+                }
+            }
+        }
+        Self { authored, defaults }
+    }
+
+    fn scale(&self, name: &str) -> [f32; 2] {
+        let positive = |scale: f32| (scale.is_finite() && scale > 0.0).then_some(scale);
+        let inherited = self.defaults.get(name).copied().and_then(positive).unwrap_or(1.0);
+        match self.authored.get(name) {
+            Some([x, y]) => [x.and_then(positive).unwrap_or(inherited), y.and_then(positive).unwrap_or(inherited)],
+            None => [inherited, inherited],
+        }
+    }
+}
+
+/// A parameter's own tiling per axis from its animation properties, each
+/// function at rest (`h2_scale_animation`'s rule).
+fn scale_animation(parameter: &TagStruct<'_>) -> Option<[Option<f32>; 2]> {
+    let block = parameter.field("animation properties")?.as_block()?;
+    let value_of = |kind: &str| {
+        (0..block.len())
+            .filter_map(|index| block.element(index))
+            .find(|property| property.read_enum_option("type").as_deref() == Some(kind))
+            .and_then(|property| Some(animation_function(&property)?.evaluate(0.0, 0.0)))
+            .filter(|value| value.is_finite())
+    };
+    let uniform = value_of("bitmap scale uniform");
+    let axes = [value_of("bitmap scale x").or(uniform), value_of("bitmap scale y").or(uniform)];
+    axes.iter().any(Option::is_some).then_some(axes)
+}
+
+/// The attributes a world stage reads beyond the object vertex: the
+/// lightmap UV (`secondary texcoord`), the incident radiosity direction and
+/// the per-vertex bucket colour.
+pub(in crate::app::model_preview) const WORLD_ATTRIBUTES: [&str; 3] = ["a_lightmap_texcoord", "a_incident_radiosity", "a_lightmap_color"];
+
+/// Whether `vertex_shader` (a pass's reference) is a world lightmap stage,
+/// and which: per-vertex or per-pixel.
+fn world_lightmap_kind(vertex_shader: &str) -> Option<(bool, String)> {
+    let leaf = vertex_shader.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+    if let Some(rest) = leaf.strip_prefix("lightmap_perpixel") {
+        return Some((false, format!("lightmap_dynamic{rest}")));
+    }
+    leaf.strip_prefix("lightmap_pervertex").map(|rest| (true, format!("lightmap_dynamic{rest}")))
+}
+
+/// A world lightmap pass's stage (see the module doc): its dynamic twin's
+/// stage and GL text with the three world outputs written last; `None` for
+/// any other vertex shader.
+pub(in crate::app::model_preview) fn world_lightmap_stage(vertex_shader: &str) -> Option<(Dx9VertexStage, String)> {
+    let (per_vertex, twin) = world_lightmap_kind(vertex_shader)?;
+    let stage = Dx9VertexStage::from_path(&twin).filter(|stage| stage.is_lightmap()).unwrap_or(Dx9VertexStage::Lightmap);
+    Some((stage, world_stage_source(stage, per_vertex)))
+}
+
+/// `stage`'s GL text with the world outputs: per-pixel (`oT3` the lightmap
+/// UV, `oD1` the incident radiosity) or per-vertex (`oT3` the incident
+/// radiosity, `oD1` the bucket colour); `oD0` from `c[6]` either way.
+pub(in crate::app::model_preview) fn world_stage_source(stage: Dx9VertexStage, per_vertex: bool) -> String {
+    let text = stage.source(PASS_GLSL_VERSION);
+    let mut inputs = String::new();
+    for (name, ty) in WORLD_ATTRIBUTES.iter().zip(["vec2", "vec3", "vec3"]) {
+        let _ = writeln!(inputs, "in {ty} {name};");
+    }
+    let text = text.replacen("invariant gl_Position;", &format!("{inputs}invariant gl_Position;"), 1);
+    // Classification 0 reads the vertex frame as stored, classification 1
+    // through the node matrix (`skinned_pose` here, as the HLSL's `_XFORM`);
+    // neither normalises it, and the incident direction is never moved.
+    let world = if per_vertex {
+        "    vec3 world_eye = tangent_space(u_view_back, tangent, binormal, normal_in);
+    v_color0 = vec4(world_eye * 0.5 + 0.5, 1.0);
+    v_tc3 = vec4(tangent_space(a_incident_radiosity, tangent, binormal, normal_in), 1.0);
+    v_color1 = vec4(a_lightmap_color, length(a_incident_radiosity));
+"
+    } else {
+        "    vec3 world_eye = tangent_space(u_view_back, tangent, binormal, normal_in);
+    v_color0 = vec4(world_eye * 0.5 + 0.5, 1.0);
+    vec3 world_incident = tangent_space(a_incident_radiosity, tangent, binormal, normal_in);
+    float world_length = length(world_incident);
+    vec3 world_unit = world_length > 0.0 ? world_incident / world_length : vec3(0.0);
+    v_color1 = vec4(world_unit * 0.5 + 0.5, length(a_incident_radiosity));
+    v_tc3 = vec4(a_lightmap_texcoord, 1.0, 1.0);
+"
+    };
+    match text.rfind('}') {
+        Some(end) => format!("{}{world}{}", &text[..end], &text[end..]),
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Per-pixel and per-vertex stages take their twin's stage and write
+    /// their own outputs after it; any other vertex shader is not a world
+    /// stage (the control).
+    #[test]
+    fn world_stages_follow_their_dynamic_twin() {
+        let (stage, source) = world_lightmap_stage("rasterizer\\vertex_shaders_dx9\\lightmap_perpixel_tex_env").expect("a world stage");
+        assert_eq!(stage, Dx9VertexStage::LightmapEnv);
+        let twin = stage.source(PASS_GLSL_VERSION);
+        assert!(source.contains("v_tc3 = vec4(a_lightmap_texcoord, 1.0, 1.0);"));
+        assert!(source.find("v_tc3 = vec4(a_lightmap_texcoord").unwrap() > source.find("v_tc3.xyz = tangent_space(-u_light_direct").unwrap(), "written last");
+        assert!(source.contains("in vec2 a_lightmap_texcoord;") && !twin.contains("a_lightmap_texcoord"));
+        let (vertex_stage, per_vertex) = world_lightmap_stage("rasterizer\\vertex_shaders_dx9\\LIGHTMAP_PERVERTEX_TEX_DETAIL").unwrap();
+        assert_eq!(vertex_stage, Dx9VertexStage::Lightmap);
+        assert!(per_vertex.contains("v_color1 = vec4(a_lightmap_color, length(a_incident_radiosity));"));
+        assert!(!per_vertex.contains("v_tc3 = vec4(a_lightmap_texcoord"));
+        // `lightmap_pervertex` alone pairs with `lightmap_dynamic`.
+        assert_eq!(world_lightmap_stage("lightmap_pervertex").unwrap().0, Dx9VertexStage::LightmapTargetEye);
+        assert!(world_lightmap_stage("rasterizer\\vertex_shaders_dx9\\lightmap_dynamic_tex_detail").is_none());
+        assert!(world_lightmap_stage("transparent_generic_default").is_none());
+    }
+
+    #[test]
+    fn modes_choose_layer_three_implementations() {
+        assert_eq!([0, 1, 2, 3, 7].map(|m| H2LightmapMode::from_mode(m).implementation()), [0, 1, 2, 3, 3]);
+        assert!(H2LevelUse::Structure.layers().contains(&Dx9Layer::Lightmap) && !H2LevelUse::Structure.layers().contains(&Dx9Layer::ObjectLightmap));
+        assert!(H2LevelUse::Object.layers().contains(&Dx9Layer::ObjectLightmap));
+        assert_eq!(H2LevelUse::Sky.layers(), [Dx9Layer::Transparent]);
+        assert!(is_object_lighting_extern("LIGHTMAP object direct color") && !is_object_lighting_extern("LIGHTMAP"));
+    }
+
+    /// The kit's ascension structure shaders resolve: a per-pixel lightmap
+    /// pass carries its world stage and the `LIGHTMAP` stage; per-vertex
+    /// takes the per-vertex stage; default lighting draws the dynamic stage
+    /// with no lightmap texture (the control).
+    #[test]
+    fn kit_structure_shaders_resolve_per_mode() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        use crate::core::game::GameId;
+        let Some(source) = kit_source(GameId::Halo2) else {
+            eprintln!("kit_structure_shaders_resolve_per_mode: kit skipped (no Halo 2 kit)");
+            return;
+        };
+        let mut resolver = H2LevelResolver::new(&source);
+        // Ascension's sbsp materials 1, 3 and 4.
+        let alternatives = [
+            "scenarios\\shaders\\multi\\ascension\\ascension_cliff",
+            "scenarios\\shaders\\forerunner\\industrial\\metals\\panels_generic_ext",
+            "scenarios\\shaders\\forerunner\\industrial\\metals\\flat_dark_scratchy",
+        ];
+        let mut checked = 0;
+        for shader in alternatives {
+            let pixel = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+            let lightmap: Vec<&H2LevelPass> = pixel.passes.iter().filter(|p| p.layer == Dx9Layer::Lightmap).collect();
+            eprintln!("NOTE {shader}: {} passes, {} lightmap, notes {:?}", pixel.passes.len(), lightmap.len(), pixel.notes);
+            if lightmap.is_empty() {
+                continue;
+            }
+            checked += 1;
+            assert!(lightmap.iter().any(|p| p.pass.vertex_source.is_some() && p.lightmap_slot.is_some()), "{shader}: a per-pixel pass binds LIGHTMAP");
+            let vertex = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerVertex);
+            assert!(vertex.passes.iter().filter(|p| p.layer == Dx9Layer::Lightmap).all(|p| p.pass.vertex_source.as_deref().is_some_and(|s| s.contains("a_lightmap_color"))));
+            let fallback = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::Default);
+            assert!(fallback.passes.iter().filter(|p| p.layer == Dx9Layer::Lightmap).all(|p| p.pass.vertex_source.is_none() && p.lightmap_slot.is_none()));
+        }
+        assert!(checked > 0, "no shader of {alternatives:?} had a lightmap layer");
+    }
+}
