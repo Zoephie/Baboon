@@ -311,7 +311,16 @@ impl H2TranslatedMaterial {
     pub(in crate::app::model_preview) fn new(pass: &Dx9DrawPass, entry: EntryName, sort_layer: u8, usage: TranslatedUse, replace: &[(u32, MaterialTexture)]) -> Result<Self, String> {
         let source = pass.vertex_source.as_deref().ok_or("the pass has no translated vertex stage")?;
         let stages = link_translated(source, pass.fragment.glsl())?;
-        let (state, blend_constant) = h2_pass_state(pass, false);
+        let (mut state, blend_constant) = h2_pass_state(pass, false);
+        if matches!(usage, TranslatedUse::Water { .. }) {
+            // `render_water`, with render layer 6 empty (`sub_6CFC20(6)`, the
+            // level draws none of it `[inferred]`), first writes alpha 0 over
+            // the target (`rasterizer_clear_target(0x10, 0x00FFFFFF)`: a
+            // full-screen quad, alpha the only channel written). The water's
+            // custom blend, src × (1 − dst alpha) + dst × dst alpha (factors 9
+            // and 8), then reduces to its source alone: drawn unblended.
+            state.blend = [crate::app::model_preview::next::gpu::pipeline::BlendKey::NONE; 4];
+        }
         let pass_ref = PassRef { vertex: stages.vertex.id(), fragment: Some(stages.fragment.id()), layout: decorator_layout().id(), interface: Some(stages.interface.clone()), state };
         let mut textures = pass_textures(pass, &stages.interface);
         for (slot, texture) in replace {
