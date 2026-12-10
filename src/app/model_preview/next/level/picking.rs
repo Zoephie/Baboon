@@ -5,11 +5,13 @@
 //! first, both faces (the debug frame culls nothing). Each instance's mesh
 //! bounds, placed, reject it before its triangles are tried. The hit names
 //! the scene instance (and so its cluster or placed instance), its mesh and
-//! part, and the part's material.
+//! part, and the part's material (numbered as `LevelScene::material_base`
+//! numbers them, whatever the scene's own material list). Owned by B-6 this
+//! phase.
 
 use blam_sim::structures::structure_bsp_constants::ClusterReference;
 
-use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, vertex_position};
+use super::scene_build::{InstanceOrigin, LevelScene, MeshOrigin, mesh_vertex_position};
 use crate::app::model_preview::next::scene::MaterialId;
 use crate::app::model_preview::next::scene::bounds::{max_axis_scale, transform_point};
 
@@ -93,7 +95,7 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
             let start = part.index_start as usize;
             let end = (start + part.index_count as usize).min(desc.indices.len());
             for tri in desc.indices.get(start..end).unwrap_or(&[]).as_chunks::<3>().0 {
-                let corner = |k: usize| transform_point(&instance.transform, vertex_position(&desc.vertices, tri[k] as usize));
+                let corner = |k: usize| transform_point(&instance.transform, mesh_vertex_position(desc, tri[k] as usize));
                 let Some(distance) = ray_triangle(origin, direction, [corner(0), corner(1), corner(2)]) else { continue };
                 if best.is_some_and(|b| b.distance <= distance) {
                     continue;
@@ -104,7 +106,7 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
                     cluster: instance.cluster.map(|(bsp, cluster)| ClusterReference { bsp, cluster }),
                     mesh: scene.meshes.get(instance.mesh.0 as usize).copied().unwrap_or(MeshOrigin { bsp: 0, mesh: 0 }),
                     part: p as u16,
-                    material: part.material,
+                    material: scene.pick_material(part.material),
                     point: std::array::from_fn(|k| origin[k] + direction[k] * distance),
                     distance,
                 });
@@ -169,6 +171,7 @@ mod tests {
             material_base: Vec::new(),
             cluster_counts: Vec::new(),
             bucket_instances: Default::default(),
+            halo3: None,
         }
     }
 

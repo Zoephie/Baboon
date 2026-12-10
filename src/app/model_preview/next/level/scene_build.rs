@@ -43,7 +43,15 @@ use crate::app::model_preview::next::scene::{
     MeshId, MeshPart, PartKind, PickId, Scene, SortPoint, VertexLayout,
 };
 
-use super::debug_frame::material_colour;
+use super::debug_frame::{DebugColour, debug_frame, material_colour};
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::games::halo3::level_frame::{
+    Halo3BuildStats, Halo3LevelState, Halo3MaterialBuilder, Halo3Slot, LevelSource, MaterialAsk, base_layout,
+    halo3_frame, halo3_level_state, per_vertex_layout, vertex_records,
+};
+use crate::app::model_preview::next::games::halo3::lightmaps::Halo3Lighting;
+use blam_sim::scenario::scenario_level_assembly::Halo3LevelAssembly;
+use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::stages::plain::PlainMaterial;
 
@@ -83,6 +91,50 @@ pub struct LevelScene {
     /// The placed instances each cluster's instance buckets list (scene
     /// instance indices), for B-2's `RegionCluster::instances`.
     pub bucket_instances: HashMap<(BspIndex, u16), Vec<u32>>,
+    /// A Halo 3 level's game frame: its materials, state and stages. With
+    /// it, [`Self::scene`] holds the Halo 3 meshes and materials (which
+    /// answer the debug colourings too), in the same instance order.
+    pub halo3: Option<Halo3Part>,
+}
+
+/// What the Halo 3 frame adds to a level's scene.
+pub struct Halo3Part {
+    pub state: Arc<Halo3LevelState>,
+    /// Stages layers added, by slot.
+    pub stages: Vec<(Halo3Slot, StageDesc)>,
+    pub shaders: Vec<ShaderStage>,
+    /// Per scene material: its BSP and its index among the BSP's materials.
+    pub material_origin: Vec<(BspIndex, u16)>,
+    pub stats: Halo3BuildStats,
+    /// What did not read (tags, a lightmap block of the wrong size).
+    pub warnings: Vec<String>,
+}
+
+impl LevelScene {
+    /// The frame `colour` draws: the Halo 3 frame for a Halo 3 level in
+    /// [`DebugColour::Game`], else the debug frame in that colouring (a
+    /// level without a game frame shows flat colours for `Game`).
+    pub fn frame(&self, colour: DebugColour) -> FrameDesc {
+        match (&self.halo3, colour) {
+            (Some(halo3), DebugColour::Game) => {
+                let post = halo3.state.view().camera_fx.post_chain();
+                halo3_frame(&post, &halo3.stages, &halo3.shaders)
+            }
+            (_, colour) => debug_frame(colour),
+        }
+    }
+
+    /// The material a pick names, as [`Self::material_base`] numbers it
+    /// (the BSP's first material plus its own index): a Halo 3 scene keeps
+    /// a material per lighting, numbered otherwise.
+    pub fn pick_material(&self, material: MaterialId) -> MaterialId {
+        let Some(halo3) = &self.halo3 else { return material };
+        let Some(&(bsp, local)) = halo3.material_origin.get(material.0 as usize) else { return material };
+        self.material_base
+            .iter()
+            .find(|(b, _)| *b == bsp)
+            .map_or(material, |&(_, base)| MaterialId(base + u32::from(local)))
+    }
 }
 
 /// The vertex records of `mesh`.
@@ -107,7 +159,17 @@ pub fn vertex_bytes(mesh: &LevelMesh) -> Vec<u8> {
 
 /// Vertex `i`'s position in `vertices`, written by [`vertex_bytes`].
 pub fn vertex_position(vertices: &[u8], i: usize) -> [f32; 3] {
-    let at = i * LEVEL_VERTEX_STRIDE;
+    vertex_position_at(vertices, LEVEL_VERTEX_STRIDE, i)
+}
+
+/// Vertex `i`'s position in `desc`, whose layout starts each vertex with
+/// its position (the plain and the Halo 3 layouts both do).
+pub fn mesh_vertex_position(desc: &MeshDesc, i: usize) -> [f32; 3] {
+    vertex_position_at(&desc.vertices, desc.layout.stride.max(12) as usize, i)
+}
+
+fn vertex_position_at(vertices: &[u8], stride: usize, i: usize) -> [f32; 3] {
+    let at = i * stride;
     std::array::from_fn(|k| {
         let o = at + k * 4;
         vertices.get(o..o + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -279,7 +341,200 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
         }
     }
     scene.bounds = bounds;
-    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances }
+    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None }
+}
+
+/// The scene of `level`, with Halo 3's game frame when it is a Halo 3 level
+/// and `halo3` gives where its tags are and E-H's assembly of it.
+pub fn build_level_scene_with(level: &Level, halo3: Option<(&LevelSource, &Halo3LevelAssembly)>) -> LevelScene {
+    let mut scene = build_level_scene(level);
+    if let Some((source, assembly)) = halo3
+        && level.scenario.game == blam_tags::game::GameId::Halo3
+    {
+        dress_halo3(level, &mut scene, source, assembly);
+    }
+    scene
+}
+
+/// What a part of a Halo 3 mesh draws as: its material, its kind, its
+/// sorting point (`mesh_desc`'s rule, water surfaces left to the water
+/// layer: `render_cluster_mesh_part` skips them, 1-h3 §2.3).
+fn halo3_parts(mesh: &LevelMesh, mut material: impl FnMut(&blam_sim::geometry::geometry_definitions::LevelPart) -> u32) -> Vec<MeshPart> {
+    mesh.parts
+        .iter()
+        .filter(|part| part.part_type != GeometryPartType::LightmapOnly && !part.part_flags.is_water_surface)
+        .map(|part| MeshPart {
+            index_start: part.index_start,
+            index_count: part.index_count,
+            material: MaterialId(material(part)),
+            kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z] }),
+        })
+        .collect()
+}
+
+/// Replace `out`'s meshes and materials with Halo 3's, instance for
+/// instance: each cluster's parts lit as `cluster_part_lighting` decides,
+/// each placed instance as `instance_lighting` decides, with its own
+/// lightmap texcoords (per pixel) or lighting stream (per vertex) where it
+/// has them; instances lit alike share one mesh's GPU buffers.
+fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assembly: &Halo3LevelAssembly) {
+    use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, cluster_part_lighting, instance_lighting};
+    use crate::app::model_preview::next::scene::VertexKind;
+
+    let mut warnings = Vec::new();
+    let state = Arc::new(halo3_level_state(level, assembly, source, &mut warnings));
+    let mut builder = Halo3MaterialBuilder::new(&source.tag_source(), &source.definitions_root, Arc::clone(&state));
+    let game = level.scenario.game;
+    let mut meshes: Vec<MeshEntry> = Vec::new();
+    let mut mesh_origins: Vec<MeshOrigin> = Vec::new();
+    // The base records of each (BSP, mesh), shared by the meshes lit alike.
+    let mut shared: HashMap<(BspIndex, u16), (Arc<[u8]>, Arc<[u32]>)> = HashMap::new();
+    // A shared mesh per (BSP, mesh, lighting).
+    let mut shared_meshes: HashMap<(BspIndex, u16, Halo3Lighting), MeshId> = HashMap::new();
+    let base_of = |bsp: BspIndex| out.material_base.iter().find(|(b, _)| *b == bsp).map_or(0, |&(_, base)| base);
+    let mut instances = std::mem::take(&mut out.scene.instances);
+    for (i, instance) in instances.iter_mut().enumerate() {
+        let Some(origin) = out.origins.get(i).copied() else { continue };
+        let (bsp_index, mesh_index) = match origin {
+            InstanceOrigin::Cluster { bsp, cluster } => {
+                let Some(b) = level.bsps.iter().find(|b| b.index == bsp) else { continue };
+                let Some(mesh) = b.structure.clusters.get(usize::from(cluster)).and_then(|c| c.mesh) else { continue };
+                (bsp, mesh)
+            }
+            InstanceOrigin::Instance { bsp, index } => {
+                let Some(b) = level.bsps.iter().find(|b| b.index == bsp) else { continue };
+                let info = &b.structure.instances[usize::from(index)];
+                let definition = info.definition.and_then(|d| b.structure.definitions.get(usize::from(d)));
+                let Some(mesh) = definition.and_then(|d| d.mesh).or(info.mesh) else { continue };
+                (bsp, mesh)
+            }
+        };
+        let Some(loaded) = level.bsps.iter().find(|b| b.index == bsp_index) else { continue };
+        let Some(mesh) = loaded.geometry.meshes.get(usize::from(mesh_index)) else { continue };
+        let lightmap = loaded.lightmap.as_ref();
+        let bounds = out.scene.meshes.get(instance.mesh.0 as usize).map_or(Aabb::EMPTY, |m| m.desc.bounds);
+        let colour = |material: u16| material_colour(base_of(bsp_index) + u32::from(material));
+        let material_ref = |material: u16| loaded.structure.materials.get(usize::from(material));
+        let (vertices, indices) = shared
+            .entry((bsp_index, mesh_index))
+            .or_insert_with(|| (Arc::from(vertex_records(mesh, None, None)), Arc::from(mesh.indices.as_slice())))
+            .clone();
+        let push = |meshes: &mut Vec<MeshEntry>, origins: &mut Vec<MeshOrigin>, desc: MeshDesc| {
+            meshes.push(MeshEntry { desc });
+            origins.push(MeshOrigin { bsp: bsp_index, mesh: mesh_index });
+            MeshId(meshes.len() as u32 - 1)
+        };
+        match origin {
+            InstanceOrigin::Cluster { cluster, .. } => {
+                let record = lightmap.and_then(|l| l.clusters.get(usize::from(cluster)));
+                // The MCC-only per-vertex cluster branch: its block, sized to the mesh.
+                let per_vertex = record
+                    .filter(|r| r.kind == LightmapRecordKind::PerVertex)
+                    .and_then(|r| r.pervertex_block)
+                    .and_then(|b| lightmap?.per_vertex.get(usize::from(b)))
+                    .filter(|b| b.vertex_count() == mesh.vertices.len());
+                let parts = halo3_parts(mesh, |part| {
+                    let kind = cluster_part_lighting(game, lightmap, usize::from(cluster), part, material_ref(part.material));
+                    let mut lighting = Halo3Lighting::from_record(kind, None);
+                    if lighting == Halo3Lighting::PerVertex && per_vertex.is_none() {
+                        lighting = Halo3Lighting::Default;
+                    }
+                    builder.request(MaterialAsk {
+                        bsp: bsp_index,
+                        material: part.material,
+                        method: material_ref(part.material),
+                        lighting,
+                        vertex: VertexKind::World,
+                        per_vertex_layout: per_vertex.is_some(),
+                        colour: colour(part.material),
+                    })
+                });
+                let (layout, vertices) = match per_vertex {
+                    Some(block) => (per_vertex_layout(), Arc::from(vertex_records(mesh, None, Some((block, 0))))),
+                    None => (base_layout(), vertices),
+                };
+                instance.mesh = push(&mut meshes, &mut mesh_origins, MeshDesc { layout, vertices, indices, parts, streams: Vec::new(), bounds });
+                instance.lighting = match (per_vertex, lightmap) {
+                    (Some(_), _) => InstanceLighting::PerVertex { bsp: bsp_index, offset: 0 },
+                    (None, Some(_)) => InstanceLighting::PerPixel { bsp: bsp_index },
+                    (None, None) => InstanceLighting::None,
+                };
+            }
+            InstanceOrigin::Instance { index, .. } => {
+                let index = usize::from(index);
+                let record = lightmap.and_then(|l| l.instances.get(index));
+                // PRT streams are not uploaded yet: a PRT instance draws its
+                // probe with `static_sh` (`render_mesh_part_default` with no PRT).
+                let mut lighting = Halo3Lighting::from_record(instance_lighting(&loaded.structure, lightmap, index), None);
+                let mut per_vertex = None;
+                let mut uvs = None;
+                match lighting {
+                    Halo3Lighting::PerVertex => {
+                        per_vertex = record
+                            .and_then(|r| r.pervertex_block)
+                            .and_then(|b| lightmap?.per_vertex.get(usize::from(b)))
+                            .filter(|b| b.vertex_count() == mesh.vertices.len());
+                        if per_vertex.is_none() {
+                            warnings.push(format!("BSP {bsp_index} instance {index}: per-vertex block missing or of another size"));
+                            lighting = Halo3Lighting::Default;
+                        }
+                    }
+                    Halo3Lighting::PerPixel => {
+                        uvs = loaded.structure.instances[index]
+                            .lightmap_texcoord_block
+                            .and_then(|b| lightmap?.per_instance_uvs.get(usize::from(b)))
+                            .filter(|u| u.uvs.len() == mesh.vertices.len());
+                        if uvs.is_none() {
+                            lighting = Halo3Lighting::Default;
+                        }
+                    }
+                    _ => {}
+                }
+                let probe = record.and_then(|r| r.probe_block).and_then(|k| {
+                    let base = state.probe_bases.iter().find(|(b, _)| *b == bsp_index)?.1;
+                    Some(base + u32::from(k))
+                });
+                let parts = halo3_parts(mesh, |part| {
+                    builder.request(MaterialAsk {
+                        bsp: bsp_index,
+                        material: part.material,
+                        method: material_ref(part.material),
+                        lighting,
+                        vertex: VertexKind::Rigid,
+                        per_vertex_layout: per_vertex.is_some(),
+                        colour: colour(part.material),
+                    })
+                });
+                instance.mesh = match (per_vertex, uvs) {
+                    (Some(block), _) => {
+                        let vertices = Arc::from(vertex_records(mesh, None, Some((block, 0))));
+                        push(&mut meshes, &mut mesh_origins, MeshDesc { layout: per_vertex_layout(), vertices, indices, parts, streams: Vec::new(), bounds })
+                    }
+                    (None, Some(uvs)) => {
+                        let vertices = Arc::from(vertex_records(mesh, Some(&uvs.uvs), None));
+                        push(&mut meshes, &mut mesh_origins, MeshDesc { layout: base_layout(), vertices, indices, parts, streams: Vec::new(), bounds })
+                    }
+                    (None, None) => *shared_meshes.entry((bsp_index, mesh_index, lighting)).or_insert_with(|| {
+                        push(&mut meshes, &mut mesh_origins, MeshDesc { layout: base_layout(), vertices, indices, parts, streams: Vec::new(), bounds })
+                    }),
+                };
+                instance.lighting = match lighting {
+                    Halo3Lighting::PerPixel => InstanceLighting::PerPixel { bsp: bsp_index },
+                    Halo3Lighting::PerVertex => InstanceLighting::PerVertex { bsp: bsp_index, offset: 0 },
+                    Halo3Lighting::Probe | Halo3Lighting::Prt(_) => probe.map_or(InstanceLighting::None, InstanceLighting::Probe),
+                    Halo3Lighting::Default => InstanceLighting::None,
+                };
+            }
+        }
+    }
+    let material_origin = builder.origins();
+    let (materials, shaders, stats) = builder.finish();
+    out.scene.instances = instances;
+    out.scene.meshes = meshes;
+    out.meshes = mesh_origins;
+    out.scene.materials = materials;
+    out.halo3 = Some(Halo3Part { state, stages: Vec::new(), shaders, material_origin, stats, warnings });
 }
 
 /// The camera a level view starts with. Sapien's own initial camera is
@@ -339,7 +594,7 @@ pub fn world_point(instance: &Instance, p: [f32; 3]) -> [f32; 3] {
 /// A one-triangle mesh owned by `owner`, with one part of `material` and
 /// `part_type`, moved `offset` along x: for tests here and in picking.
 #[cfg(test)]
-pub(super) fn test_triangle(
+pub(crate) fn test_triangle(
     owner: blam_sim::geometry::geometry_definitions::MeshOwner,
     material: u16,
     offset: f32,

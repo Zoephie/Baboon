@@ -2,8 +2,9 @@
 //!
 //! A load reads the scenario's level through [`SourceProvider`] with
 //! `blam_sim::scenario::scenario_zone_state::level_load` (Sapien's initial
-//! selection, or the zone set or BSP picked), builds its scene, and sends
-//! both back. The panel polls the job each frame; the worker asks for a
+//! selection, or the zone set or BSP picked), builds its scene (a Halo 3
+//! level's with its game frame: materials resolved and their passes
+//! translated here, never on the UI thread), and sends both back. The panel polls the job each frame; the worker asks for a
 //! repaint when it is done, so nothing polls an idle panel.
 
 use std::path::PathBuf;
@@ -14,13 +15,15 @@ use std::time::{Duration, Instant};
 
 use blam_sim::objects::object_placement::CreationOptions;
 use blam_sim::scenario::scenario_zone_sets::BspSelection;
+use blam_sim::scenario::scenario_level_assembly::{AssemblyOptions, Halo3LevelAssembly, halo3_level_assembly_with};
 use blam_sim::scenario::scenario_zone_state::{Level, LevelError, level_load};
 use blam_tags::TagFile;
 use blam_tags::game::GameId;
 use eframe::egui;
 
 use super::provider::SourceProvider;
-use super::scene_build::{LevelScene, build_level_scene};
+use super::scene_build::{LevelScene, build_level_scene_with};
+use crate::app::model_preview::next::games::halo3::level_frame::LevelSource;
 
 /// What to load.
 #[derive(Clone)]
@@ -42,6 +45,9 @@ pub struct LoadedLevel {
     /// Unique per load: the GPU keeps the level's buffers by it.
     pub id: u64,
     pub level: Level,
+    /// A Halo 3 level's assembly (E-H): palettes, atmosphere, camera fx, and
+    /// what the placement and layer builders read.
+    pub assembly: Option<Halo3LevelAssembly>,
     pub scene: Arc<LevelScene>,
     pub selection: Option<BspSelection>,
     pub elapsed: Duration,
@@ -87,10 +93,19 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
     }
     let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
         .map_err(|error| describe_level_error(&error))?;
-    let scene = Arc::new(build_level_scene(&level));
+    // The game frame's assembly and materials are read and translated here,
+    // on the worker. The object lighting, decal and decorator builders wait
+    // for the layers that draw them (B-7, B-8).
+    let source = LevelSource { tags_root, game, definitions_root };
+    let assembly = (level.scenario.game == GameId::Halo3).then(|| {
+        let options = AssemblyOptions { object_lighting: false, decals: false, decorators: false, light_decorators: false, ..AssemblyOptions::default() };
+        halo3_level_assembly_with(&level, &mut provider, &options)
+    });
+    let scene = Arc::new(build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a))));
     Ok(Arc::new(LoadedLevel {
         id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
         level,
+        assembly,
         scene,
         selection,
         elapsed: started.elapsed(),
@@ -205,9 +220,23 @@ mod tests {
         all_clusters: bool,
         frame_nr: u64,
     ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        draw_as(gpu, resources, loaded, camera, all_clusters, frame_nr, DebugColour::Cluster)
+    }
+
+    /// [`draw`] in `colour` (`Game`: the level's game frame).
+    fn draw_as(
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        loaded: &Arc<LoadedLevel>,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        all_clusters: bool,
+        frame_nr: u64,
+        colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
+    ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
         use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
-        use crate::app::model_preview::next::level::debug_frame::{DebugColour, debug_frame, visible_level};
+        use crate::app::model_preview::next::level::debug_frame::visible_level;
         const SIZE: [u32; 2] = GATE_SIZE;
         let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
         let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all_clusters, &mut state);
@@ -218,7 +247,7 @@ mod tests {
             frame_nr,
             level: Some(LevelFrame {
                 scene: Arc::clone(&loaded.scene),
-                frame: debug_frame(DebugColour::Cluster),
+                frame: loaded.scene.frame(colour),
                 visible: visible.visible.clone(),
                 camera,
             }),
@@ -353,5 +382,138 @@ mod tests {
     #[test]
     fn high_charity_bsp0_level_gate() {
         level_gate(GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity", "BLAM_TEST_H2EK", None, true);
+    }
+
+    /// Guardian's level for the Halo 3 tests, or `None` (the kit is skipped).
+    fn guardian() -> Option<Arc<LoadedLevel>> {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return None;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\guardian\\guardian".to_owned(),
+            document: None,
+            selection: None,
+        };
+        Some(load_level(request).expect("guardian loads"))
+    }
+
+    /// B-6: guardian's scene carries the Halo 3 frame: its structure
+    /// materials resolved from the kit's render methods and their passes
+    /// translated, its lightmaps and probes in the state, and nearly every
+    /// structure part answering the frame's entries on its own vertices.
+    /// Prints the counts and the refusals.
+    #[test]
+    fn guardian_builds_its_halo3_frame() {
+        use crate::app::model_preview::next::games::halo3::level_frame::{ALBEDO, STATIC_LIGHTING, TRANSPARENT};
+        use crate::app::model_preview::next::scene::{PartKind, VertexKind};
+        use crate::app::model_preview::next::stages::executor::vertex_kind;
+        let Some(loaded) = guardian() else { return };
+        let scene = &loaded.scene;
+        let halo3 = scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
+        let state = &halo3.state;
+        println!(
+            "guardian halo3: {} materials, {} passes, {} refusals, {} shaders, {} lightmaps, {} probes, {} skies, atmosphere {}, {} camera fx palette entries, {} warnings; built in {:?}",
+            halo3.stats.materials,
+            halo3.stats.passes,
+            halo3.stats.failures.len(),
+            halo3.shaders.len(),
+            state.lightmaps.len(),
+            state.probes.len(),
+            state.skies.len(),
+            state.atmosphere.as_ref().map_or(0, |a| a.settings.len()),
+            state.camera_fx.palette.len(),
+            halo3.warnings.len(),
+            loaded.elapsed,
+        );
+        for failure in halo3.stats.failures.iter().take(20) {
+            println!("  REFUSED {failure}");
+        }
+        for warning in halo3.warnings.iter().take(10) {
+            println!("  WARNING {warning}");
+        }
+        assert!(halo3.stats.materials > 0 && halo3.stats.passes > 0);
+        assert_eq!(state.lightmaps.len(), loaded.level.bsps.len(), "guardian's one BSP is lightmapped (1-h3 §3.9)");
+        assert!(state.atmosphere.is_some(), "guardian names a sky_atm_parameters");
+        assert!(state.camera_fx.scenario.is_some(), "guardian names a camera_fx_settings");
+        // Every structure part: a pass for its stage's entry on its vertex
+        // type, reading the mesh's own layout.
+        let (mut parts, mut answered, mut mismatched) = (0usize, 0usize, 0usize);
+        for instance in &scene.scene.instances {
+            let mesh = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            let vertex = vertex_kind(instance.tags);
+            for part in &mesh.parts {
+                parts += 1;
+                let material = &scene.scene.materials[part.material.0 as usize].passes;
+                let entries = if part.kind == PartKind::Transparent { vec![TRANSPARENT] } else { vec![ALBEDO, STATIC_LIGHTING] };
+                let passes: Vec<_> = entries.iter().filter_map(|e| material.pass(*e, vertex)).collect();
+                if passes.len() == entries.len() {
+                    answered += 1;
+                }
+                mismatched += passes.iter().filter(|p| p.layout != mesh.layout.id()).count();
+            }
+        }
+        println!("guardian halo3: {answered} of {parts} parts answer every entry of their stages");
+        assert_eq!(mismatched, 0, "a pass must read its mesh's own layout");
+        assert!(answered * 10 >= parts * 9, "{answered} of {parts} parts drawn");
+        // The debug colourings still answer, on the same vertices.
+        let first = &scene.scene.instances[0];
+        let material = &scene.scene.materials[scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material.0 as usize].passes;
+        let plain = material.pass(crate::app::model_preview::next::stages::plain::CLUSTER, VertexKind::World).expect("the cluster colouring");
+        assert_eq!(plain.layout, scene.scene.meshes[first.mesh.0 as usize].desc.layout.id());
+        // A pick names the BSP's material as the plain scene numbered it.
+        let picked = scene.pick_material(scene.scene.meshes[first.mesh.0 as usize].desc.parts[0].material);
+        assert!(picked.0 < loaded.level.bsps[0].structure.materials.len() as u32 + 1, "{picked:?}");
+    }
+
+    /// B-6's frame gate: guardian drawn through the Halo 3 frame from its
+    /// starting camera: everything built, no pipeline failed, a lit
+    /// picture (not black, many colours), and not the debug picture (the
+    /// must-disagree case: the cluster colouring of the same view).
+    #[test]
+    fn guardian_draws_through_the_halo3_frame() {
+        use crate::app::model_preview::next::level::debug_frame::DebugColour;
+        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        let Some(loaded) = guardian() else { return };
+        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+            eprintln!("skip: no wgpu adapter");
+            return;
+        };
+        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let camera = starting_camera(&loaded.scene.scene);
+        let (game, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 1, DebugColour::Game);
+        let stats = resources.last_stats().cloned().unwrap_or_default();
+        println!(
+            "guardian halo3 frame ({}): {} stages, {} draws, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
+            gpu.adapter_key(),
+            stats.stages,
+            stats.draws,
+            stats.parts_without_pass,
+            stats.layout_mismatches,
+            stats.missing_textures,
+            stats.errors
+        );
+        let (debug, _) = draw_as(&gpu, &mut resources, &loaded, camera, true, 2, DebugColour::Cluster);
+        let mean = game.as_chunks::<4>().0.iter().map(|p| f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])).sum::<f32>()
+            / (game.len() / 4) as f32
+            / 765.0;
+        let differing = game.as_chunks::<4>().0.iter().zip(debug.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        println!("guardian halo3 frame: {} colours, mean {mean:.3}, {differing} px differ from the cluster colouring", distinct(&game));
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], game.clone()).map(|image| image.save(dir.join("level_guardian_halo3.png")));
+        }
+        assert!(stats.draws > 0, "the game frame drew nothing");
+        assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
+        assert_eq!(stats.layout_mismatches, 0);
+        assert!(distinct(&game) >= 32, "a flat picture ({} colours)", distinct(&game));
+        assert!(mean > 0.02, "a black picture (mean {mean})");
+        assert!(differing > game.len() / 4 / 10, "the game frame must not be the debug picture");
     }
 }

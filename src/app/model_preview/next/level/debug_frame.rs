@@ -25,11 +25,14 @@ use crate::app::model_preview::next::scene::{VisibilityRegionView, VisibleSet, c
 use crate::app::model_preview::next::stages::FrameDesc;
 use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
 
-/// How the debug frame colours what it draws.
+/// How the level view draws: the game's own frame, or a debug colouring.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum DebugColour {
-    /// A flat colour per part, by its material.
+    /// The game's frame (Halo 3: `games::halo3::level_frame`); a level with
+    /// none draws [`Self::FlatPart`].
     #[default]
+    Game,
+    /// A flat colour per part, by its material.
     FlatPart,
     /// A checker over the lightmap texcoords.
     LightmapChecker,
@@ -38,12 +41,13 @@ pub enum DebugColour {
 }
 
 impl DebugColour {
-    pub const ALL: [DebugColour; 3] = [DebugColour::FlatPart, DebugColour::LightmapChecker, DebugColour::Cluster];
+    pub const ALL: [DebugColour; 4] = [DebugColour::Game, DebugColour::FlatPart, DebugColour::LightmapChecker, DebugColour::Cluster];
 
-    /// B-2's plain colouring for it.
+    /// B-2's plain colouring for it (the game frame's stand-in where a
+    /// level has none: flat colours).
     pub fn plain(self) -> PlainColour {
         match self {
-            DebugColour::FlatPart => PlainColour::Material,
+            DebugColour::Game | DebugColour::FlatPart => PlainColour::Material,
             DebugColour::LightmapChecker => PlainColour::LightmapChecker,
             DebugColour::Cluster => PlainColour::Cluster,
         }
@@ -52,6 +56,7 @@ impl DebugColour {
     /// The name the panel shows.
     pub fn label(self) -> &'static str {
         match self {
+            DebugColour::Game => "Game shaders",
             DebugColour::FlatPart => "Flat colour per part",
             DebugColour::LightmapChecker => "Lightmap UV checker",
             DebugColour::Cluster => "Cluster colour",
@@ -60,6 +65,7 @@ impl DebugColour {
 }
 
 /// The level's debug frame for `colour`: B-2's plain frame, no wireframe.
+/// (The game frame needs the level: `LevelScene::frame`.)
 pub fn debug_frame(colour: DebugColour) -> FrameDesc {
     plain_frame(colour.plain(), false)
 }
@@ -152,6 +158,23 @@ pub fn visible_level(
     all_clusters: bool,
     state: &mut CameraClusterState,
 ) -> VisibleLevel {
+    let visible = walk_level(level, scene, camera, size, all_clusters, state);
+    // The game frame's per-view values follow the camera's cluster and the
+    // sky its clusters see.
+    if let Some(halo3) = &scene.halo3 {
+        halo3.state.update_view(level, visible.start, &visible.clusters);
+    }
+    visible
+}
+
+fn walk_level(
+    level: &Level,
+    scene: &LevelScene,
+    camera: &FreeCamera,
+    size: [u32; 2],
+    all_clusters: bool,
+    state: &mut CameraClusterState,
+) -> VisibleLevel {
     let view = camera.view(size);
     let start = starting_cluster(&level.collision, &level.portals, level.active, camera.position, state);
     if all_clusters {
@@ -207,8 +230,9 @@ mod tests {
     #[test]
     fn each_colouring_is_its_own_plain_entry() {
         let entries: std::collections::HashSet<&str> =
-            DebugColour::ALL.iter().map(|c| debug_frame(*c).stages[1].entry.0).collect();
+            DebugColour::ALL.iter().filter(|c| **c != DebugColour::Game).map(|c| debug_frame(*c).stages[1].entry.0).collect();
         assert_eq!(entries.len(), 3, "the three colourings must differ");
+        assert_eq!(debug_frame(DebugColour::Game).stages[1].entry, debug_frame(DebugColour::FlatPart).stages[1].entry, "without a level, the game frame stands in as flat colour");
         assert_eq!(debug_frame(DebugColour::Cluster).stages[0].name, "depth prepass");
         assert!(!debug_frame(DebugColour::FlatPart).stages.iter().any(|s| s.name == "wireframe"));
     }

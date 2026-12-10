@@ -20,7 +20,7 @@ use std::sync::Arc;
 use super::egui::{LevelFrame, SceneUniforms, ViewCallback, paint_callback};
 use crate::app::model_preview::next::camera::FreeCamera;
 use crate::app::model_preview::next::camera::free::FlyInput;
-use crate::app::model_preview::next::level::debug_frame::{DebugColour, debug_frame};
+use crate::app::model_preview::next::level::debug_frame::DebugColour;
 use crate::app::model_preview::next::level::scene_build::LevelScene;
 use crate::app::model_preview::next::scene::VisibleSet;
 use super::state::with_tab_state;
@@ -238,7 +238,7 @@ pub fn add_level_callback(
         // Unused while a level draws; kept valid for the synthetic pass.
         uniforms: OrbitCamera::default().uniforms(rect.width() / rect.height().max(1.0)),
         frame_nr: ui.ctx().cumulative_frame_nr(),
-        level: Some(LevelFrame { scene, frame: debug_frame(colour), visible, camera }),
+        level: Some(LevelFrame { frame: scene.frame(colour), scene, visible, camera }),
     };
     ui.painter().add(paint_callback(rect, call));
 }
