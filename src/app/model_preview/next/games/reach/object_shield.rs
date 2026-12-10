@@ -71,11 +71,11 @@ use crate::app::model_preview::reach::lighting::reach_frame_values;
 use crate::core::hlsl::emit::Stage;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, ValueType};
 
-/// The shield's mesh, drawn only by the shield's stage: Halo 4's shield bit
-/// (`halo4::object_shield::SHIELD_TAGS`, the central table's `H4_SHIELD`),
-/// the same meaning in another game's scene (every bit of `DrawableTags` is
-/// taken; see `notes-s2-re.md`).
-pub const REACH_SHIELD_TAGS: DrawableTags = DrawableTags(1 << 30);
+/// The shield's mesh, drawn only by the shield's stage: the central
+/// [`DrawableTags::SHIELD`], shared with Halo 4's
+/// (`halo4::object_shield::SHIELD_TAGS`), the same meaning in another
+/// game's scene.
+pub const REACH_SHIELD_TAGS: DrawableTags = DrawableTags::SHIELD;
 
 /// The shield's entry.
 pub const SHIELD: EntryName = EntryName("reach_object_shield");

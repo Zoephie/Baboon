@@ -57,13 +57,13 @@ use crate::app::model_preview::next::scene::{
 use crate::app::model_preview::renderer::{HIGHLIGHT_FILL_OPACITY, OVERLAY_FACE_OPACITY, background_is_dark, grid_line_color, grid_line_vertices};
 
 /// The model's visible batches.
-pub const PLAIN_MODEL: DrawableTags = DrawableTags(1 << 24);
+pub const PLAIN_MODEL: DrawableTags = DrawableTags::PLAIN_MODEL;
 /// The collision and physics batches drawn over the model.
-pub const PLAIN_OVERLAY: DrawableTags = DrawableTags(1 << 25);
+pub const PLAIN_OVERLAY: DrawableTags = DrawableTags::PLAIN_OVERLAY;
 /// The Material Editor's hovered material.
-pub const PLAIN_HIGHLIGHT: DrawableTags = DrawableTags(1 << 26);
+pub const PLAIN_HIGHLIGHT: DrawableTags = DrawableTags::PLAIN_HIGHLIGHT;
 /// The ground grid.
-pub const PLAIN_GRID: DrawableTags = DrawableTags(1 << 27);
+pub const PLAIN_GRID: DrawableTags = DrawableTags::PLAIN_GRID;
 
 /// The shared program's shaded draw (`draw_slot_batches`, `u_unlit` 0).
 pub const SHADED: EntryName = EntryName("plain_object_shaded");

@@ -72,7 +72,7 @@ use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, Uniform
 pub const SHIELD_IMPACT: usize = 61;
 
 /// The shield's mesh: drawn only by the shield stage.
-pub const SHIELD_TAGS: DrawableTags = DrawableTags(1 << 30);
+pub const SHIELD_TAGS: DrawableTags = DrawableTags::SHIELD;
 
 /// The shield's entry.
 pub const SHIELD: EntryName = EntryName("halo4_object_shield");
@@ -401,7 +401,7 @@ mod tests {
         assert!(stage.depth_read_only);
         assert_eq!((stage.targets.color.clone(), stage.targets.depth), (vec![TargetRef::Hdr], Some(TargetRef::Depth)));
         assert_eq!((stage.select.tags, stage.entry), (SHIELD_TAGS, SHIELD));
-        assert!(!DrawableTags::NAMED.contains(&SHIELD_TAGS));
+        assert_eq!(DrawableTags::NAMED.iter().filter(|t| t.intersects(SHIELD_TAGS)).count(), 1);
     }
 
     /// The depth fade reads the frame's depth by either name; a map is found

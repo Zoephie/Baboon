@@ -64,30 +64,72 @@ impl DrawableTags {
     pub const DECAL_LIT: DrawableTags = DrawableTags(1 << 7);
     /// Patchy fog's sheets, drawn in the transparents' sort (B-8).
     pub const PATCHY_FOG: DrawableTags = DrawableTags(1 << 8);
-    /// Halo 3's caster mirrors, drawn only by shadow-generate stages (B-7).
+    /// Caster mirrors, drawn only by shadow-generate stages (B-7). A rig bit.
     pub const SHADOW_CASTER: DrawableTags = DrawableTags(1 << 9);
-    /// Halo 3's shadow boxes, drawn only by shadow-apply stages (B-7).
+    /// Shadow boxes, drawn only by shadow-apply stages (B-7). A rig bit.
     pub const SHADOW_VOLUME: DrawableTags = DrawableTags(1 << 10);
-    /// Halo 3's expensive lights' volumes (B-7).
+    /// Expensive lights' volumes (B-7). A rig bit.
     pub const LIGHT_VOLUME: DrawableTags = DrawableTags(1 << 11);
-    /// Halo 3's flare quads (B-7).
+    /// Flare quads (B-7). A rig bit.
     pub const FLARE: DrawableTags = DrawableTags(1 << 12);
     /// Halo 3's bump-modulating post-albedo decals' second draw (B-8).
     /// It was `1 << 9` beside the caster mirrors' `1 << 9`, so the decal
     /// bump stage gathered every mirror; every bit is named here now.
     pub const DECAL_BUMP: DrawableTags = DrawableTags(1 << 13);
-    /// A full-screen quad a game's frame draws in its own stage (Halo 2's
-    /// fog, bloom and gamma passes: H2-B).
-    pub const SCREEN: DrawableTags = DrawableTags(1 << 20);
+    /// Halo 4's shadow apply boxes: only the apply stage selects it
+    /// (`games/halo4/shadows.rs`, with [`Self::SHADOW_VOLUME`]).
+    pub const H4_SHADOW_BOX: DrawableTags = DrawableTags(1 << 14);
+    /// Halo 4's object shadow mirrors: only the generate stage selects it
+    /// (`games/halo4/shadows.rs`, with [`Self::SHADOW_CASTER`]).
+    pub const H4_SHADOW_MIRROR: DrawableTags = DrawableTags(1 << 15);
     /// Particle quads (FX): effect scenery, weather and flock particles.
     pub const PARTICLES: DrawableTags = DrawableTags(1 << 16);
+    /// The plain look's model batches (`stages/plain_object.rs`).
+    pub const PLAIN_MODEL: DrawableTags = DrawableTags(1 << 17);
+    /// Halo CE's detail objects: drawn only by their own stage
+    /// (`games/halo_ce/detail_objects.rs`).
+    pub const CE_DETAIL_OBJECT: DrawableTags = DrawableTags(1 << 18);
+    /// The plain look's collision and physics batches drawn over the model.
+    pub const PLAIN_OVERLAY: DrawableTags = DrawableTags(1 << 19);
+    /// A full-screen quad a game's frame draws in its own stage (Halo 2's
+    /// fog, bloom and gamma passes: H2-B; Halo CE's fog screen).
+    pub const SCREEN: DrawableTags = DrawableTags(1 << 20);
+    /// Reach and Halo 4 imposters: only the imposter stage selects it
+    /// (`games/reach/imposters.rs`, with [`Self::SHADOW_VOLUME`]).
+    pub const IMPOSTER: DrawableTags = DrawableTags(1 << 21);
+    /// The plain look's hovered material (the Material Editor's highlight).
+    pub const PLAIN_HIGHLIGHT: DrawableTags = DrawableTags(1 << 22);
+    /// Halo 4's forward-lit duplicates: only the forward stage selects it
+    /// (`games/halo4/forward_lights.rs`, with [`Self::SHADOW_VOLUME`]).
+    pub const H4_FORWARD_LIGHT: DrawableTags = DrawableTags(1 << 23);
+    /// Halo 4's light shadow mirrors: only the light shadow generate stage
+    /// selects it (`games/halo4/light_shadows.rs`, with [`Self::SHADOW_CASTER`]).
+    pub const H4_LIGHT_SHADOW_MIRROR: DrawableTags = DrawableTags(1 << 24);
+    /// Halo 4 object view: the object lights' quad (`games/halo4/object_lights.rs`).
+    pub const H4_OBJECT_LIGHTS: DrawableTags = DrawableTags(1 << 25);
+    /// Halo 4 object view: the bloom curve quad (`games/halo4/object_bloom.rs`).
+    pub const H4_BLOOM_CURVE: DrawableTags = DrawableTags(1 << 26);
+    /// Halo 4 object view: the self shadow's depth mirror, drawn only by the
+    /// generate stage (`games/halo4/object_shadow.rs`). It was `1 << 27`
+    /// beside the plain grid's `1 << 27`.
+    pub const H4_SELF_SHADOW_MIRROR: DrawableTags = DrawableTags(1 << 27);
+    /// Halo 4 object view: the self shadow apply's quad.
+    pub const H4_SELF_SHADOW_APPLY: DrawableTags = DrawableTags(1 << 28);
+    /// Halo 4 object view: the camo's mirror of the object (`games/halo4/object_camo.rs`).
+    pub const H4_CAMO: DrawableTags = DrawableTags(1 << 29);
+    /// The object view's shield mesh: Halo 4's (`games/halo4/object_shield.rs`)
+    /// and Reach's (`games/reach/object_shield.rs`) share it.
+    pub const SHIELD: DrawableTags = DrawableTags(1 << 30);
+    /// The plain look's ground grid (`stages/plain_object.rs`).
+    pub const PLAIN_GRID: DrawableTags = DrawableTags(1 << 31);
     /// What a level's rig adds only for its own stages: never drawn by the
     /// frame's stages, never picked.
     pub const RIG: DrawableTags =
         Self::SHADOW_CASTER.union(Self::SHADOW_VOLUME).union(Self::LIGHT_VOLUME).union(Self::FLARE);
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
-    /// Every named bit, for the test that keeps them apart.
-    pub const NAMED: [DrawableTags; 16] = [
+    /// Every bit, named: the test keeps them apart, and every bit of the
+    /// `u32` is taken (a new tag widens `DrawableTags` to `u64` first).
+    pub const NAMED: [DrawableTags; 32] = [
         Self::STRUCTURE,
         Self::INSTANCE,
         Self::SKY,
@@ -102,8 +144,24 @@ impl DrawableTags {
         Self::LIGHT_VOLUME,
         Self::FLARE,
         Self::DECAL_BUMP,
-        Self::SCREEN,
+        Self::H4_SHADOW_BOX,
+        Self::H4_SHADOW_MIRROR,
         Self::PARTICLES,
+        Self::PLAIN_MODEL,
+        Self::CE_DETAIL_OBJECT,
+        Self::PLAIN_OVERLAY,
+        Self::SCREEN,
+        Self::IMPOSTER,
+        Self::PLAIN_HIGHLIGHT,
+        Self::H4_FORWARD_LIGHT,
+        Self::H4_LIGHT_SHADOW_MIRROR,
+        Self::H4_OBJECT_LIGHTS,
+        Self::H4_BLOOM_CURVE,
+        Self::H4_SELF_SHADOW_MIRROR,
+        Self::H4_SELF_SHADOW_APPLY,
+        Self::H4_CAMO,
+        Self::SHIELD,
+        Self::PLAIN_GRID,
     ];
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {
@@ -268,6 +326,8 @@ mod tests {
             assert_eq!(seen & tag.0, 0, "{tag:?} shares a bit");
             seen |= tag.0;
         }
+        assert_eq!(seen, u32::MAX, "every bit is named");
+        assert!(!DrawableTags::PLAIN_GRID.intersects(DrawableTags::H4_SELF_SHADOW_MIRROR), "the grid once drew the self shadow's mirror");
         assert!(!DrawableTags::RIG.intersects(DrawableTags::DECAL_BUMP.union(DrawableTags::OBJECT).union(DrawableTags::STRUCTURE)));
         assert!(DrawableTags::RIG.intersects(DrawableTags::FLARE));
     }

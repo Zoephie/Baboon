@@ -45,7 +45,7 @@ use crate::app::model_preview::next::scene::{DrawableTags, Instance, MeshDesc, M
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetRef, TargetSet};
 
 /// The camo's mirror of the object: drawn only by the camo stages.
-pub const CAMO_TAGS: DrawableTags = DrawableTags(1 << 29);
+pub const CAMO_TAGS: DrawableTags = DrawableTags::H4_CAMO;
 
 /// The copy of the picture the camo reads: the GL preview's `RGBA8`, read
 /// bilinear and clamped (its `camo_scene` texture's parameters).
@@ -194,7 +194,7 @@ mod tests {
         let based = H4ObjectCamo { draw: draw(true), ..camo };
         assert_eq!(based.stages().iter().map(|stage| stage.name).collect::<Vec<_>>(), ["halo4 camo copy", "halo4 camo"]);
         assert_eq!(camo_target().format, LDR_FORMAT);
-        assert!(!DrawableTags::NAMED.contains(&CAMO_TAGS), "a bit of its own");
+        assert_eq!(DrawableTags::NAMED.iter().filter(|t| t.intersects(CAMO_TAGS)).count(), 1, "a bit of its own");
     }
 
     /// The constants `draw_camo` sets: the factor and transform as drawn,

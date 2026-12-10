@@ -71,9 +71,9 @@ use crate::app::model_preview::next::stages::{ClearValues, PassFilter, Select, S
 use crate::core::shader_interface::texture_binding;
 
 /// The object's depth mirror: drawn only by the generate stage.
-pub const SELF_SHADOW_MIRROR: DrawableTags = DrawableTags(1 << 27);
+pub const SELF_SHADOW_MIRROR: DrawableTags = DrawableTags::H4_SELF_SHADOW_MIRROR;
 /// The apply's quad: drawn only by the apply stage.
-pub const SELF_SHADOW_APPLY_TAGS: DrawableTags = DrawableTags(1 << 28);
+pub const SELF_SHADOW_APPLY_TAGS: DrawableTags = DrawableTags::H4_SELF_SHADOW_APPLY;
 
 pub const SELF_SHADOW_GENERATE: EntryName = EntryName("halo4_self_shadow_generate");
 pub const SELF_SHADOW_APPLY: EntryName = EntryName("halo4_self_shadow_apply");

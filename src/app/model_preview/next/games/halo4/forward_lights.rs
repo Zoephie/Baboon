@@ -84,7 +84,7 @@ use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, StageView, TargetSet};
 
 /// The duplicates' own bit: only the forward stage selects it.
-pub const FORWARD_SELECT: DrawableTags = DrawableTags(1 << 23);
+pub const FORWARD_SELECT: DrawableTags = DrawableTags::H4_FORWARD_LIGHT;
 
 /// The duplicates' tags beyond their original's.
 pub const FORWARD_TAGS: DrawableTags = FORWARD_SELECT.union(DrawableTags::SHADOW_VOLUME);
@@ -588,6 +588,6 @@ mod tests {
         assert_eq!(spot_of(Some(&duplicate)), Some(1));
         assert_eq!(spot_of(Some(&original)), None);
         assert!(FORWARD_TAGS.intersects(DrawableTags::RIG), "duplicates are never culled into the frame's set");
-        assert!(!DrawableTags::NAMED.iter().any(|t| t.intersects(FORWARD_SELECT)), "the forward bit is no named bit");
+        assert_eq!(DrawableTags::NAMED.iter().filter(|t| t.intersects(FORWARD_SELECT)).count(), 1, "the forward bit is its own");
     }
 }

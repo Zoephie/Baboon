@@ -51,9 +51,8 @@ use crate::core::shader_translate::SamplerKind;
 
 /// The detail objects' pass.
 pub const DETAIL_OBJECTS: EntryName = EntryName("ce detail objects");
-/// Their instances' tag: drawn only by their own stage (bit 18 is free of
-/// every named tag and of FX's particles, bit 16).
-pub const DETAIL_TAG: DrawableTags = DrawableTags(1 << 18);
+/// Their instances' tag: drawn only by their own stage.
+pub const DETAIL_TAG: DrawableTags = DrawableTags::CE_DETAIL_OBJECT;
 /// The pick kind of a detail-object cell's instances.
 pub const DETAIL_PICK_KIND: u8 = 9;
 

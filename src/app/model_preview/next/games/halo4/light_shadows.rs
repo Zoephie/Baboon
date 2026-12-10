@@ -120,7 +120,7 @@ pub const MAX_TAPS: usize = 12;
 
 /// The mirrors' own bit (the generate stage selects it), with a rig bit so
 /// the frame's culling and picking skip them.
-pub const LIGHT_SHADOW_SELECT: DrawableTags = DrawableTags(1 << 24);
+pub const LIGHT_SHADOW_SELECT: DrawableTags = DrawableTags::H4_LIGHT_SHADOW_MIRROR;
 pub const LIGHT_SHADOW_TAGS: DrawableTags = LIGHT_SHADOW_SELECT.union(DrawableTags::SHADOW_CASTER);
 /// The generate pass's entry.
 pub const LIGHT_SHADOW_GENERATE: EntryName = EntryName("halo4_light_shadow_generate");

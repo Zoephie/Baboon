@@ -44,7 +44,7 @@ use crate::core::shader_interface::{
 pub const OBJECT_BLOOM: H4BloomSettings = H4BloomSettings { highlight: 0.05, inherent: 0.0, self_illum: 5.0, intensity: 3.0, colors: [[1.0; 3]; 3] };
 
 /// The curve quad: drawn only by [`curve_stage`].
-pub const BLOOM_CURVE_TAGS: DrawableTags = DrawableTags(1 << 26);
+pub const BLOOM_CURVE_TAGS: DrawableTags = DrawableTags::H4_BLOOM_CURVE;
 
 /// The curve quad's entry.
 pub const BLOOM_CURVE: EntryName = EntryName("halo4_object_bloom_curve");

@@ -48,9 +48,8 @@ use crate::core::shader_interface::{
     texture_binding,
 };
 
-/// The tag of the screen quad's instance. No named tag uses bit 20
-/// (`DrawableTags::NAMED`); the lead adds it there (notes-h2-b-halo2.md).
-pub const H2_SCREEN: DrawableTags = DrawableTags(1 << 20);
+/// The tag of the screen quad's instance ([`DrawableTags::SCREEN`]).
+pub const H2_SCREEN: DrawableTags = DrawableTags::SCREEN;
 
 /// Where the translator first puts textures and samplers, out of the way of
 /// `cb0` (binding 0), before [`remap`] moves them.

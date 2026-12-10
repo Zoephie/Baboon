@@ -58,7 +58,7 @@ use crate::core::shader_interface::WgpuInterface;
 use crate::core::source::TagSource;
 
 /// The object lights' quad: drawn only by [`lights_stage`].
-pub const OBJECT_LIGHTS: DrawableTags = DrawableTags(1 << 25);
+pub const OBJECT_LIGHTS: DrawableTags = DrawableTags::H4_OBJECT_LIGHTS;
 
 /// A (physically correct, technique) pair: the GL preview's
 /// `H4Features::light_passes` key.

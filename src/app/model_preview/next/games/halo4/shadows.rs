@@ -109,8 +109,8 @@ pub const BOX_DIAMETERS: f32 = 1.2;
 /// The mirrors' own bit (the generate stage selects it), and the apply
 /// boxes' (the apply stage selects it); each with a rig bit so the frame's
 /// culling and picking skip them.
-pub const MIRROR_SELECT: DrawableTags = DrawableTags(1 << 15);
-pub const VOLUME_SELECT: DrawableTags = DrawableTags(1 << 14);
+pub const MIRROR_SELECT: DrawableTags = DrawableTags::H4_SHADOW_MIRROR;
+pub const VOLUME_SELECT: DrawableTags = DrawableTags::H4_SHADOW_BOX;
 pub const MIRROR_TAGS: DrawableTags = MIRROR_SELECT.union(DrawableTags::SHADOW_CASTER);
 pub const VOLUME_TAGS: DrawableTags = VOLUME_SELECT.union(DrawableTags::SHADOW_VOLUME);
 /// The apply boxes' pick kind (four bits, 1..=15: the old 16 wrapped to 0,
@@ -1045,7 +1045,7 @@ mod tests {
         assert!(scene.instances[caster.mirrors[0] as usize].tags.intersects(MIRROR_SELECT));
         assert!(scene.instances[caster.volume as usize].tags.intersects(VOLUME_SELECT));
         assert!(MIRROR_TAGS.intersects(DrawableTags::RIG) && VOLUME_TAGS.intersects(DrawableTags::RIG));
-        assert!(!DrawableTags::NAMED.iter().any(|t| t.intersects(MIRROR_SELECT.union(VOLUME_SELECT))));
+        assert_eq!(DrawableTags::NAMED.iter().filter(|t| t.intersects(MIRROR_SELECT.union(VOLUME_SELECT))).count(), 2);
         shadows.set_base(4);
         let eye = crate::app::model_preview::next::camera::FreeCamera {
             position: blam_tags::math::RealPoint3d { x: -6.0, y: 0.0, z: 2.0 },

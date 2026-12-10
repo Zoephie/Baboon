@@ -86,9 +86,8 @@ use crate::core::source::TagSource;
 /// The imposter stage's entry.
 pub const IMPOSTER: EntryName = EntryName("reach_instance_imposter");
 
-/// What the imposter stage selects: a bit no other stage names
-/// (`DrawableTags` holds 0–13, 16, 18 and 20).
-pub const IMPOSTER_SELECT: DrawableTags = DrawableTags(1 << 21);
+/// What the imposter stage selects: a bit no other stage names.
+pub const IMPOSTER_SELECT: DrawableTags = DrawableTags::IMPOSTER;
 
 /// An imposter's tags: [`IMPOSTER_SELECT`] and a rig bit, so the frame's
 /// cull (`scene::cull`) and picking leave imposters to their own stage's
@@ -589,9 +588,7 @@ mod tests {
         assert_eq!(state.cull, CullKey::NONE);
         assert_eq!((state.write_mask[1], state.write_mask[2]), (wgpu::ColorWrites::ALL.bits() as u8, 0));
         assert!(IMPOSTER_TAGS.intersects(DrawableTags::RIG));
-        for named in DrawableTags::NAMED {
-            assert!(!IMPOSTER_SELECT.intersects(named), "{named:?} shares the imposter bit");
-        }
+        assert_eq!(DrawableTags::NAMED.iter().filter(|named| named.intersects(IMPOSTER_SELECT)).count(), 1, "the imposter bit is its own");
         assert!(!super::super::level_frame::LEVEL_TAGS.intersects(IMPOSTER_SELECT));
         let view = View::default();
         let stage = imposter_stage(&view, vec![(4, 0.5)]);

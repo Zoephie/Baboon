@@ -43,9 +43,8 @@ use crate::app::model_preview::next::scene::{MaterialId, Scene};
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use crate::app::model_preview::particles::ParticleCorner;
 
-/// The particles' drawable tag. (The lead may name it in `DrawableTags`;
-/// bit 16 is free of every named one today.)
-pub const PARTICLES: DrawableTags = DrawableTags(1 << 16);
+/// The particles' drawable tag ([`DrawableTags::PARTICLES`]).
+pub const PARTICLES: DrawableTags = DrawableTags::PARTICLES;
 
 /// The stage that draws the particles into `color`, tested against `depth`,
 /// which the soft fade reads (so the depth is attached read only), far to
