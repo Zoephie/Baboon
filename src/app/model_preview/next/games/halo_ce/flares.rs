@@ -42,24 +42,52 @@
 //!   depth tested `GE`; the game counts its pixels with a query and filters
 //!   the share into a history byte (`sub_83AD70`, not read). Here the share
 //!   is measured in the vertex stage: 8 × 8 taps of the square against the
-//!   depth buffer, the share of the on-screen taps that pass, unfiltered
-//!   (the history's steady state); a square wholly off screen draws nothing
-//!   (the game requires a counted test). `no occlusion test` takes 1. The
-//!   taps are G-FL's shared loop (`effects::flare_occlusion`); the gen3
-//!   games and Halo 2 divide by every tap (their expected count is the
-//!   unclipped area), this layer by the taps on screen, CE's count not
-//!   being read.
+//!   depth buffer through G-FL's shared loop (`effects::flare_occlusion`).
+//! - **Expected count** (G-CE3, read in MCC): the test (`sub_834B30` →
+//!   `rasterizer_widget_submit_occlusion_test` `0x862CB0`) projects the
+//!   square (`sub_863450`; none behind the eye: count 0), clamps its half
+//!   extents to at least a pixel, and returns its whole rectangle's area,
+//!   `(x₁ − x₀)(y₁ − y₀)` on floored pixel corners, **not clipped to the
+//!   window** (the hardware clips the drawn quad, so off-screen pixels never
+//!   pass). The history (`sub_83AD70`) takes `(count/2 + 255 · passed) /
+//!   count`, raising its byte by a quarter and lowering it by a half of the
+//!   gap a frame: its steady state is that share. So CE's rule is Halo 3's
+//!   and Halo 2's: passed taps over every tap (`flare_occlusion_visible`),
+//!   the off-screen part of a square counting as hidden, a square wholly
+//!   off screen drawing nothing. `no occlusion test` takes 1.
+//! - **Lights** (G-CE3, `lights_preprocess_scene` MCC `0x7FB590`, HCEX
+//!   `0x836F94E8`): every light datum in the rendered clusters (the `light`
+//!   attachments of objects, dynamic or not: `light_new` makes one for a
+//!   light with a lens flare or `dynamic`) whose definition has a `lens
+//!   flare` and whose colour this frame is not black submits one flare at
+//!   each instance of its attachment's marker (`object_get_marker_by_name`,
+//!   up to 8; no name is the object's origin, a name the model lacks
+//!   submits none): colour the light's (`rgb_colors_interpolate_and_scale`
+//!   of its bounds by its value and change colour), bytes `(int)(c · 255)`,
+//!   alpha `1 − camouflage` (1 at rest); value `(int)(v · 255)` of the
+//!   object's output its `primary scale` names (`sub_837F80`); scale the
+//!   marker's under the flare's `scale by marker` (`+48` bit 6), else 1.
+//!   A light black at rest (an output at 0 over black lower bounds) submits
+//!   nothing, as the game: lights off at rest stay off.
 //!
 //! The sun glow (`sub_850360`, for `sun` flares and occlusion radius 50,
-//! drawn after the flares) is `sun_glow`. Not done: first-person flares,
-//! and object and light attachment flares (they ride on attachments, which
-//! are not placed).
+//! drawn after the flares) is `sun_glow`. Not done: first-person flares (no
+//! first person in a level view: the held weapon's markers and the
+//! first-person depth range `0.967` of the window byte's top bit), lights
+//! made by effects (unattached, with a lifetime; the effect simulations do
+//! not hand their lights here), and the 128-light cap of
+//! `structure_visibility_find_objects` (every light flare in front of the
+//! eye is a candidate here; the occlusion taps hide what walls hide).
 
 use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1LevelAssembly, SKY_LIGHT_FLARE_DISTANCE};
 
-use super::materials::{image_texture, solid};
+use blam_sim::objects::object_attachments_halo1::Halo1Attachment;
+
+use super::dynamic_lights::{CeDynamicLight, CeLightLooks};
+use super::materials::{CeObjectFunctionState, image_texture, solid};
+use crate::app::model_preview::ce::markers::CeObjectMarkers;
 use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 use crate::app::model_preview::common::color::{RgbInterpolation, rgb_colors_interpolate};
@@ -73,7 +101,7 @@ use crate::app::model_preview::next::effects::flare_occlusion::flare_taps_wgsl;
 use crate::app::model_preview::next::games::reach::screen_fog::screen_quad_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
-use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
+use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, transform_point, transform_vector};
 use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::scene::mesh::{MeshDesc, MeshPart};
 use crate::app::model_preview::next::scene::{
@@ -183,6 +211,9 @@ pub struct CeFlareTag {
     /// Bit 0: draws the sun glow (`sun_glow`), as `occlusion radius` 50
     /// does.
     pub sun: bool,
+    /// Bit 6 (`+48 & 0x40`): a light's flare takes its marker's scale
+    /// (`lights_preprocess_scene`).
+    pub scale_by_marker: bool,
     pub rotation_function: CeCoronaRotation,
     /// +132: radians a whole turn (0 and 360 read as 2π, as the GL preview's
     /// reader takes the tool's postprocess).
@@ -263,6 +294,7 @@ pub fn read_ce_flare(reader: &TagReader, path: &str) -> Result<CeFlareTag, Strin
         no_occlusion_test: has_flag(root, "flags", "no occlusion test"),
         first_person_only: has_flag(root, "flags", "only render in first person"),
         sun: has_flag(root, "flags", "sun"),
+        scale_by_marker: has_flag(root, "flags", "scale by marker"),
         rotation_function,
         rotation_scale: match root.read_real("rotation function scale").unwrap_or(0.0) {
             scale if scale == 0.0 || scale == 360.0 => std::f32::consts::TAU,
@@ -281,6 +313,9 @@ pub enum FlarePlace {
     Sky { direction: [f32; 3] },
     /// A structure marker.
     Marker { position: [f32; 3], forward: [f32; 3] },
+    /// An object's light at one instance of its marker: `FlareTable::lights`
+    /// index `light` gives its colour, value and scale at the draw's time.
+    Light { position: [f32; 3], forward: [f32; 3], light: u32 },
 }
 
 /// One submitted flare (the 48-byte parameters).
@@ -304,7 +339,7 @@ impl FlareSource {
     pub fn at(&self, eye: [f32; 3]) -> ([f32; 3], [f32; 3]) {
         match self.place {
             FlarePlace::Sky { direction } => (std::array::from_fn(|k| eye[k] + direction[k] * SKY_LIGHT_FLARE_DISTANCE), direction.map(|c| -c)),
-            FlarePlace::Marker { position, forward } => (position, forward),
+            FlarePlace::Marker { position, forward } | FlarePlace::Light { position, forward, .. } => (position, forward),
         }
     }
 }
@@ -522,9 +557,9 @@ struct VsOut {
     @location(2) @interpolate(flat) tint: f32,
 };
 
-// The share of the square's on-screen taps the depth does not hide (the
-// square's depth at least the scene's: reversed depth, GE); -1 when no tap
-// is on screen.
+// The share of the square's taps the depth does not hide (the square's
+// depth at least the scene's: reversed depth, GE), an off-screen tap hidden;
+// -1 when the square is behind the eye (the game's count 0).
 fn occlusion_share() -> f32 {
     let p = draw.occlusion_square;
     if (p.w <= 0.0) {
@@ -535,15 +570,13 @@ fn occlusion_share() -> f32 {
         z = (z + 1.0) * 0.5;
     }
     // The shared taps (effects::flare_occlusion), 8 x 8, over the square's
-    // pixels; this layer keeps the share of the taps on screen.
+    // pixels, its half extents at least a pixel (0x862CB0); passed over
+    // every tap, as the game's expected count is the unclipped rectangle
+    // (off-screen taps hidden; a square wholly off screen gives 0).
     let size = vec2<f32>(textureDimensions(scene_depth));
     let centre = (p.xy / p.w + vec2<f32>(1.0)) * 0.5 * size;
-    let half = draw.square_extent.xy * 0.5 * size;
-    let taps = flare_occlusion_taps(centre, half, z, 8u);
-    if (taps.y <= 0.0) {
-        return -1.0;
-    }
-    return taps.x / taps.y;
+    let half = max(draw.square_extent.xy * 0.5 * size, vec2<f32>(1.0));
+    return flare_occlusion_visible(flare_occlusion_taps(centre, half, z, 8u));
 }
 
 @vertex
@@ -623,6 +656,94 @@ pub struct FlareTable {
     pub sources: Vec<FlareSource>,
     /// The scene instance of `sources[0]`.
     pub first_instance: u32,
+    /// The object lights `FlarePlace::Light` sources read.
+    pub(in crate::app::model_preview) lights: Vec<CeLightFlare>,
+}
+
+impl FlareTable {
+    /// `sources[index]` as submitted at scene time `time`: a light's colour,
+    /// value and scale read now (`CeLightFlare::submit`); the others as
+    /// placed.
+    pub fn source_at(&self, index: usize, time: f32) -> Option<FlareSource> {
+        let source = *self.sources.get(index)?;
+        let FlarePlace::Light { light, .. } = source.place else { return Some(source) };
+        let light = self.lights.get(light as usize)?;
+        let (color, value, scale) = light.submit(self.tags.get(source.tag)?, time);
+        Some(FlareSource { color, value, scale, ..source })
+    }
+}
+
+/// One instance of an object light's marker that submits a lens flare
+/// (`lights_preprocess_scene`, module doc): the light (its position and
+/// forward the marker's) and the marker's scale.
+#[derive(Debug, Clone)]
+pub(in crate::app::model_preview) struct CeLightFlare {
+    pub light: CeDynamicLight,
+    pub marker_scale: f32,
+}
+
+/// `(int)(c × 255)` as the submit packs a byte, read back over 255.
+fn byte(c: f32) -> f32 {
+    (c.clamp(0.0, 1.0) * 255.0).trunc() / 255.0
+}
+
+impl CeLightFlare {
+    /// What `lights_preprocess_scene` submits at `time` for flare `tag`:
+    /// colour `(r, g, b, a)` (alpha 0, nothing drawn, when the light is
+    /// black: the game skips it), value and scale.
+    pub fn submit(&self, tag: &CeFlareTag, time: f32) -> ([f32; 4], f32, f32) {
+        let rgb = self.light.color(time);
+        let alpha = if rgb == [0.0; 3] { 0.0 } else { 1.0 };
+        let scale = if tag.scale_by_marker { self.marker_scale } else { 1.0 };
+        ([byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), alpha], byte(self.light.value(time)), scale)
+    }
+}
+
+/// The lens flares the `light` attachments of object `object` submit,
+/// placed by its `transform` at its `markers` (`lights_preprocess_scene`,
+/// module doc): each attachment whose light CE-E read and has a `lens
+/// flare`, at every instance of its marker found (up to 8).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app::model_preview) fn ce_object_light_flares(
+    object: usize,
+    attachments: &[Halo1Attachment],
+    assembly: &Halo1LevelAssembly,
+    markers: &CeObjectMarkers,
+    transform: &[f32; 12],
+    change_colors: [[f32; 3]; 4],
+    functions: Option<&Arc<CeObjectFunctionState>>,
+    reader: &TagReader,
+    looks: &mut CeLightLooks,
+) -> Vec<CeLightFlare> {
+    /// `object_get_marker_by_name`'s array in `lights_preprocess_scene`.
+    const MOST_MARKERS: usize = 8;
+    let mut out = Vec::new();
+    for attachment in attachments.iter().filter(|a| a.tag.group == "light") {
+        let Some(definition) = assembly.lights.iter().find(|l| l.tag.path.eq_ignore_ascii_case(&attachment.tag.path)) else { continue };
+        if definition.lens_flare.as_ref().is_none_or(|flare| flare.path.is_empty()) {
+            continue;
+        }
+        for at in markers.get(&attachment.marker, MOST_MARKERS).found() {
+            out.push(CeLightFlare {
+                light: CeDynamicLight {
+                    object,
+                    definition: definition.clone(),
+                    look: looks.get(reader, &attachment.tag.path),
+                    position: transform_point(transform, at.position),
+                    forward: normalize(transform_vector(transform, at.axes[0])),
+                    up: normalize(transform_vector(transform, at.axes[2])),
+                    primary: attachment.primary_scale,
+                    change_color: attachment.change_color,
+                    change_colors,
+                    functions: functions.cloned(),
+                },
+                // A placed object has no scale of its own in Halo CE: the
+                // marker's world scale is its own.
+                marker_scale: at.scale,
+            });
+        }
+    }
+    out
 }
 
 /// One flare tag's material: a part per reflection.
@@ -671,9 +792,9 @@ pub fn flare_block(tag: &CeFlareTag, source: &FlareSource, part: usize, view: &V
 }
 
 impl CeFlareMaterial {
-    fn source(&self, instance: u32) -> Option<&FlareSource> {
+    fn source(&self, instance: u32, time: f32) -> Option<FlareSource> {
         let index = instance.checked_sub(self.table.first_instance)? as usize;
-        self.table.sources.get(index).filter(|source| source.tag == self.tag)
+        self.table.source_at(index, time).filter(|source| source.tag == self.tag)
     }
 }
 
@@ -713,8 +834,9 @@ impl MaterialPasses for CeFlareMaterial {
             return Vec::new();
         }
         let tag = &self.table.tags[self.tag];
-        match self.source(draw.instance) {
-            Some(source) => flare_block(tag, source, draw.part as usize, draw.view, draw.scene.constants.view.time),
+        let time = draw.scene.constants.view.time;
+        match self.source(draw.instance, time) {
+            Some(source) => flare_block(tag, &source, draw.part as usize, draw.view, time),
             None => vec![0u8; 112],
         }
     }
@@ -735,9 +857,10 @@ pub struct CeFlares {
 
 impl CeFlares {
     /// The instances a view draws: the sky lights of the sky the camera's
-    /// cluster sees, and every structure marker of the active BSPs in front
-    /// of the eye and inside its flare's far fade (the occlusion taps hide
-    /// what walls hide; the game submits only the rendered clusters').
+    /// cluster sees, and every structure marker of the active BSPs and
+    /// object light in front of the eye and inside its flare's far fade (the
+    /// occlusion taps hide what walls hide; the game submits only the
+    /// rendered clusters').
     pub fn visible(&self, view: &View, sky: Option<u16>) -> Vec<u32> {
         let Some(table) = &self.table else { return Vec::new() };
         let camera = FlareCamera::of(view);
@@ -747,7 +870,7 @@ impl CeFlares {
             .enumerate()
             .filter(|(_, source)| match source.place {
                 FlarePlace::Sky { .. } => source.sky.is_some() && source.sky == sky,
-                FlarePlace::Marker { position, .. } => {
+                FlarePlace::Marker { position, .. } | FlarePlace::Light { position, .. } => {
                     let depth = dot(sub(position, camera.eye), camera.forward);
                     let far = table.tags[source.tag].far_fade;
                     depth > 0.0 && (far == 0.0 || depth < far)
@@ -758,9 +881,10 @@ impl CeFlares {
     }
 }
 
-/// The flares of `assembly` placed into `scene`: one material and one mesh
-/// (a quad a reflection) per flare tag, one instance per source.
-pub fn ce_place_flares(reader: &TagReader, assembly: &Halo1LevelAssembly, scene: &mut Scene) -> CeFlares {
+/// The flares of `assembly` and of the objects' `lights` placed into
+/// `scene`: one material and one mesh (a quad a reflection) per flare tag,
+/// one instance per source.
+pub(in crate::app::model_preview) fn ce_place_flares(reader: &TagReader, assembly: &Halo1LevelAssembly, lights: Vec<CeLightFlare>, scene: &mut Scene) -> CeFlares {
     let mut out = CeFlares::default();
     let mut tags: Vec<CeFlareTag> = Vec::new();
     let mut by_path: std::collections::HashMap<String, Option<usize>> = std::collections::HashMap::new();
@@ -796,11 +920,25 @@ pub fn ce_place_flares(reader: &TagReader, assembly: &Halo1LevelAssembly, scene:
             sources.push(FlareSource { place: FlarePlace::Marker { position: marker.position, forward: marker.direction }, tag, color: [1.0; 4], value: 0.0, scale: 1.0, sky: None });
         }
     }
+    // The objects' lights (`lights_preprocess_scene`): colour, value and
+    // scale read at the draw's time (`FlareTable::source_at`).
+    let mut kept_lights = Vec::new();
+    for light in lights {
+        let Some(flare) = light.light.definition.lens_flare.as_ref() else { continue };
+        let Some(tag) = tag_of(&flare.path, &mut out.notes) else { continue };
+        let place = FlarePlace::Light { position: light.light.position, forward: light.light.forward, light: kept_lights.len() as u32 };
+        sources.push(FlareSource { place, tag, color: [1.0; 4], value: 0.0, scale: 1.0, sky: None });
+        kept_lights.push(light);
+    }
+    if !kept_lights.is_empty() {
+        let lit = kept_lights.iter().filter(|l| l.light.color(0.0) != [0.0; 3]).count();
+        out.notes.push(format!("lens flares: {} object light flares ({lit} lit at rest)", kept_lights.len()));
+    }
     if sources.is_empty() {
         return out;
     }
     let first = scene.instances.len() as u32;
-    let table = Arc::new(FlareTable { tags, sources, first_instance: first });
+    let table = Arc::new(FlareTable { tags, sources, first_instance: first, lights: kept_lights });
     let vertex = flare_stage_source("vs_flare");
     let fragment = flare_stage_source("fs_flare");
     let pass = PassRef { vertex: vertex.id(), fragment: Some(fragment.id()), layout: screen_quad_layout().id(), interface: None, state: flare_pass_state() };
@@ -832,7 +970,7 @@ pub fn ce_place_flares(reader: &TagReader, assembly: &Halo1LevelAssembly, scene:
     }
     for (i, source) in table.sources.iter().enumerate() {
         let mut transform = IDENTITY_TRANSFORM;
-        if let FlarePlace::Marker { position, .. } = source.place {
+        if let FlarePlace::Marker { position, .. } | FlarePlace::Light { position, .. } = source.place {
             transform[9..12].copy_from_slice(&position);
         }
         scene.instances.push(Instance {

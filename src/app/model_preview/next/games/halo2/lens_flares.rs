@@ -780,6 +780,29 @@ mod tests {
             instances: vec![place(0, wall_y, DrawableTags::ALL), place(1, 0.0, super::super::screen::H2_SCREEN)],
             ..Scene::default()
         };
+        // `harness::shot::shoot` takes a frame as settled when no pipeline
+        // is pending after its read-back, which the workers finish during:
+        // the first frame (drawn with every pipeline waiting) came back.
+        // Redraw until a frame draws with none waiting.
+        fn settled_shot(scene: &Scene, frame: &FrameDesc, view: &View) -> crate::app::model_preview::next::harness::shot::Shot {
+            use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+            let gpu = crate::app::model_preview::next::harness::device::gpu().expect("a windowless adapter");
+            let targets = crate::app::model_preview::next::gpu::SceneTargets::new(gpu, view.size);
+            let mut caches = ResourceCaches::new(gpu, Budget::UNLIMITED);
+            let visible = crate::app::model_preview::next::scene::cull(scene, view, None);
+            let mut last = None;
+            for _ in 0..16 {
+                let shot = crate::app::model_preview::next::harness::shot::shoot_into(gpu, &targets, |encoder| {
+                    crate::app::model_preview::next::stages::run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
+                });
+                if shot.stats.draws_waiting == 0 {
+                    return shot;
+                }
+                last = Some(shot);
+                caches.pipelines.wait_idle();
+            }
+            last.expect("a frame was drawn")
+        }
         let size = [128u32, 128];
         let view = FreeCamera { fov_y: 1.0, ..FreeCamera::default() }.view(size);
         // What the CPU expects: the sprite's corners on screen (pixels; the
@@ -807,8 +830,8 @@ mod tests {
         // pixels' margin), each run's stats and sample pixels printed.
         let changed = |wall_y: f32| {
             let s = scene(wall_y);
-            let on = crate::app::model_preview::next::harness::shot::shoot(&s, &frame(true), &view, size);
-            let off = crate::app::model_preview::next::harness::shot::shoot(&s, &frame(false), &view, size);
+            let on = settled_shot(&s, &frame(true), &view);
+            let off = settled_shot(&s, &frame(false), &view);
             for (name, shot) in [("with the flare", &on), ("without", &off)] {
                 let st = &shot.stats;
                 println!(

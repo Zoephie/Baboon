@@ -1334,9 +1334,17 @@ impl MaterialPasses for RippleMaterial {
         let globals = self.frame.setup.state.as_ref().map(|state| state.view()).unwrap_or_default();
         let seconds = draw.scene.constants.view.time;
         let values = self.values(draw.view, seconds);
-        Some(write_block(interface, |name| {
+        let mut block = write_block(interface, |name| {
             values.iter().find(|(known, _)| *known == name).map(|(_, v)| v.clone()).or_else(|| self.inner.member(name, draw.view, seconds, &globals))
-        }))
+        });
+        // `ripple_slope` reads no constant, so its block is empty; the
+        // executor still binds group 0 at the frame's uniform ring, which it
+        // makes only from pushed bytes, and a frame that pushed none records
+        // no draw at all (while counting it). One zero row keeps the draw.
+        if block.is_empty() {
+            block.resize(16, 0);
+        }
+        Some(block)
     }
 
     fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {

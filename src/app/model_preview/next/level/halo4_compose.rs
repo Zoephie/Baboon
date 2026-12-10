@@ -111,7 +111,7 @@ use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material};
 use crate::app::model_preview::h4::lighting::read_h4_color_grading;
-use crate::app::model_preview::h4::materials::resolve_h4_material;
+use crate::app::model_preview::h4::materials::{resolve_h4_material, resolve_h4_water_material};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::resolve_caches;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
@@ -446,12 +446,32 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
         let slot = built.entry((bsp, material)).or_insert_with(|| {
             stats.materials += 1;
             let reference = level.bsps.iter().find(|b| b.index == bsp).and_then(|b| b.structure.materials.get(usize::from(material)));
+            // (the resolve, whether its shader is volume fog)
             let resolved = reference.and_then(|reference| {
                 let tag = reader.load(&reference.path, "material", *b"mat ").map_err(|error| notes.push(format!("{}: {error}", reference.path))).ok()?;
-                let resolved = resolve_h4_material(&reader, &tag, &mut caches);
                 let shader = blam_tags::material::Material::from_tag(&tag).shader;
+                // `c_material_shader::TestShaderFlag(shader, 4)` (M
+                // `render_instance_part` 0x14088D060).
+                let volume_fog = !shader.is_empty()
+                    && reader
+                        .load(&shader, "material_shader", *b"mats")
+                        .is_ok_and(|tag| blam_tags::material::MaterialShader::from_tag(&tag).flags & blam_tags::material::shader_flags::IS_VOLUME_FOG != 0);
+                if volume_fog {
+                    // `explicit_shaders\effects\volume_fog` compiles entries
+                    // 28 and 29 alone: no object pass, so `resolve_h4_material`
+                    // leaves it out ("no object pass compiled"). Baked as the
+                    // water's (values and textures with no pass of its own).
+                    return match resolve_h4_water_material(&reader, &tag, &mut caches, Vec::new()) {
+                        Ok(gen3) => Some(((Arc::new(gen3), shader), true)),
+                        Err(why) => {
+                            notes.push(format!("{}: volume fog material not baked: {why}", reference.path));
+                            None
+                        }
+                    };
+                }
+                let resolved = resolve_h4_material(&reader, &tag, &mut caches);
                 match resolved.gen3 {
-                    Some(gen3) if !shader.is_empty() => Some((gen3, shader)),
+                    Some(gen3) if !shader.is_empty() => Some(((gen3, shader), false)),
                     _ => {
                         notes.push(format!("{}: {}", reference.path, resolved.error.unwrap_or_else(|| "not drawn".to_owned())));
                         None
@@ -461,14 +481,8 @@ pub fn dress_halo4(level: &Level, scene: &mut LevelScene, source: &LevelSource, 
             if resolved.is_none() {
                 stats.materials_failed += 1;
             }
-            // `c_material_shader::TestShaderFlag(shader, 4)` (M
-            // `render_instance_part` 0x14088D060).
-            let volume_fog = resolved.as_ref().is_some_and(|(_, shader)| {
-                reader
-                    .load(shader, "material_shader", *b"mats")
-                    .is_ok_and(|tag| blam_tags::material::MaterialShader::from_tag(&tag).flags & blam_tags::material::shader_flags::IS_VOLUME_FOG != 0)
-            });
-            Built { resolved, by_entry: HashMap::new(), volume_fog }
+            let volume_fog = resolved.as_ref().is_some_and(|(_, fog)| *fog);
+            Built { resolved: resolved.map(|(resolved, _)| resolved), by_entry: HashMap::new(), volume_fog }
         });
         let (gen3, shader) = slot.resolved.clone()?;
         if slot.volume_fog {

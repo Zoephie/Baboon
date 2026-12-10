@@ -40,7 +40,10 @@ pub fn shoot(scene: &Scene, frame: &FrameDesc, view: &View, size: [u32; 2]) -> S
         let drawn = shoot_into(gpu, &targets, |encoder| {
             run_frame(gpu, frame, scene, &visible, &mut caches, view, encoder, &targets)
         });
-        let settled = caches.pipelines.pending() == 0;
+        // Settled only when this frame drew with every pipeline ready: the
+        // workers can finish during the read-back, so `pending` alone may be
+        // 0 for a frame drawn with draws still waiting.
+        let settled = drawn.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
         shot = Some(drawn);
         if settled {
             break;

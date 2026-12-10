@@ -982,7 +982,13 @@ pub fn run_frame(
             pass.set_scissor_rect(x, y, w, h);
         }
         for draw in &draws[s] {
-            let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else { continue };
+            let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else {
+                // No uniform buffer was made (no draw pushed a block): the
+                // draw cannot bind its groups, so it is reported, not counted
+                // as drawn silently.
+                stats.error(format!("stage {}: a draw has no uniform group (its block is empty) and is skipped", stage.name));
+                continue;
+            };
             let wanted = draw.blend_constant.unwrap_or(stage_constant);
             if wanted != constant {
                 pass.set_blend_constant(colour(wanted));
@@ -994,7 +1000,10 @@ pub fn run_frame(
                 reference = wanted;
             }
             pass.set_pipeline(&draw.pipeline);
-            let Some(storage) = draw.storage.as_ref().or(groups.1.as_ref()) else { continue };
+            let Some(storage) = draw.storage.as_ref().or(groups.1.as_ref()) else {
+                stats.error(format!("stage {}: a draw has no storage group and is skipped", stage.name));
+                continue;
+            };
             pass.set_bind_group(UNIFORM_GROUP, &groups.0, &[draw.offset]);
             pass.set_bind_group(TEXTURE_GROUP, &draw.textures, &[]);
             pass.set_bind_group(STORAGE_GROUP, storage, &[]);
