@@ -73,7 +73,16 @@ pub(in crate::app) fn draw_model_preview_panel(
     // Under wgpu the new renderer's panel, before any GL load or viewport.
     #[cfg(feature = "wgpu-preview")]
     if crate::app::model_preview::next::host::active(ui.ctx()) {
-        return crate::app::model_preview::next::host::draw_panel(ui, &entry.key, entry.group_tag, names.name_for(entry.group_tag));
+        return crate::app::model_preview::next::host::draw_panel(ui, &crate::app::model_preview::next::host::panel::PanelTag {
+            key: &entry.key,
+            display_path: &entry.display_path,
+            group_tag: entry.group_tag,
+            group_name: names.name_for(entry.group_tag),
+            game: source_game,
+            tag,
+            tags_root: edit.tags_root,
+            definitions_root: edit.definitions_root,
+        });
     }
 
     let supports_textures = model_preview_supports_textures(source_game);

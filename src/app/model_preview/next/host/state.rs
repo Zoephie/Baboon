@@ -41,7 +41,7 @@ pub struct Host {
 }
 
 fn host_id() -> egui::Id {
-    egui::Id::new("scenario-preview-next-host")
+    egui::Id::unique("scenario-preview-next-host")
 }
 
 /// Install the renderer from egui's wgpu render state (`None` under glow).
@@ -75,7 +75,7 @@ pub fn with_tab_state<T, R>(ctx: &egui::Context, tag_key: &str, f: impl FnOnce(&
 where
     T: Clone + Default + Send + Sync + 'static,
 {
-    let id = egui::Id::new(("scenario-preview-next-tab", std::any::type_name::<T>(), tag_key));
+    let id = egui::Id::unique(("scenario-preview-next-tab", std::any::type_name::<T>(), tag_key));
     ctx.data_mut(|data| f(data.get_temp_mut_or_default::<T>(id)))
 }
 

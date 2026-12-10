@@ -1,1 +1,357 @@
 //! The level load job, on a worker. Owned by B-4 (stage 2).
+//!
+//! A load reads the scenario's level through [`SourceProvider`] with
+//! `blam_sim::scenario::scenario_zone_state::level_load` (Sapien's initial
+//! selection, or the zone set or BSP picked), builds its scene, and sends
+//! both back. The panel polls the job each frame; the worker asks for a
+//! repaint when it is done, so nothing polls an idle panel.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use blam_sim::objects::object_placement::CreationOptions;
+use blam_sim::scenario::scenario_zone_sets::BspSelection;
+use blam_sim::scenario::scenario_zone_state::{Level, LevelError, level_load};
+use blam_tags::TagFile;
+use blam_tags::game::GameId;
+use eframe::egui;
+
+use super::provider::SourceProvider;
+use super::scene_build::{LevelScene, build_level_scene};
+
+/// What to load.
+#[derive(Clone)]
+pub struct LevelRequest {
+    /// The kit's tags folder.
+    pub tags_root: PathBuf,
+    pub game: GameId,
+    pub definitions_root: PathBuf,
+    /// The scenario's tag path, `\`-separated, without its extension.
+    pub scenario: String,
+    /// The editor's copy of the scenario, unsaved edits and all.
+    pub document: Option<TagFile>,
+    /// `None`: Sapien's initial selection.
+    pub selection: Option<BspSelection>,
+}
+
+/// A loaded level and its scene.
+pub struct LoadedLevel {
+    /// Unique per load: the GPU keeps the level's buffers by it.
+    pub id: u64,
+    pub level: Level,
+    pub scene: Arc<LevelScene>,
+    pub selection: Option<BspSelection>,
+    pub elapsed: Duration,
+    /// Tags read, in order.
+    pub reads: Vec<String>,
+}
+
+/// What a load sends back.
+pub type LevelLoadResult = Result<Arc<LoadedLevel>, String>;
+
+/// A load in flight.
+pub struct LevelJob {
+    rx: Mutex<Receiver<LevelLoadResult>>,
+    pub selection: Option<BspSelection>,
+}
+
+impl LevelJob {
+    /// The load's result, once it has come.
+    pub fn poll(&self) -> Option<LevelLoadResult> {
+        let rx = self.rx.lock().ok()?;
+        match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the level load ended without a result".to_owned())),
+        }
+    }
+}
+
+static NEXT_LEVEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Why a level didn't load, for the panel.
+pub fn describe_level_error(error: &LevelError) -> String {
+    format!("{error:?}")
+}
+
+/// Load `request` now, on this thread.
+pub fn load_level(request: LevelRequest) -> LevelLoadResult {
+    let started = Instant::now();
+    let LevelRequest { tags_root, game, definitions_root, scenario, document, selection } = request;
+    let mut provider = SourceProvider::loose(&tags_root, game, &definitions_root);
+    if let Some(document) = document {
+        provider = provider.with_document("scenario", &scenario, document);
+    }
+    let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
+        .map_err(|error| describe_level_error(&error))?;
+    let scene = Arc::new(build_level_scene(&level));
+    Ok(Arc::new(LoadedLevel {
+        id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
+        level,
+        scene,
+        selection,
+        elapsed: started.elapsed(),
+        reads: std::mem::take(&mut provider.reads),
+    }))
+}
+
+/// Start loading `request` on a worker; the worker repaints `ctx` when done.
+pub fn load_level_job(ctx: &egui::Context, request: LevelRequest) -> LevelJob {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let selection = request.selection;
+    crate::app::shell::spawn_worker(
+        &tx,
+        ctx,
+        move || load_level(request),
+        |panic| Err(format!("the level load panicked: {panic}")),
+    );
+    LevelJob { rx: Mutex::new(rx), selection }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Guardian's level (Halo 3, Sapien's initial selection) loads from the
+    /// kit and its scene names every mesh and instance it placed.
+    #[test]
+    fn guardian_loads_into_a_scene() {
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join("levels/multi/guardian/guardian.scenario");
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let request = LevelRequest {
+            tags_root: tags,
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\guardian\\guardian".to_owned(),
+            document: None,
+            selection: None,
+        };
+        let loaded = load_level(request).expect("guardian loads");
+        let scene = &loaded.scene;
+        println!(
+            "guardian: {} bsps, {} meshes, {} instances, {} tags read, {:?}",
+            loaded.level.bsps.len(),
+            scene.scene.meshes.len(),
+            scene.scene.instances.len(),
+            loaded.reads.len(),
+            loaded.elapsed
+        );
+        assert!(!loaded.level.bsps.is_empty());
+        assert_eq!(scene.meshes.len(), scene.scene.meshes.len());
+        assert_eq!(scene.origins.len(), scene.scene.instances.len());
+        assert!(scene.scene.instances.iter().any(|i| i.cluster.is_some()));
+        assert!(!scene.scene.bounds.is_empty());
+        // A scenario that is not there fails, rather than loading nothing.
+        let missing = LevelRequest {
+            tags_root: crate::core::test_kits::kit_tags(GameId::Halo3),
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: "levels\\multi\\guardian\\no_such_level".to_owned(),
+            document: None,
+            selection: None,
+        };
+        assert!(load_level(missing).is_err());
+    }
+
+    /// The LDR target of `view` in `resources`, read back unpadded.
+    fn read_ldr(gpu: &crate::app::model_preview::next::gpu::Gpu, resources: &crate::app::model_preview::next::host::egui::ViewportResources, view: u64) -> Vec<u8> {
+        let targets = resources.targets(view).expect("the view's targets");
+        let [width, height] = targets.size;
+        let row = width * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("level gate read-back"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level gate") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &targets.ldr.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("the read-back maps"));
+        gpu.wait_idle();
+        let mapped = buffer.slice(..).get_mapped_range().expect("the read-back's bytes");
+        let mut pixels = Vec::with_capacity((row * height) as usize);
+        for y in 0..height as usize {
+            let start = y * padded as usize;
+            pixels.extend_from_slice(&mapped[start..start + row as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        pixels
+    }
+
+    /// `loaded` drawn from `camera` through the route A callback's own
+    /// prepare (the host's targets and B-2's `run_frame`), as LDR.
+    fn draw(
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        loaded: &Arc<LoadedLevel>,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        all_clusters: bool,
+        frame_nr: u64,
+    ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
+        use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback};
+        use crate::app::model_preview::next::host::viewport::OrbitCamera;
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, debug_frame, visible_level};
+        const SIZE: [u32; 2] = GATE_SIZE;
+        let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all_clusters, &mut state);
+        let call = ViewCallback {
+            view: 1,
+            size_px: SIZE,
+            uniforms: OrbitCamera::default().uniforms(1.6),
+            frame_nr,
+            level: Some(LevelFrame {
+                scene: Arc::clone(&loaded.scene),
+                frame: debug_frame(DebugColour::Cluster),
+                visible: visible.visible.clone(),
+                camera,
+            }),
+        };
+        // Pipelines build on workers, and a frame drawn while one builds
+        // leaves its draws out: draw until a frame drew everything.
+        let started = Instant::now();
+        loop {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("level gate") });
+            resources.prepare(&call, &mut encoder);
+            gpu.queue.submit(std::iter::once(encoder.finish()));
+            gpu.wait_idle();
+            if resources.level_settled() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(120), "pipelines never settled: {:?}", resources.last_stats());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stats = resources.last_stats().cloned().unwrap_or_default();
+        println!(
+            "  frame: {} survive cull and fade, {} draws, {} instances drawn, {} triangles, {} waiting, {} failed",
+            visible.visible.instances.len(),
+            stats.draws,
+            stats.instances,
+            stats.triangles,
+            stats.draws_waiting,
+            stats.pipelines_failed
+        );
+        assert!(resources.failure().is_none(), "{:?}", resources.failure());
+        assert!(resources.level_failure().is_none(), "{:?}", resources.level_failure());
+        (read_ldr(gpu, resources, 1), visible)
+    }
+
+    /// The gates' view size: a realistic window, as instance fades are in
+    /// projected pixels of the real view.
+    const GATE_SIZE: [u32; 2] = [1280, 720];
+
+    fn distinct(pixels: &[u8]) -> usize {
+        pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    /// One level per game, drawn headless from its starting point with every
+    /// cluster: a picture with many colours, which a moved camera changes;
+    /// the portal walk from the same point is printed beside the total.
+    fn level_gate(game: GameId, scenario: &str, var: &str, pick_zone_set: Option<&str>, single_bsp: bool) {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::level::debug_frame::engine_point;
+        use crate::app::model_preview::next::level::scene_build::starting_camera;
+        let tags = crate::core::test_kits::kit_tags(game);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing(var, &file);
+            return;
+        }
+        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+            eprintln!("skip: no wgpu adapter");
+            return;
+        };
+        let request = |selection| LevelRequest {
+            tags_root: tags.clone(),
+            game,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection,
+        };
+        let first = if single_bsp { Some(BspSelection::SingleBsp(0)) } else { None };
+        let mut loaded = load_level(request(first)).unwrap_or_else(|error| panic!("{scenario}: {error}"));
+        if let Some(wanted) = pick_zone_set
+            && let Some(i) = loaded.level.scenario.zone_sets.iter().position(|set| set.name.contains(wanted))
+        {
+            loaded = load_level(request(Some(BspSelection::ZoneSet(i as u16)))).expect("the zone set loads");
+        }
+        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let camera = starting_camera(&loaded.scene.scene);
+        let p = camera.position;
+        let at = [p.x, p.y, p.z];
+        println!("{scenario}: camera at {at:?}, yaw {}, pitch {}", camera.yaw, camera.pitch);
+        let (picture, all) = draw(&gpu, &mut resources, &loaded, camera, true, 1);
+        // Nearer and turned a little: the level still fills part of the view.
+        let f = camera.forward();
+        let step = camera.speed;
+        let moved_camera = FreeCamera {
+            yaw: camera.yaw + 0.35,
+            position: engine_point([at[0] + f[0] * step, at[1] + f[1] * step, at[2] + f[2] * step]),
+            ..camera
+        };
+        let (moved, _) = draw(&gpu, &mut resources, &loaded, moved_camera, true, 2);
+        let (_, walked) = draw(&gpu, &mut resources, &loaded, camera, false, 3);
+        let differing = picture.chunks_exact(4).zip(moved.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        println!(
+            "{scenario} ({}): {} bsps, {} meshes, {} instances; walk from {:?}: {}/{} clusters, {} instances{}; {} colours, {} px differ when moved; {:?}",
+            gpu.adapter_key(),
+            loaded.level.bsps.len(),
+            loaded.scene.scene.meshes.len(),
+            loaded.scene.scene.instances.len(),
+            walked.start,
+            walked.clusters.len(),
+            all.clusters.len(),
+            walked.visible.instances.len(),
+            if walked.overflowed { " (overflowed)" } else { "" },
+            distinct(&picture),
+            differing,
+            loaded.elapsed,
+        );
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let name = scenario.rsplit('\\').next().unwrap_or(scenario);
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], picture.clone()).map(|image| image.save(dir.join(format!("level_{name}.png"))));
+        }
+        assert!(distinct(&picture) >= 32, "{scenario}: a flat picture ({} colours)", distinct(&picture));
+        assert!(differing > picture.len() / 4 / 100, "{scenario}: the moved camera must change the picture");
+        assert!(walked.clusters.len() <= all.clusters.len());
+    }
+
+    #[test]
+    fn guardian_level_gate() {
+        level_gate(GameId::Halo3, "levels\\multi\\guardian\\guardian", "BLAM_TEST_H3EK", None, false);
+    }
+
+    #[test]
+    fn voi_intro_level_gate() {
+        level_gate(GameId::Halo3, "levels\\solo\\040_voi\\040_voi", "BLAM_TEST_H3EK", Some("intro"), false);
+    }
+
+    #[test]
+    fn a10_bsp0_level_gate() {
+        level_gate(GameId::HaloCe, "levels\\a10\\a10", "BLAM_TEST_HCEEK", None, true);
+    }
+
+    #[test]
+    fn high_charity_bsp0_level_gate() {
+        level_gate(GameId::Halo2, "scenarios\\solo\\07a_highcharity\\07a_highcharity", "BLAM_TEST_H2EK", None, true);
+    }
+}

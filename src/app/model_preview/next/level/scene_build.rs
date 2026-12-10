@@ -1,2 +1,461 @@
 //! A [`Scene`](crate::app::model_preview::next::scene::Scene) built from a
 //! loaded level. Owned by B-4 (stage 2).
+//!
+//! Every active BSP's meshes become scene meshes, in BSP then mesh order.
+//! Each cluster with a mesh becomes a structure instance (identity
+//! transform, its own cluster), and each placed instance of an instance
+//! definition becomes an instanced-geometry instance placed by its
+//! `real_matrix4x3` (scale, forward, left, up, position). A mesh no cluster
+//! or definition names (`geometry_definitions::UNOWNED`) is kept but placed
+//! nowhere: the game never draws it. Instances flagged `not for render` (MCC
+//! `0x1802807EC`, 1-h3 §2.6) are left out.
+//!
+//! An instance's cluster is the first cluster whose instance buckets list
+//! it (the portal walk's per-cluster lists, 2-h3 §7); with no bucket, the
+//! cluster holding its world sphere's centre, located through the level's
+//! collision (`LeafLocator`). The level view culls by it.
+//!
+//! Vertices are written in [`LEVEL_VERTEX_STRIDE`]-byte records: position,
+//! normal and lightmap texcoord, little-endian `f32`s: B-2's
+//! `VertexLayout::plain`. Each BSP material is a `PlainMaterial` of its own
+//! flat colour.
+//!
+//! Fades: Halo 3 and ODST instances take `FadeRange::halo3_instance` from
+//! their own fade pixels and the scenario BSP reference's default (a tag's
+//! 0/0 is the engine's 36/30, `compute_instance_alpha`); Reach and Halo 4
+//! fade over the instance's transition distance; Halo CE and Halo 2
+//! instances do not fade.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use blam_sim::geometry::geometry_definitions::LevelMesh;
+use blam_sim::physics::collisions::LeafLocator;
+use blam_sim::scenario::scenario_constants::{BspIndex, BspMask, LevelFamily};
+use blam_sim::structures::structure_bsp_constants::ClusterReference;
+use blam_sim::scenario::scenario_zone_state::Level;
+use blam_tags::math::{RealMatrix4x3, RealPoint3d};
+use blam_tags::render_model::GeometryPartType;
+
+use crate::app::model_preview::next::scene::bounds::transform_point;
+use crate::app::model_preview::next::scene::{
+    Aabb, DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry,
+    MeshId, MeshPart, PartKind, PickId, Scene, SortPoint, VertexLayout,
+};
+
+use super::debug_frame::material_colour;
+use crate::app::model_preview::next::camera::FreeCamera;
+use crate::app::model_preview::next::stages::plain::PlainMaterial;
+
+/// Bytes per vertex: position (3), normal (3), lightmap texcoord (2).
+pub const LEVEL_VERTEX_STRIDE: usize = 32;
+
+/// Where a scene instance came from in the level; its [`PickId`] is its
+/// index in [`LevelScene::origins`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceOrigin {
+    /// A cluster's own mesh.
+    Cluster { bsp: BspIndex, cluster: u16 },
+    /// A placed instance of an instance definition (`instances[index]`).
+    Instance { bsp: BspIndex, index: u16 },
+}
+
+/// Where a scene mesh came from: its BSP and its index in that BSP's
+/// `LevelGeometry.meshes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshOrigin {
+    pub bsp: BspIndex,
+    pub mesh: u16,
+}
+
+/// A level's scene and what each part of it came from.
+pub struct LevelScene {
+    pub scene: Scene,
+    /// By scene mesh.
+    pub meshes: Vec<MeshOrigin>,
+    /// By scene instance (and so by [`PickId`]).
+    pub origins: Vec<InstanceOrigin>,
+    /// The first scene material of each active BSP, in `level.bsps` order:
+    /// a part's material is `material_base[bsp] + its BSP material index`.
+    pub material_base: Vec<(BspIndex, u32)>,
+    /// Clusters per BSP, for the all-clusters count.
+    pub cluster_counts: Vec<(BspIndex, u16)>,
+    /// The placed instances each cluster's instance buckets list (scene
+    /// instance indices), for B-2's `RegionCluster::instances`.
+    pub bucket_instances: HashMap<(BspIndex, u16), Vec<u32>>,
+}
+
+/// The vertex records of `mesh`.
+pub fn vertex_bytes(mesh: &LevelMesh) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(mesh.vertices.len() * LEVEL_VERTEX_STRIDE);
+    for v in &mesh.vertices {
+        for value in [
+            v.position.x,
+            v.position.y,
+            v.position.z,
+            v.normal.i,
+            v.normal.j,
+            v.normal.k,
+            v.lightmap_texcoord.x,
+            v.lightmap_texcoord.y,
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// Vertex `i`'s position in `vertices`, written by [`vertex_bytes`].
+pub fn vertex_position(vertices: &[u8], i: usize) -> [f32; 3] {
+    let at = i * LEVEL_VERTEX_STRIDE;
+    std::array::from_fn(|k| {
+        let o = at + k * 4;
+        vertices.get(o..o + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    })
+}
+
+/// A `real_matrix4x3` as a scene transform: each axis scaled, then moved.
+pub fn transform_of(m: &RealMatrix4x3) -> [f32; 12] {
+    let s = m.scale;
+    [
+        m.forward.i * s,
+        m.forward.j * s,
+        m.forward.k * s,
+        m.left.i * s,
+        m.left.j * s,
+        m.left.k * s,
+        m.up.i * s,
+        m.up.j * s,
+        m.up.k * s,
+        m.position.x,
+        m.position.y,
+        m.position.z,
+    ]
+}
+
+fn mesh_desc(mesh: &LevelMesh, material_base: u32) -> MeshDesc {
+    let vertices = vertex_bytes(mesh);
+    let bounds = Aabb::from_points(mesh.vertices.iter().map(|v| [v.position.x, v.position.y, v.position.z]));
+    let parts = mesh
+        .parts
+        .iter()
+        // `part_is_renderable` skips lightmap-only parts (H3 MCC
+        // `0x18069eb90`): invisible surfaces kept for the lightmapper.
+        .filter(|part| part.part_type != GeometryPartType::LightmapOnly)
+        .map(|part| MeshPart {
+            index_start: part.index_start,
+            index_count: part.index_count,
+            material: MaterialId(material_base + u32::from(part.material)),
+            kind: if part.part_flags.transparent { PartKind::Transparent } else { PartKind::Opaque },
+            sort: part.sort.map(|s| SortPoint { position: [s.position.x, s.position.y, s.position.z] }),
+        })
+        .collect();
+    MeshDesc {
+        layout: VertexLayout::plain(),
+        vertices: Arc::from(vertices),
+        indices: Arc::from(mesh.indices.as_slice()),
+        parts,
+        streams: Vec::new(),
+        bounds,
+    }
+}
+
+/// The scene of `level`.
+pub fn build_scene(level: &Level) -> Scene {
+    build_level_scene(level).scene
+}
+
+/// The scene of `level`, with where each mesh and instance came from.
+pub fn build_level_scene(level: &Level) -> LevelScene {
+    let mut scene = Scene::default();
+    let mut meshes = Vec::new();
+    let mut origins = Vec::new();
+    let mut material_base = Vec::new();
+    let mut cluster_counts = Vec::new();
+    let mut bucket_instances: HashMap<(BspIndex, u16), Vec<u32>> = HashMap::new();
+    let mut bounds = Aabb::EMPTY;
+    let family = level.scenario.family;
+    for bsp in &level.bsps {
+        let base_material = scene.materials.len() as u32;
+        material_base.push((bsp.index, base_material));
+        cluster_counts.push((bsp.index, bsp.structure.clusters.len() as u16));
+        let materials = bsp.structure.materials.len().max(
+            bsp.geometry.meshes.iter().flat_map(|m| m.parts.iter()).map(|p| usize::from(p.material) + 1).max().unwrap_or(0),
+        );
+        for material in 0..materials {
+            let colour = material_colour(base_material + material as u32);
+            scene.materials.push(MaterialEntry { passes: Arc::new(PlainMaterial::new(colour)) });
+        }
+        let first_mesh = scene.meshes.len() as u32;
+        for (index, mesh) in bsp.geometry.meshes.iter().enumerate() {
+            scene.meshes.push(MeshEntry { desc: mesh_desc(mesh, base_material) });
+            meshes.push(MeshOrigin { bsp: bsp.index, mesh: index as u16 });
+        }
+        let mesh_id = |mesh: u16| (usize::from(mesh) < bsp.geometry.meshes.len()).then(|| MeshId(first_mesh + u32::from(mesh)));
+        let mut push = |scene: &mut Scene, instance: Instance, origin: InstanceOrigin| {
+            let local = scene.meshes[instance.mesh.0 as usize].desc.bounds;
+            bounds = bounds.union(local.transformed(&instance.transform));
+            scene.instances.push(Instance { pick: PickId(origins.len() as u32), ..instance });
+            origins.push(origin);
+        };
+        for (c, cluster) in bsp.structure.clusters.iter().enumerate() {
+            let Some(mesh) = cluster.mesh.and_then(mesh_id) else { continue };
+            let tags = if cluster.flags.is_the_sky { DrawableTags::STRUCTURE.union(DrawableTags::SKY) } else { DrawableTags::STRUCTURE };
+            push(
+                &mut scene,
+                Instance {
+                    mesh,
+                    transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: FadeRange::default(),
+                    cluster: Some((bsp.index, c as u16)),
+                    tags,
+                    pick: PickId(0),
+                },
+                InstanceOrigin::Cluster { bsp: bsp.index, cluster: c as u16 },
+            );
+        }
+        // An instance's cluster: the first whose buckets list it; every
+        // listing cluster reaches it.
+        let mut bucket_cluster: Vec<Option<u16>> = vec![None; bsp.structure.instances.len()];
+        let mut listed: Vec<(u16, u16)> = Vec::new();
+        for (c, cluster) in bsp.structure.clusters.iter().enumerate() {
+            for bucket in &cluster.instance_buckets {
+                for &i in &bucket.instances {
+                    if let Some(slot) = bucket_cluster.get_mut(usize::from(i)) {
+                        slot.get_or_insert(c as u16);
+                        listed.push((c as u16, i));
+                    }
+                }
+            }
+        }
+        let default_fade = level
+            .scenario
+            .bsps
+            .get(usize::from(bsp.index))
+            .and_then(|b| b.default_instance_fade)
+            .unwrap_or((0, 0));
+        let mut scene_index_of: HashMap<u16, u32> = HashMap::new();
+        for (i, instance) in bsp.structure.instances.iter().enumerate() {
+            if instance.flags.not_for_render {
+                continue;
+            }
+            let definition = instance.definition.and_then(|d| bsp.structure.definitions.get(usize::from(d)));
+            let Some(mesh) = definition.and_then(|d| d.mesh).or(instance.mesh).and_then(mesh_id) else { continue };
+            let cluster = bucket_cluster[i].or_else(|| {
+                level
+                    .collision
+                    .cluster_at(BspMask::single(bsp.index), instance.world_sphere_center)
+                    .filter(|c: &ClusterReference| c.bsp == bsp.index)
+                    .map(|c| c.cluster)
+            });
+            push(
+                &mut scene,
+                Instance {
+                    mesh,
+                    transform: transform_of(&instance.transform),
+                    lighting: InstanceLighting::None,
+                    cubemap: None,
+                    fade: match family {
+                        LevelFamily::Halo3 => FadeRange::halo3_instance(instance.fade_pixels, default_fade),
+                        LevelFamily::Reach | LevelFamily::Halo4 if instance.imposter_transition_distance > 0.0 => {
+                            FadeRange::transition(instance.imposter_transition_distance)
+                        }
+                        _ => FadeRange::default(),
+                    },
+                    cluster: cluster.map(|c| (bsp.index, c)),
+                    tags: DrawableTags::INSTANCE,
+                    pick: PickId(0),
+                },
+                InstanceOrigin::Instance { bsp: bsp.index, index: i as u16 },
+            );
+            scene_index_of.insert(i as u16, scene.instances.len() as u32 - 1);
+        }
+        for (c, i) in listed {
+            if let Some(&index) = scene_index_of.get(&i) {
+                bucket_instances.entry((bsp.index, c)).or_default().push(index);
+            }
+        }
+    }
+    scene.bounds = bounds;
+    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances }
+}
+
+/// The camera a level view starts with. Sapien's own initial camera is
+/// editor persistence (`map_editor_camera_point`, 5-h2-visibility-sapien,
+/// not read), so the view frames the drawn structure instead: B-2's
+/// `FreeCamera::framing` over the bounds of every non-sky structure
+/// instance, else the scene's. Outside the level, Halo CE and Halo 2 walk
+/// no clusters until the camera enters one (the engine's rule); Halo 3 on
+/// start from the first active BSP's last or first cluster.
+pub fn starting_camera(scene: &Scene) -> FreeCamera {
+    let structure = scene
+        .instances
+        .iter()
+        .filter(|i| i.tags.intersects(DrawableTags::STRUCTURE) && !i.tags.intersects(DrawableTags::SKY))
+        .map(|i| scene.meshes[i.mesh.0 as usize].desc.bounds.transformed(&i.transform))
+        .fold(Aabb::EMPTY, Aabb::union);
+    let bounds = if structure.is_empty() { scene.bounds } else { structure };
+    let bounds = if bounds.is_empty() { Aabb { min: [-1.0; 3], max: [1.0; 3] } } else { bounds };
+    aim_at_bounds(&bounds)
+}
+
+/// A camera above and off `bounds`, far enough that the sphere holding them
+/// fits the vertical field of view, aimed at their centre (yaw and pitch
+/// from its position to the centre), with a speed that crosses them in
+/// about eight seconds.
+pub fn aim_at_bounds(bounds: &Aabb) -> FreeCamera {
+    use crate::app::model_preview::next::camera::free::FREE_CAMERA_FOV_Y;
+    let centre = bounds.center();
+    let radius = bounds.radius().max(1.0);
+    let distance = radius / (FREE_CAMERA_FOV_Y * 0.5).sin();
+    // From the south-west, a little above.
+    let (yaw, pitch) = (std::f32::consts::FRAC_PI_4, -0.35_f32);
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let position = [centre[0] - cy * cp * distance, centre[1] - sy * cp * distance, centre[2] - sp * distance];
+    let to = [centre[0] - position[0], centre[1] - position[1], centre[2] - position[2]];
+    let length = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(f32::MIN_POSITIVE);
+    FreeCamera {
+        position: point3d(position),
+        yaw: to[1].atan2(to[0]),
+        pitch: (to[2] / length).clamp(-1.0, 1.0).asin(),
+        fov_y: FREE_CAMERA_FOV_Y,
+        speed: radius / 4.0,
+    }
+}
+
+/// A scene point as the engine's.
+pub fn point3d(p: [f32; 3]) -> RealPoint3d {
+    RealPoint3d { x: p[0], y: p[1], z: p[2] }
+}
+
+/// The instance's mesh-local point `p` in the world.
+pub fn world_point(instance: &Instance, p: [f32; 3]) -> [f32; 3] {
+    transform_point(&instance.transform, p)
+}
+
+/// A one-triangle mesh owned by `owner`, with one part of `material` and
+/// `part_type`, moved `offset` along x: for tests here and in picking.
+#[cfg(test)]
+pub(super) fn test_triangle(
+    owner: blam_sim::geometry::geometry_definitions::MeshOwner,
+    material: u16,
+    offset: f32,
+    part_type: GeometryPartType,
+) -> LevelMesh {
+    use blam_sim::geometry::geometry_definitions::{LevelPart, LevelVertex};
+    use blam_tags::math::{RealPoint2d, RealVector3d};
+    let v = |x: f32, y: f32| LevelVertex {
+        position: RealPoint3d { x: x + offset, y, z: 0.0 },
+        normal: RealVector3d { i: 0.0, j: 0.0, k: 1.0 },
+        lightmap_texcoord: RealPoint2d { x, y },
+        ..Default::default()
+    };
+    LevelMesh {
+        vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(0.0, 1.0)],
+        indices: vec![0, 1, 2],
+        parts: vec![LevelPart { material, index_start: 0, index_count: 3, part_type, part_flags: Default::default(), sort: None }],
+        owner,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blam_sim::geometry::geometry_definitions::MeshOwner;
+    use blam_tags::math::RealVector3d;
+
+    fn triangle(owner: MeshOwner, material: u16, offset: f32) -> LevelMesh {
+        test_triangle(owner, material, offset, GeometryPartType::OpaqueNonShadowing)
+    }
+
+    #[test]
+    fn lightmap_only_parts_are_not_drawn() {
+        let mesh = test_triangle(MeshOwner::Cluster(0), 0, 0.0, GeometryPartType::LightmapOnly);
+        assert!(mesh_desc(&mesh, 0).parts.is_empty());
+        assert_eq!(mesh_desc(&triangle(MeshOwner::Cluster(0), 0, 0.0), 0).parts.len(), 1);
+    }
+
+    #[test]
+    fn vertices_round_trip_through_their_records() {
+        let mesh = triangle(MeshOwner::Cluster(0), 0, 5.0);
+        let bytes = vertex_bytes(&mesh);
+        assert_eq!(bytes.len(), 3 * LEVEL_VERTEX_STRIDE);
+        assert_eq!(vertex_position(&bytes, 1), [6.0, 0.0, 0.0]);
+        assert_eq!(vertex_position(&bytes, 2), [5.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn an_instance_matrix_scales_each_axis_then_moves() {
+        let m = RealMatrix4x3 {
+            scale: 2.0,
+            forward: RealVector3d { i: 0.0, j: 1.0, k: 0.0 },
+            left: RealVector3d { i: -1.0, j: 0.0, k: 0.0 },
+            up: RealVector3d { i: 0.0, j: 0.0, k: 1.0 },
+            position: RealPoint3d { x: 10.0, y: 0.0, z: 3.0 },
+        };
+        let t = transform_of(&m);
+        // Forward is +y: a point 1 forward lands 2 along y from the origin.
+        assert_eq!(transform_point(&t, [1.0, 0.0, 0.0]), [10.0, 2.0, 3.0]);
+        assert_eq!(transform_point(&t, [0.0, 1.0, 0.0]), [8.0, 0.0, 3.0]);
+    }
+
+    #[test]
+    fn the_starting_camera_looks_at_the_structure_from_outside() {
+        let mesh = triangle(MeshOwner::Cluster(0), 0, 0.0);
+        let entry = MeshEntry { desc: mesh_desc(&mesh, 0) };
+        let at = |t: [f32; 3], tags| Instance {
+            mesh: MeshId(0),
+            transform: crate::app::model_preview::next::scene::bounds::translation(t),
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: Some((0, 0)),
+            tags,
+            pick: PickId(0),
+        };
+        let scene = Scene {
+            meshes: vec![entry],
+            instances: vec![at([100.0, 0.0, 0.0], DrawableTags::STRUCTURE), at([-900.0, 0.0, 0.0], DrawableTags::STRUCTURE.union(DrawableTags::SKY))],
+            ..Default::default()
+        };
+        let camera = starting_camera(&scene);
+        // The structure's centre and its whole sphere are inside the view.
+        let view = camera.view([320, 200]);
+        let frustum = view.frustum();
+        let centre = crate::app::model_preview::next::scene::bounds::BoundingSphere { center: [100.5, 0.5, 0.0], radius: 0.0 };
+        assert_eq!(
+            crate::app::model_preview::next::scene::bounds::sphere_test(&frustum, &centre),
+            crate::app::model_preview::next::scene::bounds::SphereTest::Inside
+        );
+        let whole = crate::app::model_preview::next::scene::bounds::BoundingSphere { radius: 0.7, ..centre };
+        assert_eq!(
+            crate::app::model_preview::next::scene::bounds::sphere_test(&frustum, &whole),
+            crate::app::model_preview::next::scene::bounds::SphereTest::Inside
+        );
+        // A camera turned away must not see it: the check can disagree.
+        let away = FreeCamera { yaw: camera.yaw + std::f32::consts::PI, ..camera };
+        assert_eq!(
+            crate::app::model_preview::next::scene::bounds::sphere_test(&away.view([320, 200]).frustum(), &centre),
+            crate::app::model_preview::next::scene::bounds::SphereTest::Outside
+        );
+        let p = [camera.position.x, camera.position.y, camera.position.z];
+        let to: [f32; 3] = std::array::from_fn(|i| [100.5, 0.5, 0.0][i] - p[i]);
+        let f = camera.forward();
+        let length = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        // It faces the structure, not the sky far behind it.
+        assert!((to[0] * f[0] + to[1] * f[1] + to[2] * f[2]) / length > 0.9);
+        assert!(length < 50.0, "framed on the structure's bounds, not the sky's");
+    }
+
+    #[test]
+    fn mesh_parts_name_their_bsp_material() {
+        let mesh = triangle(MeshOwner::Cluster(0), 3, 0.0);
+        let desc = mesh_desc(&mesh, 10);
+        assert_eq!(desc.parts[0].material, MaterialId(13));
+        assert_eq!(desc.bounds.max, [1.0, 1.0, 0.0]);
+    }
+}

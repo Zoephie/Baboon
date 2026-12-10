@@ -8,9 +8,12 @@
 //! buffer or sample count: egui's pass has no depth (`depth_buffer: 0`) and
 //! one sample, and only the last pipeline is built against it.
 //!
-//! Until the level view (stage 2) the view draws a synthetic scene made in
-//! the vertex shader: a ground slab and a 5×5 grid of boxes, one of them
-//! emissive well above 1.0 so the tone map has something to do.
+//! A view draws a loaded level's debug frame when it is given one
+//! ([`LevelFrame`]: B-2's `run_frame` over the level's scene and culled set,
+//! into the same targets, its own last stage writing LDR), and otherwise a synthetic scene made in the vertex shader:
+//! a ground slab and a 5×5 grid of boxes, one of them emissive well above
+//! 1.0 so the tone map has something to do. The panel shows the synthetic
+//! scene while a level loads or when it could not.
 //!
 //! egui's surface is `Bgra8Unorm`, a gamma-space target, so the LDR target
 //! already holds sRGB-encoded values and the last pass copies them; on an
@@ -19,6 +22,7 @@
 //! Route B (snapshots through a registered native texture) is not built yet.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use eframe::egui_wgpu;
 use eframe::egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -27,6 +31,11 @@ use eframe::epaint::PaintCallbackInfo;
 use crate::app::model_preview::next::gpu::{
     DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT, Gpu, GpuTexture, SceneTargets, with_error_scope,
 };
+use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+use crate::app::model_preview::next::camera::FreeCamera;
+use crate::app::model_preview::next::level::scene_build::LevelScene;
+use crate::app::model_preview::next::scene::VisibleSet;
+use crate::app::model_preview::next::stages::{FrameDesc, FrameStats, run_frame};
 
 /// The HDR target's format.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -70,6 +79,17 @@ pub struct ViewCallback {
     pub uniforms: SceneUniforms,
     /// egui's frame number, to let go of views no longer drawn.
     pub frame_nr: u64,
+    /// A level to draw in place of the synthetic scene.
+    pub level: Option<LevelFrame>,
+}
+
+/// A level's frame for one view: its scene, the frame as data, what the
+/// camera sees, and the camera (viewed at the view's target size).
+pub struct LevelFrame {
+    pub scene: Arc<LevelScene>,
+    pub frame: FrameDesc,
+    pub visible: VisibleSet,
+    pub camera: FreeCamera,
 }
 
 impl CallbackTrait for ViewCallback {
@@ -130,6 +150,13 @@ pub struct ViewportResources {
     views: HashMap<u64, ViewTargets>,
     /// A validation error making a view's targets; nothing is drawn after.
     target_failure: Option<String>,
+    /// B-2's caches, made the first time a level is drawn.
+    caches: Option<ResourceCaches>,
+    /// A validation error drawing a level; levels draw nothing after.
+    level_failure: Option<String>,
+    /// What the last level frame did (draws, instances, draws waiting on a
+    /// pipeline still being built).
+    last_stats: Option<FrameStats>,
 }
 
 const SHADER: &str = r"
@@ -303,9 +330,8 @@ impl ViewportResources {
         };
         let pipelines = with_error_scope(gpu, || Pipelines::make(gpu, target_format, depth_format))
             .map_err(|error| error.to_string());
-        Self { gpu: gpu.clone(), depth_format, pipelines, views: HashMap::new(), target_failure: None }
+        Self { gpu: gpu.clone(), depth_format, pipelines, views: HashMap::new(), target_failure: None, caches: None, level_failure: None, last_stats: None }
     }
-
 }
 
 impl Pipelines {
@@ -440,6 +466,30 @@ impl ViewportResources {
         self.pipelines.as_ref().err().or(self.target_failure.as_ref()).map(String::as_str)
     }
 
+    /// Pipelines B-2's caches are still building (a level draw skips what
+    /// waits on one).
+    pub fn pipelines_pending(&self) -> usize {
+        self.caches.as_ref().map_or(0, |caches| caches.pipelines.pending())
+    }
+
+    /// What the last level frame did.
+    pub fn last_stats(&self) -> Option<&FrameStats> {
+        self.last_stats.as_ref()
+    }
+
+    /// Whether the last level frame drew everything it meant to: no draw
+    /// waited on a pipeline and none is still being built. A frame drawn
+    /// while pipelines build leaves those draws out (the picture is the
+    /// clear colour until they land).
+    pub fn level_settled(&self) -> bool {
+        self.pipelines_pending() == 0 && self.last_stats.as_ref().is_some_and(|stats| stats.draws_waiting == 0)
+    }
+
+    /// Why a level could not be drawn, if so.
+    pub fn level_failure(&self) -> Option<&str> {
+        self.level_failure.as_deref()
+    }
+
     /// Views with targets alive.
     pub fn view_count(&self) -> usize {
         self.views.len()
@@ -468,7 +518,12 @@ impl ViewportResources {
     fn make_view(&self, pipelines: &Pipelines, size: [u32; 2]) -> ViewTargets {
         let target = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
         let hdr = self.texture("next host hdr", size, HDR_FORMAT, target);
-        let depth = self.texture("next host depth", size, self.depth_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = self.texture(
+            "next host depth",
+            size,
+            self.depth_format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let ldr = self.texture("next host ldr", size, LDR_FORMAT, target);
         let device = &self.gpu.device;
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
@@ -532,6 +587,27 @@ impl ViewportResources {
         };
         view.last_frame = call.frame_nr;
         self.gpu.queue.write_buffer(&view.uniforms, 0, &call.uniforms.bytes());
+        // A level: B-2's executor draws the frame, its last stage the LDR.
+        if let Some(level) = &call.level {
+            if self.level_failure.is_some() {
+                return;
+            }
+            let gpu = &self.gpu;
+            let caches = self.caches.get_or_insert_with(|| ResourceCaches::new(gpu, Budget::default()));
+            let camera_view = level.camera.view(view.targets.size);
+            let targets = &view.targets;
+            let drawn = with_error_scope(gpu, || {
+                run_frame(gpu, &level.frame, &level.scene.scene, &level.visible, caches, &camera_view, encoder, targets)
+            });
+            match drawn {
+                Ok(stats) => {
+                    caches.end_frame();
+                    self.last_stats = Some(stats);
+                }
+                Err(error) => self.level_failure = Some(error.to_string()),
+            }
+            return;
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("next host scene"),
@@ -615,8 +691,8 @@ mod tests {
 
     #[test]
     fn the_viewport_shader_validates() {
-        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("the viewport's WGSL parses");
-        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::empty())
+        let module = naga::front::wgsl::parse_str(SHADER).expect("the viewport's WGSL parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .expect("the viewport's WGSL validates");
     }

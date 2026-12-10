@@ -1,14 +1,28 @@
 //! The live viewport and its input. Owned by B-4.
 //!
 //! The viewport fills its rect with a route A paint callback
-//! ([`super::egui::ViewCallback`]). Until the level view's free camera
-//! (stage 2) it orbits the synthetic scene: drag to turn, wheel to dolly,
-//! double-click to reset. The camera is per tab, in egui memory by tag.
-//! Nothing animates, so an idle viewport asks for no repaints.
+//! ([`super::egui::ViewCallback`]).
+//!
+//! - The synthetic scene orbits: drag to turn, wheel to dolly, double-click
+//!   to reset. Its camera is per tab, in egui memory by tag.
+//! - A level flies B-2's `FreeCamera`: drag to look, W/A/S/D to move, Q/E
+//!   down and up, Shift faster, the wheel sets the speed; a click picks.
+//!   Its view is B-2's (`FreeCamera::view`: the direct 0..1 reversed
+//!   infinite projection, the owner's decision).
+//!
+//! Nothing animates, so an idle viewport asks for no repaints; a held
+//! movement key asks for the next frame.
 
 use eframe::egui;
 
-use super::egui::{SceneUniforms, ViewCallback, paint_callback};
+use std::sync::Arc;
+
+use super::egui::{LevelFrame, SceneUniforms, ViewCallback, paint_callback};
+use crate::app::model_preview::next::camera::FreeCamera;
+use crate::app::model_preview::next::camera::free::FlyInput;
+use crate::app::model_preview::next::level::debug_frame::{DebugColour, debug_frame};
+use crate::app::model_preview::next::level::scene_build::LevelScene;
+use crate::app::model_preview::next::scene::VisibleSet;
 use super::state::with_tab_state;
 
 /// The orbit camera around the synthetic scene (Z up, radians).
@@ -51,7 +65,7 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 }
 
 /// `a * b`, both column-major.
-fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+pub fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut out = [0.0; 16];
     for column in 0..4 {
         for row in 0..4 {
@@ -62,7 +76,7 @@ fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 }
 
 /// A right-handed view matrix (the camera looks down its −Z), column-major.
-fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
+pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
     let f = normalize(sub(target, eye));
     let s = normalize(cross(f, up));
     let u = cross(s, f);
@@ -76,7 +90,7 @@ fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
 
 /// Reversed depth, infinite far plane, clip z in 0..1: depth is `near / -z`,
 /// 1 at the near plane falling to 0 at infinity. Column-major.
-fn reversed_infinite(fov_y: f32, aspect: f32, near: f32) -> [f32; 16] {
+pub fn reversed_infinite(fov_y: f32, aspect: f32, near: f32) -> [f32; 16] {
     let f = 1.0 / (fov_y * 0.5).tan();
     [
         f / aspect, 0.0, 0.0, 0.0, //
@@ -117,7 +131,7 @@ impl OrbitCamera {
 
 /// Fill `rect` with the view of the tab `tag_key`, taking its input.
 pub fn draw_viewport(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) {
-    let id = ui.id().with(("next-host-viewport", tag_key));
+    let id = ui.scope_id().with(("next-host-viewport", tag_key));
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let drag = if response.dragged() { response.drag_delta() } else { egui::Vec2::ZERO };
     let scroll = if response.hovered() { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 };
@@ -141,8 +155,101 @@ pub fn draw_viewport(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) {
         size_px,
         uniforms: camera.uniforms(rect.width() / rect.height().max(1.0)),
         frame_nr: ui.ctx().cumulative_frame_nr(),
+        level: None,
     };
     ui.painter().add(paint_callback(rect, call));
+}
+
+/// The level view's input over `rect`: its response (a click picks).
+pub fn level_response(ui: &mut egui::Ui, rect: egui::Rect, tag_key: &str) -> egui::Response {
+    let id = ui.scope_id().with(("next-host-level-viewport", tag_key));
+    ui.interact(rect, id, egui::Sense::click_and_drag())
+}
+
+/// Fly `camera` (B-2's free camera) from this frame's input over
+/// `response`: a drag looks, W/A/S/D move, Q/E go down and up along z,
+/// Shift is four times as fast, the wheel scales the speed. Whether it
+/// moved; a held key asks for the next frame.
+pub fn fly_from_input(ui: &egui::Ui, response: &egui::Response, camera: &mut FreeCamera) -> bool {
+    let mut moved = false;
+    if response.dragged() {
+        let look = response.drag_delta();
+        if look != egui::Vec2::ZERO {
+            camera.look(-look.x * 0.005, -look.y * 0.005);
+            moved = true;
+        }
+    }
+    let hovered = response.hovered() || response.dragged();
+    if !hovered {
+        return moved;
+    }
+    let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+    if scroll != 0.0 {
+        camera.speed = (camera.speed * (scroll * 0.004).exp()).clamp(0.05, 500.0);
+    }
+    if ui.ctx().egui_wants_keyboard_input() {
+        return moved;
+    }
+    let (input, dt) = ui.input(|input| {
+        let axis = |plus: egui::Key, minus: egui::Key| f32::from(u8::from(input.key_down(plus))) - f32::from(u8::from(input.key_down(minus)));
+        (
+            FlyInput {
+                forward: axis(egui::Key::W, egui::Key::S),
+                right: axis(egui::Key::D, egui::Key::A),
+                up: axis(egui::Key::E, egui::Key::Q),
+                fast: input.modifiers.shift,
+            },
+            input.stable_dt.clamp(0.0, 0.1),
+        )
+    });
+    if input.forward != 0.0 || input.right != 0.0 || input.up != 0.0 {
+        camera.fly(input, dt);
+        ui.ctx().request_repaint();
+        moved = true;
+    }
+    moved
+}
+
+/// Where a click on `response` landed, as viewport NDC (−1..1, y up).
+pub fn click_ndc(response: &egui::Response, rect: egui::Rect) -> Option<[f32; 2]> {
+    if !response.clicked() {
+        return None;
+    }
+    let at = response.interact_pointer_pos()?;
+    let x = (at.x - rect.min.x) / rect.width().max(1.0) * 2.0 - 1.0;
+    let y = 1.0 - (at.y - rect.min.y) / rect.height().max(1.0) * 2.0;
+    Some([x, y])
+}
+
+/// Paint `scene` as `visible` from `camera` into `rect` (route A), as view
+/// `view`, in the debug frame's `colour`.
+pub fn add_level_callback(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    view: u64,
+    camera: FreeCamera,
+    scene: Arc<LevelScene>,
+    visible: VisibleSet,
+    colour: DebugColour,
+) {
+    let call = ViewCallback {
+        view,
+        size_px: size_px(ui, rect),
+        // Unused while a level draws; kept valid for the synthetic pass.
+        uniforms: OrbitCamera::default().uniforms(rect.width() / rect.height().max(1.0)),
+        frame_nr: ui.ctx().cumulative_frame_nr(),
+        level: Some(LevelFrame { scene, frame: debug_frame(colour), visible, camera }),
+    };
+    ui.painter().add(paint_callback(rect, call));
+}
+
+/// `rect` in physical pixels: the view's target size.
+pub fn size_px(ui: &egui::Ui, rect: egui::Rect) -> [u32; 2] {
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    [
+        (rect.width() * pixels_per_point).round().max(1.0) as u32,
+        (rect.height() * pixels_per_point).round().max(1.0) as u32,
+    ]
 }
 
 #[cfg(test)]

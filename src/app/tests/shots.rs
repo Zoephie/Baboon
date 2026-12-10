@@ -1172,3 +1172,240 @@ fn app_shots_of_the_theme_editor() {
         crate::app::ui_kit::themes::install(&built_in.colors());
     }
 }
+
+/// A windowless egui-wgpu render state whose device comes from the new
+/// renderer's descriptor, as `startup.rs` asks eframe for one; `None` with
+/// no adapter.
+#[cfg(feature = "wgpu-preview")]
+pub(super) fn wgpu_render_state() -> Option<eframe::egui_wgpu::RenderState> {
+    use crate::app::model_preview::next::gpu::{Gpu, device::block_on};
+    use eframe::egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    let config = WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            device_descriptor: std::sync::Arc::new(Gpu::device_descriptor),
+            ..WgpuSetupCreateNew::without_display_handle()
+        }),
+        ..Default::default()
+    };
+    let instance = block_on(config.wgpu_setup.new_instance());
+    block_on(RenderState::create(&config, &instance, None, RendererOptions::default())).ok()
+}
+
+#[cfg(feature = "wgpu-preview")]
+impl Harness {
+    /// [`Harness::shoot`] through egui's wgpu renderer on `render_state`:
+    /// the last frame's textures and shapes, paint callbacks (route A)
+    /// prepared and painted as eframe does, read back as an image.
+    pub(super) fn shoot_wgpu(&self, render_state: &eframe::egui_wgpu::RenderState) -> image::RgbaImage {
+        use eframe::egui_wgpu::ScreenDescriptor;
+        let recording = self.recording.as_ref().expect("a recording harness");
+        let pixels_per_point = recording.pixels_per_point;
+        let width = (self.screen.x * pixels_per_point).round() as u32;
+        let height = (self.screen.y * pixels_per_point).round() as u32;
+        let (device, queue) = (&render_state.device, &render_state.queue);
+        let mut renderer = render_state.renderer.write();
+        for (id, delta) in &recording.textures {
+            renderer.update_texture(device, queue, *id, delta);
+        }
+        let primitives = self.ctx.tessellate(recording.shapes.clone(), pixels_per_point);
+        let screen = ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("app shot"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render_state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("app shot") });
+        let prepared = renderer.update_buffers(device, queue, &mut encoder, &primitives, &screen);
+        let background = self.ctx.global_style().visuals.panel_fill;
+        let [r, g, b, _] = egui::Rgba::from(background).to_array();
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("app shot"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: f64::from(r), g: f64::from(g), b: f64::from(b), a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let mut pass = pass.forget_lifetime();
+            renderer.render(&mut pass, &primitives, &screen);
+        }
+        // Rows padded to the copy alignment, read back and unpadded.
+        let row = width * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("app shot read-back"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        queue.submit(prepared.into_iter().chain(std::iter::once(encoder.finish())));
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("the shot maps"));
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(30)) });
+        let mapped = buffer.slice(..).get_mapped_range().expect("the shot's bytes");
+        let bgra = matches!(render_state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let mut pixels = Vec::with_capacity((row * height) as usize);
+        for y in 0..height as usize {
+            let start = y * padded as usize;
+            for px in mapped[start..start + row as usize].chunks_exact(4) {
+                let (r, b) = if bgra { (px[2], px[0]) } else { (px[0], px[2]) };
+                // Opaque: the window has no see-through parts.
+                pixels.extend_from_slice(&[r, px[1], b, 255]);
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        image::RgbaImage::from_raw(width, height, pixels).expect("the shot's size")
+    }
+
+    /// The rects of the last frame's paint callbacks, in points.
+    pub(super) fn paint_callback_rects(&self) -> Vec<egui::Rect> {
+        let recording = self.recording.as_ref().expect("a recording harness");
+        recording
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Callback(callback) => Some(callback.rect),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Distinct colours of `image` inside `rect` (points at `pixels_per_point`).
+#[cfg(feature = "wgpu-preview")]
+fn distinct_colours(image: &image::RgbaImage, rect: egui::Rect, pixels_per_point: f32) -> usize {
+    let mut colours = std::collections::HashSet::new();
+    let x0 = (rect.min.x * pixels_per_point).max(0.0) as u32;
+    let y0 = (rect.min.y * pixels_per_point).max(0.0) as u32;
+    let x1 = ((rect.max.x * pixels_per_point) as u32).min(image.width());
+    let y1 = ((rect.max.y * pixels_per_point) as u32).min(image.height());
+    for y in (y0..y1).step_by(2) {
+        for x in (x0..x1).step_by(2) {
+            colours.insert(image.get_pixel(x, y).0);
+        }
+    }
+    colours.len()
+}
+
+/// The whole app on wgpu: a scenario tab's preview is the new renderer's
+/// panel, drawn by a route A paint callback into its own targets (the
+/// level, or the synthetic scene while it loads or when it cannot), and a
+/// structure BSP tab, also previewable, queues no callback and says it is
+/// not on the new renderer yet. `BLAM_TEST_H3EK` names the Halo 3 kit's
+/// tags; `BABOON_APP_SHOTS`, if set, keeps the shots.
+#[cfg(feature = "wgpu-preview")]
+#[test]
+fn app_on_wgpu_draws_a_scenario_through_route_a() {
+    use crate::app::model_preview::next::host::{self, panel};
+    let root = crate::core::test_kits::kit_tags(GameId::Halo3);
+    let scenario = root.join("levels/multi/guardian/guardian.scenario");
+    if !scenario.exists() {
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &scenario);
+        return;
+    }
+    let Some(render_state) = wgpu_render_state() else {
+        eprintln!("skip: no wgpu adapter");
+        return;
+    };
+    println!("adapter: {:?}, target {:?}", render_state.adapter.get_info().name, render_state.target_format);
+    let mut h = Harness::recording();
+    host::install(&h.ctx, Some(&render_state));
+    assert!(host::active(&h.ctx), "the host installs from a render state");
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, "levels/multi/guardian");
+    println!("{} tags in the subtree", entries.len());
+    let open_preview = |h: &mut Harness, rel: &str, ready: &dyn Fn(&Harness) -> bool| {
+        let entry = entry_ending_with(&entries, rel);
+        let (key, group_tag) = (entry.key.clone(), entry.group_tag);
+        // The preview tab is named for what it draws (`Scenario Geometry`,
+        // `Structure BSP`).
+        let tab = crate::app::model_preview::preview_panel_title(group_tag);
+        h.app.select_entry(key, &h.ctx.clone());
+        let started = Instant::now();
+        loop {
+            h.frame(Vec::new());
+            if ready(h) {
+                break;
+            }
+            if h.painted.iter().any(|text| text == tab) {
+                h.click(tab, 0);
+            }
+            assert!(started.elapsed().as_secs() < 180, "{rel} never showed: {:?}", h.painted);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The level has loaded or failed once the status or the error shows.
+    open_preview(&mut h, "guardian.scenario", &|h: &Harness| {
+        h.painted.iter().any(|text| text.contains("loaded in") || text.starts_with("The level did not load"))
+    });
+    let failed = h.painted.iter().find(|text| text.starts_with("The level did not load")).cloned();
+    println!("level: {}", failed.as_deref().unwrap_or("loaded"));
+    let rects = h.paint_callback_rects();
+    assert_eq!(rects.len(), 1, "one route A callback for the scenario's view");
+    // Pipelines build on workers and a frame drawn while one builds leaves
+    // its draws out: shoot until a level frame drew everything (a level
+    // that did not load draws the synthetic scene, which waits on none).
+    let started = Instant::now();
+    let shot = loop {
+        let shot = h.shoot_wgpu(&render_state);
+        let renderer = render_state.renderer.read();
+        let resources = renderer.callback_resources.get::<host::egui::ViewportResources>();
+        let settled = failed.is_some() || resources.is_some_and(host::egui::ViewportResources::level_settled);
+        if settled {
+            if let Some(stats) = resources.and_then(host::egui::ViewportResources::last_stats) {
+                println!("frame: {} draws, {} instances, {} triangles", stats.draws, stats.instances, stats.triangles);
+            }
+            break shot;
+        }
+        assert!(started.elapsed().as_secs() < 120, "the level's pipelines never settled");
+        drop(renderer);
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        shot.save(dir.join("app_wgpu_scenario.png")).expect("save the shot");
+    }
+    let ppp = h.recording.as_ref().map_or(1.0, |recording| recording.pixels_per_point);
+    let colours = distinct_colours(&shot, rects[0], ppp);
+    println!("{colours} colours in the view");
+    assert!(colours >= 16, "the view must hold a drawn scene, not a flat fill: {colours} colours");
+
+    // A previewable tag that is not a scenario: the note, and no callback.
+    let bsp = entries
+        .iter()
+        .find(|entry| entry.display_path.ends_with(".scenario_structure_bsp"))
+        .expect("guardian has a structure BSP")
+        .display_path
+        .clone();
+    open_preview(&mut h, &bsp, &|h: &Harness| h.painted.iter().any(|text| text == panel::NOT_YET_NOTE));
+    assert!(h.paint_callback_rects().is_empty(), "no paint callback for a tag not on the new renderer");
+}
