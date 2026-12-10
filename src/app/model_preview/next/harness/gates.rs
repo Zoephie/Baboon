@@ -33,7 +33,7 @@ pub struct Diff {
 /// than `tol` (in 0..1, so `2.0 / 255.0` is two steps).
 pub fn compare(a: &[u8], b: &[u8], tol: f32) -> Diff {
     assert_eq!(a.len(), b.len(), "pictures of different sizes");
-    compare_by(a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(pa, pb)| {
+    compare_by(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).map(|(pa, pb)| {
         pa.iter().zip(pb).map(|(&x, &y)| f32::from(x.abs_diff(y)) / 255.0).fold(0.0, f32::max)
     }), tol)
 }
@@ -189,7 +189,7 @@ mod tests {
         let mut near = picture.clone();
         near[0] = 51;
         assert!(matches!(check_golden_in(&dir, "test-adapter", "shot", [2, 2], &near, 1.5 / 255.0, 0), Golden::Close(_)));
-        let mut far = picture.clone();
+        let mut far = picture;
         far[0] = 90;
         let refused = std::panic::catch_unwind(|| check_golden_in(&dir, "test-adapter", "shot", [2, 2], &far, 1.5 / 255.0, 0));
         assert!(refused.is_err(), "a picture 40 steps off passed");

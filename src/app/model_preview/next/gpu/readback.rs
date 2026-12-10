@@ -65,7 +65,7 @@ pub fn read_back_rgba8(gpu: &Gpu, tex: &GpuTexture) -> Vec<u8> {
     match tex.format {
         F::Rgba8Unorm | F::Rgba8UnormSrgb => {}
         F::Bgra8Unorm | F::Bgra8UnormSrgb => {
-            for pixel in bytes.chunks_exact_mut(4) {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
         }
@@ -78,13 +78,13 @@ pub fn read_back_rgba8(gpu: &Gpu, tex: &GpuTexture) -> Vec<u8> {
 pub fn read_back_rgba16f(gpu: &Gpu, tex: &GpuTexture) -> Vec<u16> {
     assert_eq!(tex.format, wgpu::TextureFormat::Rgba16Float, "read_back_rgba16f of a {:?} texture", tex.format);
     let bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::All, 0, 0);
-    bytes.chunks_exact(2).map(|half| u16::from_le_bytes([half[0], half[1]])).collect()
+    bytes.as_chunks::<2>().0.iter().map(|half| u16::from_le_bytes([half[0], half[1]])).collect()
 }
 
 /// A depth texture's depth, as `f32`.
 pub fn read_back_depth(gpu: &Gpu, tex: &GpuTexture) -> Vec<f32> {
     let bytes = read_back(gpu, &tex.texture, wgpu::TextureAspect::DepthOnly, 0, 0);
-    bytes.chunks_exact(4).map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]])).collect()
 }
 
 /// An `f32` from half-float bits.

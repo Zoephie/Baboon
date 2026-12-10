@@ -33,7 +33,9 @@ use crate::app::model_preview::next::gpu::{
 use crate::app::model_preview::next::scene::bounds::transform_point;
 use crate::app::model_preview::next::scene::cull::instance_sphere;
 use crate::app::model_preview::next::scene::{DrawableTags, MaterialId, MeshId, PassRef, Scene, VertexKind, VisibleSet};
-use crate::core::shader_interface::TextureKind as InterfaceTextureKind;
+use crate::core::shader_interface::{
+    INSTANCE_GROUP, STORAGE_GROUP, TEXTURE_GROUP, TextureKind as InterfaceTextureKind, UNIFORM_GROUP,
+};
 
 /// Bytes of one instance record: the transform's three rows, the fade, and
 /// the ids (material, cluster, instance, pick).
@@ -678,10 +680,10 @@ pub fn run_frame(
         for draw in &draws[s] {
             let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else { continue };
             pass.set_pipeline(&draw.pipeline);
-            pass.set_bind_group(0, &groups[0], &[draw.offset]);
-            pass.set_bind_group(1, &draw.textures, &[]);
-            pass.set_bind_group(2, &groups[1], &[]);
-            pass.set_bind_group(3, &groups[2], &[]);
+            pass.set_bind_group(UNIFORM_GROUP, &groups[0], &[draw.offset]);
+            pass.set_bind_group(TEXTURE_GROUP, &draw.textures, &[]);
+            pass.set_bind_group(STORAGE_GROUP, &groups[1], &[]);
+            pass.set_bind_group(INSTANCE_GROUP, &groups[2], &[]);
             pass.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
             pass.set_index_buffer(draw.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(draw.indices.clone(), 0, draw.instances.clone());
@@ -824,17 +826,19 @@ pub(crate) mod tests {
         assert_eq!(overridden.state, wire, "the override replaces the pass's state");
         let cluster = material.pass(plain::CLUSTER, VertexKind::World).expect("pass");
         assert_ne!(pipeline_key(&a, targets, None), pipeline_key(&cluster, targets, None), "another fragment stage");
-        let culled = PassState { cull: CullKey::BACK, ..a.state.clone() };
+        let culled = PassState { cull: CullKey::BACK, ..a.state };
         assert_ne!(pipeline_key(&a, targets, Some(&culled)), pipeline_key(&a, targets, None), "one state bit differs");
     }
 
     #[test]
     fn ten_thousand_instances_batch_by_mesh_part_and_material() {
-        let mut scene = Scene::default();
-        scene.materials = (0..4).map(|m| material([m as f32 / 4.0, 0.5, 0.5, 1.0])).collect();
-        scene.meshes = (0..3).map(|m| cube(MaterialId(m % 4), PartKind::Opaque, 1.0)).collect();
-        // Interleave meshes so state sorting has work to do.
-        scene.instances = (0..10_000u32).map(|i| place(i % 3, scale_translation(1.0, [10.0 + i as f32, 0.0, 0.0]), i)).collect();
+        let scene = Scene {
+            materials: (0..4).map(|m| material([m as f32 / 4.0, 0.5, 0.5, 1.0])).collect(),
+            meshes: (0..3).map(|m| cube(MaterialId(m % 4), PartKind::Opaque, 1.0)).collect(),
+            // Interleave meshes so state sorting has work to do.
+            instances: (0..10_000u32).map(|i| place(i % 3, scale_translation(1.0, [10.0 + i as f32, 0.0, 0.0]), i)).collect(),
+            ..Scene::default()
+        };
         let frame = plain_frame(PlainColour::Material, false);
         let vis = all_visible(&scene);
         let plan = plan_frame(&frame, &scene, &vis, &view_down_x(0.0), &formats());
@@ -905,8 +909,10 @@ pub(crate) mod tests {
 
     #[test]
     fn transparents_draw_by_layer_then_far_to_near() {
-        let mut scene = Scene::default();
-        scene.materials = vec![material([1.0, 1.0, 1.0, 0.5]), MaterialEntry { passes: Arc::new(Picky { layout: VertexLayout::plain().id() }) }];
+        let mut scene = Scene {
+            materials: vec![material([1.0, 1.0, 1.0, 0.5]), MaterialEntry { passes: Arc::new(Picky { layout: VertexLayout::plain().id() }) }],
+            ..Scene::default()
+        };
         let mut sorted = cube(MaterialId(0), PartKind::Transparent, 1.0);
         // A sorting record 100 units ahead of the mesh origin.
         sorted.desc.parts[0].sort = Some(SortPoint { position: [100.0, 0.0, 0.0] });
@@ -1037,13 +1043,15 @@ mod gpu_gates {
     /// each with its own material, varied in height, with a row of eight
     /// transparent panes across the front.
     fn grid_scene() -> Scene {
-        let mut scene = Scene::default();
-        scene.materials = (0..8)
-            .map(|m| {
-                let t = m as f32 / 7.0;
-                material([0.2 + 0.8 * t, 0.9 - 0.6 * t, 0.3 + 0.4 * (t * 6.0).sin().abs(), 1.0])
-            })
-            .collect();
+        let mut scene = Scene {
+            materials: (0..8)
+                .map(|m| {
+                    let t = m as f32 / 7.0;
+                    material([0.2 + 0.8 * t, 0.9 - 0.6 * t, 0.3 + 0.4 * (t * 6.0).sin().abs(), 1.0])
+                })
+                .collect(),
+            ..Scene::default()
+        };
         scene.materials.push(material([0.9, 0.2, 0.2, 0.5]));
         scene.meshes = vec![
             cube(MaterialId(0), PartKind::Opaque, 1.0),

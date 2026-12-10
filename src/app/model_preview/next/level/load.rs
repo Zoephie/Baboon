@@ -257,7 +257,7 @@ mod tests {
     const GATE_SIZE: [u32; 2] = [1280, 720];
 
     fn distinct(pixels: &[u8]) -> usize {
-        pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+        pixels.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
     }
 
     /// One level per game, drawn headless from its starting point with every
@@ -308,7 +308,7 @@ mod tests {
         };
         let (moved, _) = draw(&gpu, &mut resources, &loaded, moved_camera, true, 2);
         let (_, walked) = draw(&gpu, &mut resources, &loaded, camera, false, 3);
-        let differing = picture.chunks_exact(4).zip(moved.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        let differing = picture.as_chunks::<4>().0.iter().zip(moved.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
         println!(
             "{scenario} ({}): {} bsps, {} meshes, {} instances; walk from {:?}: {}/{} clusters, {} instances{}; {} colours, {} px differ when moved; {:?}",
             gpu.adapter_key(),

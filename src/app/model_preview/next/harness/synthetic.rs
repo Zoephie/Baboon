@@ -54,7 +54,7 @@ fn floats_to_bytes(values: &[f32]) -> Vec<u8> {
 }
 
 fn bytes_to_floats(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
 /// A key naming `id`'s shaders, layout and targets, with `state`.
@@ -476,7 +476,7 @@ fn fetch_all(gpu: &Gpu, cache: &PipelineCache, view: &wgpu::TextureView, volume:
 /// signed form is -1..1 (the decoder biases it to bytes).
 fn expected_texels(format: BitmapFormat, width: u32, height: u32, stored: &[u8]) -> Vec<f32> {
     let rgba = blam_tags::bitmap::decode::decode_to_rgba8(format, width, height, stored, P8Palette::Halo2).expect("a CPU decode");
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>().0.iter()
         .flat_map(|p| match format {
             BitmapFormat::Dxn => [f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, 0.0, 1.0],
             BitmapFormat::DxnSnorm => {
@@ -522,7 +522,7 @@ fn bitmap_differences(gpu: &Gpu, cache: &PipelineCache, up: &TextureUpload<'_>, 
         let diff = compare_f32(&texels, &expected, 4, tol);
         differing += diff.differing;
         // Name the offenders: which channel, how far, in steps of 1/255.
-        for (i, (got, want)) in texels.chunks_exact(4).zip(expected.chunks_exact(4)).enumerate() {
+        for (i, (got, want)) in texels.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0).enumerate() {
             let off = got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f32::max);
             if off > tol && reported < 8 {
                 reported += 1;
@@ -641,7 +641,7 @@ fn bc_uploads_match_the_cpu_decode() {
         let offset = blam_tags::bitmap::subresource_offset(BitmapFormat::Dxt5aMono, 64, 64, 7, 1, SubresourceOrder::ChainMajor, 0, level) as usize;
         let one = BitmapFormat::Dxt5aMono.level_bytes(w, h) as usize;
         let expected: Vec<f32> = expected_texels(BitmapFormat::Dxt5aMono, w, h, &bytes[offset..offset + one])
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .flat_map(|p| [p[0], 0.0, 0.0, 1.0])
             .collect();
         differing += compare_f32(&texels, &expected, 4, step).differing;
@@ -725,7 +725,7 @@ fn draw_instances(gpu: &Gpu, cache: &PipelineCache, ids: &[u32]) -> Vec<u8> {
 fn instance_errors(pixels: &[u8], n: usize) -> (usize, usize) {
     let mut covered = 0;
     let mut wrong = 0;
-    for (i, p) in pixels.chunks_exact(4).enumerate() {
+    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
         if p[3] == 0 {
             continue;
         }
@@ -1093,7 +1093,7 @@ fn eq_holes(gpu: &Gpu, cache: &PipelineCache, mesh: &EqMesh, invariant: bool, ey
     let pixels = read_back(gpu, &color.texture, wgpu::TextureAspect::All, 0, 0);
     let mut covered = 0;
     let mut holes = 0;
-    for (d, p) in depth.iter().zip(pixels.chunks_exact(4)) {
+    for (d, p) in depth.iter().zip(pixels.as_chunks::<4>().0) {
         if *d != DEPTH_CLEAR {
             covered += 1;
             if p[1] != 255 {
@@ -1391,7 +1391,7 @@ fn checker(size: u32, mips: u32) -> Vec<u8> {
         let side = mip_extent(size, level);
         for y in 0..side {
             for x in 0..side {
-                let on = ((x * 8 / side.max(1)) + (y * 8 / side.max(1))) % 2 == 0;
+                let on = ((x * 8 / side.max(1)) + (y * 8 / side.max(1))).is_multiple_of(2);
                 let tint = (level * 40) as u8;
                 bytes.extend(if on { [tint, 200, 255 - tint, 255] } else { [30, tint, 60, 255] });
             }

@@ -116,6 +116,8 @@ impl Gen3Sources {
     }
 
     /// `sub_140C587A0`'s defines, then the family's file for one stage.
+    // A stage is all of these: definition, options, entry, vertex type, stage, albedo and target.
+    #[allow(clippy::too_many_arguments)]
     fn stage(
         &mut self,
         definition: &Gen3Definition,
@@ -275,6 +277,8 @@ impl Gen3Sources {
     /// preview's wgpu passes start from.
     // The scenario preview's pass assembly (Phase 2) calls it; until then, the wgpu sweep.
     #[cfg_attr(not(test), allow(dead_code))]
+    // What picks a pass (definition, options, entry, vertex type, albedo) beside the target (backend, sampler states).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn translate_entry_for(
         &mut self,
         backend: Backend,

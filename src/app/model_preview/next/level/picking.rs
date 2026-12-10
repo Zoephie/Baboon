@@ -92,7 +92,7 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
         for (p, part) in desc.parts.iter().enumerate() {
             let start = part.index_start as usize;
             let end = (start + part.index_count as usize).min(desc.indices.len());
-            for tri in desc.indices.get(start..end).unwrap_or(&[]).chunks_exact(3) {
+            for tri in desc.indices.get(start..end).unwrap_or(&[]).as_chunks::<3>().0 {
                 let corner = |k: usize| transform_point(&instance.transform, vertex_position(&desc.vertices, tri[k] as usize));
                 let Some(distance) = ray_triangle(origin, direction, [corner(0), corner(1), corner(2)]) else { continue };
                 if best.is_some_and(|b| b.distance <= distance) {

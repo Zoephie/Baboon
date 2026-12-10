@@ -1269,7 +1269,7 @@ impl Harness {
         let mut pixels = Vec::with_capacity((row * height) as usize);
         for y in 0..height as usize {
             let start = y * padded as usize;
-            for px in mapped[start..start + row as usize].chunks_exact(4) {
+            for px in mapped[start..start + row as usize].as_chunks::<4>().0 {
                 let (r, b) = if bgra { (px[2], px[0]) } else { (px[0], px[2]) };
                 // Opaque: the window has no see-through parts.
                 pixels.extend_from_slice(&[r, px[1], b, 255]);

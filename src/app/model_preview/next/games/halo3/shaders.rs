@@ -283,8 +283,8 @@ impl Halo3Shaders {
             let mut defines = base_defines(dialect, 0, stage);
             for (name, value) in &mut defines {
                 match name.as_str() {
-                    "vertex_type" => *value = vertex_type.to_owned(),
-                    "deform" => *value = deform.to_owned(),
+                    "vertex_type" => vertex_type.clone_into(value),
+                    "deform" => deform.clone_into(value),
                     _ => {}
                 }
             }

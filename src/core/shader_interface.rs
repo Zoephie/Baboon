@@ -15,7 +15,8 @@ pub const UNIFORM_GROUP: u32 = 0;
 pub const TEXTURE_GROUP: u32 = 1;
 /// Storage buffers.
 pub const STORAGE_GROUP: u32 = 2;
-/// The per-draw instance buffer.
+/// The per-draw instance buffer. Only the wgpu renderer binds it.
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
 pub const INSTANCE_GROUP: u32 = 3;
 /// The most samplers a pass binds.
 pub const MAX_SAMPLERS: u32 = 16;
