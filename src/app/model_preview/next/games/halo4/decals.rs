@@ -134,7 +134,9 @@ pub fn decal_vertex_pass(tangent_frame_required: bool) -> &'static str {
 }
 
 /// One decal mesh's vertices as [`h4_level_layout`] records: the position
-/// with its creation time (0) in w, the normal (w 1), the UV, a zero second
+/// with w 1 (the vertex stage multiplies the whole float4 by the view
+/// projection, so a 0 there dropped the translation and put every decal's
+/// fragments elsewhere on screen), the normal (w 1), the UV, a zero second
 /// UV, the tangent (w 0, as `BuildTangentFrame`'s DEC4N), a zero lightmap UV.
 pub fn decal_vertices(mesh: &Halo4DecalMesh) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(mesh.vertices.len() * 72);
@@ -142,7 +144,7 @@ pub fn decal_vertices(mesh: &Halo4DecalMesh) -> Vec<u8> {
         let [x, y, z] = v.position;
         let [nx, ny, nz] = v.normal;
         let [tx, ty, tz] = v.tangent;
-        for value in [x, y, z, 0.0, nx, ny, nz, 1.0, v.texcoord[0], v.texcoord[1], 0.0, 0.0, tx, ty, tz, 0.0, 0.0, 0.0] {
+        for value in [x, y, z, 1.0, nx, ny, nz, 1.0, v.texcoord[0], v.texcoord[1], 0.0, 0.0, tx, ty, tz, 0.0, 0.0, 0.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
@@ -446,7 +448,7 @@ mod tests {
     }
 
     /// The vertex records are the level layout's: 72 bytes, the creation
-    /// time 0 in the position's w, the UV at 32, the tangent at 48.
+    /// w 1 in the position, the UV at 32, the tangent at 48.
     #[test]
     fn decal_vertices_follow_the_level_layout() {
         let mesh = Halo4DecalMesh {
@@ -456,7 +458,7 @@ mod tests {
         let bytes = decal_vertices(&mesh);
         assert_eq!(bytes.len(), 3 * h4_level_layout().stride as usize);
         let f = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-        assert_eq!((f(0), f(12), f(28)), (1.0, 0.0, 1.0));
+        assert_eq!((f(0), f(12), f(28)), (1.0, 1.0, 1.0), "position w 1, normal w 1");
         assert_eq!((f(32), f(36)), (0.25, 0.75));
         assert_eq!((f(48), f(52), f(60)), (0.0, -1.0, 0.0));
         assert_eq!(decal_vertex_pass(true), "world");
