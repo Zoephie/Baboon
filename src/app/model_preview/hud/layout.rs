@@ -584,15 +584,20 @@ fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
 }
 
-/// The part of a full screen of `screen` pixels the virtual screen is
-/// stretched over: left, top, width, height. Title-safe (10%), cut by the
-/// curvature's dings, and kept inside its global safe frame.
-pub(crate) fn safe_area(screen: [f32; 2], curvature: &Curvature) -> [f32; 4] {
-    let whole = [0.0, 0.0, screen[0], screen[1]];
-    let mut area = ding(ding(whole, [0.1, 0.1]), curvature.ding);
+/// The part of a player's window of `window` pixels the virtual screen is
+/// stretched over: left, top, width, height. The whole screen's title-safe
+/// area (10%) cut to the window, dinged by the curvature, and kept inside
+/// the whole screen's global safe frame. In split screen the window is the
+/// first player's, the top (or top left) of a screen `split` times its
+/// size, so its edges at the screen's middle keep no title-safe margin.
+pub(crate) fn safe_area(window: [f32; 2], curvature: &Curvature) -> [f32; 4] {
+    let [across, down] = curvature.split;
+    let screen = [0.0, 0.0, window[0] * across, window[1] * down];
+    let own = [0.0, 0.0, window[0], window[1]];
+    let mut area = ding(intersect(ding(screen, [0.1, 0.1]), own), curvature.ding);
     let [horizontal, vertical] = curvature.safe_frame;
     if horizontal != 0.0 && vertical != 0.0 {
-        area = intersect(area, ding(whole, [1.0 - horizontal, 1.0 - vertical]));
+        area = intersect(area, ding(screen, [1.0 - horizontal, 1.0 - vertical]));
     }
     area
 }
@@ -846,5 +851,19 @@ mod tests {
         let [x, y, width, height] = safe_area([1000.0, 1000.0], &curvature);
         assert!((x - 70.0).abs() < 1e-3 && (y - 65.0).abs() < 1e-3, "{x} {y}");
         assert!((width - 860.0).abs() < 1e-3 && (height - 870.0).abs() < 1e-3, "{width} {height}");
+    }
+
+    /// In halfscreen the top player's window keeps the screen's title-safe
+    /// margin at the screen's top but none at its middle, then takes its
+    /// dings (shares of what is left).
+    #[test]
+    fn a_split_screen_window_keeps_the_screens_margins() {
+        let curvature = Curvature { safe_frame: [0.9, 0.9], ding: [0.05, 0.19], split: [1.0, 2.0], ..Curvature::flat() };
+        let [x, y, width, height] = safe_area([1000.0, 500.0], &curvature);
+        // Title-safe: 50 in from the sides, 50 down from the top, to the
+        // window's bottom: 900 by 450. Then 5% and 19% of that.
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(close(width, 855.0) && close(height, 364.5), "{width} {height}");
+        assert!(close(x, 72.5) && close(y, 92.75), "{x} {y}");
     }
 }

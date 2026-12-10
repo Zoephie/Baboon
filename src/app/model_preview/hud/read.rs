@@ -38,6 +38,15 @@ impl ScreenMode {
         }
     }
 
+    /// How many players' windows split the screen across and down.
+    pub(crate) fn split(self) -> [f32; 2] {
+        match self {
+            Self::FullscreenWide | Self::FullscreenStandard => [1.0, 1.0],
+            Self::Halfscreen => [1.0, 2.0],
+            Self::QuarterscreenWide | Self::QuarterscreenStandard => [2.0, 2.0],
+        }
+    }
+
     /// The `chud_state_enum` condition that holds in this mode.
     pub(crate) fn condition(self) -> &'static str {
         match self {
@@ -344,8 +353,14 @@ pub(crate) struct Curvature {
     /// `global safe frame horiz.` and `vert.`: the share of the screen the
     /// HUD may use.
     pub(crate) safe_frame: [f32; 2],
-    /// `safe frame horizontal ding` and `vertical ding`.
+    /// `safe frame horizontal ding` and `vertical ding`, as shares of the
+    /// player's window: the tags give percentages (Reach's halfscreen dings
+    /// 5 across and 19 down).
     pub(crate) ding: [f32; 2],
+    /// How many players' windows split the screen across and down: one by
+    /// one in fullscreen, one by two in halfscreen, two by two in
+    /// quarterscreen. The preview shows the first (top, or top left).
+    pub(crate) split: [f32; 2],
     /// Where the motion sensor's anchor sits, in virtual pixels.
     pub(crate) sensor_origin: [f32; 2],
     /// How far the crosshair anchor sits from the centre, in virtual
@@ -367,6 +382,7 @@ impl Curvature {
             virtual_size: [1280.0, 720.0],
             safe_frame: [1.0, 1.0],
             ding: [0.0, 0.0],
+            split: [1.0, 1.0],
             // Reach's, bottom left of its widescreen.
             sensor_origin: [88.0, 656.0],
             crosshair: [0.0, 0.0],
@@ -402,7 +418,7 @@ impl HudGlobals {
             .find(|curvature| curvature.modes & mode.bit() != 0)
             .or_else(|| self.curvatures.first())
             .cloned()
-            .unwrap_or_else(Curvature::flat)
+            .map_or_else(Curvature::flat, |curvature| Curvature { split: mode.split(), ..curvature })
     }
 
     /// The skin colour a colour output names, if the globals have one.
@@ -792,9 +808,10 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             info.read_real("global safe frame vert.").unwrap_or(1.0),
                         ],
                         ding: [
-                            info.read_real("safe frame horizontal ding").unwrap_or(0.0),
-                            info.read_real("safe frame vertical ding").unwrap_or(0.0),
+                            info.read_real("safe frame horizontal ding").unwrap_or(0.0) / 100.0,
+                            info.read_real("safe frame vertical ding").unwrap_or(0.0) / 100.0,
                         ],
+                        split: [1.0, 1.0],
                         sensor_origin: point(info, "sensor origin"),
                         crosshair: [0.0, 0.0],
                     }

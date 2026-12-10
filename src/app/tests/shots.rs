@@ -1243,6 +1243,10 @@ fn app_shots_of_a_hud_preview() {
     if let Some(spacing) = value("BABOON_SHOT_GRID") {
         hud.grid_for_shot(spacing);
     }
+    // `BABOON_SHOT_MODE=<n>` picks the screen mode menu's nth entry.
+    if let Some(mode) = value("BABOON_SHOT_MODE") {
+        hud.mode_for_shot(mode as usize);
+    }
     if std::env::var_os("BABOON_SHOT_GUIDES").is_some() {
         hud.show_guides_for_shot();
     }

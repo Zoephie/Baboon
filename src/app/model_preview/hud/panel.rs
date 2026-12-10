@@ -418,6 +418,10 @@ impl HudPreviewState {
     }
 
     /// For screenshots: the grid, a line every `spacing` virtual pixels.
+    pub(in crate::app) fn mode_for_shot(&mut self, index: usize) {
+        self.mode = MODES[index.min(MODES.len() - 1)].0;
+    }
+
     pub(in crate::app) fn grid_for_shot(&mut self, spacing: f32) {
         self.grid = if spacing >= 20.0 { HudGrid::Twenty } else { HudGrid::Ten };
     }
