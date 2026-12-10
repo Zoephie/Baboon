@@ -137,6 +137,9 @@ pub struct H2ViewSettings {
     pub options: H2LevelOptions,
     pub bloom: H2Bloom,
     pub gamma: [f32; 2],
+    /// `render_fog`'s clear colour, as `render_player_window` (M `0x69EAD0`)
+    /// hands it to the window begin's one clear of the picture;
+    /// `h2_level_frame` packs it to bytes with alpha 0 (`h2_clear_color`).
     pub clear: [f32; 3],
 }
 

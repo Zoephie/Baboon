@@ -9,7 +9,7 @@
 //!
 //! | Step | Stage | What draws |
 //! |---|---|---|
-//! | 0 | clear | the fog gather's clear colour, depth |
+//! | 0 | clear | `render_fog`'s clear colour in bytes, alpha 0; depth, stencil ([`h2_clear_color`]) |
 //! | 1 | `h2 texaccum`, `h2 light albedo` | into `target_t` ([`TEXACCUM_TARGET`]) |
 //! | 2 | `h2 lightmap`, `h2 object lightmap` | structure by its lightmap implementation; objects by the object path's |
 //! | 3–4 | `h2 prt`, `h2 environment` | |
@@ -299,10 +299,26 @@ impl Default for H2LevelOptions {
     }
 }
 
+/// The colour Halo 2 clears a view's picture to, from `render_fog`'s clear
+/// colour `rgb` (`render_player_window` M `0x69EAD0`: the fog's result at +4,
+/// or the sky's clear colour when `structure_get_sky` reports one). The one
+/// clear of the picture is the window begin's (`sub_910670` M `0x910670`,
+/// `sub_90B630(0x61, ..)` at `0x9107E0`: colour, depth 1, stencil 0), with
+/// the colour packed by `sub_4B7E50` (M `0x4B7E50`: `(int)(c * 255.0)` per
+/// channel, truncated, alpha byte 0) and cleared by `ClearRenderTargetView`
+/// as `(r, g, b, 0) / 255`. `rasterizer_scene_begin` (M `0x90E280`) clears
+/// only in scene mode 2, which the level frame never is
+/// (`rasterizer_render_scene` M `0x90E110` passes 0); the render layers'
+/// clears (`render_layer_begin` table M `0xCC8F34`) go to other targets.
+pub fn h2_clear_color(rgb: [f32; 3]) -> [f64; 4] {
+    let [r, g, b] = rgb.map(|channel| f64::from((f64::from(channel.clamp(0.0, 1.0)) * 255.0) as u8) / 255.0);
+    [r, g, b, 0.0]
+}
+
 /// The level frame's stage table (see the module doc) for a `scene`-sized
 /// frame from `view`, `screen` being the screen quad's instance, cleared to
-/// `clear` (the fog gather's clear colour). `z_target` is the
-/// depth-as-colour stage's registered shader.
+/// `clear` (`render_fog`'s clear colour, through [`h2_clear_color`]).
+/// `z_target` is the depth-as-colour stage's registered shader.
 pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2LevelOptions, z_target: ShaderStage) -> FrameDesc {
     let depth = Some(TargetRef::Depth);
     let on_picture = TargetSet { color: vec![TargetRef::Ldr], depth, inputs: Vec::new() };
@@ -326,15 +342,14 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
         view: Some(screen_view.clone()),
         ..StageDesc::default()
     };
-    let [r, g, b] = clear.map(f64::from);
     let mut stages = vec![StageDesc {
         name: "clear",
         kind: StageKind::Clear,
         targets: on_picture,
-        // The game begins the scene cleared to alpha 0 (`rasterizer_scene_begin`):
+        // The window begin's clear (`sub_910670` at `0x9107E0`), alpha 0:
         // the water's blend (inverse dst alpha / dst alpha) keeps the frame
         // only where earlier passes wrote alpha.
-        clear: Some(ClearValues { color: Some([r, g, b, 0.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+        clear: Some(ClearValues { color: Some(h2_clear_color(clear)), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
         ..StageDesc::default()
     }];
     let shared = |name: &'static str| super::object_frame::layer_entry(layer_named(name), None).expect("an object frame layer");
@@ -588,6 +603,32 @@ mod tests {
         assert_eq!(blur, [BLOOM_SECONDARY, BLOOM_PRIMARY, BLOOM_SECONDARY, BLOOM_PRIMARY]);
     }
 
+    /// The picture is cleared once, by the first stage, to `render_fog`'s
+    /// colour in truncated bytes with alpha 0 (`sub_910670` at `0x9107E0`);
+    /// no later stage clears its colour. The colour is the frame's input
+    /// (another input clears to another colour), and truncation is the
+    /// game's: 0.1, 0.2, 0.3 clear to 25, 51, 76 where rounding gives 26, 51,
+    /// 77, and 0.999 to 254 where rounding gives 255.
+    #[test]
+    fn the_picture_clears_once_to_the_fog_colour_in_bytes_with_alpha_0() {
+        let desc = frame(H2LevelOptions { atmospheric_fog: true, sky_fog: true, sky_instance: Some(3), ..H2LevelOptions::default() });
+        let clears: Vec<(usize, ClearValues)> = desc
+            .stages
+            .iter()
+            .enumerate()
+            .filter(|(_, stage)| stage.targets.color.contains(&TargetRef::Ldr))
+            .filter_map(|(at, stage)| stage.clear.filter(|clear| clear.color.is_some()).map(|clear| (at, clear)))
+            .collect();
+        assert_eq!(clears.len(), 1, "{clears:?}");
+        let (at, clear) = clears[0];
+        assert!(at == 0 && matches!(desc.stages[at].kind, StageKind::Clear), "{at}");
+        assert_eq!(clear, ClearValues { color: Some([25.0 / 255.0, 51.0 / 255.0, 76.0 / 255.0, 0.0]), depth: Some(DEPTH_CLEAR), stencil: Some(0) });
+        let view = FreeCamera::default().view([1280, 720]);
+        let other = h2_level_frame(&view, 7, [0.6, 0.0, 1.0], H2LevelOptions::default(), z_target_stage(0.01, 1024.0, 0.01));
+        assert_eq!(other.stages[0].clear.and_then(|clear| clear.color), Some([153.0 / 255.0, 0.0, 1.0, 0.0]));
+        assert_eq!(h2_clear_color([0.999; 3]), [254.0 / 255.0, 254.0 / 255.0, 254.0 / 255.0, 0.0]);
+    }
+
     /// With the sky's instance named, the sky stage draws it alone from the
     /// frame's view; without, it draws the frame's culled set (the control).
     #[test]
@@ -740,7 +781,9 @@ mod tests {
         let rest = draw(gamma_constants(1.0, 1.0, 0.0));
         eprintln!("NOTE gamma: {} draws, errors {:?}", rest.stats.draws, rest.stats.errors);
         assert!(rest.stats.draws >= 1 && rest.stats.errors.is_empty(), "{:?}", rest.stats.errors);
-        let clear = (grey * 255.0).round() as u8;
+        // `sub_4B7E50` truncates: 0.5 clears to 127.
+        let clear = (h2_clear_color([grey; 3])[0] * 255.0).round() as u8;
+        assert_eq!(clear, 127);
         assert!(rest.ldr.as_chunks::<4>().0.iter().all(|pixel| pixel[..3].iter().all(|channel| channel.abs_diff(clear) <= 1)), "{:?}", &rest.ldr[..4]);
         let control = draw(gamma_constants(2.0, 1.0, 0.0));
         let dark = control.ldr[0];
