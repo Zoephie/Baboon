@@ -249,12 +249,18 @@ pub(crate) enum Repeat {
 pub(crate) struct Widget {
     pub(crate) base: Base,
     pub(crate) kind: WidgetKind,
+    /// Where it sits in its collection: the block (`bitmap widgets`, `text
+    /// widgets`) and its element there.
+    pub(crate) source: (&'static str, usize),
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Collection {
     pub(crate) base: Base,
     pub(crate) widgets: Vec<Widget>,
+    /// Its element of its HUD's `widget collections` (a grenade copy keeps
+    /// its original's).
+    pub(crate) source: usize,
     /// Whose HUD it came from, when a biped's shows its weapons' too.
     pub(crate) layer: Layer,
     /// The game list it is drawn once per entry of (`"grenades"`), until
@@ -687,10 +693,13 @@ fn read_base(reader: &TagReader, holder: TagStruct<'_>) -> Base {
 pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefinition {
     let collections = elements(tag.root(), "widget collections")
         .into_iter()
-        .map(|collection| {
+        .enumerate()
+        .map(|(source, collection)| {
             let bitmaps = elements(collection, "bitmap widgets")
                 .into_iter()
-                .map(|widget| Widget {
+                .enumerate()
+                .map(|(index, widget)| Widget {
+                    source: ("bitmap widgets", index),
                     base: read_base(reader, widget),
                     kind: WidgetKind::Bitmap {
                         bitmap: ref_path(widget, "bitmap"),
@@ -704,7 +713,9 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
                 });
             let texts = elements(collection, "text widgets")
                 .into_iter()
-                .map(|widget| Widget {
+                .enumerate()
+                .map(|(index, widget)| Widget {
+                    source: ("text widgets", index),
                     base: read_base(reader, widget),
                     kind: WidgetKind::Text {
                         font: enum_index(widget, "font type"),
@@ -715,6 +726,7 @@ pub(crate) fn read_hud_definition(reader: &TagReader, tag: &TagFile) -> HudDefin
             Collection {
                 base: read_base(reader, collection),
                 widgets: bitmaps.chain(texts).collect(),
+                source,
                 layer: Layer::Own,
                 // A `datasource` struct holding a block of the same name.
                 datasource: collection

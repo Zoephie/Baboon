@@ -31,6 +31,9 @@ pub(in crate::app) struct PaneInputs<'a> {
     /// Drawn by a Model Preview's Material Editor, for the preview of this
     /// tag: the colour and function pickers it opens show live there.
     pub(in crate::app) live_preview: Option<String>,
+    /// Drawn by a HUD Preview's Details card: only the picked widget's
+    /// fields of this HUD definition.
+    pub(in crate::app) hud_details: Option<crate::app::model_preview::hud::HudDetailsTarget>,
 }
 
 /// What a tag pane hands on once it has drawn: its edits, a jump Find's
@@ -304,6 +307,7 @@ pub(in crate::app) fn draw_tag_body(
         def_docs,
         ce_sound,
         live_preview,
+        hud_details,
     } = inputs;
     let bitmap_preview_view = cx.model.prefs.bitmap_preview_view;
     let model_preview_perspective = cx.model.prefs.model_preview_perspective;
@@ -683,21 +687,25 @@ pub(in crate::app) fn draw_tag_body(
             revision: document_revision,
             tag: doc.tag(),
         });
-        draw_tag(
-            ui,
-            DrawnTag {
-                tag: doc.tag(),
-                revision: document_revision,
-                entry,
-                names,
-                source: source.map(|source| &source.source),
-                source_game: source.and_then(|source| source.game),
-            },
-            model_preview,
-            &mut model_setup_width,
-            TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
-            &mut edit_context,
-        );
+        if let Some(target) = &hud_details {
+            hud_details::draw_hud_details_fields(ui, doc.tag(), target, &mut edit_context);
+        } else {
+            draw_tag(
+                ui,
+                DrawnTag {
+                    tag: doc.tag(),
+                    revision: document_revision,
+                    entry,
+                    names,
+                    source: source.map(|source| &source.source),
+                    source_game: source.and_then(|source| source.game),
+                },
+                model_preview,
+                &mut model_setup_width,
+                TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
+                &mut edit_context,
+            );
+        }
         if !own_pane {
             edit_context.shader_grid_classic = shader_grid_classic;
         }
@@ -892,6 +900,8 @@ pub(in crate::app) fn draw_tag_body(
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
     draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);
+    // And a HUD Preview's Details card, likewise.
+    hud_details::draw_hud_details_section(cx, ui, pane, &window_inputs, view, editor);
 }
 
 /// The Expand All or Collapse All asked for `key`'s pane `scope`, taken

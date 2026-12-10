@@ -19,6 +19,6 @@ mod text;
 mod tests;
 
 pub(in crate::app) use panel::{
-    HudPreviewState, draw_hud_preview, draw_object_hud_preview, has_hud_preview, has_object_huds,
+    HudDetailsTarget, HudPreviewState, draw_hud_preview, draw_object_hud_preview, has_hud_preview, has_object_huds,
 };
 pub(in crate::app) use sources::may_reference_huds;

@@ -10,6 +10,8 @@ use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui
 
 use blam_tags::TagFile;
 
+use crate::core::document::ContentStamp;
+
 use super::layout::{
     GameStates, Motion, MOST_GRENADES, Values, default_states, is_count, layer_states, missing, safe_area, shows,
 };
@@ -18,7 +20,7 @@ use super::scene::{HiddenLayers, HudScene, HudSources, Look, SceneSettings, Widg
 use super::sources::{HudChoice, SKIN_NAMES, object_huds, resting_values, weapon_of_hud};
 use super::text::HudText;
 use crate::app::editor::DrawRevision;
-use crate::app::editor::fields::{BoxPart, draw_foundation_card, draw_resettable_box};
+use crate::app::editor::fields::{BoxPart, draw_foundation_box, draw_foundation_card, draw_resettable_box};
 use crate::app::model_preview::gen3::shaders::{Gen3Pass, Gen3Sources};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::panel::{CardRows, name_cell, name_column_width, weapon_dropdown};
@@ -100,6 +102,8 @@ struct Built {
     hud_path: Option<String>,
     /// The skin read.
     skin: usize,
+    /// The unsaved HUD definitions it read in place of their files.
+    live: Vec<(String, ContentStamp)>,
     /// The weapons a biped's HUD shows it holding, in hand and on its back.
     weapons: [Option<String>; 2],
     /// Those weapons' own HUDs, which the Widgets card opens.
@@ -170,6 +174,21 @@ pub(in crate::app) struct HudPreviewState {
     grid: HudGrid,
     /// The widget picked, by collection and widget.
     selected: Option<(usize, usize)>,
+    /// The widget group picked in the Widgets pane, when no widget is.
+    group_picked: Option<usize>,
+    /// The Details card's room in the sidebar, which the tag pane fills
+    /// once its own drawing is done, as the Model Preview's Materials card.
+    pub(in crate::app) details_slot: Option<crate::app::model_preview::material_editor::MaterialSlot>,
+    /// How tall the Details card drew last pass.
+    pub(in crate::app) details_height: Option<f32>,
+    /// The HUD definitions Details opened for this page, by path: the key
+    /// of each document, or why it would not open.
+    pub(in crate::app) details_documents: HashMap<String, Result<String, String>>,
+    /// Those documents' own definitions, for their fields' help.
+    pub(in crate::app) details_docs: HashMap<String, Arc<crate::app::help::DefDocs>>,
+    /// The held HUD definitions with unsaved edits, by path: drawn in place
+    /// of their files.
+    live: Vec<(String, ContentStamp, Arc<TagFile>)>,
     sidebar_width: f32,
     /// The Widgets pane's width, left of the preview.
     widgets_width: f32,
@@ -235,6 +254,12 @@ impl Default for HudPreviewState {
             hud_area: false,
             grid: HudGrid::Off,
             selected: None,
+            group_picked: None,
+            details_slot: None,
+            details_height: None,
+            details_documents: HashMap::new(),
+            details_docs: HashMap::new(),
+            live: Vec::new(),
             sidebar_width: 280.0,
             widgets_width: 260.0,
             folded_huds: std::collections::HashSet::new(),
@@ -255,6 +280,60 @@ impl HudPreviewState {
     /// so it opens once.
     pub(in crate::app) fn take_open_request(&mut self) -> Option<String> {
         self.open_request.take()
+    }
+}
+
+/// What the Details card edits: a widget, or a widget group, of one HUD
+/// definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct HudDetailsTarget {
+    /// The HUD definition's path, or `None` for the page's own tag.
+    pub(in crate::app) hud: Option<String>,
+    /// Its element of `widget collections`.
+    pub(in crate::app) collection: usize,
+    /// The widget's block and element in that collection; `None` for the
+    /// group itself.
+    pub(in crate::app) widget: Option<(&'static str, usize)>,
+}
+
+impl HudPreviewState {
+    /// What the Details card shows: the widget picked, or the group, in the
+    /// HUD definition it comes from.
+    pub(in crate::app) fn details_target(&self) -> Option<HudDetailsTarget> {
+        let built = self.built.as_ref()?;
+        let (collection, widget) = match (self.selected, self.group_picked) {
+            (Some((collection, widget)), _) => (collection, Some(widget)),
+            (None, Some(collection)) => (collection, None),
+            (None, None) => return None,
+        };
+        let group = built.hud.collections.get(collection)?;
+        let hud = match WEAPON_SLOTS.iter().position(|(_, of)| *of == group.layer) {
+            Some(slot) => Some(built.weapon_huds[slot].clone()?),
+            None => built.hud_path.clone(),
+        };
+        let widget = match widget {
+            Some(widget) => Some(group.widgets.get(widget)?.source),
+            None => None,
+        };
+        Some(HudDetailsTarget { hud, collection: group.source, widget })
+    }
+
+    /// Every HUD definition the preview shows, by path, but the page's own.
+    pub(in crate::app) fn shown_huds(&self) -> Vec<String> {
+        let Some(built) = &self.built else {
+            return Vec::new();
+        };
+        built.hud_path.iter().chain(built.weapon_huds.iter().flatten()).cloned().collect()
+    }
+
+    /// The held HUD definitions with unsaved edits, to draw in place of
+    /// their files: the preview reads them again when they change.
+    pub(in crate::app) fn set_live(&mut self, live: Vec<(String, ContentStamp, Arc<TagFile>)>) {
+        let same = live.len() == self.live.len()
+            && live.iter().zip(&self.live).all(|(new, old)| new.0 == old.0 && new.1 == old.1);
+        if !same {
+            self.live = live;
+        }
     }
 }
 
@@ -366,11 +445,16 @@ fn build(
     page_path: Option<&str>,
     hud_path: Option<&str>,
     weapons: &[Option<String>; 2],
-    source: &TagSource,
+    reads: Reads<'_>,
     revision: DrawRevision,
     skin: usize,
 ) -> Built {
+    let Reads { source, live } = reads;
     let reader = TagReader::new(source);
+    // Held HUD definitions with unsaved edits, read in place of their files.
+    for (path, _, tag) in live {
+        reader.seed(path, "chud_definition", *b"chdt", tag.clone());
+    }
     let mut hud = match hud_path {
         None => read_hud_definition(&reader, tag),
         Some(path) => reader
@@ -451,6 +535,7 @@ fn build(
         revision,
         hud_path: hud_path.map(str::to_owned),
         skin,
+        live: live.iter().map(|(path, stamp, _)| (path.clone(), *stamp)).collect(),
         weapons: weapons.clone(),
         weapon_huds,
         boot_length: super::layout::boot_length(&hud),
@@ -484,7 +569,7 @@ pub(in crate::app) fn draw_hud_preview(
     if state.built.as_ref().is_none_or(|built| {
         built.revision != revision || built.hud_path.is_some() || built.skin != skin
     }) {
-        state.built = Some(build(tag, Some(tag_path), None, &[None, None], source, revision, skin));
+        state.built = Some(build(tag, Some(tag_path), None, &[None, None], Reads { source, live: &[] }, revision, skin));
         rest_values(state);
         select_grenade(state);
     }
@@ -536,14 +621,28 @@ pub(in crate::app) fn draw_object_hud_preview(
             || built.hud_path.as_deref() != Some(choice.path.as_str())
             || built.skin != skin
             || built.weapons != state.weapons
+            || !same_live(&built.live, &state.live)
     }) {
         let path = choice.path.clone();
-        state.built = Some(build(tag, None, Some(&path), &state.weapons, source, revision, skin));
+        state.built = Some(build(tag, None, Some(&path), &state.weapons, Reads { source, live: &state.live }, revision, skin));
         rest_values(state);
         select_grenade(state);
     }
     list_weapons(ui.ctx(), state, source);
     draw_page(ui, state);
+}
+
+/// Where a build reads its tags: the kit, and the held HUD definitions
+/// with unsaved edits, in place of their files.
+#[derive(Clone, Copy)]
+struct Reads<'a> {
+    source: &'a TagSource,
+    live: &'a [(String, ContentStamp, Arc<TagFile>)],
+}
+
+/// Whether the preview read the live HUD definitions there are now.
+fn same_live(read: &[(String, ContentStamp)], live: &[(String, ContentStamp, Arc<TagFile>)]) -> bool {
+    read.len() == live.len() && read.iter().zip(live).all(|(read, live)| read.0 == live.0 && read.1 == live.1)
 }
 
 /// Starts listing a biped's weapons once their picker asked, and takes the
@@ -734,7 +833,7 @@ fn draw_header(ui: &mut Ui, state: &mut HudPreviewState) {
                 }
             });
         if picked != state.choice {
-            (state.choice, state.skin, state.selected) = (picked, None, None);
+            (state.choice, state.skin, state.selected, state.group_picked) = (picked, None, None, None);
             state.boot_wanted = true;
         }
     }
@@ -971,6 +1070,7 @@ fn draw_screen(ui: &mut Ui, rect: Rect, state: &mut HudPreviewState) -> Option<(
     });
     if response.clicked() {
         state.selected = hovered.map(widget_of);
+        state.group_picked = None;
     }
     // The screen's edge, as the bitmap preview's, so it shows on any
     // background.
@@ -1205,6 +1305,7 @@ fn value_label(input: &str) -> &str {
 
 fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
     draw_weapons_card(ui, state);
+    draw_details_card(ui, state);
     let Some(built) = &state.built else {
         return;
     };
@@ -1281,6 +1382,33 @@ fn draw_sidebar(ui: &mut Ui, state: &mut HudPreviewState) {
 
 }
 
+/// The Details card: room for the picked widget's (or group's) fields,
+/// which the tag pane draws there once its own drawing is done, from the
+/// HUD definition the widget comes from.
+fn draw_details_card(ui: &mut Ui, state: &mut HudPreviewState) {
+    let mut slot = None;
+    if state.selected.is_some() || state.group_picked.is_some() {
+        // As tall as the fields drew last pass.
+        let height = state.details_height.unwrap_or(DETAILS_FIRST_HEIGHT);
+        draw_foundation_box(ui, "Details", "hud_preview_details", |ui, part| {
+            if part != BoxPart::Body {
+                return;
+            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+            slot = Some(crate::app::model_preview::material_editor::MaterialSlot {
+                rect,
+                clip: ui.clip_rect(),
+                layer: ui.layer_id(),
+                enabled: ui.is_enabled(),
+            });
+        });
+    }
+    state.details_slot = slot;
+}
+
+/// The Details card's height before its fields have drawn: its header row.
+const DETAILS_FIRST_HEIGHT: f32 = 32.0;
+
 /// The Widgets pane, left of the preview: every HUD shown, its widget
 /// groups (collections) and their widgets, like layers in an image
 /// editor. Each HUD, group and widget folds and shows or hides; a widget
@@ -1299,9 +1427,10 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
         state.expanded.clear();
         state.folded_huds.clear();
         state.selected = None;
+        state.group_picked = None;
         state.layers_of = Some(layers_of);
     }
-    let HudPreviewState { selected, hidden, expanded, folded_huds, open_request, .. } = state;
+    let HudPreviewState { selected, group_picked, hidden, expanded, folded_huds, open_request, .. } = state;
     // The same card as the sidebar's, its body filling the pane and
     // scrolling the rows.
     let bottom = ui.max_rect().bottom();
@@ -1320,7 +1449,8 @@ fn draw_widgets_pane(ui: &mut Ui, state: &mut HudPreviewState) {
             .min_scrolled_height(height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                draw_widget_rows(ui, built, &states, selected, hidden, expanded, folded_huds, open_request);
+                let mut picks = Picks { widget: selected, group: group_picked };
+                draw_widget_rows(ui, built, &states, &mut picks, hidden, expanded, folded_huds, open_request);
             });
     });
 }
@@ -1416,6 +1546,12 @@ fn draw_widget_row(ui: &mut Ui, look: &RowLook<'_>, shown: &mut bool) -> RowActi
     RowAction { toggled, checked: check.changed(), clicked, opened, response }
 }
 
+/// What is picked in the Widgets pane: a widget, or a whole group.
+struct Picks<'a> {
+    widget: &'a mut Option<(usize, usize)>,
+    group: &'a mut Option<usize>,
+}
+
 /// The Widgets pane's rows: on an object page each HUD (the object's own,
 /// then each weapon's) heads its groups; a single HUD's groups stand alone.
 #[allow(clippy::too_many_arguments)]
@@ -1423,7 +1559,7 @@ fn draw_widget_rows(
     ui: &mut Ui,
     built: &Built,
     states: &std::collections::HashSet<String>,
-    selected: &mut Option<(usize, usize)>,
+    picks: &mut Picks<'_>,
     hidden: &mut HiddenLayers,
     expanded: &mut std::collections::HashSet<usize>,
     folded_huds: &mut std::collections::HashSet<Layer>,
@@ -1490,15 +1626,21 @@ fn draw_widget_rows(
                 name: &collection.base.name,
                 weak: collection_hidden.is_some() || hud_off,
                 strong: false,
-                picked: false,
+                picked: *picks.group == Some(collection_index),
             },
             &mut shown,
         );
         if let Some(reason) = &collection_hidden {
             action.response.on_hover_text(reason);
         }
-        if (action.toggled || action.clicked) && !expanded.remove(&collection_index) {
+        // Its chevron folds it; its name picks the whole group.
+        if action.toggled && !expanded.remove(&collection_index) {
             expanded.insert(collection_index);
+        }
+        if action.clicked {
+            let picked = *picks.group == Some(collection_index);
+            *picks.group = (!picked).then_some(collection_index);
+            *picks.widget = None;
         }
         if action.checked {
             if shown {
@@ -1514,7 +1656,7 @@ fn draw_widget_rows(
             let key = (collection_index, widget_index);
             let state_hidden = collection_hidden.clone().or_else(|| why_hidden(&widget.base, states));
             let mut widget_shown = !hidden.widgets.contains(&key);
-            let picked = *selected == Some(key);
+            let picked = *picks.widget == Some(key);
             let action = draw_widget_row(
                 ui,
                 &RowLook {
@@ -1539,7 +1681,8 @@ fn draw_widget_rows(
                 }
             }
             if action.clicked {
-                *selected = (!picked).then_some(key);
+                *picks.widget = (!picked).then_some(key);
+                *picks.group = None;
             }
         }
     }

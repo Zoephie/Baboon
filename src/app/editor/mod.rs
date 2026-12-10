@@ -51,6 +51,8 @@ use string_list::draw_string_list_tag;
 mod layout_diff;
 pub(in crate::app) use layout_diff::*;
 mod material_editor;
+mod hud_details;
+pub(in crate::app) use hud_details::HudDetailsCommand;
 pub(in crate::app) use material_editor::*;
 
 use crate::app::export::sound_extract::{

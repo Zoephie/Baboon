@@ -214,7 +214,7 @@ pub(in crate::app) fn draw_fields_with_docs(
 
 /// Render original field ordinals with their definition metadata. A custom
 /// presentation owns the section documentation, so it is not injected again.
-pub(super) fn draw_selected_fields(
+pub(in crate::app) fn draw_selected_fields(
     ui: &mut Ui, tag_struct: &TagStruct<'_>, scope: FieldScope<'_>, edit: &mut FieldEditContext<'_>,
     ordinals: &[usize],
 ) {

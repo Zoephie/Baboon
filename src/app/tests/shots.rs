@@ -1267,6 +1267,12 @@ fn app_shots_of_a_hud_preview() {
     if let Ok(name) = std::env::var("BABOON_SHOT_SELECT") {
         let hud = &mut h.app.views[id].caches.model_previews.get_mut(&key).unwrap().hud;
         hud.select_for_shot(&name);
+        // Long enough for a held HUD definition the Details card opens to load.
+        h.idle(5);
+        for _ in 0..150 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.idle(1);
+        }
         h.idle(5);
     }
     // `BABOON_SHOT_WHEEL` ("x,y,points") turns the wheel over a point, as

@@ -1,0 +1,418 @@
+//! The HUD Preview's Details card: the fields of the widget (or widget
+//! group) picked in the preview, from the HUD definition it comes from,
+//! edited as on that tag's own page.
+//!
+//! As the Model Preview's Materials card does for shaders, the card's room
+//! is left by the preview's sidebar (`HudPreviewState::details_slot`) and
+//! filled by the tag pane once its own drawing is done, with
+//! [`draw_tag_body`] narrowed to the picked widget's fields. A HUD
+//! definition other than the page's own (a biped's, or a weapon's it
+//! holds) is opened without a tab and held for the page
+//! (`Kit::held_documents`), so it is checked against its file and asked
+//! about when the page closes; its unsaved edits draw in the preview.
+
+use super::*;
+use crate::app::model_preview::hud::HudDetailsTarget;
+use crate::app::shell::AppAction;
+
+const CHUD: u32 = u32::from_be_bytes(*b"chdt");
+
+/// What the Details card asks the app for.
+pub(in crate::app) enum HudDetailsCommand {
+    /// Open the HUD definition at `path` for the page `preview`, holding its
+    /// document there, and let go of the clean HUD definitions it held
+    /// before.
+    Hold { kit: KitId, preview: String, path: String },
+    /// Nothing is picked, or the card is closed: let go of the clean HUD
+    /// definitions held for the page `preview`.
+    Release { kit: KitId, preview: String },
+    /// Save the document at `key`, where its tag saves.
+    Save { kit: KitId, key: String },
+    /// Throw away the unsaved edits of the document at `key`.
+    Reset { kit: KitId, key: String },
+}
+
+impl Baboon {
+    pub(in crate::app) fn apply_hud_details_command(&mut self, command: HudDetailsCommand, ctx: &egui::Context) {
+        match command {
+            HudDetailsCommand::Hold { kit, preview, path } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                let result = self.reference_entry_key(index, CHUD, &path);
+                if let Ok(key) = &result
+                    && *key != preview
+                {
+                    self.release_held_huds(index, &preview, Some(key));
+                    self.model.kits[index].hold_document(key, &preview);
+                    if !self.model.kits[index].parsed_tags.contains_key(key) {
+                        self.load_tag_in(index, key.clone(), &ctx.clone(), false);
+                    }
+                }
+                // Its fields' help is its own definitions', not the page's.
+                let docs = result.as_ref().ok().and_then(|key| {
+                    let entry = self.model.entry_for_key_in(index, key)?.clone();
+                    Some((key.clone(), self.def_docs_for_entry(index, &entry)?))
+                });
+                if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
+                    if let Some((key, docs)) = docs {
+                        state.hud.details_docs.insert(key, docs);
+                    }
+                    state.hud.details_documents.insert(path, result);
+                }
+            }
+            HudDetailsCommand::Release { kit, preview } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                self.release_held_huds(index, &preview, None);
+            }
+            HudDetailsCommand::Save { kit, key } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                // The save paths act on the active kit.
+                self.focus_kit(index);
+                let name = crate::core::tag_path::name(&key).to_owned();
+                match self.save_tag_routed(&key) {
+                    Ok(_) => self.model.info(format!("Saved {name}")),
+                    Err(error) => self.model.set_status(Status::error(format!("Could not save {name}: {error}"))),
+                }
+            }
+            HudDetailsCommand::Reset { kit, key } => {
+                let Some(index) = self.model.kit_index(kit) else { return };
+                self.discard_tag_changes_keeping_selection(index, &key, ctx);
+            }
+        }
+    }
+}
+
+impl Baboon {
+    /// Let go of the clean HUD definitions held for the page `preview`, but
+    /// `keep`. Only those: a biped's Materials card holds its shaders for
+    /// the same page.
+    fn release_held_huds(&mut self, index: usize, preview: &str, keep: Option<&str>) {
+        let kit = &self.model.kits[index];
+        let kept: Vec<String> = kit
+            .held_documents
+            .iter()
+            .filter(|(held, holders)| {
+                holders.contains(preview)
+                    && (Some(held.as_str()) == keep || kit.entry_for_key(held).is_none_or(|entry| entry.group_tag != CHUD))
+            })
+            .map(|(held, _)| held.clone())
+            .collect();
+        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+        self.kit_and_view(index).release_clean_documents_held_by(preview, &kept);
+    }
+}
+
+/// The scope the card draws its HUD definition under: the pane's own, apart
+/// from that tag's tab.
+fn details_scope(scope: &str) -> String {
+    format!("{scope}\u{1f}hud_details")
+}
+
+/// The height the card lays out in: more than its fields take, finite so
+/// nothing sized to what is left grows forever.
+const UNBOUNDED_HEIGHT: f32 = 100_000.0;
+
+/// Draw the HUD Preview's Details card for the page `pane` shows, in the room
+/// its sidebar left, while a widget or group is picked; and hand the preview
+/// the held HUD definitions with unsaved edits, to draw in place of their
+/// files. Called once the pane's own body has drawn.
+pub(in crate::app) fn draw_hud_details_section(
+    cx: &Ctx,
+    ui: &mut Ui,
+    pane: PaneTag<'_>,
+    inputs: &PaneInputs,
+    view: &mut KitView,
+    editor: &mut EditorFeature,
+) {
+    let PaneTag { kit_index, entry: page, scope } = pane;
+    // The card's own drawing comes here too; it draws no card of its own.
+    if inputs.hud_details.is_some() {
+        return;
+    }
+    let kit = &cx.model.kits[kit_index];
+    let kit_id = kit.id;
+    let Some(state) = view.caches.model_previews.get_mut(&page.key) else {
+        return;
+    };
+    let hud = &mut state.hud;
+    // The held HUD definitions with unsaved edits draw in place of their
+    // files, so the preview shows what the card edits.
+    let shown = hud.shown_huds();
+    let live = shown
+        .iter()
+        .filter_map(|path| {
+            let key = hud.details_documents.get(path)?.as_ref().ok()?;
+            let document = kit.parsed_tags.get(key).filter(|document| document.dirty.is_set())?;
+            let (tag, stamp) = document.share();
+            Some((path.clone(), stamp, tag))
+        })
+        .collect();
+    hud.set_live(live);
+    let slot = hud.details_slot.take();
+    let target = hud.details_target();
+    let (Some(slot), Some(target)) = (slot, target) else {
+        // Nothing picked: what it held and left clean goes.
+        if target_released(kit, &page.key) {
+            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Release { kit: kit_id, preview: page.key.clone() }));
+        }
+        return;
+    };
+    let hold = |path: &str| {
+        cx.send(EditorCommand::HudDetails(HudDetailsCommand::Hold {
+            kit: kit_id,
+            preview: page.key.clone(),
+            path: path.to_owned(),
+        }));
+    };
+    let section_id = egui::Id::unique(("hud_details", scope, &page.key));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(section_id)
+            .layer_id(slot.layer)
+            .max_rect(egui::Rect::from_min_size(slot.rect.min, egui::vec2(slot.rect.width(), UNBOUNDED_HEIGHT)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(slot.clip.intersect(slot.rect));
+    if !slot.enabled {
+        child.visuals_mut().disabled_alpha = 1.0;
+        child.disable();
+    }
+    // The document the card edits: the page's own, or the HUD it names.
+    let key = match &target.hud {
+        None => Ok(page.key.clone()),
+        Some(path) => match hud.details_documents.get(path) {
+            None => {
+                hold(path);
+                Err("Opening the HUD definition…".to_owned())
+            }
+            Some(Err(error)) => Err(error.clone()),
+            Some(Ok(key)) => Ok(key.clone()),
+        },
+    };
+    let docs = key.as_ref().ok().and_then(|key| hud.details_docs.get(key).cloned());
+    let drew = (|| {
+        let key = match key {
+            Ok(key) => key,
+            Err(message) => {
+                child.label(RichText::new(message).color(subtle_dark()));
+                return None;
+            }
+        };
+        let Some(entry) = cx.model.entry_for_key_in(kit_index, &key).cloned() else {
+            child.colored_label(crate::app::ui_kit::panel_error_text(), "The HUD definition is no longer in this kit.");
+            return None;
+        };
+        let Some(document) = kit.parsed_tags.get(&key) else {
+            if let Some(path) = &target.hud
+                && !kit.loading_tags.contains(&key)
+                && !kit.held_documents.contains_key(&key)
+            {
+                hold(path);
+            }
+            child.label(RichText::new("Loading the HUD definition…").color(subtle_dark()));
+            return None;
+        };
+        let dirty = document.dirty.is_set();
+        let unsaveable = unsaveable_reason(&entry, document.tag());
+        draw_details_header(cx, &mut child, kit_id, &key, &entry, dirty, unsaveable);
+        Some((key, entry))
+    })();
+    if let Some((key, entry)) = drew {
+        let inputs = PaneInputs {
+            field_nav: None,
+            live_preview: Some(page.key.clone()),
+            // The page's own definitions are its own; another HUD's were
+            // read when it was held.
+            def_docs: if key == page.key { inputs.def_docs.clone() } else { docs },
+            ce_sound: None,
+            hud_details: Some(target),
+            ..inputs.clone()
+        };
+        draw_tag_body(cx, &mut child, PaneTag { kit_index, entry: &entry, scope: &details_scope(scope) }, inputs, view, editor);
+        // Pressing in the card makes its HUD definition the one Undo steps.
+        let ctx = ui.ctx();
+        let active_id = section_id.with("active");
+        if ctx.input(|input| input.pointer.any_pressed()) {
+            let pos = ctx.input(|input| input.pointer.interact_pos());
+            let inside = pos.is_some_and(|pos| slot.clip.intersect(slot.rect).contains(pos) && ctx.layer_id_at(pos) == Some(slot.layer));
+            ctx.data_mut(|data| data.insert_temp(active_id, inside));
+            if inside {
+                cx.send(AppAction::FocusKit(kit_id));
+            }
+        }
+        if ctx.data(|data| data.get_temp::<bool>(active_id)).unwrap_or(false) {
+            crate::app::documents::claim_history_target(ctx, kit_id, &key);
+        }
+    }
+    let drawn = child.min_rect().height().ceil();
+    if let Some(state) = view.caches.model_previews.get_mut(&page.key)
+        && slot.enabled
+        && state.hud.details_height != Some(drawn)
+    {
+        // Drawn again at once in the right room, never cut short for a frame.
+        state.hud.details_height = Some(drawn);
+        ui.ctx().request_discard("the HUD Details card changed height");
+    }
+}
+
+/// Whether the page holds a clean HUD definition it no longer needs: the
+/// card closed, or nothing is picked.
+fn target_released(kit: &crate::app::kits::Kit, page: &str) -> bool {
+    kit.held_documents.iter().any(|(key, holders)| {
+        holders.iter().any(|holder| holder == page)
+            && kit.entry_for_key(key).is_some_and(|entry| entry.group_tag == CHUD)
+            && !kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+    })
+}
+
+/// The card's first row: the HUD definition's icon and name (a dot before
+/// it while it has unsaved edits), then Save, and a menu with Discard.
+fn draw_details_header(
+    cx: &Ctx,
+    ui: &mut Ui,
+    kit: KitId,
+    key: &str,
+    entry: &TagEntry,
+    dirty: bool,
+    unsaveable: Option<&str>,
+) {
+    let confirm_id = egui::Id::unique(("hud_details_confirm_discard", key));
+    ui.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        crate::app::ui_kit::tag_icons::paint_tag_icon_at(ui, Some(entry.group_tag), Some(GameId::HaloReach), icon);
+        let name = crate::core::tag_path::name(&entry.display_path);
+        let width = (ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)).max(40.0);
+        let text = if dirty { format!("● {name}") } else { name.to_owned() };
+        ui.add_sized([width, ICON_BUTTON_SIZE.y], egui::Label::new(RichText::new(text).color(text_dark())).truncate())
+            .on_hover_text(&entry.display_path);
+        let save = icon_button(ui, ButtonIcon::Save, "Save this HUD definition", dirty && unsaveable.is_none(), text_dark());
+        let save = match unsaveable {
+            Some(reason) => save.on_disabled_hover_text(format!("Cannot be saved: {reason}")),
+            None => save,
+        };
+        if save.clicked() {
+            cx.send(EditorCommand::HudDetails(HudDetailsCommand::Save { kit, key: key.to_owned() }));
+        }
+        crate::app::ui_kit::button_icons::icon_menu_button(ui, ButtonIcon::Other, "More", |ui| {
+            if ui.add_enabled(dirty, egui::Button::new("Discard Unsaved Changes…")).clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(confirm_id, true));
+                ui.close();
+            }
+            if ui.button("Open in a Tab").clicked() {
+                cx.send(ReferencesCommand::Open {
+                    kit,
+                    request: crate::app::editor::state::OpenTagRequest {
+                        group_tag: entry.group_tag,
+                        rel_path: crate::core::tag_path::split_extension(&entry.display_path).map_or(entry.display_path.as_str(), |(stem, _)| stem).to_owned(),
+                        float: false,
+                    },
+                });
+                ui.close();
+            }
+        });
+    });
+    // Discard asks first, under the row.
+    let confirming = ui.ctx().data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    if confirming && !dirty {
+        ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
+    } else if confirming {
+        ui.label(
+            RichText::new(format!(
+                "Discard the unsaved changes to {}? This can't be undone, and discards the changes made in its tab too.",
+                crate::core::tag_path::name(&entry.display_path)
+            ))
+            .color(save_error_text()),
+        );
+        ui.horizontal(|ui| {
+            if icon_text_button(ui, ButtonIcon::Clear, "Discard", true).clicked() {
+                cx.send(EditorCommand::HudDetails(HudDetailsCommand::Reset { kit, key: key.to_owned() }));
+                ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
+            }
+            if ui.button("Keep").clicked() {
+                ui.ctx().data_mut(|data| data.remove::<bool>(confirm_id));
+            }
+        });
+    }
+    ui.add_space(4.0);
+}
+
+/// The picked widget's (or group's) fields of `tag`: its name, then a
+/// Position group with its placements (and, for a bitmap widget, its
+/// flags, mirroring among them), drawn as on the tag's own page.
+pub(in crate::app) fn draw_hud_details_fields(
+    ui: &mut Ui,
+    tag: &TagFile,
+    target: &HudDetailsTarget,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some((holder, holder_path)) = holder_of(tag, target) else {
+        ui.label(RichText::new("This widget is no longer in the HUD definition.").color(subtle_dark()));
+        return;
+    };
+    let Some((base, base_path)) = struct_field(holder, &holder_path, "base") else {
+        return;
+    };
+    let ordinal = |holder: TagStruct<'_>, name: &str| holder.field(name).map(|field| field.ordinal());
+    if let Some(name) = ordinal(base, "artist name") {
+        draw_selected_fields(ui, &base, FieldScope { depth: 1, path_prefix: &base_path }, edit, &[name]);
+    }
+    let placement = struct_field(base, &base_path, "placement data");
+    draw_foundation_group(ui, "Position", ("hud_details_position", &holder_path), 1, true, None, |ui| {
+        let Some((placement, placement_path)) = placement else {
+            return;
+        };
+        // A template named here places it in place of its own block: shown
+        // only when one is.
+        if let Some(template) = placement.field("placement data template")
+            && template.value().is_some_and(|value| !matches!(value, blam_tags::TagFieldData::TagReference(reference) if reference.group_tag_and_name.is_none()))
+        {
+            draw_selected_fields(ui, &placement, FieldScope { depth: 2, path_prefix: &placement_path }, edit, &[template.ordinal()]);
+        }
+        // Its first placement's fields, as they are: the others (one per
+        // window state) are on Tag Fields.
+        let count = placement.field("placement data").and_then(|field| field.as_block()).map_or(0, |block| block.len());
+        if let Some((first, first_path)) = block_element(placement, &placement_path, "placement data", 0) {
+            draw_fields_with_docs(ui, &first, FieldScope { depth: 2, path_prefix: &first_path }, edit, None);
+        }
+        if count > 1 {
+            ui.label(
+                RichText::new(format!("The first of {count} placements: the others are on Tag Fields."))
+                    .small()
+                    .color(subtle_dark()),
+            );
+        }
+    });
+    // A bitmap widget's flags, mirroring among them: a long list, closed at
+    // first.
+    if target.widget.is_some_and(|(block, _)| block == "bitmap widgets")
+        && let Some(flags) = ordinal(holder, "flags")
+    {
+        draw_foundation_group(ui, "Flags", ("hud_details_flags", &holder_path), 1, false, None, |ui| {
+            draw_selected_fields(ui, &holder, FieldScope { depth: 2, path_prefix: &holder_path }, edit, &[flags]);
+        });
+    }
+}
+
+/// The struct the target names (a collection, or a widget in one) and its
+/// editor path.
+fn holder_of<'a>(tag: &'a TagFile, target: &HudDetailsTarget) -> Option<(TagStruct<'a>, String)> {
+    let (collection, path) = block_element(tag.root(), "", "widget collections", target.collection)?;
+    match target.widget {
+        None => Some((collection, path)),
+        Some((block, index)) => block_element(collection, &path, block, index),
+    }
+}
+
+/// Element `index` of the block `name` in `holder` (at `path`), and its path.
+fn block_element<'a>(holder: TagStruct<'a>, path: &str, name: &str, index: usize) -> Option<(TagStruct<'a>, String)> {
+    let field = holder.field(name)?;
+    let element = field.as_block()?.element(index)?;
+    let field_path = crate::core::document::value::append_field_path_for(path, &field);
+    Some((element, format!("{field_path}[{index}]")))
+}
+
+/// The struct field `name` of `holder` (at `path`), and its path.
+fn struct_field<'a>(holder: TagStruct<'a>, path: &str, name: &str) -> Option<(TagStruct<'a>, String)> {
+    let field = holder.field(name)?;
+    let inner = field.as_struct()?;
+    Some((inner, crate::core::document::value::append_field_path_for(path, &field)))
+}
