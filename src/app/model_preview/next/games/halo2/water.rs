@@ -70,10 +70,11 @@
 //!   is the template layer `water edge blend` (`shader_template_layer_to_
 //!   render_layer` M `0x6C4020`: 14 → 6). The water's custom blend (add,
 //!   `dstalpha inverse`, `dstalpha`) then shows the water where alpha is 0.
-//!   The level resolver draws no `water edge blend` layer (`H2LevelUse::
-//!   Structure`'s list), so layer 6 is always empty here; a level whose
-//!   shaders carry that layer ([`template_has_water_edge_blend`]) would skip
-//!   the clear in the game and draw it (not ported; `Halo2Part` notes it).
+//!   `halo2_compose` draws layer 6 itself ([`water_edge_blend_passes`] over
+//!   the structure parts whose template has the layer,
+//!   [`template_has_water_edge_blend`]) and draws the clear only when the
+//!   level has none of it `[inferred: per view the game clears whenever no
+//!   such part is visible; the frame does not know the walk's set]`.
 //!
 //! The `+ c[18 + n]` rows the vertex shader reads besides (c20, c23's
 //! neighbours) are the pass's texture rows, written before the water's own
@@ -319,6 +320,9 @@ pub fn mirrored_view(view: &View, height: f32) -> View {
     out
 }
 
+/// Render layer 6's entry: the `water edge blend` passes over the structure.
+pub const WATER_EDGE_BLEND: crate::app::model_preview::next::scene::EntryName = crate::app::model_preview::next::scene::EntryName("h2 water edge blend");
+
 /// The alpha clear's entry, drawn on the screen quad right before the water.
 pub const ALPHA_CLEAR: crate::app::model_preview::next::scene::EntryName = crate::app::model_preview::next::scene::EntryName("h2 water alpha clear");
 
@@ -384,48 +388,21 @@ impl crate::app::model_preview::next::scene::MaterialPasses for H2WaterAlphaClea
 pub(in crate::app::model_preview) fn template_has_water_edge_blend(reader: &TagReader, template: &str) -> bool {
     let Ok(tag) = reader.load(template, "shader_template", *b"stem") else { return false };
     let Some(lod) = tag.root().field("LODs").and_then(|f| f.as_block()).and_then(|b| b.element(0)) else { return false };
-    lod.field("pass").and_then(|f| f.as_block()).is_some_and(|passes| passes.iter().any(|p| p.read_enum_option("layer").as_deref() == Some("water edge blend")))
+    lod.field("pass").and_then(|f| f.as_block()).is_some_and(|passes| passes.iter().any(|p| p.read_enum_option("layer").as_deref() == Some(WATER_EDGE_BLEND_LAYER)))
 }
 
 /// The water's pass (`render_water`: layer 3, its first pass,
 /// implementation 0) with its vertex shader's classification 1 translated,
 /// and the texture stages bound to `GLOBAL water reflection`.
 pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path: &str) -> Result<(Dx9DrawPass, Vec<u32>), String> {
-    use crate::app::model_preview::h2::shader::decorator_stage::{DecoratorSlot, decorator_vertex_source};
-    use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
-    let shader = reader.load(shader_path, "shader", *b"shad").map_err(|e| format!("{shader_path}: {e}"))?;
-    let load = |p: &str, extension: &str, group: &[u8; 4]| reader.load(p, extension, *group).ok();
-    let passes = resolve_h2_layer_passes(&shader, load, Dx9Layer::Lightmap.tag_name(), 0)?;
-    let pass = passes.first().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
-    let kit = reader.source.loose_root().ok_or("not a loose kit: no pixel shader sources")?;
-    let file = kit.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
-    let psh = String::from_utf8_lossy(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?).into_owned();
-    // Classification 1 (`_XFORM` from c50–c52): `decorator_vertex_source`
-    // translates any vertex shader's element by its slot, Rigid being 1.
-    let source = decorator_vertex_source(reader, &pass.vertex_shader, DecoratorSlot::Rigid)?;
-    let stage = Dx9VertexStage::from_path(&pass.vertex_shader).unwrap_or(Dx9VertexStage::Default);
-    let root = shader.root();
-    let specular = root.read_real("lightmap specular brightness").unwrap_or(1.0);
-    let mut cases = HashMap::from(["specular", "lightmap"].map(|name| (format!("{name}_type"), root.read_int_any(&format!("{name} type")).unwrap_or(0) as i32)));
-    cases.insert("light_definition_specular_enabled".to_owned(), 1);
-    cases.insert("light_diffuse_contrast".to_owned(), Dx9Layer::Lightmap.diffuse_contrast());
-    let template = root.read_tag_ref_path("template").filter(|p| !p.is_empty()).and_then(|t| reader.load(&t, "shader_template", *b"stem").ok());
-    let scales = BitmapScales::read(root, template.as_ref().map(|t| t.root()));
-    let drawn = prepare_draw_pass(
-        pass,
-        &psh,
-        cases,
-        specular,
-        |p, kind| crate::app::model_preview::materials::decode_image(reader, p, kind, 0).map(Arc::new),
-        |name| scales.scale(name),
-        Some((stage, source)),
-    )
-    .map_err(|e| format!("{}: {e}", pass.path))?;
+    use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+    let mut passes = translated_layer_passes(reader, shader_path, Dx9Layer::Lightmap.tag_name(), DecoratorSlot::Rigid, Some(1))?;
+    let (drawn, path, implementation) = passes.pop().ok_or_else(|| format!("{shader_path}: no render layer 3 pass"))?;
     // The reflection's stages, by the pass tag's own extern names.
     let mut reflection = Vec::new();
-    if let Ok(tag) = reader.load(&pass.path, "shader_pass", *b"spas") {
-        let implementation = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(pass.implementation));
-        if let Some(textures) = implementation.as_ref().and_then(|i| i.field("textures")).and_then(|f| f.as_block()) {
+    if let Ok(tag) = reader.load(&path, "shader_pass", *b"spas") {
+        let element = tag.root().field("implementations").and_then(|f| f.as_block()).and_then(|b| b.element(implementation));
+        if let Some(textures) = element.as_ref().and_then(|i| i.field("textures")).and_then(|f| f.as_block()) {
             for (slot, texture) in textures.iter().enumerate() {
                 if texture.read_enum_option("source extern").as_deref() == Some("GLOBAL water reflection") {
                     reflection.push(slot as u32);
@@ -434,6 +411,66 @@ pub(in crate::app::model_preview) fn water_pass(reader: &TagReader, shader_path:
         }
     }
     Ok((drawn, reflection))
+}
+
+/// The template layer render layer 6 is (`shader_template_layer_to_render_
+/// layer` M `0x6C4020`: 14 → 6), drawn before `render_water`.
+pub const WATER_EDGE_BLEND_LAYER: &str = "water edge blend";
+
+/// A shader's `water edge blend` passes (implementation 0), each through
+/// classification 0 of its vertex shader (`water_edge_blend` has only that
+/// one: world positions through c0–c3, `oT0` the texcoord by the base map's
+/// row), translated. The pass (`water_edge_blend.shader_pass`) writes alpha
+/// alone (`channels` 2), unblended, depth `default transparent`: the mask the
+/// water's `dstalpha` blend reads.
+pub(in crate::app::model_preview) fn water_edge_blend_passes(reader: &TagReader, shader_path: &str) -> Result<Vec<Dx9DrawPass>, String> {
+    use crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot;
+    Ok(translated_layer_passes(reader, shader_path, WATER_EDGE_BLEND_LAYER, DecoratorSlot::World, None)?.into_iter().map(|(pass, _, _)| pass).collect())
+}
+
+/// `shader_path`'s passes on the template layer `layer` (implementation 0),
+/// at most `limit` of them, each prepared with classification `slot`
+/// (0 for World/Decal, 1 for Rigid) of its vertex shader translated:
+/// `(pass, shader_pass path, implementation)`.
+fn translated_layer_passes(
+    reader: &TagReader,
+    shader_path: &str,
+    layer: &str,
+    slot: crate::app::model_preview::h2::shader::decorator_stage::DecoratorSlot,
+    limit: Option<usize>,
+) -> Result<Vec<(Dx9DrawPass, String, usize)>, String> {
+    use crate::app::model_preview::h2::shader::decorator_stage::decorator_vertex_source;
+    use crate::app::model_preview::h2::shader::{prepare_draw_pass, resolve_h2_layer_passes};
+    let shader = reader.load(shader_path, "shader", *b"shad").map_err(|e| format!("{shader_path}: {e}"))?;
+    let load = |p: &str, extension: &str, group: &[u8; 4]| reader.load(p, extension, *group).ok();
+    let passes = resolve_h2_layer_passes(&shader, load, layer, 0)?;
+    let kit = reader.source.loose_root().ok_or("not a loose kit: no pixel shader sources")?;
+    let root = shader.root();
+    let specular = root.read_real("lightmap specular brightness").unwrap_or(1.0);
+    let mut cases = HashMap::from(["specular", "lightmap"].map(|name| (format!("{name}_type"), root.read_int_any(&format!("{name} type")).unwrap_or(0) as i32)));
+    cases.insert("light_definition_specular_enabled".to_owned(), 1);
+    cases.insert("light_diffuse_contrast".to_owned(), Dx9Layer::Lightmap.diffuse_contrast());
+    let template = root.read_tag_ref_path("template").filter(|p| !p.is_empty()).and_then(|t| reader.load(&t, "shader_template", *b"stem").ok());
+    let scales = BitmapScales::read(root, template.as_ref().map(|t| t.root()));
+    let mut out = Vec::new();
+    for pass in passes.iter().take(limit.unwrap_or(usize::MAX)) {
+        let file = kit.join("rasterizer").join("pixel_shaders_dx9").join(pass.pixel_shader_file());
+        let psh = String::from_utf8_lossy(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?).into_owned();
+        let source = decorator_vertex_source(reader, &pass.vertex_shader, slot)?;
+        let stage = Dx9VertexStage::from_path(&pass.vertex_shader).unwrap_or(Dx9VertexStage::Default);
+        let drawn = prepare_draw_pass(
+            pass,
+            &psh,
+            cases.clone(),
+            specular,
+            |p, kind| crate::app::model_preview::materials::decode_image(reader, p, kind, 0).map(Arc::new),
+            |name| scales.scale(name),
+            Some((stage, source)),
+        )
+        .map_err(|e| format!("{}: {e}", pass.path))?;
+        out.push((drawn, pass.path.clone(), pass.implementation));
+    }
+    Ok(out)
 }
 
 /// Each parameter's tiling: the shader's own animation over the

@@ -32,7 +32,7 @@ use crate::app::model_preview::common::sprites::layered_distance;
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app::model_preview) enum SpriteStage {
     /// Volumes and particles not yet drawn, down to this far away.
-    FartherThan(f32),
+    FartherThan(f64),
     /// Antennas and lens flares, and any left of those.
     Rest,
     /// What bends the scene, to its own target.
@@ -170,11 +170,11 @@ fn back_to_materials_state(program: glow::NativeProgram) -> PassState {
 /// the rest, none (a finite distance is nearer than infinity: the last
 /// `FartherThan`, at minus infinity, has drawn them all); the distortions draw
 /// their own list whole.
-fn stage_limit(stage: SpriteStage) -> f32 {
+fn stage_limit(stage: SpriteStage) -> f64 {
     match stage {
         SpriteStage::FartherThan(limit) => limit,
-        SpriteStage::Rest => f32::INFINITY,
-        SpriteStage::Distortions => f32::NEG_INFINITY,
+        SpriteStage::Rest => f64::INFINITY,
+        SpriteStage::Distortions => f64::NEG_INFINITY,
     }
 }
 
@@ -182,17 +182,17 @@ fn stage_limit(stage: SpriteStage) -> f32 {
 /// drawn in runs as the blended sort reaches them.
 pub(in crate::app::model_preview) struct SpriteQueue {
     /// What draws among the blended materials, far to near.
-    sorted: Vec<(f32, SortedSprite)>,
+    sorted: Vec<(f64, SortedSprite)>,
     /// How many of `sorted` have drawn.
     next: usize,
     /// What bends the scene, far to near, drawn whole to its own target.
-    distortions: Vec<(f32, SortedSprite)>,
+    distortions: Vec<(f64, SortedSprite)>,
 }
 
 impl SpriteQueue {
     /// Whether the next sprite not yet drawn is at least `limit` away, as
     /// [`next_farther_than`](Self::next_farther_than) would draw it.
-    fn has_farther_than(&self, limit: f32) -> bool {
+    fn has_farther_than(&self, limit: f64) -> bool {
         // Not nearer, which an incomparable distance is not either.
         self.sorted.get(self.next).is_some_and(|&(distance, _)| {
             distance.partial_cmp(&limit) != Some(std::cmp::Ordering::Less)
@@ -200,7 +200,7 @@ impl SpriteQueue {
     }
 
     /// The next sprite not yet drawn, if it is at least `limit` away.
-    fn next_farther_than(&mut self, limit: f32) -> Option<SortedSprite> {
+    fn next_farther_than(&mut self, limit: f64) -> Option<SortedSprite> {
         let &(distance, sprite) = self.sorted.get(self.next)?;
         if distance < limit {
             return None;
@@ -302,7 +302,7 @@ impl SpritePass<'_> {
         game: &dyn Gen3Game,
         stage: SpriteStage,
         uploaded: &ModelGpuSlot,
-    ) -> Vec<(f32, SortedSprite)> {
+    ) -> Vec<(f64, SortedSprite)> {
         let (frame, bones, view) = (self.frame, self.bones, &self.view);
         let eye_distance = |origin: [f32; 3]| {
             (0..3)
@@ -737,9 +737,9 @@ mod tests {
     /// whole list again, skipped the `cursor` already drawn, and drew while
     /// not nearer than the limit.
     fn drawn_by_cursor(
-        sorted: &[(f32, SortedSprite)],
+        sorted: &[(f64, SortedSprite)],
         cursor: &mut usize,
-        limit: f32,
+        limit: f64,
     ) -> Vec<SortedSprite> {
         let mut drawn = Vec::new();
         for &(distance, sprite) in sorted.iter().skip(*cursor) {
@@ -760,7 +760,7 @@ mod tests {
             (9.0, SortedSprite::Volume(0)),
             (7.5, SortedSprite::System(2)),
             (7.5, SortedSprite::Strip(1)),
-            (f32::NAN, SortedSprite::Own(Gen3Sprite::Tracer(0))),
+            (f64::NAN, SortedSprite::Own(Gen3Sprite::Tracer(0))),
             (3.0, SortedSprite::Own(Gen3Sprite::Leaves(0))),
             (3.0, SortedSprite::System(0)),
             (-2.0, SortedSprite::Volume(1)),
@@ -773,7 +773,7 @@ mod tests {
             SpriteStage::FartherThan(7.5),
             SpriteStage::FartherThan(4.0),
             SpriteStage::FartherThan(3.0),
-            SpriteStage::FartherThan(f32::NEG_INFINITY),
+            SpriteStage::FartherThan(f64::NEG_INFINITY),
             SpriteStage::Rest,
         ];
         let mut queue = SpriteQueue {
@@ -797,18 +797,18 @@ mod tests {
     fn a_run_is_empty_exactly_when_the_queue_would_draw_nothing() {
         let sorted = vec![
             (9.0, SortedSprite::Volume(0)),
-            (f32::NAN, SortedSprite::Own(Gen3Sprite::Tracer(0))),
+            (f64::NAN, SortedSprite::Own(Gen3Sprite::Tracer(0))),
             (3.0, SortedSprite::Own(Gen3Sprite::Leaves(0))),
         ];
         let limits = [
             10.0,
             9.0,
             5.0,
-            f32::NAN,
+            f64::NAN,
             3.0,
             2.0,
-            f32::NEG_INFINITY,
-            f32::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
         ];
         for start in 0..=sorted.len() {
             for limit in limits {

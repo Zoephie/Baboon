@@ -797,15 +797,26 @@ mod tests {
             eprintln!("NOTE {name}: probe: the mirror target's mean rgb {mean:?}, {unlike_corner} pixels unlike its corner {first:?}");
             let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
             let always = CompareKey::new(wgpu::CompareFunction::Always);
+            let keep_red = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Constant, operation: wgpu::BlendOperation::Add };
             let probes = [
                 ("depth ALWAYS", PassState { depth_compare: always, ..mirror_pass_state() }),
                 ("blend ONE, ONE", PassState { blend: [BlendKey::new(Some(wgpu::BlendState { color: one, alpha: one })); 4], ..mirror_pass_state() }),
                 ("no blend, depth ALWAYS", PassState { blend: [BlendKey::new(None); 4], depth_compare: always, ..mirror_pass_state() }),
+                // The shading taken out: the frame under the draw times the
+                // blend constant (red), so only whether fragments land shows.
+                ("dst × red, depth ALWAYS", PassState { blend: [BlendKey::new(Some(wgpu::BlendState { color: keep_red, alpha: keep_red })); 4], depth_compare: always, ..mirror_pass_state() }),
             ];
+            // What the reflection lands on: the frame without the mirror
+            // stages (a near-black floor hides a zero or NaN output).
+            let count = (without.len() / 4).max(1) as f64;
+            let floor_mean: Vec<f64> = (0..3).map(|k| without.chunks_exact(4).map(|p| f64::from(p[k])).sum::<f64>() / count).collect();
+            let dark = without.chunks_exact(4).filter(|p| p[..3].iter().all(|&c| c <= 3)).count();
+            eprintln!("NOTE {name}: probe: the frame without the mirror: mean rgb {floor_mean:?}, {dark} pixels at or below 3");
             for (label, state) in probes {
                 let mut probe = frame.clone();
                 for s in probe.stages.iter_mut().filter(|s| s.name == stage) {
                     s.state_override = Some(state.clone());
+                    s.blend_constant = Some([1.0, 0.0, 0.0, 1.0]);
                 }
                 let (seen, _) = draw(&probe);
                 eprintln!("NOTE {name}: probe: {stage} with {label} changes {} pixels", differ(&seen, &without));

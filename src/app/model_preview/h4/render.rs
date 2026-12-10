@@ -213,7 +213,7 @@ impl Gen3Game for H4Game {
 
     /// `QueueHologramApply`: the holograms' composite is one more
     /// transparent, at their sphere.
-    unsafe fn blended(&mut self, cx: &mut Gen3Cx<'_>, nearer_than: f32, size: [i32; 2]) {
+    unsafe fn blended(&mut self, cx: &mut Gen3Cx<'_>, nearer_than: f64, size: [i32; 2]) {
         if let Some(picture) = self
             .hologram
             .take_if(|picture| layered_distance(crate::app::model_preview::common::sprites::GlobalSortLayer::Normal, picture.distance) > nearer_than)
@@ -327,7 +327,7 @@ impl Gen3Game for H4Game {
         bones: Option<&[[f32; 4]]>,
         eye_distance: &dyn Fn([f32; 3]) -> f32,
         place: OwnSortPlace,
-    ) -> Vec<(f32, Gen3Sprite)> {
+    ) -> Vec<(f64, Gen3Sprite)> {
         if place != OwnSortPlace::BeforeParticles {
             return Vec::new();
         }

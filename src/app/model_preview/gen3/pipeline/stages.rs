@@ -40,7 +40,7 @@ const CAMO_SORT_LAYER: crate::app::model_preview::common::sprites::GlobalSortLay
 /// Where the camo element sorts along the view: at the object's origin,
 /// the `parent_origin` it hands `c_transparency_renderer::add_element`. The
 /// preview's object stands at the model's origin.
-pub(super) fn camo_sort_distance(view: &ViewFrame) -> f32 {
+pub(super) fn camo_sort_distance(view: &ViewFrame) -> f64 {
     let distance = (0..3).map(|axis| -view.eye[axis] * view.forward[axis]).sum();
     layered_distance(CAMO_SORT_LAYER, distance)
 }
@@ -53,7 +53,7 @@ pub(super) enum Transparent<P> {
 
 /// `items` far to near, as `c_transparency_renderer` draws them; ties keep
 /// the order given.
-pub(super) fn far_to_near<T>(items: &mut [(f32, T)]) {
+pub(super) fn far_to_near<T>(items: &mut [(f64, T)]) {
     items.sort_by(|(a, _), (b, _)| b.total_cmp(a));
 }
 
@@ -1118,7 +1118,7 @@ impl Gen3State {
                     slot,
                     state: self,
                 },
-                f32::NEG_INFINITY,
+                f64::NEG_INFINITY,
                 size,
             );
             if sprites {
@@ -1128,7 +1128,7 @@ impl Gen3State {
                     gl,
                     frame,
                     slot,
-                    SpriteStage::FartherThan(f32::NEG_INFINITY),
+                    SpriteStage::FartherThan(f64::NEG_INFINITY),
                 );
                 if self.distorted {
                     // The camo's light leans as the scene's does, so the

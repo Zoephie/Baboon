@@ -224,6 +224,9 @@ pub struct Halo2Part {
     pub water_definition: Option<blam_sim::render::render_water_halo2::Halo2Water>,
     /// Whether the water's alpha clear is on the screen quad.
     pub water_alpha_clear: bool,
+    /// Whether render layer 6 (`water edge blend`) has parts: the game then
+    /// draws them before the water instead of the alpha clear.
+    pub water_edge: bool,
     /// The decorators' octree, and each leaf's instances (the gather).
     pub decorator_octree: Option<blam_sim::decorators::decorators_halo2::Halo2Decorators>,
     pub decorator_cells: HashMap<u16, Vec<u32>>,
@@ -386,7 +389,7 @@ impl Halo2Part {
         }
         // `render_water`'s alpha clear, right before the draw (render layer 6
         // is never filled here: `water::H2WaterAlphaClear`).
-        if let (true, Some(at)) = (water && self.water.is_some() && self.water_alpha_clear, frame.stages.iter().position(|stage| stage.entry == entries::WATER)) {
+        if let (true, Some(at)) = (water && self.water.is_some() && self.water_alpha_clear && !self.water_edge, frame.stages.iter().position(|stage| stage.entry == entries::WATER)) {
             use crate::app::model_preview::next::games::halo2::screen::H2_SCREEN;
             use crate::app::model_preview::next::games::halo2::water::ALPHA_CLEAR;
             frame.stages.insert(at, StageDesc {
@@ -397,6 +400,19 @@ impl Halo2Part {
                 entry: ALPHA_CLEAR,
                 order: DrawOrder::StateSorted,
                 view: Some(Arc::new(StageView { view: inputs.view, visible: Some(VisibleSet { instances: vec![(self.screen_instance, 1.0)], objects: Vec::new() }), viewport: None })),
+                ..StageDesc::default()
+            });
+        }
+        // Render layer 6 before everything `render_water` does.
+        if let (true, Some(at)) = (water && self.water.is_some() && self.water_edge, frame.stages.iter().position(|stage| stage.name == "water reflection clear" || stage.entry == entries::WATER)) {
+            use crate::app::model_preview::next::games::halo2::water::WATER_EDGE_BLEND;
+            frame.stages.insert(at, StageDesc {
+                name: "h2 water edge blend",
+                kind: StageKind::Draw,
+                targets: TargetSet { color: vec![crate::app::model_preview::next::stages::TargetRef::Ldr], depth: Some(crate::app::model_preview::next::stages::TargetRef::Depth), inputs: Vec::new() },
+                select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                entry: WATER_EDGE_BLEND,
+                order: DrawOrder::BackToFront,
                 ..StageDesc::default()
             });
         }
@@ -908,10 +924,103 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
                 }
                 let edge_blend = assembly.shaders.iter().filter_map(|shader| shader.template.as_ref().map(|t| t.path.clone())).find(|template| crate::app::model_preview::next::games::halo2::water::template_has_water_edge_blend(materials.resolver.reader(), template));
                 if let Some(template) = edge_blend {
-                    notes.push(format!("water: {template} fills render layer 6 (water edge blend), which the game draws before the water in place of the alpha clear; not ported, the clear is drawn"));
+                    notes.push(format!("water: {template} fills render layer 6 (water edge blend), drawn before the water in place of the alpha clear"));
                 }
             }
             Err(why) => notes.push(format!("water {path}: {why}")),
+        }
+    }
+    // Render layer 6 (`water edge blend`, drawn before `render_water`): a
+    // copy of each cluster whose parts' shaders have that layer, drawing its
+    // passes alone (they write the alpha the water's blend reads). Clusters
+    // only: the layer's vertex shader has only the world classification.
+    let mut water_edge = false;
+    if water_instance.is_some() {
+        use crate::app::model_preview::next::games::halo2::decorators::{DecoratorVertex, H2TranslatedMaterial, TranslatedUse, decorator_layout, fade_row};
+        use crate::app::model_preview::next::games::halo2::water::{WATER_EDGE_BLEND, template_has_water_edge_blend, water_edge_blend_passes};
+        let reader = materials.resolver.reader();
+        let mut edge: HashMap<usize, Vec<MaterialId>> = HashMap::new();
+        for (index, shader) in assembly.shaders.iter().enumerate() {
+            let Some(template) = shader.template.as_ref() else { continue };
+            if !template_has_water_edge_blend(reader, &template.path) {
+                continue;
+            }
+            match water_edge_blend_passes(reader, &shader.tag.path) {
+                Ok(passes) => {
+                    let mut ids = Vec::new();
+                    for pass in &passes {
+                        // World positions through c0–c3: the decorator bank,
+                        // unshifted (a cluster's transform is the identity).
+                        let usage = TranslatedUse::Decorator { rigid: false, fade: fade_row(None), rows: Arc::new(OnceLock::new()) };
+                        match H2TranslatedMaterial::new(pass, WATER_EDGE_BLEND, 3, usage, &[]) {
+                            Ok(material) => {
+                                scene_materials.push(MaterialEntry { passes: Arc::new(material) });
+                                ids.push(MaterialId(scene_materials.len() as u32 - 1));
+                            }
+                            Err(why) => notes.push(format!("water edge blend {}: {why}", shader.tag.path)),
+                        }
+                    }
+                    if !ids.is_empty() {
+                        edge.insert(index, ids);
+                    }
+                }
+                Err(why) => notes.push(format!("water edge blend {}: {why}", shader.tag.path)),
+            }
+        }
+        let mut edge_meshes: HashMap<(BspIndex, u16), Option<MeshId>> = HashMap::new();
+        for i in 0..originals {
+            let (bsp, cluster) = match out.origins.get(i) {
+                Some(InstanceOrigin::Cluster { bsp, cluster }) => (*bsp, *cluster),
+                _ => continue,
+            };
+            let Some(loaded) = level.bsps.iter().find(|b| b.index == bsp) else { continue };
+            let Some(bsp_assembly) = assembly.bsp(bsp) else { continue };
+            let draws: Vec<&SectionPartDraw> = bsp_assembly
+                .draws
+                .iter()
+                .filter(|d| d.kind == SectionKind::Cluster(cluster) && d.shader.is_some_and(|s| edge.contains_key(&(s as usize))))
+                .collect();
+            let Some(first) = draws.first() else { continue };
+            let key = (bsp, first.mesh);
+            let mesh_id = match edge_meshes.get(&key) {
+                Some(id) => *id,
+                None => {
+                    let built = loaded.geometry.meshes.get(usize::from(first.mesh)).and_then(|mesh| {
+                        let mut parts = Vec::new();
+                        for draw in &draws {
+                            let (Some(part), Some(ids)) = (mesh.parts.get(usize::from(draw.part)), draw.shader.and_then(|s| edge.get(&(s as usize)))) else { continue };
+                            for &material in ids {
+                                parts.push(MeshPart { index_start: part.index_start, index_count: part.index_count, material, kind: PartKind::Opaque, sort: None });
+                            }
+                        }
+                        if parts.is_empty() {
+                            return None;
+                        }
+                        let p3 = |v: &blam_tags::math::RealVector3d| [v.i, v.j, v.k];
+                        let mut bytes = Vec::with_capacity(mesh.vertices.len() * crate::app::model_preview::next::games::halo2::decorators::DECORATOR_STRIDE as usize);
+                        for v in &mesh.vertices {
+                            DecoratorVertex {
+                                position: [v.position.x, v.position.y, v.position.z],
+                                normal: p3(&v.normal),
+                                texcoord: [v.texcoord.x, v.texcoord.y],
+                                tangent: p3(&v.tangent),
+                                binormal: p3(&v.binormal),
+                                ..DecoratorVertex::default()
+                            }
+                            .write(&mut bytes);
+                        }
+                        let bounds = Aabb::from_points(mesh.vertices.iter().map(|v| [v.position.x, v.position.y, v.position.z]));
+                        Some(MeshDesc { layout: decorator_layout(), vertices: Arc::from(bytes), indices: Arc::from(mesh.indices.as_slice()), parts, streams: Vec::new(), bounds })
+                    });
+                    let id = built.map(|desc| push_mesh(out, WATER_LAYER, &mut local_mesh, desc));
+                    edge_meshes.insert(key, id);
+                    id
+                }
+            };
+            let Some(mesh) = mesh_id else { continue };
+            let original = out.scene.instances[i].clone();
+            push_instance(out, WATER_LAYER, Instance { mesh, ..original });
+            water_edge = true;
         }
     }
     timings.step("halo2 water");
@@ -1002,6 +1111,7 @@ fn compose_halo2(level: &Level, out: &mut LevelScene, source: &LevelSource, asse
         decorators,
         water: water_instance,
         water_alpha_clear: alpha_clear.is_some(),
+        water_edge,
         water_definition: level.bsps.iter().find_map(|b| assembly.bsp(b.index).and_then(|a| a.water.clone())).filter(|_| water_instance.is_some()),
         decorator_octree: assembly.decorators.clone().filter(|_| !decorator_cells.is_empty()),
         decorator_cells,
@@ -1709,6 +1819,25 @@ mod tests {
                 let (pixels, _) = draw_desc(gpu, caches, &desc, &scene.scene, &seen.visible, &view);
                 differing(&pixels, &bare)
             };
+            // The target's alpha right before the water draws (after layer 6
+            // or the alpha clear), and what the water changes: the frame cut
+            // just before and just after the `h2 water` stage.
+            {
+                let full = part.frame_options(false, true, true);
+                if let Some(at) = full.stages.iter().position(|stage| stage.entry == entries::WATER) {
+                    let cut = |end: usize| FrameDesc { stages: full.stages[..end].to_vec(), ..full.clone() };
+                    let (before, _) = draw_desc(gpu, &mut caches, &cut(at), &scene.scene, &seen.visible, &view);
+                    let (after, _) = draw_desc(gpu, &mut caches, &cut(at + 1), &scene.scene, &seen.visible, &view);
+                    let alphas: Vec<u8> = before.chunks_exact(4).map(|p| p[3]).collect();
+                    let zero = alphas.iter().filter(|a| **a == 0).count();
+                    let mean = alphas.iter().map(|a| f64::from(*a)).sum::<f64>() / alphas.len().max(1) as f64;
+                    let moved = before.chunks_exact(4).zip(after.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+                    println!(
+                        "  water alpha before the draw: mean {mean:.1}, {zero} pixels at 0; the draw moves {moved} pixels; stages before it: {:?}",
+                        full.stages[..at].iter().rev().take(4).map(|stage| stage.name).collect::<Vec<_>>()
+                    );
+                }
+            }
             let reaches = probe(wgpu::CompareFunction::Always, &mut caches);
             let tested = probe(crate::app::model_preview::next::gpu::DEPTH_COMPARE, &mut caches);
             println!("  water probes: (a) no cull, depth always, no blend: {reaches} pixels; (b) depth tested: {tested} pixels");

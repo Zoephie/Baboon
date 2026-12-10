@@ -90,7 +90,7 @@ impl Gen3Game for H3Game {
         _bones: Option<&[[f32; 4]]>,
         eye_distance: &dyn Fn([f32; 3]) -> f32,
         place: OwnSortPlace,
-    ) -> Vec<(f32, Gen3Sprite)> {
+    ) -> Vec<(f64, Gen3Sprite)> {
         if place != OwnSortPlace::Last {
             return Vec::new();
         }

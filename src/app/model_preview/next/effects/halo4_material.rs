@@ -1434,6 +1434,28 @@ mod tests {
         assert_eq!(billboard.len(), 9 + 10, "nine members and ten custom-vertex registers");
     }
 
+    /// Two systems at one place sort by their biases as the engine sorts
+    /// (`transparent_layer_and_z_sort_proc`: layer, then `z_sort = −depth −
+    /// offset`): bias 5 (offset −0.25) is nearer, so it draws after bias 4
+    /// (offset −0.2); the control, the offsets reversed, reverses the order.
+    /// The GL preview folds the layer into the distance (`layered_distance`:
+    /// `d − 2·10⁶`); in f32, whose step there is 0.125, the 0.05 difference
+    /// was lost and the two tied in tag order, so the key is f64.
+    #[test]
+    fn sort_biases_order_systems_as_the_engine_does() {
+        use crate::app::model_preview::common::sprites::layered_distance;
+        use crate::app::model_preview::next::stages::sort::{SortKey, back_to_front};
+        let view = free_view(DepthConvention::Direct);
+        let place: [f32; 3] = std::array::from_fn(|k| view.position[k] + 8.0 * view.forward[k]);
+        let order = |offsets: [f32; 2]| back_to_front(&offsets.map(|offset| SortKey::new(&view, SortLayer::NORMAL, place, offset)));
+        assert_eq!(order([-0.25, -0.2]), vec![1, 0], "bias 4 first, bias 5 over it");
+        assert_eq!(order([-0.2, -0.25]), vec![0, 1], "the control: reversed offsets, reversed order");
+        let (near, far) = (layered_distance(GlobalSortLayer::Normal, 8.0 - 0.25), layered_distance(GlobalSortLayer::Normal, 8.0 - 0.2));
+        assert!(near < far, "the GL preview's folded key keeps the biases apart");
+        // The control: folded in f32, the same two keys tie.
+        assert_eq!(near as f32, far as f32, "f32 loses the 0.05 gap at the layer offset");
+    }
+
     /// Halves read as the shader's `f16tof32` reads them (the reach bound's
     /// aspect); the control: a sign bit flips the value.
     #[test]

@@ -140,7 +140,7 @@ pub(in crate::app::model_preview) trait Gen3Game {
 
     /// What composites among the blended parts, where it lies farther than
     /// `nearer_than`.
-    unsafe fn blended(&mut self, _cx: &mut Gen3Cx<'_>, _nearer_than: f32, _size: [i32; 2]) {}
+    unsafe fn blended(&mut self, _cx: &mut Gen3Cx<'_>, _nearer_than: f64, _size: [i32; 2]) {}
 
     /// Whether the camo pass draws, and if so whether opaque: asked once a
     /// frame, ahead of the blended transparents it sorts among. Pass values
@@ -219,7 +219,7 @@ pub(in crate::app::model_preview) trait Gen3Game {
         _bones: Option<&[[f32; 4]]>,
         _eye_distance: &dyn Fn([f32; 3]) -> f32,
         _place: OwnSortPlace,
-    ) -> Vec<(f32, Gen3Sprite)> {
+    ) -> Vec<(f64, Gen3Sprite)> {
         Vec::new()
     }
 
@@ -369,7 +369,7 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
                         cx.gl,
                         cx.frame,
                         cx.slot,
-                        SpriteStage::FartherThan(f32::NEG_INFINITY),
+                        SpriteStage::FartherThan(f64::NEG_INFINITY),
                     );
                     state.draw_sprites(cx.core, game, cx.gl, cx.frame, cx.slot, SpriteStage::Rest);
                 }

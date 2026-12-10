@@ -544,8 +544,10 @@ pub(in crate::app::model_preview) fn facing_quad(
 /// A distance to sort by, far first, that puts `sort layer` before it:
 /// each layer past `invalid` (what an opaque material carries) a span
 /// nearer, so a later layer draws after however far it lies.
-pub(in crate::app::model_preview) fn layered_distance(layer: GlobalSortLayer, distance: f32) -> f32 {
-    distance - f32::from(layer as i8) * SORT_LAYER_SPAN
+/// In f64: at the layer offsets (≈ 2·10⁶) an f32 step is 0.125, which
+/// loses sort-bias gaps of 0.05 and ties keys the engine orders.
+pub(in crate::app::model_preview) fn layered_distance(layer: GlobalSortLayer, distance: f32) -> f64 {
+    f64::from(distance) - f64::from(layer as i8) * f64::from(SORT_LAYER_SPAN)
 }
 
 /// A material's sort layer as Halo 4's tracers and light volumes take it:
