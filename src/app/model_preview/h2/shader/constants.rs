@@ -102,14 +102,35 @@ pub(super) fn read_custom_channels(implementation: TagStruct<'_>) -> Option<[boo
     )
 }
 
+/// A pass's decoded map and the levels its bitmap stores past it: none for
+/// a bitmap built without mips; `None` where they are not known, so both
+/// renderers build `gl::texture::generated_mips`' chain.
+pub(in crate::app::model_preview) type H2Map = (std::sync::Arc<Image>, Option<std::sync::Arc<[Image]>>);
+
 /// Turn a resolved pass into what the renderer draws. `bitmap` decodes a map
 /// by path in the shape its sampler wants; `scale` gives a parameter's tiling.
+/// Its maps carry no stored levels: [`prepare_draw_pass_stored`] with them.
 pub(in crate::app) fn prepare_draw_pass(
     pass: &Dx9Pass,
     psh: &str,
     cases: HashMap<String, i32>,
     specular_brightness: f32,
     mut bitmap: impl FnMut(&str, SamplerKind) -> Option<std::sync::Arc<Image>>,
+    scale: impl Fn(&str) -> [f32; 2],
+    vertex: Option<(Dx9VertexStage, std::sync::Arc<str>)>,
+) -> Result<Dx9DrawPass, String> {
+    let bitmap = |path: &str, kind: SamplerKind| -> Option<H2Map> { bitmap(path, kind).map(|image| (image, None)) };
+    prepare_draw_pass_stored(pass, psh, cases, specular_brightness, bitmap, scale, vertex)
+}
+
+/// [`prepare_draw_pass`] where `bitmap` also hands back each map's stored
+/// levels, which its unit carries to both renderers' uploads.
+pub(in crate::app) fn prepare_draw_pass_stored(
+    pass: &Dx9Pass,
+    psh: &str,
+    cases: HashMap<String, i32>,
+    specular_brightness: f32,
+    mut bitmap: impl FnMut(&str, SamplerKind) -> Option<H2Map>,
     scale: impl Fn(&str) -> [f32; 2],
     // A stage translated from the vertex shader's own source, in place of
     // the one `pass` names written out.
@@ -268,7 +289,7 @@ fn pixel_constants(
 fn draw_textures(
     pass: &Dx9Pass,
     samplers: &[SamplerBinding],
-    bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<std::sync::Arc<Image>>,
+    bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<H2Map>,
 ) -> Vec<Dx9DrawTexture> {
     samplers
         .iter()
@@ -280,14 +301,15 @@ fn draw_textures(
             let image = match value {
                 Some(Dx9ParameterValue::Bitmap(path)) => bitmap(path.as_str(), sampler.kind),
                 Some(Dx9ParameterValue::Extern(name)) if CAMERA_FEEDS.contains(&name.as_str()) => {
-                    Some(std::sync::Arc::new(Image::Flat(TextureImage {
+                    let black = Image::Flat(TextureImage {
                         rgba: vec![0, 0, 0, 255].into(),
                         width: 1,
                         height: 1,
                         repeat_x: false,
                         repeat_y: false,
                         scale: [1.0, 1.0],
-                    })))
+                    });
+                    Some((std::sync::Arc::new(black), None))
                 }
                 Some(Dx9ParameterValue::Extern(name)) if name == ACTIVE_CAMO_BUMP => {
                     match parameter_of(pass, "bump_map") {
@@ -299,6 +321,7 @@ fn draw_textures(
                 }
                 _ => None,
             };
+            let (image, mips) = image.map_or((None, None), |(image, mips)| (Some(image), mips));
             // The externs the renderer binds, each by its own name.
             let source = match value {
                 Some(Dx9ParameterValue::Extern(name)) if name == VECTOR_NORMALIZATION => {
@@ -320,6 +343,7 @@ fn draw_textures(
                 slot: sampler.slot,
                 kind: sampler.kind,
                 source,
+                mips,
             }
         })
         .collect()

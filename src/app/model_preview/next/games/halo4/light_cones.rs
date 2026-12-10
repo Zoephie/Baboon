@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use blam_sim::scenario::scenario_level_assembly_halo4::Halo4LightCone;
 
-use super::decorators::translated_pass;
+use super::decorators::{share_slot_samplers, translated_pass};
 use super::fog::fog_layout;
 use super::materials::LIT;
 use super::shaders::H4Shaders;
@@ -170,9 +170,18 @@ fn read_definition(shaders: &mut H4Shaders, source: &TagSource, path: &str) -> R
         shield: None,
         decorator: false,
     };
+    // The material's maps by their sampler states (`sampler_groups`), the
+    // depth (point, clamped) one more, the engine's constant textures one.
     let groups = sampler_groups(&gen3);
-    let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-    let (stages, vertex, fragment, interface) = translated_pass(shaders, &material.shader, &material.shader, "_default", ("screen", "_default"), &[], &states, "halo4 light cone")?;
+    let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
+    let group = |name: &str| -> u32 {
+        match groups.iter().find(|(known, _)| known == name) {
+            Some((_, id)) => *id,
+            None if name.starts_with("psDepthSampler") => base,
+            None => base + 1,
+        }
+    };
+    let (stages, vertex, fragment, interface) = translated_pass(shaders, &material.shader, &material.shader, "_default", ("screen", "_default"), &[], &group, "halo4 light cone")?;
     let pass = PassRef { vertex, fragment: Some(fragment), layout: fog_layout().id(), interface: Some(interface.clone()), state: pass_state(LIT, gen3.blend, true) };
     Ok(ConeDefinition { gen3: Arc::new(gen3), blend_mode, pass, interface, stages: Arc::from(stages), fades })
 }
@@ -252,7 +261,7 @@ impl MaterialPasses for H4LightConeMaterial {
         let _ = (entry, draw);
         let mut bindings: Vec<_> = self.definition.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        bindings
+        let textures = bindings
             .iter()
             .map(|binding| {
                 if binding.name.starts_with("psDepthSampler") {
@@ -264,7 +273,8 @@ impl MaterialPasses for H4LightConeMaterial {
                 }
                 constant_texture(binding.kind, [255; 4])
             })
-            .collect()
+            .collect();
+        share_slot_samplers(&bindings, textures)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {

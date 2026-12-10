@@ -12,8 +12,11 @@ use crate::app::model_preview::materials::{
 use blam_tags::{TagFile, TagStruct};
 use crate::app::{model_preview::load::TagReader, tag_path};
 use crate::app::model_preview::h2::shader::{
-    h2_pass_needs_frame_texture, prepare_draw_pass, resolve_h2_layer_passes,
+    H2Map, h2_pass_needs_frame_texture, prepare_draw_pass_stored, resolve_h2_layer_passes,
 };
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::materials::TextureImage;
+use crate::core::shader_translate::SamplerKind;
 use super::template::Dx9ParameterValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +42,8 @@ pub(in crate::app::model_preview) struct H2ResolveCaches {
     pub(in crate::app::model_preview) camo_shader: crate::app::model_preview::common::lazy::Tried<Arc<TagFile>>,
     /// Decorator vertex stages, translated, by vertex shader and slot.
     pub(in crate::app::model_preview) decorator_stages: HashMap<(String, DecoratorSlot), Result<Arc<str>, String>>,
+    /// Pass maps' stored levels ([`h2_stored_mips`]), by path and shape.
+    pub(in crate::app::model_preview) stored_mips: HashMap<(String, SamplerKind), Option<Arc<[Image]>>>,
 }
 
 /// A Halo 2 `shader_template`'s parameters by name, plus whether it alpha
@@ -372,20 +377,12 @@ fn prepare_h2_passes(
             }
             None => None,
         };
-        let drawn = prepare_draw_pass(
+        let drawn = prepare_draw_pass_stored(
             pass,
             &psh,
             cases.clone(),
             specular_brightness,
-            |path, kind| {
-                let key = (path.to_owned(), kind, 0);
-                if let Some(cached) = caches.dx9_images.get(&key) {
-                    return cached.clone();
-                }
-                let decoded = decode_image(reader, path, kind, 0).map(Arc::new);
-                caches.dx9_images.insert(key, decoded.clone());
-                decoded
-            },
+            |path, kind| cached_h2_map(reader, caches, path, kind),
             |name| {
                 h2_bitmap_scale(
                     parameters.get(name),
@@ -490,4 +487,98 @@ mod keep_passes_tests {
         keep_passes(&mut textures, Dx9Layer::Lightmap, Err("later".to_owned()));
         assert_eq!(textures.passes_dropped, Some(first), "the first reason stands");
     }
+}
+
+/// A Halo 2 pass's map: `decode_image`'s decode of the bitmap at `path` in
+/// `kind`'s shape (image 0, as the game binds a pass's bitmap), with the
+/// levels the bitmap stores past it ([`h2_stored_mips`]); each read once per
+/// resolve, however many passes bind it.
+pub(in crate::app::model_preview) fn cached_h2_map(
+    reader: &TagReader,
+    caches: &mut ResolveCaches,
+    path: &str,
+    kind: SamplerKind,
+) -> Option<H2Map> {
+    let key = (path.to_owned(), kind, 0);
+    let image = match caches.dx9_images.get(&key) {
+        Some(cached) => cached.clone(),
+        None => {
+            let decoded = decode_image(reader, path, kind, 0).map(Arc::new);
+            caches.dx9_images.insert(key, decoded.clone());
+            decoded
+        }
+    }?;
+    let mips = caches
+        .h2
+        .stored_mips
+        .entry((path.to_owned(), kind))
+        .or_insert_with(|| h2_stored_mips(reader, path, &image))
+        .clone();
+    Some((image, mips))
+}
+
+/// The levels the bitmap at `path` stores past `image`, its decode: what
+/// the game samples, since it generates no mips at load (a Halo 2 bitmap's
+/// `processed pixel data` holds `mipmap count` levels past the top, and the
+/// kit's are whole chains: masterchief's 512² maps 9, `metal_dirty`'s 128²
+/// 7, the 64² armor cube 6, the cube's levels lying level-major). Empty for a
+/// bitmap built without mips (`mipmap count` 0), which the game samples at
+/// its one level however small it draws.
+///
+/// A map decoded below its tag's size (`decode_thumbnail` takes the largest
+/// level within `MAX_TEXTURE_EDGE`) continues from the level it is. `None`
+/// where the stored levels would not continue `image` (a volume, a cube not
+/// at its tag's size, a level that does not decode at its size): both
+/// renderers then build `gl::texture::generated_mips`' chain.
+pub(in crate::app::model_preview) fn h2_stored_mips(
+    reader: &TagReader,
+    path: &str,
+    image: &Image,
+) -> Option<Arc<[Image]>> {
+    let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
+    let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
+    let stored = bitmap.image(0)?;
+    let (width, height, levels) = (stored.width(), stored.height(), stored.mipmap_levels().max(1));
+    let side = |size: u32, level: u32| (size >> level).max(1) as usize;
+    let mips: Option<Vec<Image>> = match image {
+        Image::Flat(top) if !stored.is_cube() && !stored.is_volume() => {
+            let first = (0..levels).find(|&level| side(width, level) == top.width && side(height, level) == top.height)?;
+            (first + 1..levels)
+                .map(|level| {
+                    let data = crate::app::editor::build_bitmap_preview(&tag, 0, level as usize).ok()?;
+                    let (width, height) = (side(width, level), side(height, level));
+                    let texels = width * height * 4;
+                    let fits = data.width as usize == width && data.height as usize == height && data.rgba.len() >= texels;
+                    fits.then(|| {
+                        let mut rgba = data.rgba;
+                        rgba.truncate(texels);
+                        Image::Flat(TextureImage {
+                            rgba: rgba.into(),
+                            width,
+                            height,
+                            repeat_x: top.repeat_x,
+                            repeat_y: top.repeat_y,
+                            scale: top.scale,
+                        })
+                    })
+                })
+                .collect()
+        }
+        Image::Cube { size, .. } if stored.is_cube() && *size == width as usize => {
+            let format = stored.format().ok()?;
+            (1..levels)
+                .map(|level| {
+                    let edge = side(width, level);
+                    let face = |face: u32| {
+                        let data = stored.cube_face_level_bytes(level, face).ok()?;
+                        blam_tags::bitmap::decode::decode_to_rgba8(format, edge as u32, edge as u32, data, bitmap.p8_palette()).ok()
+                    };
+                    let faces = [face(0)?, face(1)?, face(2)?, face(3)?, face(4)?, face(5)?];
+                    Some(Image::Cube { size: edge, faces })
+                })
+                .collect()
+        }
+        _ => None,
+    };
+    mips.map(Arc::from)
 }

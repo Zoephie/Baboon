@@ -824,6 +824,19 @@ mod tests {
             if let Some(normal) = own.first().and_then(|&i| first_normal(scene, i)) {
                 cameras.extend([1.0f32, -1.0].map(|side| facing_camera(&bounds, normal.map(|c| c * side))));
             }
+            // A drawable that fades by distance (a decorator block, gone past
+            // its last LOD end plus its radius) may be past it from the
+            // framing camera: the same view from half the distance.
+            let fade = own.first().and_then(|&i| scene.scene.instances.get(i as usize)).and_then(|i| i.fade.distance);
+            if let Some(crate::app::model_preview::next::scene::instance::DistanceFade::Linear { disappear, .. }) = fade {
+                let mut near = super::super::scene_build::aim_at_bounds(&bounds);
+                let c = bounds.center();
+                let (sy, cy) = near.yaw.sin_cos();
+                let (sp, cp) = near.pitch.sin_cos();
+                let back = 0.5 * disappear;
+                near.position = super::super::scene_build::point3d([c[0] - cy * cp * back, c[1] - sy * cp * back, c[2] - sp * back]);
+                cameras.push(near);
+            }
             let mut best = (0, 0);
             for near in &cameras {
                 let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
@@ -1127,19 +1140,19 @@ mod tests {
         out
     }
 
-    /// R-L's shadow gate (m35): for up to 6 casting roots, a camera framing
+    /// R-L's shadow gate (20_sword_slayer: 5 casting roots): for up to 6 casting roots, a camera framing
     /// its shadow box; the frame with the shadow stages must differ from the
     /// frame without them, and the control (the generate stages drawing
     /// nothing, so the map is empty and every receiver lit) must not.
     /// Needs the static passes to read the mask (the lead's materials lines).
     #[test]
-    fn m35_object_shadows_darken_the_mask() {
-        let Some((level, scene, gpu)) = load_reach("levels\\solo\\m35\\m35") else { return };
+    fn sword_slayer_object_shadows_darken_the_mask() {
+        let Some((level, scene, gpu)) = load_reach("levels\\multi\\20_sword_slayer\\20_sword_slayer") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         let lighting = part.lighting.as_ref().expect("the lighting is composed");
         let shadows = &lighting.shadows;
-        println!("m35 shadows: {:?}, settings {:?}", shadows.stats, shadows.settings);
-        assert!(shadows.stats.casting_objects > 0, "m35 places no casting root (bipeds, vehicles, `always`)");
+        println!("sword_slayer shadows: {:?}, settings {:?}", shadows.stats, shadows.settings);
+        assert!(shadows.stats.casting_objects > 0, "sword_slayer places no casting root (bipeds, vehicles, `always`)");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let casters: Vec<u32> = (0..shadows.objects.objects.len() as u32).filter(|&i| shadows.caster_box(i).is_some()).take(6).collect();
         let mut shown = 0;
@@ -1166,15 +1179,15 @@ mod tests {
                 && let Ok(dir) = std::env::var("BABOON_APP_SHOTS")
                 && let Some(image) = image::RgbaImage::from_raw(SIZE[0], SIZE[1], with)
             {
-                let _ = image.save(std::path::Path::new(&dir).join("level_reach_m35_shadow.png"));
+                let _ = image.save(std::path::Path::new(&dir).join("level_reach_sword_slayer_shadow.png"));
             }
         }
         assert!(shown > 0, "no caster's shadow changed its own view");
     }
 
     /// R-L's light gate (20_sword_slayer, 106 screen-space `stli` lights):
-    /// for up to 8 lights, a camera two units behind it looking along its
-    /// forward; the frame with stage 10 must differ from the frame without
+    /// for up to 16 lights spread over the list, cameras in and beside its
+    /// beam; the frame with stage 10 must differ from the frame without
     /// it, and the control (the same stage at fade 0) must not.
     #[test]
     fn sword_slayer_stli_lights_light_the_level() {
@@ -1185,47 +1198,67 @@ mod tests {
         assert!(!lights.lights.is_empty(), "sword_slayer's screen-space lights were not made");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let mut shown = 0;
-        for light in lights.lights.iter().take(8) {
-            let at: [f32; 3] = std::array::from_fn(|i| light.position[i] - light.forward[i] * 2.0);
-            let camera = looking(at, light.forward);
-            let (frame, visible, view) = framed(&level, &scene, &camera);
-            assert!(frame.stages.iter().any(|s| s.name == "reach screen lights"), "a light 2 units away is in range");
-            let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
-            assert!(stats.errors.is_empty(), "{:?}", stats.errors);
-            let mut bare = frame.clone();
-            bare.stages.retain(|s| s.name != "reach screen lights");
-            let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
-            let mut dark = frame.clone();
-            for stage in dark.stages.iter_mut().filter(|s| s.name == "reach screen lights") {
-                if let Some(own) = stage.view.clone() {
-                    let instances = own.visible.as_ref().map_or(Vec::new(), |v| v.instances.iter().map(|&(i, _)| (i, 0.0)).collect());
-                    stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: own.viewport }));
+        // Lights on a wall or ceiling: a camera behind one sits inside the
+        // surface it hangs on (the last run's 0 px). Per light, cameras just
+        // inside its beam looking along it, and beside the lit spot (half its
+        // far end along the beam) from either side across it.
+        for light in lights.lights.iter().step_by((lights.lights.len() / 16).max(1)).take(16) {
+            let end = light.attenuation[0].max(0.5);
+            let target: [f32; 3] = std::array::from_fn(|i| light.position[i] + light.forward[i] * end * 0.5);
+            let inside: [f32; 3] = std::array::from_fn(|i| light.position[i] + light.forward[i] * 0.05);
+            let mut cameras = vec![looking(inside, light.forward)];
+            for side in [1.0f32, -1.0] {
+                let at: [f32; 3] = std::array::from_fn(|i| target[i] + light.up[i] * end * side + light.forward[i] * -0.25 * end);
+                cameras.push(looking(at, std::array::from_fn(|i| target[i] - at[i])));
+            }
+            let mut best = (0, 0);
+            for camera in &cameras {
+                let (frame, visible, view) = framed(&level, &scene, camera);
+                assert!(frame.stages.iter().any(|s| s.name == "reach screen lights"), "a light this near is in range");
+                let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
+                assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+                let mut bare = frame.clone();
+                bare.stages.retain(|s| s.name != "reach screen lights");
+                let (without, _) = draw(&gpu, &mut caches, &bare, &scene.scene, &visible, &view);
+                let mut dark = frame.clone();
+                for stage in dark.stages.iter_mut().filter(|s| s.name == "reach screen lights") {
+                    if let Some(own) = stage.view.clone() {
+                        let instances = own.visible.as_ref().map_or(Vec::new(), |v| v.instances.iter().map(|&(i, _)| (i, 0.0)).collect());
+                        stage.view = Some(Arc::new(crate::app::model_preview::next::stages::StageView { view: own.view, visible: Some(VisibleSet { instances, objects: Vec::new() }), viewport: own.viewport }));
+                    }
+                }
+                let (faded, _) = draw(&gpu, &mut caches, &dark, &scene.scene, &visible, &view);
+                let (changed, control) = (differing(&with, &without), differing(&faded, &without));
+                assert!(control <= 4, "a light at fade 0 must add nothing ({control} px)");
+                if changed >= best.0 {
+                    best = (changed, control);
+                }
+                if changed > 0 {
+                    break;
                 }
             }
-            let (faded, _) = draw(&gpu, &mut caches, &dark, &scene.scene, &visible, &view);
-            let (changed, control) = (differing(&with, &without), differing(&faded, &without));
-            println!("  light {}/{}: {changed} px lit; fade-0 control {control} px", light.bsp, light.instance);
-            assert!(control <= 4, "a light at fade 0 must add nothing ({control} px)");
-            if changed > 0 {
+            println!("  light {}/{} (end {end}, frustum {:?}): {} px lit; fade-0 control {} px", light.bsp, light.instance, light.frustum, best.0, best.1);
+            if best.0 > 0 {
                 shown += 1;
             }
         }
         assert!(shown > 0, "no stli light changed its own view");
     }
 
-    /// R-L's flare gate (m35: 88 `stli` instances name a lens flare): for up
+    /// R-L's flare gate (35_island: 48 of its one BSP's 76 `stli` instances
+    /// name a lens flare; m35's first zone set loads none): for up
     /// to 8 light flares, a camera four units along the light's forward
     /// looking back at it; the frame with stage 16 must differ from the frame
     /// without it, and the control (the flare stages drawing nothing) must
     /// not.
     #[test]
-    fn m35_stli_flares_draw() {
-        let Some((level, scene, gpu)) = load_reach("levels\\solo\\m35\\m35") else { return };
+    fn island_stli_flares_draw() {
+        let Some((level, scene, gpu)) = load_reach("levels\\multi\\35_island\\35_island") else { return };
         let part = scene.reach.as_ref().expect("a Reach part");
         let flares = &part.lighting.as_ref().expect("the lighting is composed").flares;
         let from_lights = flares.riding.iter().filter(|r| r.is_some()).count();
-        println!("m35 flares: {} sources ({from_lights} on stli lights), {} tags, {} quads", flares.flares.sources.len(), flares.flares.tags.len(), flares.quads());
-        assert!(from_lights > 0, "m35's stli lights carry no flare");
+        println!("35_island flares: {} sources ({from_lights} on stli lights), {} tags, {} quads", flares.flares.sources.len(), flares.flares.tags.len(), flares.quads());
+        assert!(from_lights > 0, "35_island's stli lights carry no flare");
         let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
         let names = ["halo3 flare resolve", "halo3 flare draw"];
         let mut shown = 0;
@@ -1251,12 +1284,12 @@ mod tests {
 
     #[test]
     fn forge_halo_composes_through_reachs_frame() {
-        reach_level_gate("levels\\multi\\forge_halo\\forge_halo", true, true, true, false);
+        reach_level_gate("levels\\multi\\forge_halo\\forge_halo", true, true, false, false);
     }
 
     #[test]
     fn m35_composes_through_reachs_frame() {
-        reach_level_gate("levels\\solo\\m35\\m35", true, false, false, true);
+        reach_level_gate("levels\\solo\\m35\\m35", true, false, true, true);
     }
 
     #[test]

@@ -659,7 +659,17 @@ mod tests {
         let count = mirror.vertices.len() as f32;
         let center = mirror.vertices.iter().fold([0.0f32; 3], |sum, v| [0, 1, 2].map(|k| sum[k] + v[k] / count));
         let n = [mirror.plane[0], mirror.plane[1], mirror.plane[2]];
-        let camera = camera_at(center, normalize([n[0] + 0.6, n[1] + 0.3, n[2]]), 6.0);
+        // Close over the mirror and looking down onto it: from 6 units off
+        // (the first gate) the camera stood beyond the room's walls, and the
+        // mirror, though in the frustum, was hidden.
+        let reach = mirror.vertices.iter().map(|v| ((v[0] - center[0]).powi(2) + (v[1] - center[1]).powi(2) + (v[2] - center[2]).powi(2)).sqrt()).fold(0.0f32, f32::max);
+        let camera = camera_at(center, normalize([n[0] + 0.35 * n[2].abs(), n[1] + 0.2 * n[2].abs(), n[2]]), (reach * 1.2).clamp(1.5, 3.0));
+        {
+            use crate::app::model_preview::next::games::halo_ce::structure::{MIRROR, MIRROR_GLASS};
+            use crate::app::model_preview::next::scene::VertexKind;
+            let answering = |entry| scene.scene.materials.iter().filter(|m| m.passes.pass(entry, VertexKind::World).is_some()).count();
+            eprintln!("NOTE {name}: {} materials draw the mirror pass, {} the mirror glass; camera {:?}", answering(MIRROR), answering(MIRROR_GLASS), camera.position);
+        }
         let view = camera.view(SIZE);
         ce.update(&level, &view);
         let frame = ce.frame();
@@ -934,9 +944,20 @@ mod tests {
             // Detail objects: from inside the first cell, a little above it,
             // looking along the ground; the frame without them must differ.
             detail_placed += ce.details.placed;
-            if let Some(&cell) = ce.details.cells.first() {
-                let base = [0, 1, 2].map(|k| f32::from(cell[k]) * 8.0 + 4.0);
-                let camera = camera_at([base[0], base[1], base[2]], [-0.8, -0.3, 0.52], 5.0);
+            // The densest cell, at its instances' mean, from 2.5 units: from a
+            // cell corner 5 units off (the first gate) the sprites, a few
+            // pixels each, changed 26.
+            let mut by_cell: HashMap<[i16; 3], (usize, [f32; 3])> = HashMap::new();
+            for instance in ce.view.assembly.bsps.iter().flat_map(|b| b.detail_objects.instances.iter()) {
+                let entry = by_cell.entry(instance.cell).or_insert((0, [0.0; 3]));
+                entry.0 += 1;
+                for k in 0..3 {
+                    entry.1[k] += instance.position[k];
+                }
+            }
+            let densest = by_cell.iter().max_by_key(|(_, (count, _))| *count).map(|(cell, (count, sum))| (*cell, sum.map(|v| v / *count as f32)));
+            if let Some((cell, mean)) = densest {
+                let camera = camera_at(mean, [-0.7, -0.3, 0.65], 2.5);
                 let view = camera.view(SIZE);
                 ce.update(&level, &view);
                 let frame = ce.frame();

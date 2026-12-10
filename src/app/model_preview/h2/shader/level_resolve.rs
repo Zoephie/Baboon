@@ -41,8 +41,8 @@ use std::sync::Arc;
 use blam_tags::{TagFile, TagStruct};
 
 use super::template::{Dx9ParameterValue, Dx9Pass};
-use super::{prepare_draw_pass, resolve_h2_layer_passes};
-use crate::app::model_preview::common::image::Image;
+use super::resolve::h2_stored_mips;
+use super::{H2Map, prepare_draw_pass_stored, resolve_h2_layer_passes};
 use crate::app::model_preview::dx9::passes::{Dx9DrawPass, Dx9Layer, PASS_GLSL_VERSION, animation_function};
 use crate::app::model_preview::dx9::stage::Dx9VertexStage;
 use crate::app::model_preview::load::TagReader;
@@ -225,7 +225,8 @@ void main() {
 /// Resolves level shaders, each (path, use, mode) once.
 pub(in crate::app::model_preview) struct H2LevelResolver {
     reader: TagReader,
-    images: HashMap<(String, SamplerKind), Option<Arc<Image>>>,
+    /// Each pass map and its stored levels (`h2_stored_mips`), by path and shape.
+    images: HashMap<(String, SamplerKind), Option<H2Map>>,
     shaders: HashMap<(String, H2LevelUse, H2LightmapMode), Arc<H2LevelShader>>,
 }
 
@@ -382,12 +383,19 @@ impl H2LevelResolver {
         }
         let images = &mut self.images;
         let reader = &self.reader;
-        let drawn = prepare_draw_pass(
+        let drawn = prepare_draw_pass_stored(
             pass,
             &psh,
             cases.clone(),
             specular_brightness,
-            |p, kind| images.entry((p.to_owned(), kind)).or_insert_with(|| decode_image(reader, p, kind, 0).map(Arc::new)).clone(),
+            |p, kind| {
+                let decode = || {
+                    let image = Arc::new(decode_image(reader, p, kind, 0)?);
+                    let mips = h2_stored_mips(reader, p, &image);
+                    Some((image, mips))
+                };
+                images.entry((p.to_owned(), kind)).or_insert_with(decode).clone()
+            },
             |name| scales.scale(name),
             vertex,
         )

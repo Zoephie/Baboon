@@ -103,6 +103,95 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
     unsafe { upload_image_linear(gl, image, ImageTexels::Linear, None, None) }
 }
 
+/// A dx9 pass's map (Halo 2's, Halo CE's) with the levels its bitmap
+/// stores (`mips`, from [`upload_image_linear`]'s contract), or, with none
+/// known, the chain [`generated_mips`] builds on the CPU. Never
+/// `glGenerateMipmap`: the game samples the levels the bitmap stores and
+/// generates none, and the wgpu path (`games::halo2::materials`) uploads
+/// the same levels, so a chain the driver built (its own rule for exact
+/// ½ ties) would be the one input the two paths could not share. A
+/// volume takes no levels here, and generates as before.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+pub(in crate::app::model_preview) unsafe fn upload_dx9_image(
+    gl: &glow::Context,
+    image: &Image,
+    mips: Option<&[Image]>,
+) -> Option<glow::NativeTexture> {
+    // A stored level cut short is no chain: the generated one stands in.
+    let stored = mips.filter(|mips| mips.iter().all(Image::whole));
+    let generated = match stored {
+        Some(_) => None,
+        None => generated_mips(image),
+    };
+    let mips = stored.or(generated.as_deref());
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+    unsafe { upload_image_linear(gl, image, ImageTexels::Linear, mips, None) }
+}
+
+/// The level below `rgba` (`width` × `height` RGBA8): each texel the mean
+/// of its 2×2 block, an odd edge's last texel repeated, a ½ rounded up —
+/// `(sum + 2) / 4`, Halo 3's `next_level` for linear texels. The one rule
+/// both Halo 2 paths build a chain by where a bitmap stores none.
+pub(in crate::app::model_preview) fn mip_below(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
+    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let ys = [(2 * y).min(height - 1), (2 * y + 1).min(height - 1)];
+        for x in 0..w {
+            let xs = [(2 * x).min(width - 1), (2 * x + 1).min(width - 1)];
+            for channel in 0..4 {
+                let sum: u32 = ys
+                    .iter()
+                    .flat_map(|&sy| xs.iter().map(move |&sx| u32::from(rgba[(sy * width + sx) * 4 + channel])))
+                    .sum();
+                out[(y * w + x) * 4 + channel] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    (out, w, h)
+}
+
+/// The levels past `image` to 1×1 by [`mip_below`], for a map whose
+/// bitmap's own levels are not known; `None` for a volume (or an image
+/// short of its size), which keeps its upload's own chain.
+pub(in crate::app::model_preview) fn generated_mips(image: &Image) -> Option<Vec<Image>> {
+    if !image.whole() {
+        return None;
+    }
+    match image {
+        Image::Flat(top) => {
+            let mut levels = Vec::new();
+            let (mut rgba, mut width, mut height) = ((*top.rgba).clone(), top.width, top.height);
+            while width > 1 || height > 1 {
+                (rgba, width, height) = mip_below(&rgba, width, height);
+                levels.push(Image::Flat(crate::app::model_preview::materials::TextureImage {
+                    rgba: rgba.clone().into(),
+                    width,
+                    height,
+                    repeat_x: top.repeat_x,
+                    repeat_y: top.repeat_y,
+                    scale: top.scale,
+                }));
+            }
+            Some(levels)
+        }
+        Image::Cube { size, faces } => {
+            let mut levels = Vec::new();
+            let (mut faces, mut size) = (faces.clone(), *size);
+            while size > 1 {
+                faces = faces.map(|face| mip_below(&face, size, size).0);
+                size /= 2;
+                levels.push(Image::Cube { size, faces: faces.clone() });
+            }
+            Some(levels)
+        }
+        Image::Volume { .. } => None,
+    }
+}
+
 /// A 1x1 black 2D texture: the bloom a pass reads when none was drawn.
 ///
 /// # Safety

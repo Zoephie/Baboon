@@ -1575,10 +1575,12 @@ mod gate {
     /// Inside the systems' LOD band (smoke: out at 75 wu).
     const EYE_DISTANCE: f32 = 8.0;
 
-    /// Gated: alpha-blended soft smoke (`soft_smoke_large`, `particle_palettized`)
-    /// on an anchor; reported beside it: fireflies.
-    const GATED: &str = "fx\\reach\\fx_library\\ambient\\smoke\\smoke_thick_large\\smoke_thick_large";
-    const REPORTED: &str = "fx\\reach\\fx_library\\ambient\\nature\\bug_swarm\\firefly_swarm";
+    /// Gated: soft smoke on an anchor whose effect locates at `marker`, the
+    /// anchor's one marker (`smoke_thick_large`'s locates at `up`, which
+    /// fx_anchor lacks: the GL preview places no system there). Reported
+    /// beside it: small sparks (three systems, also at `marker`).
+    const GATED: &str = "fx\\reach\\fx_library\\ambient\\smoke\\smoke_light_large\\smoke_light_large";
+    const REPORTED: &str = "fx\\reach\\fx_library\\ambient\\sparks\\sparks_small_frequent\\sparks_small_frequent";
 
     /// What both sides leave out: every effect but the particles, and the
     /// object's lights (the H4-B object gate's list without `particles`).

@@ -1172,7 +1172,6 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
-            stencil_reference: None,
         };
         let vis = all_visible(&scene);
         let run = |s: StageDesc| plan_frame(&FrameDesc { stages: vec![s], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
@@ -1216,7 +1215,6 @@ pub(crate) mod tests {
             depth_read_only: false,
             view: None,
             blend_constant: None,
-            stencil_reference: None,
         };
         let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
         let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());

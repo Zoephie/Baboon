@@ -383,7 +383,7 @@ impl H4StipplePass {
         let reader = TagReader::new(source);
         let vertex_path = h4_explicit_path(&reader, 45, ExplicitStage::Vertex)?;
         let pixel_path = h4_explicit_path(&reader, 45, ExplicitStage::Pixel)?;
-        let (stages, vertex, fragment, interface) = translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("screen", "screen"), &[], &[], "halo4 stencil stipple")?;
+        let (stages, vertex, fragment, interface) = translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("screen", "screen"), &[], &|_| 0, "halo4 stencil stipple")?;
         Ok(STIPPLE_PASSES
             .iter()
             .map(|&(mask, block_size, odd_bits)| H4StipplePass {
@@ -572,7 +572,11 @@ impl H4DecoratorWind {
 /// One explicit pass, both stages translated with the wgpu back end
 /// (`integer_inputs` fed as integers), linked, and patched for the renderer
 /// (the header in the block, y turned): `(stages, vertex id, fragment id,
-/// interface)`.
+/// interface)`. Textures share sampler slots by `group` (a sampler-state id
+/// per texture name, as `core::hlsl::wgpu::group_sampler_states` gives the
+/// other games): the stages are first translated to learn their textures,
+/// then again with the groups, so a pass binds at most 16 samplers (Metal's
+/// limit; the translator refuses more).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn translated_pass(
     shaders: &mut H4Shaders,
@@ -581,16 +585,28 @@ pub(crate) fn translated_pass(
     technique: &str,
     passes: (&str, &str),
     integer_inputs: &[&str],
-    states: &[(&str, u32)],
+    group: &dyn Fn(&str) -> u32,
     label: &'static str,
 ) -> Result<(Vec<ShaderStage>, ShaderId, ShaderId, Arc<WgpuInterface>), String> {
     let vertex_program = shaders.program(vertex_path)?;
     let pixel_program = shaders.program(pixel_path)?;
     let vs = vertex_program.pass_function(technique, passes.0, "vs").ok_or_else(|| format!("{vertex_path}: no vs in {technique}/{}", passes.0))?;
     let ps = pixel_program.pass_function(technique, passes.1, "ps").ok_or_else(|| format!("{pixel_path}: no ps in {technique}/{}", passes.1))?;
-    let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
-    let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
-    let linked = link(&vertex, &pixel, states)?;
+    let stages_with = |states: &[(&str, u32)]| -> Result<(crate::core::hlsl::emit::Translated, crate::core::hlsl::emit::Translated), String> {
+        let vertex = translate(&vertex_program, &vs.function, Stage::Vertex, &TranslateOptions { arguments: &vs.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
+        let pixel = translate(&pixel_program, &ps.function, Stage::Pixel, &TranslateOptions { arguments: &ps.arguments, integer_inputs, backend: Backend::Wgpu450, sampler_states: states })?;
+        Ok((vertex, pixel))
+    };
+    let (first_vertex, first_pixel) = stages_with(&[])?;
+    let mut names: Vec<String> = first_vertex.textures.iter().chain(&first_pixel.textures).map(|(name, _)| name.clone()).collect();
+    names.dedup();
+    let owned: Vec<(String, u32)> = names.into_iter().map(|name| {
+        let id = group(&name);
+        (name, id)
+    }).collect();
+    let states: Vec<(&str, u32)> = owned.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+    let (vertex, pixel) = stages_with(&states)?;
+    let linked = link(&vertex, &pixel, &states)?;
     let make = |text: &str, kind: Stage| -> Result<ShaderStage, String> {
         let patched = patch_stage(text, kind, DepthConvention::Direct)?;
         Ok(ShaderStage { label, source: StageSource::Glsl { source: Arc::from(patched), fragment: kind == Stage::Pixel }, entry: "main".to_owned() })
@@ -599,6 +615,32 @@ pub(crate) fn translated_pass(
     let pixel_stage = make(&linked.pixel, Stage::Pixel)?;
     let (vertex_id, pixel_id) = (vertex_stage.id(), pixel_stage.id());
     Ok((vec![vertex_stage, pixel_stage], vertex_id, pixel_id, Arc::new(linked.interface)))
+}
+
+/// A decorator pass's sampler groups: the set's texture (trilinear, wrap),
+/// the wind's gust noise (bilinear, wrap), and one for the rest, which bind
+/// constant textures (any sampler reads them alike).
+pub fn decorator_sampler_group(name: &str) -> u32 {
+    if name.contains("diffuse_texture") {
+        0
+    } else if name.contains("wind") {
+        1
+    } else {
+        2
+    }
+}
+
+/// `textures` (in binding order, with `bindings`) given each the sampler of
+/// the first texture in its sampler slot: textures that share a slot bind one
+/// sampler.
+#[allow(clippy::needless_range_loop)]
+pub fn share_slot_samplers(bindings: &[&crate::core::shader_interface::TextureBinding], mut textures: Vec<MaterialTexture>) -> Vec<MaterialTexture> {
+    for k in 0..textures.len().min(bindings.len()) {
+        if let Some(first) = (0..k).find(|&j| bindings[j].sampler_slot == bindings[k].sampler_slot) {
+            textures[k].sampler = textures[first].sampler;
+        }
+    }
+    textures
 }
 
 /// `block` as Reach's expansion reads it (count and offset are all it
@@ -698,7 +740,7 @@ impl MaterialPasses for H4DecoratorMaterial {
         let _ = (entry, draw);
         let mut bindings: Vec<_> = self.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        bindings
+        let textures = bindings
             .iter()
             .map(|binding| {
                 if binding.name.contains("diffuse_texture") {
@@ -709,7 +751,8 @@ impl MaterialPasses for H4DecoratorMaterial {
                     constant_texture(binding.kind, [255; 4])
                 }
             })
-            .collect()
+            .collect();
+        share_slot_samplers(&bindings, textures)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
@@ -750,7 +793,7 @@ impl H4SinglePassComposite {
         let reader = TagReader::new(source);
         let vertex_path = h4_explicit_path(&reader, SINGLE_PASS_APPLY_EXPLICIT, ExplicitStage::Vertex)?;
         let pixel_path = h4_explicit_path(&reader, SINGLE_PASS_APPLY_EXPLICIT, ExplicitStage::Pixel)?;
-        let (stages, vertex, fragment, interface) = translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("screen", "screen"), &[], &[], "halo4 single-pass composite")?;
+        let (stages, vertex, fragment, interface) = translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("screen", "screen"), &[], &|_| 0, "halo4 single-pass composite")?;
         let pass = PassRef { vertex, fragment: Some(fragment), layout: fog_layout().id(), interface: Some(interface.clone()), state: composite_state() };
         Ok(Self { pass, interface, stages })
     }
@@ -767,14 +810,15 @@ impl MaterialPasses for H4SinglePassComposite {
         let _ = (entry, draw);
         let mut bindings: Vec<_> = self.interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
-        bindings
+        let textures = bindings
             .iter()
             .map(|binding| match binding.name.as_str() {
                 name if name.starts_with("shadow_sampler") => MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp()),
                 name if name.starts_with("image_sampler") => MaterialTexture::frame(ALBEDO_TARGET, SamplerState::point_clamp()),
                 _ => constant_texture(binding.kind, [255; 4]),
             })
-            .collect()
+            .collect();
+        share_slot_samplers(&bindings, textures)
     }
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
@@ -852,7 +896,7 @@ fn set_draw(p: &mut dyn TagProvider, source: &TagSource, shaders: &mut H4Shaders
     let vertex_path = h4_explicit_path(&reader, index, ExplicitStage::Vertex)?;
     let pixel_path = h4_explicit_path(&reader, index, ExplicitStage::Pixel)?;
     let (stages, vertex, fragment, interface) =
-        translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("decorator", "decorator"), &["POSITION1"], &[], "halo4 decorator")?;
+        translated_pass(shaders, &vertex_path, &pixel_path, "_default", ("decorator", "decorator"), &["POSITION1"], &decorator_sampler_group, "halo4 decorator")?;
     let pass = PassRef { vertex, fragment: Some(fragment), layout: decorator_layout().id(), interface: Some(interface.clone()), state: decorator_state(definition.render_flags & 1 != 0) };
     let mut inverted_state = pass.state.clone();
     inverted_state.stencil = h4_stencil_mode(20);
@@ -1148,7 +1192,7 @@ mod tests {
         let mut failures = Vec::new();
         for (k, index) in DECORATOR_EXPLICIT.iter().enumerate() {
             let paths = h4_explicit_path(&reader, *index, ExplicitStage::Vertex).and_then(|v| Ok((v, h4_explicit_path(&reader, *index, ExplicitStage::Pixel)?)));
-            let made = paths.and_then(|(v, p)| translated_pass(&mut shaders, &v, &p, "_default", ("decorator", "decorator"), &["POSITION1"], &[], "test"));
+            let made = paths.and_then(|(v, p)| translated_pass(&mut shaders, &v, &p, "_default", ("decorator", "decorator"), &["POSITION1"], &decorator_sampler_group, "test"));
             match made {
                 Ok((stages, ..)) => {
                     for stage in &stages {
