@@ -7,8 +7,9 @@ use super::{Stage, elements, has_flag, has_flag_labelled};
 use blam_tags::TagStruct;
 use blam_tags::render_method::BlendDialect;
 
-/// Indices into [`VERTEX_TYPES`].
-#[cfg(all(test, target_os = "macos"))]
+/// Indices into [`VERTEX_TYPES`]. The rigid one is read only by the shader
+/// sweeps (`harness::sweeps` on macOS, `harness::wgpu_sweeps` everywhere).
+#[cfg(test)]
 pub(crate) const VERTEX_RIGID: usize = 1;
 
 pub(crate) const VERTEX_SKINNED: usize = 2;
