@@ -72,7 +72,8 @@ use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, 
 use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
 use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
-use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, next_level, patch_stage, sampler_state, write_member};
+use crate::app::model_preview::gl::texture::mip_below;
+use crate::app::model_preview::next::games::halo3::materials::{MemberValue, camera_matrices, patch_stage, sampler_state, write_member};
 use crate::app::model_preview::next::games::halo4::materials::{H4ObjectValues, normal_axis, write_mat3};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
@@ -328,26 +329,41 @@ fn texel_bytes(rgba: &[u8], texels: ImageTexels) -> Vec<u8> {
     }
 }
 
-/// `rgba` and its `glGenerateMipmap` chain down to 1×1, appended to `out`;
-/// the levels made.
+/// `rgba` and its chain down to 1×1 by `mip_below` (`(sum + 2) / 4` of the
+/// decode's bytes: the one CPU rule both renderers build a chain by where a
+/// bitmap stores none, never the driver's `glGenerateMipmap`), each level
+/// converted as its texels upload, appended to `out`; the levels made.
 fn generated_chain(rgba: &[u8], width: usize, height: usize, texels: ImageTexels, out: &mut Vec<u8>) -> u32 {
-    let mut level = texel_bytes(rgba, texels);
-    out.extend_from_slice(&level);
-    let (mut w, mut h, mut mips) = (width, height, 1);
+    out.extend(texel_bytes(rgba, texels));
+    let (mut level, mut w, mut h, mut mips) = (rgba.to_vec(), width, height, 1);
     while w > 1 || h > 1 {
-        let (next, nw, nh) = next_level(&level, w, h, texels);
-        out.extend_from_slice(&next);
+        let (next, nw, nh) = mip_below(&level, w, h);
+        out.extend(texel_bytes(&next, texels));
         (level, w, h) = (next, nw, nh);
         mips += 1;
     }
     mips
 }
 
+/// `top` and its stored `levels` (each whole and flat) appended to `out` as
+/// its texels upload; `None` (nothing appended) where any level is not.
+fn stored_chain(top: &[u8], levels: &[Image], texels: ImageTexels, out: &mut Vec<u8>) -> Option<u32> {
+    let flats: Vec<&[u8]> = levels.iter().map(|level| if let Image::Flat(flat) = level { level.whole().then_some(flat.rgba.as_slice()) } else { None }).collect::<Option<_>>()?;
+    out.extend(texel_bytes(top, texels));
+    for level in &flats {
+        out.extend(texel_bytes(level, texels));
+    }
+    Some(1 + flats.len() as u32)
+}
+
 /// A sampler's map as the GL preview's effect upload makes it
-/// (`H4EffectGl::texture`): one flat image (`upload_image_linear`: stored
-/// levels where whole, else generated), or every image of the bitmap as the
-/// layers of an array (`upload_array`: all of the first's size, generated
-/// chains), or `None` where the GL upload fails (the sampler's fallback).
+/// (`H4EffectGl::texture`): one flat image, or every image of the bitmap as
+/// the layers of an array (`upload_array`: all of the first's size). Its
+/// levels are the bitmap's stored ones where it has them (a flat image, or
+/// an array of one layer: `mips` are image 0's), else `mip_below`'s chain
+/// (`generated_chain`). The GL side must take the same levels (the FX-4
+/// lead line for `H4EffectGl::texture` / `upload_array`): its
+/// `glGenerateMipmap` chain made the gate's smoke 1.5 steps darker.
 struct EffectMap {
     layers: Vec<Arc<Image>>,
     texels: ImageTexels,
@@ -375,26 +391,11 @@ impl TextureSource for EffectMap {
             return Err("an effect map's images are not whole and of one size".to_owned());
         }
         let mut bytes = Vec::new();
-        let mut mips = 1;
-        if self.array {
-            for flat in &flats {
-                mips = generated_chain(&flat.rgba, width, height, self.texels, &mut bytes);
-            }
-        } else {
-            let stored = self.mips.as_deref().filter(|levels| levels.iter().all(Image::whole));
-            match stored {
-                Some(levels) => {
-                    bytes.extend(texel_bytes(&first.rgba, self.texels));
-                    for level in levels {
-                        if let Image::Flat(level) = level {
-                            bytes.extend(texel_bytes(&level.rgba, self.texels));
-                            mips += 1;
-                        }
-                    }
-                }
-                None => mips = generated_chain(&first.rgba, width, height, self.texels, &mut bytes),
-            }
-        }
+        let stored = self.mips.as_deref().filter(|_| flats.len() == 1).and_then(|levels| stored_chain(&first.rgba, levels, self.texels, &mut bytes));
+        let mips = match stored {
+            Some(levels) => levels,
+            None => flats.iter().fold(1, |_, flat| generated_chain(&flat.rgba, width, height, self.texels, &mut bytes)),
+        };
         let kind = if self.array { TextureKind::D2Array(flats.len() as u32) } else { TextureKind::D2 };
         Ok(OwnedTexture::Raw { format: texel_format(self.texels), kind, width: width as u32, height: height as u32, mips, order: SubresourceOrder::ChainMajor, bytes })
     }
@@ -467,7 +468,7 @@ fn bound_texture(textures: &[Gen3Texture], name: &str, kind: InterfaceTextureKin
         return fallback(kind);
     }
     let layers = if array && !texture.frames.is_empty() { texture.frames.clone() } else { vec![Arc::clone(&texture.image)] };
-    let made = EffectMap { layers, texels: texture.texels, mips: if array { None } else { texture.mips.clone() }, array };
+    let made = EffectMap { layers, texels: texture.texels, mips: texture.mips.clone(), array };
     if !made.uploads() {
         return fallback(kind);
     }

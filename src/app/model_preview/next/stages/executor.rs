@@ -535,6 +535,12 @@ fn prepare_batch(
         Some(interface) => interface.textures.iter().map(|t| t.kind).collect(),
         None => vec![InterfaceTextureKind::D2; textures.len()],
     };
+    // The sampler slot each texture samples through: a translated pass
+    // groups textures that share a state (WGSL passes keep one a texture).
+    let sampler_slots: Vec<u32> = match &batch.pass.interface {
+        Some(interface) => interface.textures.iter().map(|t| t.sampler_slot).collect(),
+        None => (0..kinds.len() as u32).collect(),
+    };
     // What each slot binds: a cached texture, a frame target, or white
     // where one cannot be made, may not be sampled, or the pass declares
     // more than the material gives.
@@ -591,7 +597,7 @@ fn prepare_batch(
         stats.error(format!("stage {}: a pass reads {wanted} storage buffers, its material gives {}", stage.name, storage.len()));
         return None;
     }
-    let layout = caches.shaders.standard_layout_with(gpu, &kinds, unfilterable, wanted as u32);
+    let layout = caches.shaders.standard_layout_slotted(gpu, &kinds, &sampler_slots, unfilterable, wanted as u32);
     let key = key_with_layout(&batch.key, unfilterable);
     let pipeline = if caches.pipelines.peek(&key).is_some() {
         pipeline(caches, &key, stats, PipelineDesc::default)?
@@ -629,20 +635,38 @@ fn prepare_batch(
         })?
     };
     let mesh = caches.meshes.get_or_upload(gpu, &mesh_entry.desc);
-    let samplers: Vec<Arc<wgpu::Sampler>> = slots.iter().map(|(_, sampler)| caches.samplers.get(gpu, *sampler)).collect();
-    let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::with_capacity(slots.len() * 2);
-    for (i, ((slot, _), sampler)) in slots.iter().zip(&samplers).enumerate() {
+    // A sampler a slot: a member's state; an unfilterable slot its
+    // unfilterable member's (point) one.
+    let filtering = crate::app::model_preview::next::cache::shaders::slot_filtering(&sampler_slots, unfilterable);
+    let samplers: Vec<Arc<wgpu::Sampler>> = filtering
+        .iter()
+        .enumerate()
+        .map(|(slot, filters)| {
+            let mut members = sampler_slots.iter().enumerate().filter(|(_, s)| **s as usize == slot).map(|(i, _)| i);
+            if std::env::var_os("BABOON_SAMPLER_SLOTS").is_some() {
+                let states: Vec<(usize, SamplerState)> = sampler_slots.iter().enumerate().filter(|(_, s)| **s as usize == slot).filter_map(|(i, _)| slots.get(i).map(|s| (i, s.1))).collect();
+                if states.windows(2).any(|w| w[0].1 != w[1].1) {
+                    eprintln!("NOTE sampler slot {slot}: members disagree: {states:?}");
+                }
+            }
+            let pick = if *filters { members.next() } else { members.find(|i| *i < 64 && (unfilterable >> i) & 1 == 1) };
+            caches.samplers.get(gpu, pick.and_then(|i| slots.get(i)).map_or_else(SamplerState::wrap, |s| s.1))
+        })
+        .collect();
+    let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::with_capacity(slots.len() + samplers.len());
+    for (i, (slot, _)) in slots.iter().enumerate() {
         let view = match slot {
             Slot::Cached(texture) => &texture.view,
             Slot::Target(target) => cx.sample_view(*target)?,
         };
-        let i = i as u32;
         entries.push(wgpu::BindGroupEntry {
-            binding: crate::core::shader_interface::texture_binding(i),
+            binding: crate::core::shader_interface::texture_binding(i as u32),
             resource: wgpu::BindingResource::TextureView(view),
         });
+    }
+    for (slot, sampler) in samplers.iter().enumerate() {
         entries.push(wgpu::BindGroupEntry {
-            binding: crate::core::shader_interface::sampler_binding(i),
+            binding: crate::core::shader_interface::sampler_binding(slot as u32),
             resource: wgpu::BindingResource::Sampler(sampler),
         });
     }

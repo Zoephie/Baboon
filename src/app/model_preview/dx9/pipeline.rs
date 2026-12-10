@@ -91,6 +91,9 @@ impl RenderCore {
         if !frame.game_shaders {
             return None;
         }
+        // Direct3D (Halo 2's and CE's MCC renderers) always filters across a
+        // cube's faces; OpenGL has to be asked (as the gen3 frame does).
+        unsafe { gl.enable(glow::TEXTURE_CUBE_MAP_SEAMLESS) };
         unsafe {
             if self.dx9_camo_on(frame) {
                 let order = frame.visible_batches.as_slice();

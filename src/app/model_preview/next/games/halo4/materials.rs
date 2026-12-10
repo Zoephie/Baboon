@@ -690,6 +690,30 @@ mod tests {
         assert_ne!(patched, text);
     }
 
+    /// A lit pass of 18 textures (six material maps over two states, the
+    /// twelve engine textures) groups into 4 sampler slots through
+    /// `engine_sampler_groups`; the control, the same textures with no
+    /// states, wants a slot each, 18, past the 16 a stage binds.
+    #[test]
+    fn a_lit_pass_of_18_textures_groups_within_16_samplers() {
+        use crate::core::hlsl::wgpu::assign_sampler_slots;
+        use crate::core::shader_interface::MAX_SAMPLERS;
+        let maps = ["base_map", "detail_map", "bump_map", "bump_detail_map", "specular_map", "color_mask_map"];
+        let mut names: Vec<String> = maps.iter().map(|name| (*name).to_owned()).collect();
+        names.extend(ENGINE_POINT.iter().chain(&ENGINE_BILINEAR).map(|name| (*name).to_owned()));
+        assert_eq!(names.len(), 18);
+        let mut groups: Vec<(String, u32)> = maps.iter().enumerate().map(|(at, name)| ((*name).to_owned(), (at % 2) as u32)).collect();
+        let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
+        groups.extend(engine_sampler_groups(base));
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let slots = assign_sampler_slots(&names, &states).unwrap();
+        let count = slots.iter().max().map_or(0, |max| max + 1);
+        assert_eq!(count, 4);
+        assert!(count <= MAX_SAMPLERS);
+        let why = assign_sampler_slots(&names, &[]).unwrap_err();
+        assert!(why.contains("18 sampler states"), "{why}");
+    }
+
     /// Entries per kind: the albedo's by draw, the fringe's under its own.
     #[test]
     fn each_entry_reads_its_own_submit_draw() {

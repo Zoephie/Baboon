@@ -14,6 +14,16 @@
 //! - objects' and the sky's `lens_flare` attachments (the sky's at
 //!   `sun_flare`), as Halo 3's `halo3_flare_sources` finds them.
 //!
+//! The tag is Reach's: a reflection's `radius` and `brightness` bounds are
+//! runtime fields the kit leaves 0 (every kit flare read so far); Reach
+//! takes the `radius curve` and `brightness curve` at the flare's scale
+//! instead (`lens_flare_evaluate_parameters`, X `0x826A9978`, as the GL
+//! preview's `gen3::effects::flares` ports it), and its `occlusion inner
+//! radius scale` is a real fraction where Halo 3's is an enum.
+//! [`reach_flare_tag`] reads both into Halo 3's tag at scale 1 (a light's
+//! flare at its full scale `[inferred]`). Not drawn: Reach's near and far
+//! fade distances and its falloff / cutoff cone on the corona.
+//!
 //! What is Halo 3's and not read for Reach (`lens_flares_create`, occlusion
 //! and fade are open, 3-reach §9.11) `[inferred: Reach descends from it]`:
 //! the patch, the resolve's count, `k_minimum_visible_lens_flare`, the
@@ -36,6 +46,26 @@ use crate::app::model_preview::next::games::halo3::shadows::{Halo3LightingRig, R
 use crate::app::model_preview::next::scene::{Scene, VisibleSet};
 use crate::app::model_preview::next::stages::{StageDesc, StageView, TargetDesc, TargetRef};
 
+/// A `lens_flare` as Halo 3's flare layer draws it, Reach's fields in place
+/// of Halo 3's (module doc): the radius and brightness from their curves at
+/// scale 1, the inner share as Reach's fraction.
+pub fn reach_flare_tag(path: &str, root: &blam_tags::TagStruct<'_>) -> Halo3FlareTag {
+    use crate::app::model_preview::common::named_function::tag_function_at;
+    let mut tag = Halo3FlareTag::read(path, root);
+    let reflection = root.field("reflections").and_then(|f| f.as_block()).and_then(|b| b.iter().next());
+    if let Some(reflection) = reflection {
+        let curve = |name: &str| reflection.descend(name).and_then(|c| tag_function_at(&c, "function"));
+        if let (Some(radius), Some(brightness)) = (curve("radius curve"), curve("brightness curve")) {
+            let r = radius.evaluate(1.0, 0.0);
+            let b = brightness.evaluate(1.0, 0.0);
+            tag.radius = [r, r];
+            tag.brightness = [b, b];
+            tag.inner_share = root.read_real("occlusion inner radius scale").unwrap_or(1.0);
+        }
+    }
+    tag
+}
+
 /// What hangs a flare on an `stli` light: the light's origin and fade out
 /// distance (the flare is dropped with the light).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +78,12 @@ pub struct LightFlare {
 /// source the light it rides (`None` for an attachment).
 pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly: &ReachLevelAssembly, p: &mut dyn TagProvider) -> (Halo3Flares, Vec<Option<LightFlare>>) {
     let mut flares = halo3_flare_sources(level, objects, &Halo3Lights::default(), 0.0, p);
+    // The attachments' tags, read again as Reach's.
+    for tag in &mut flares.tags {
+        if let Ok(read) = p.read_tag("lens_flare", &tag.path) {
+            *tag = reach_flare_tag(&tag.path, &read.root());
+        }
+    }
     let mut riding: Vec<Option<LightFlare>> = vec![None; flares.sources.len()];
     let mut light_index = 0u32;
     for bsp in &assembly.bsps {
@@ -59,7 +95,7 @@ pub fn reach_flare_sources(level: &Level, objects: &Halo3LevelObjects, assembly:
                 Some(known) => known as u32,
                 None => match p.read_tag("lens_flare", &reference.path) {
                     Ok(read) => {
-                        let flare = Halo3FlareTag::read(&reference.path, &read.root());
+                        let flare = reach_flare_tag(&reference.path, &read.root());
                         if flare.first_person_only {
                             continue;
                         }

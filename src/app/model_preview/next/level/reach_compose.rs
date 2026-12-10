@@ -862,6 +862,25 @@ mod tests {
         shown
     }
 
+    /// Per part of instance `i`, the texture keys its static-lighting pass
+    /// binds for a draw from `view` (`tag#image`).
+    fn bound_keys(scene: &LevelScene, i: u32, view: &View) -> Vec<Vec<String>> {
+        use crate::app::model_preview::next::games::reach::level_frame::STATIC_LIGHTING;
+        use crate::app::model_preview::next::scene::{DrawContext, VertexKind};
+        let instance = &scene.scene.instances[i as usize];
+        let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+        desc.parts
+            .iter()
+            .enumerate()
+            .map(|(k, part)| {
+                let passes = &scene.scene.materials[part.material.0 as usize].passes;
+                let Some(pass) = passes.pass(STATIC_LIGHTING, VertexKind::World) else { return Vec::new() };
+                let draw = DrawContext { stage: "static lighting", view, scene: &scene.scene, instance: i, instances: &[i], mesh: instance.mesh, part: k as u32, pass: &pass };
+                passes.draw_textures(STATIC_LIGHTING, &draw).iter().map(|t| format!("{}#{}", t.key.tag, t.key.image)).collect()
+            })
+            .collect()
+    }
+
     /// The world bounds of the instances `own`.
     fn group_bounds(scene: &LevelScene, own: &[u32]) -> Aabb {
         own.iter()
@@ -1044,7 +1063,24 @@ mod tests {
                     material.set_cubemaps(part.cubemaps.clone());
                 }
                 let cubes = differing(&placed, &default_cubes);
-                println!("  cubemap instance {i}: {cubes} px differ on the default cube");
+                // What the instance's lit passes bind, with the level's cubes
+                // and with none: a key that does not change means the slot
+                // binds the same either way.
+                let with_cubes = bound_keys(&scene, i, &near_view);
+                for material in &part.materials {
+                    material.set_cubemaps(None);
+                }
+                let without_cubes = bound_keys(&scene, i, &near_view);
+                for material in &part.materials {
+                    material.set_cubemaps(part.cubemaps.clone());
+                }
+                let changed_slots: Vec<String> = with_cubes.iter().zip(&without_cubes).flat_map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).map(|(x, y)| format!("{x} → {y}"))).collect();
+                println!(
+                    "  cubemap instance {i}: in the culled set {}, cluster {:?}, cubemap {:?}; {cubes} px differ on the default cube; slots changed {changed_slots:?}; bound with cubes {with_cubes:?}",
+                    culled.instances.iter().any(|(k, _)| *k == i),
+                    scene.scene.instances[i as usize].cluster,
+                    scene.scene.instances[i as usize].cubemap
+                );
                 if cubes > 0 {
                     shown += 1;
                 }
@@ -1167,7 +1203,18 @@ mod tests {
         for object in casters {
             let b = shadows.caster_box(object).expect("a box");
             let corners: Vec<[f32; 3]> = (0..8).map(|k| b.world([if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }])).collect();
-            let camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points(corners));
+            // The framing camera stands ~2.6 box radii out, past the shadow
+            // fade (18 wu for the last run's casters): the same direction from
+            // 0.4 of the fade distance off the object, where the alpha is whole.
+            let mut camera = super::super::scene_build::aim_at_bounds(&Aabb::from_points(corners));
+            let centre = shadows.objects.objects[object as usize].sphere.center;
+            let fade = shadows.shadow[object as usize].fade_distance;
+            let (sy, cy) = camera.yaw.sin_cos();
+            let (sp, cp) = camera.pitch.sin_cos();
+            let back = 0.4 * fade;
+            let at = [centre[0] - cy * cp * back, centre[1] - sy * cp * back, centre[2] - sp * back];
+            let toward: [f32; 3] = std::array::from_fn(|k| b.center[k] - at[k]);
+            camera = looking(at, toward);
             let (frame, visible, view) = framed(&level, &scene, &camera);
             let drawn = shadows.casters(&view);
             let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &visible, &view);
@@ -1178,6 +1225,9 @@ mod tests {
             let (empty, _) = draw(&gpu, &mut caches, &emptied(&frame, &["reach shadow generate"]), &scene.scene, &visible, &view);
             let (changed, control) = (differing(&with, &without), differing(&empty, &without));
             let (present, listed) = stage_report(&frame, &["reach shadow generate", "reach shadow apply"]);
+            let alphas: Vec<u8> = drawn.casters.iter().map(|c| c.alpha).collect();
+            let masked = part.materials.iter().filter(|m| m.uniform_names().contains(&"shadow_mask_enabled")).count();
+            println!("    alphas {alphas:?}; {masked} of {} materials read shadow_mask_enabled", part.materials.len());
             println!(
                 "  caster {object}: {} casters in view (scale {}, fade distance {}), {present} stages naming {listed} instances, draws {} vs {} without, {} without pass, {} missing textures; {changed} px darkened; empty-map control {control} px",
                 drawn.casters.len(),

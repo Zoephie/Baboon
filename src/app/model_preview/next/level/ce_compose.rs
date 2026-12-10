@@ -634,7 +634,8 @@ mod tests {
     /// reflection pass; the frame without them (the control) must differ.
     #[test]
     fn spasm_mirror_reflects_the_level() {
-        mirror_gate("digsite\\levels\\spasm\\spasm", "spasm", "mirror reflections");
+        use crate::app::model_preview::next::games::halo_ce::structure::MIRROR;
+        mirror_gate("digsite\\levels\\spasm\\spasm", "spasm", "mirror reflections", MIRROR);
     }
 
     /// The same on b30, whose first BSP's mirrors are type-2 glass floors
@@ -642,10 +643,46 @@ mod tests {
     /// mirror view, its reflection sampling it.
     #[test]
     fn b30_glass_mirror_reflects_the_level() {
-        mirror_gate("levels\\b30\\b30", "b30", "mirror glass");
+        mirror_gate("levels\\b30\\b30", "b30", "mirror glass", MIRROR_GLASS);
     }
 
-    fn mirror_gate(scenario: &str, name: &'static str, stage: &str) {
+    /// The centroid of the largest structure triangle lying on `plane` whose
+    /// material answers `entry`, read from the 76-byte structure records
+    /// (world positions): a point on the mirror's own surface. `None` when
+    /// none is found (type-2 glass is drawn from other records).
+    fn mirror_surface_point(scene: &LevelScene, structure_instances: u32, entry: EntryName, plane: [f32; 4]) -> Option<[f32; 3]> {
+        use crate::app::model_preview::next::games::halo_ce::structure::STRUCTURE_STRIDE;
+        let float = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let n = [plane[0], plane[1], plane[2]];
+        let mut best: Option<(f32, [f32; 3])> = None;
+        for instance in scene.scene.instances.iter().take(structure_instances as usize) {
+            let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            if desc.layout.stride != STRUCTURE_STRIDE {
+                continue;
+            }
+            let stride = desc.layout.stride as usize;
+            let read = |vertex: u32| [0, 1, 2].map(|k| float(&desc.vertices, vertex as usize * stride + 4 * k));
+            for part in &desc.parts {
+                let answers = scene.scene.materials.get(part.material.0 as usize).is_some_and(|m| m.passes.pass(entry, VertexKind::World).is_some());
+                let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
+                let Some(indices) = desc.indices.get(range).filter(|_| answers) else { continue };
+                for tri in indices.chunks_exact(3) {
+                    let (a, b, c) = (read(tri[0]), read(tri[1]), read(tri[2]));
+                    if [a, b, c].iter().any(|&p| (dot(n, p) - plane[3]).abs() > 0.01) {
+                        continue;
+                    }
+                    let crossed = cross(sub(b, a), sub(c, a));
+                    let area = dot(crossed, crossed).sqrt();
+                    if best.is_none_or(|(most, _)| area > most) {
+                        best = Some((area, [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, point)| point)
+    }
+
+    fn mirror_gate(scenario: &str, name: &'static str, stage: &str, entry: EntryName) {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
@@ -663,12 +700,24 @@ mod tests {
         // (the first gate) the camera stood beyond the room's walls, and the
         // mirror, though in the frustum, was hidden.
         let reach = mirror.vertices.iter().map(|v| ((v[0] - center[0]).powi(2) + (v[1] - center[1]).powi(2) + (v[2] - center[2]).powi(2)).sqrt()).fold(0.0f32, f32::max);
-        let camera = camera_at(center, normalize([n[0] + 0.35 * n[2].abs(), n[1] + 0.2 * n[2].abs(), n[2]]), (reach * 1.2).clamp(1.5, 3.0));
+        // Aimed at the mirror's own surface, not the polygon's centre: the
+        // polygon is the outline, and spasm's `floor mirrored` is a ring
+        // round a pit, so its centre lies over the pit (round 10's camera
+        // saw only the pit, and the reflection pass, depth EQUAL, had no
+        // mirror pixel to draw on).
+        let surface = mirror_surface_point(&scene, ce.structure_instances, entry, mirror.plane);
+        let target = surface.unwrap_or(center);
+        let camera = camera_at(target, normalize([n[0] + 0.35 * n[2].abs(), n[1] + 0.2 * n[2].abs(), n[2]]), (reach * 1.2).clamp(1.5, 3.0));
         {
-            use crate::app::model_preview::next::games::halo_ce::structure::{MIRROR, MIRROR_GLASS};
-            use crate::app::model_preview::next::scene::VertexKind;
+            use crate::app::model_preview::next::games::halo_ce::structure::MIRROR;
             let answering = |entry| scene.scene.materials.iter().filter(|m| m.passes.pass(entry, VertexKind::World).is_some()).count();
-            eprintln!("NOTE {name}: {} materials draw the mirror pass, {} the mirror glass; camera {:?}", answering(MIRROR), answering(MIRROR_GLASS), camera.position);
+            eprintln!(
+                "NOTE {name}: {} materials draw the mirror pass, {} the mirror glass; aimed at {target:?} (on a mirror surface: {}, polygon centre {center:?}); camera {:?}",
+                answering(MIRROR),
+                answering(MIRROR_GLASS),
+                surface.is_some(),
+                camera.position
+            );
         }
         let view = camera.view(SIZE);
         ce.update(&level, &view);

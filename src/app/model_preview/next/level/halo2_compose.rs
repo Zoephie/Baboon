@@ -331,13 +331,8 @@ impl Halo2Part {
         // (`decorator_visibility_gather`): each world layer stage leaves them
         // out and a copy right after it draws the gathered leaves' alone.
         if let Some(octree) = &self.decorator_octree {
-            let planes: Vec<[f32; 4]> = inputs.view.frustum().iter().map(|p| [-p[0], -p[1], -p[2], -p[3]]).collect();
-            let gathered: Vec<(u32, f32)> = octree
-                .visible_cells(inputs.view.position, &planes)
-                .into_iter()
-                .flat_map(|(cell, _)| self.decorator_cells.get(&cell).into_iter().flatten().map(|&i| (i, 1.0)))
-                .filter(|_| decorators)
-                .collect();
+            let gathered: Vec<(u32, f32)> =
+                gather_decorators(octree, &self.decorator_cells, &inputs.view).into_iter().filter(|_| decorators).map(|i| (i, 1.0)).collect();
             let own = Arc::new(StageView { view: inputs.view, visible: Some(VisibleSet { instances: gathered, objects: Vec::new() }), viewport: None });
             let mut at = 0;
             while at < frame.stages.len() {
@@ -429,6 +424,14 @@ impl Halo2Part {
         }
         out
     }
+}
+
+/// `decorator_visibility_gather` for `view`: the instances of every leaf
+/// the octree's gather keeps (camera ± 40 wu, the frustum's planes turned
+/// inward as `visible_cells` takes them, at most 256 leaves).
+pub fn gather_decorators(octree: &blam_sim::decorators::decorators_halo2::Halo2Decorators, cells: &HashMap<u16, Vec<u32>>, view: &View) -> Vec<u32> {
+    let planes: Vec<[f32; 4]> = view.frustum().iter().map(|p| [-p[0], -p[1], -p[2], -p[3]]).collect();
+    octree.visible_cells(view.position, &planes).into_iter().flat_map(|(cell, _)| cells.get(&cell).into_iter().flatten().copied()).collect()
 }
 
 /// `rasterizer_fog_planar_separate_enabled` (`byte_EB9FFA`): 1 in the
@@ -1239,6 +1242,22 @@ mod tests {
     }
 
     /// The gate's control drops exactly the structure copies.
+    /// The gather keeps a leaf the camera looks at from 3 wu (the controls:
+    /// from 100 wu away, or looking away, it keeps none).
+    #[test]
+    fn the_gather_keeps_the_leaves_in_view() {
+        use blam_sim::decorators::decorators_halo2::{DecoratorCell, Halo2Decorators};
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let mut root = DecoratorCell { children: [-1; 8], ..DecoratorCell::default() };
+        root.children[7] = 1;
+        let octree = Halo2Decorators { grid_origin: [0.0; 3], cell_count_per_dimension: 2, cells: vec![root, DecoratorCell::default()], ..Halo2Decorators::default() };
+        let cells = HashMap::from([(1u16, vec![42u32])]);
+        let at = |x: f32, yaw: f32| FreeCamera { position: point3d([x, 4.0, 4.0]), yaw, pitch: 0.0, fov_y: 0.0, speed: 1.0 }.view([64, 64]);
+        assert_eq!(gather_decorators(&octree, &cells, &at(1.0, 0.0)), vec![42], "leaf (0..8)³ ahead");
+        assert!(gather_decorators(&octree, &cells, &at(-100.0, 0.0)).is_empty(), "outside the 40 wu box");
+        assert!(gather_decorators(&octree, &cells, &at(-10.0, std::f32::consts::PI)).is_empty(), "behind the camera");
+    }
+
     #[test]
     fn without_drops_the_structure_copies() {
         let visible = crate::app::model_preview::next::scene::VisibleSet { instances: vec![(1, 1.0), (5, 1.0), (9, 0.5)], objects: Vec::new() };
@@ -1514,17 +1533,45 @@ mod tests {
                 "  decorators: {} placements, {} drawn, {} instances, {} materials",
                 counts.decorator_placements, counts.decorators_drawn, counts.decorator_instances, counts.decorator_materials
             );
-            let Some(instance) = part.decorators.clone().next() else {
+            if part.decorators.is_empty() {
                 println!("  decorators: none in {scenario}");
                 return;
+            }
+            let octree = part.decorator_octree.as_ref().expect("the decorators' octree");
+            let framing = |instance: u32| {
+                let placed = &scene.scene.instances[instance as usize];
+                let bounds = scene.scene.meshes[placed.mesh.0 as usize].desc.bounds;
+                let centre = crate::app::model_preview::next::scene::bounds::transform_point(&placed.transform, bounds.center());
+                let look = [3.0f32, 0.0, -1.5];
+                let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
+                (centre, FreeCamera { position: point3d([centre[0] - 3.0, centre[1], centre[2] + 1.5]), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 })
             };
-            let placed = &scene.scene.instances[instance as usize];
-            let bounds = scene.scene.meshes[placed.mesh.0 as usize].desc.bounds;
-            let centre = crate::app::model_preview::next::scene::bounds::transform_point(&placed.transform, bounds.center());
-            let position = [centre[0] - 3.0, centre[1], centre[2] + 1.5];
-            let look = [3.0f32, 0.0, -1.5];
-            let length = (look[0] * look[0] + look[2] * look[2]).sqrt();
-            let camera = FreeCamera { position: point3d(position), yaw: 0.0, pitch: (look[2] / length).asin(), fov_y: 0.0, speed: 1.0 };
+            // The first of up to 256 decorator instances whose leaf the
+            // gather keeps from its framing camera; each miss's numbers
+            // printed for the first.
+            let mut chosen = None;
+            for instance in part.decorators.clone().take(256) {
+                let (centre, camera) = framing(instance);
+                let gathered = gather_decorators(octree, &part.decorator_cells, &camera.view(SIZE));
+                if gathered.contains(&instance) {
+                    chosen = Some((instance, camera));
+                    break;
+                }
+                if instance == part.decorators.start {
+                    let leaf = part.decorator_cells.iter().find(|(_, list)| list.contains(&instance)).map(|(cell, _)| *cell);
+                    let planes: Vec<[f32; 4]> = camera.view(SIZE).frustum().iter().map(|p| [-p[0], -p[1], -p[2], -p[3]]).collect();
+                    let leaves = octree.visible_cells(camera.view(SIZE).position, &planes);
+                    let box_only = octree.visible_cells(camera.view(SIZE).position, &[]);
+                    println!(
+                        "  decorator gather miss: instance {instance} centre {centre:?} leaf {leaf:?}, {} leaves in view ({} in the box alone), leaf corner {:?}, {} gathered",
+                        leaves.len(),
+                        box_only.len(),
+                        box_only.iter().find(|(cell, _)| Some(*cell) == leaf).map(|(_, corner)| *corner),
+                        gathered.len()
+                    );
+                }
+            }
+            let Some((instance, camera)) = chosen else { panic!("{scenario}: no decorator's leaf is gathered from its framing camera") };
             let mut state = CameraClusterState::default();
             let seen = visible_level(level, scene, &camera, SIZE, true, &mut state);
             let view = camera.view(SIZE);
@@ -1573,19 +1620,26 @@ mod tests {
                 println!("  note: {note}");
             }
             let instance = part.water.expect("the water grid composed");
-            // Over open water: a cluster centre's column, 3 wu above the
-            // plane, in a cluster, with nothing of the structure between it
-            // and 0.5 wu under the plane.
+            // Over open water: of a 5 × 5 grid over each cluster's bounds, the
+            // first point 3 wu above the plane that is in a cluster with
+            // nothing of the collision down to just above the plane (the
+            // seabed under it does not count).
             use blam_sim::physics::collision_bsp::CollisionTestFlags;
+            let mut tried = 0;
             let open = scene.origins.iter().enumerate().find_map(|(i, origin)| {
                 let InstanceOrigin::Cluster { bsp, .. } = origin else { return None };
-                let centre = scene.scene.meshes[scene.scene.instances[i].mesh.0 as usize].desc.bounds.center();
-                let point = point3d([centre[0], centre[1], water.height + 3.0]);
+                let bounds = scene.scene.meshes[scene.scene.instances[i].mesh.0 as usize].desc.bounds;
                 let mask = BspMask::single(*bsp);
-                level.collision.cluster_at(mask, point)?;
-                let down = blam_tags::math::RealVector3d { i: 0.0, j: 0.0, k: -3.5 };
-                level.collision.test_vector(mask, point, down, CollisionTestFlags::front_facing()).is_none().then_some(point)
+                (0..25).find_map(|k| {
+                    let along = |axis: usize, step: usize| bounds.min[axis] + (bounds.max[axis] - bounds.min[axis]) * (step as f32 + 0.5) / 5.0;
+                    let point = point3d([along(0, k % 5), along(1, k / 5), water.height + 3.0]);
+                    tried += 1;
+                    level.collision.cluster_at(mask, point)?;
+                    let down = blam_tags::math::RealVector3d { i: 0.0, j: 0.0, k: -2.95 };
+                    level.collision.test_vector(mask, point, down, CollisionTestFlags::front_facing()).is_none().then_some(point)
+                })
             });
+            println!("  water camera: {tried} points tried, found {open:?}");
             let Some(position) = open else { panic!("{scenario}: no cluster column over open water") };
             let camera = FreeCamera { position, yaw: 0.0, pitch: -0.3, fov_y: 0.0, speed: 1.0 };
             let mut state = CameraClusterState::default();

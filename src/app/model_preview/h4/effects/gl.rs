@@ -255,19 +255,26 @@ impl H4EffectGl {
             .iter()
             .find(|texture| texture.uniform == uniform);
         let uploaded = texture.and_then(|texture| unsafe {
+            // The bitmap's stored levels, else `mip_below`'s chain (the wgpu
+            // side's rule), never the driver's.
+            let stored = texture.mips.as_deref().filter(|mips| mips.iter().all(Image::whole));
+            let levels: Option<std::borrow::Cow<'_, [Image]>> = match stored {
+                Some(mips) => Some(std::borrow::Cow::Borrowed(mips)),
+                None => crate::app::model_preview::gl::texture::generated_mips(&texture.image).map(std::borrow::Cow::Owned),
+            };
             if kind == TextureKind::FlatArray {
                 let layers: Vec<&Image> = if texture.frames.is_empty() {
                     vec![&*texture.image]
                 } else {
                     texture.frames.iter().map(|image| &**image).collect()
                 };
-                upload_array(gl, &layers, texture.texels, texture.sampler)
+                upload_array(gl, &layers, texture.texels, texture.sampler, texture.mips.as_deref())
             } else {
                 crate::app::model_preview::gl::texture::upload_image_linear(
                     gl,
                     &texture.image,
                     texture.texels,
-                    texture.mips.as_deref(),
+                    levels.as_deref(),
                     texture.sampler,
                 )
             }
@@ -623,6 +630,7 @@ unsafe fn upload_array(
     layers: &[&Image],
     texels: crate::app::model_preview::common::image::ImageTexels,
     sampler: Option<crate::app::model_preview::common::image::Sampler>,
+    mips: Option<&[Image]>,
 ) -> Option<glow::NativeTexture> {
     let flats: Vec<&TextureImage> = layers
         .iter()
@@ -644,26 +652,41 @@ unsafe fn upload_array(
         return None;
     }
     let (format, kind) = gl_format(texels);
-    let mut rgba = Vec::with_capacity(flats.len() * (width * height * 4));
+    // Each level's layers: image 0's stored levels for one layer, else
+    // `mip_below`'s chain per layer (the wgpu side's rule), never the driver's.
+    let stored = mips.filter(|levels| flats.len() == 1 && levels.iter().all(|level| level.whole() && matches!(level, Image::Flat(_))));
+    let mut chains: Vec<Vec<(Vec<u8>, usize, usize)>> = Vec::with_capacity(flats.len());
     for image in &flats {
-        rgba.extend_from_slice(&signed_bytes(&image.rgba, texels));
+        let mut chain = vec![(image.rgba.to_vec(), width, height)];
+        match stored {
+            Some(levels) => chain.extend(levels.iter().filter_map(|level| match level {
+                Image::Flat(level) => Some((level.rgba.to_vec(), level.width, level.height)),
+                _ => None,
+            })),
+            None => {
+                while let Some(next) = chain
+                    .last()
+                    .filter(|(_, w, h)| *w > 1 || *h > 1)
+                    .map(|(rgba, w, h)| crate::app::model_preview::gl::texture::mip_below(rgba, *w, *h))
+                {
+                    chain.push(next);
+                }
+            }
+        }
+        chains.push(chain);
     }
     unsafe {
         let texture = gl.create_texture().ok()?;
         gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture));
-        gl.tex_image_3d(
-            glow::TEXTURE_2D_ARRAY,
-            0,
-            format as i32,
-            width as i32,
-            height as i32,
-            flats.len() as i32,
-            0,
-            glow::RGBA,
-            kind,
-            glow::PixelUnpackData::Slice(Some(&rgba)),
-        );
-        gl.generate_mipmap(glow::TEXTURE_2D_ARRAY);
+        for level in 0..chains[0].len() {
+            let (_, w, h) = chains[0][level];
+            let mut rgba = Vec::with_capacity(flats.len() * w * h * 4);
+            for chain in &chains {
+                rgba.extend_from_slice(&signed_bytes(&chain[level].0, texels));
+            }
+            gl.tex_image_3d(glow::TEXTURE_2D_ARRAY, level as i32, format as i32, w as i32, h as i32, flats.len() as i32, 0, glow::RGBA, kind, glow::PixelUnpackData::Slice(Some(&rgba)));
+        }
+        gl.tex_parameter_i32(glow::TEXTURE_2D_ARRAY, glow::TEXTURE_MAX_LEVEL, (chains[0].len() - 1) as i32);
         gl.tex_parameter_i32(
             glow::TEXTURE_2D_ARRAY,
             glow::TEXTURE_MIN_FILTER,
