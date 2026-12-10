@@ -390,6 +390,10 @@ impl MaterialPasses for ReachWaterMaterial {
         let _ = draw;
         match (&self.level.per_vertex, pass.interface.as_deref().is_some_and(|i| !i.buffers.is_empty())) {
             (Some((data, _)), true) => vec![data.clone()],
+            // The water method declares the buffer in every entry; a level
+            // with no per-vertex lighting has none to give, and only a
+            // per-vertex part (which such a level has none of) reads it.
+            (None, true) => vec![StorageData::new(Arc::from(vec![0u8; 16]))],
             _ => Vec::new(),
         }
     }
