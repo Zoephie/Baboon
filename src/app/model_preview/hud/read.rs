@@ -38,6 +38,16 @@ impl ScreenMode {
         }
     }
 
+    /// The player's window's shape, width over height.
+    pub(crate) fn aspect(self) -> f32 {
+        match self {
+            Self::FullscreenWide | Self::QuarterscreenWide => 16.0 / 9.0,
+            Self::FullscreenStandard | Self::QuarterscreenStandard => 4.0 / 3.0,
+            // The top half of a widescreen television.
+            Self::Halfscreen => 32.0 / 9.0,
+        }
+    }
+
     /// How many players' windows split the screen across and down.
     pub(crate) fn split(self) -> [f32; 2] {
         match self {
@@ -354,8 +364,9 @@ pub(crate) struct Curvature {
     /// HUD may use.
     pub(crate) safe_frame: [f32; 2],
     /// `safe frame horizontal ding` and `vertical ding`, as shares of the
-    /// player's window: the tags give percentages (Reach's halfscreen dings
-    /// 5 across and 19 down).
+    /// player's window: the tags give them in virtual pixels (Reach's
+    /// halfscreen dings 5 of its 1152 across and 19 of its 400 down), as
+    /// measured on a capture of the game's split screen.
     pub(crate) ding: [f32; 2],
     /// How many players' windows split the screen across and down: one by
     /// one in fullscreen, one by two in halfscreen, two by two in
@@ -410,6 +421,26 @@ pub(crate) struct HudGlobals {
     pub(crate) crosshair_location: [f32; 2],
 }
 
+impl Curvature {
+    /// In split screen the game scales the HUD evenly, by the safe area's
+    /// height over the virtual height, and hangs widgets from the window's
+    /// own edges, so they keep their shape (a round crosshair stays round)
+    /// in a window flatter or squarer than the virtual screen. Widening (or
+    /// narrowing) the virtual screen to the safe area's shape does both:
+    /// its edges stay on the window's, its middle in the middle. Fullscreen
+    /// stretches as authored, which matches the game within a pixel.
+    fn evened(mut self, mode: ScreenMode) -> Self {
+        if self.split == [1.0, 1.0] || self.virtual_size[1] <= 0.0 {
+            return self;
+        }
+        let [_, _, width, height] = super::layout::safe_area([mode.aspect(), 1.0], &self);
+        if width > 0.0 && height > 0.0 {
+            self.virtual_size[0] = (self.virtual_size[1] * width / height).round();
+        }
+        self
+    }
+}
+
 impl HudGlobals {
     /// The curvature for `mode`: the first that covers it, else the first.
     pub(crate) fn curvature(&self, mode: ScreenMode) -> Curvature {
@@ -419,6 +450,7 @@ impl HudGlobals {
             .or_else(|| self.curvatures.first())
             .cloned()
             .map_or_else(Curvature::flat, |curvature| Curvature { split: mode.split(), ..curvature })
+            .evened(mode)
     }
 
     /// The skin colour a colour output names, if the globals have one.
@@ -807,10 +839,16 @@ pub(crate) fn read_hud_globals(reader: &TagReader, skin: usize) -> HudGlobals {
                             info.read_real("global safe frame horiz.").unwrap_or(1.0),
                             info.read_real("global safe frame vert.").unwrap_or(1.0),
                         ],
-                        ding: [
-                            info.read_real("safe frame horizontal ding").unwrap_or(0.0) / 100.0,
-                            info.read_real("safe frame vertical ding").unwrap_or(0.0) / 100.0,
-                        ],
+                        ding: {
+                            let share = |field: &str, size: f32| {
+                                let ding = info.read_real(field).unwrap_or(0.0);
+                                if size > 0.0 { ding / size } else { 0.0 }
+                            };
+                            [
+                                share("safe frame horizontal ding", integer("virtual width")),
+                                share("safe frame vertical ding", integer("virtual height")),
+                            ]
+                        },
                         split: [1.0, 1.0],
                         sensor_origin: point(info, "sensor origin"),
                         crosshair: [0.0, 0.0],

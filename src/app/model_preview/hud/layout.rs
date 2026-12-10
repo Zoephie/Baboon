@@ -866,4 +866,30 @@ mod tests {
         assert!(close(width, 855.0) && close(height, 364.5), "{width} {height}");
         assert!(close(x, 72.5) && close(y, 92.75), "{x} {y}");
     }
+
+    /// Split screen keeps widgets' shape: Reach's halfscreen virtual screen
+    /// (1152 by 400, dinged 5 and 19 virtual pixels) widens to its window's
+    /// safe area, so a virtual pixel is as tall on screen as it is wide.
+    /// Fullscreen keeps its authored size.
+    #[test]
+    fn split_screen_scales_evenly() {
+        use super::super::read::{HudGlobals, ScreenMode};
+        let half = Curvature {
+            modes: ScreenMode::Halfscreen.bit(),
+            virtual_size: [1152.0, 400.0],
+            safe_frame: [0.9, 0.9],
+            ding: [5.0 / 1152.0, 19.0 / 400.0],
+            ..Curvature::flat()
+        };
+        let full = Curvature { modes: ScreenMode::FullscreenWide.bit(), ..Curvature::flat() };
+        let globals = HudGlobals { curvatures: vec![full, half], ..HudGlobals::default() };
+        let curvature = globals.curvature(ScreenMode::Halfscreen);
+        let [_, _, width, height] = safe_area([1920.0, 540.0], &curvature);
+        let [virtual_width, virtual_height] = curvature.virtual_size;
+        assert!((width / virtual_width - height / virtual_height).abs() < 0.01, "{width} {height} {virtual_width}");
+        // Measured on a capture of the game at 1080p: about 1.15 screen
+        // pixels to a virtual pixel.
+        assert!((height / virtual_height - 1.157).abs() < 0.01, "{}", height / virtual_height);
+        assert_eq!(globals.curvature(ScreenMode::FullscreenWide).virtual_size, [1280.0, 720.0]);
+    }
 }

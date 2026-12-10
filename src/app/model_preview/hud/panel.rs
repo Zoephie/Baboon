@@ -81,16 +81,6 @@ const SIDEBAR_LIMITS: SidebarLimits = SidebarLimits {
 
 const FOOTER_HEIGHT: f32 = 32.0;
 
-/// The screen's shape in `mode`, width over height.
-fn aspect(mode: ScreenMode) -> f32 {
-    match mode {
-        ScreenMode::FullscreenWide | ScreenMode::QuarterscreenWide => 16.0 / 9.0,
-        ScreenMode::FullscreenStandard | ScreenMode::QuarterscreenStandard => 4.0 / 3.0,
-        // The top half of a widescreen television.
-        ScreenMode::Halfscreen => 32.0 / 9.0,
-    }
-}
-
 fn mode_label(mode: ScreenMode) -> &'static str {
     MODES.iter().find(|(known, _)| *known == mode).map_or("", |(_, label)| label)
 }
@@ -966,7 +956,7 @@ fn draw_body(ui: &mut Ui, state: &mut HudPreviewState) {
         Vec2::new(available.x.max(1.0), (available.y - FOOTER_HEIGHT).max(1.0)),
         Sense::hover(),
     );
-    let hovered = draw_screen(ui, fitted(canvas.shrink(8.0), aspect(state.mode)), state);
+    let hovered = draw_screen(ui, fitted(canvas.shrink(8.0), state.mode.aspect()), state);
     draw_footer(ui, state, hovered);
 }
 
