@@ -916,7 +916,11 @@ mod tests {
         println!("sc100 VISR: {} stages (off {}), {differing} px differ", with.len(), without.len());
         odst.set_visr(false);
         assert!(with.len() > without.len(), "VISR adds its stage: {with:?}");
-        assert!(differing > plain.len() / 4 / 20, "VISR must change the picture");
+        // The composite lights depth edges (its Laplacian is ~0 on flat
+        // surfaces) and blends ONE / INV_SRC_ALPHA (ODST blend mode 7 around
+        // the VISR draw, `c_hud_camera_view::render` 0x14093D7D0), so a still
+        // frame changes at the object's silhouettes, not 5% of the picture.
+        assert!(differing >= 50, "VISR must change the picture at the silhouettes beside the object ({differing} px)");
         assert_eq!(stages(&loaded), without, "hidden again, VISR's stage goes");
         if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
             let dir = std::path::PathBuf::from(dir);

@@ -38,8 +38,12 @@
 //! reversed too (1-h3-level.md C table: D32 reversed-Z), and the
 //! Laplacian over the centre is then independent of the near plane
 //! [inferred: ODST MCC's depth convention taken to be Halo 3 MCC's]. The
-//! blend is source alpha over the picture [inferred: the HUD camera view's
-//! blend state was not read].
+//! blend is `ONE, INV_SRC_ALPHA`: `c_hud_camera_view::render` (`0x14093D7D0`)
+//! calls `c_rasterizer::set_alpha_blend_mode(7)` (`0x14090C8E0`, Ares
+//! `_alpha_blend_multiply_add`) around the composite, and that function
+//! packs mode 7 as mode 5's state `0x3C9844C2` (colour source 2 = ONE,
+//! destination 6 = INV_SRC_ALPHA; mode 3, alpha blend, is 5/6). So a class
+//! of alpha 0 (every class of `default_vision_mode`) adds its colour.
 
 use std::sync::Arc;
 
@@ -346,8 +350,29 @@ impl VisrOverlay {
     }
 }
 
+/// `ONE, ONE_MINUS_SRC_ALPHA`: the game's blend mode 7 around the VISR
+/// composite (`set_alpha_blend_mode` `0x14090C8E0`, colour factors of its
+/// packed state `0x3C9844C2`). The alpha channel takes the same factors
+/// here; the LDR picture's alpha is not shown.
+pub fn visr_blend() -> BlendKey {
+    let component = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    BlendKey::new(Some(wgpu::BlendState { color: component, alpha: component }))
+}
+
+impl VisrConstants {
+    /// One line for a gate: the ping and falloff, and the world class's
+    /// colours (what every pixel draws with).
+    pub fn describe(&self) -> String {
+        format!("falloff {:?}, ping {:?}, world colours {:?}", self.falloff, self.ping, self.colors[WORLD_CLASS])
+    }
+}
+
 /// The composite's stage: full screen over the LDR picture, reading scene
-/// depth, blended by source alpha.
+/// depth, blended as the game blends it ([`visr_blend`]).
 pub fn visr_stage(shader: &ShaderStage) -> StageDesc {
     StageDesc {
         name: "odst visr",
@@ -356,7 +381,7 @@ pub fn visr_stage(shader: &ShaderStage) -> StageDesc {
         select: Select { tags: DrawableTags(0), pass: PassFilter::All },
         entry: EntryName("odst_visr"),
         order: DrawOrder::StateSorted,
-        state_override: Some(PassState::blended(BlendKey::alpha())),
+        state_override: Some(PassState::blended(visr_blend())),
         ..StageDesc::default()
     }
 }
@@ -459,6 +484,12 @@ mod tests {
         assert!(insert_visr(&mut frame, &view, &overlay));
         let last = frame.stages.last().unwrap();
         assert_eq!(last.name, "odst visr");
+        // Alpha 0 (every class of the kit's default vision mode) must still
+        // add its colour; the control: a source-alpha blend would add none.
+        let blend = last.state_override.as_ref().unwrap().blend[0].state().unwrap();
+        assert_eq!(blend.color.src_factor, wgpu::BlendFactor::One);
+        assert_eq!(blend.color.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+        assert_ne!(BlendKey::alpha().state().unwrap().color.src_factor, wgpu::BlendFactor::One);
         assert_eq!(last.targets.inputs, vec![TargetRef::Depth]);
         assert_eq!(frame.shaders.len(), 1);
         let gl = View { depth: DepthConvention::GlFixup, ..view };

@@ -459,11 +459,55 @@ pub struct Halo3ObjectMeshes<'a> {
     /// Per level object, its draws' own values ([`Self::with_objects`]).
     objects: Option<Arc<[super::materials::Halo3LevelObjectState]>>,
     names: Option<std::rc::Rc<crate::core::format::TagNameIndex>>,
+    /// Each render model loaded, by path (once, whatever masks its
+    /// placements draw), or `None` where it did not load.
+    models: HashMap<String, Option<std::rc::Rc<LoadedModel>>>,
     /// Each render method built, by path: its scene material and whether it
     /// blends, or `None` where it did not build.
     materials: HashMap<String, Option<(MaterialId, bool)>>,
     /// What was left out, and why.
     pub notes: Vec<String>,
+    /// Where the builds' time went.
+    pub stats: Halo3ObjectMeshStats,
+}
+
+/// A render model as the object preview loads it, and its vertices and
+/// indices as every mesh of it shares them (one GPU upload: the mesh cache
+/// keys by these arrays).
+struct LoadedModel {
+    preview: Arc<crate::app::model_preview::data::RenderModelPreview>,
+    vertices: Arc<[u8]>,
+    indices: Arc<[u32]>,
+}
+
+/// Where [`Halo3ObjectMeshes`]' time went, summed over its builds.
+#[derive(Debug, Clone, Default)]
+pub struct Halo3ObjectMeshStats {
+    /// Calls of [`Halo3ObjectMeshes::build`] (one per distinct model and mask).
+    pub builds: u32,
+    /// Render models loaded (one per distinct model).
+    pub models_loaded: u32,
+    /// Reading each model's tag, the object preview's load, packing its vertices.
+    pub load: std::time::Duration,
+    /// Materials resolved (the GL preview's resolve: maps decoded, values read),
+    /// each render method once.
+    pub materials_resolved: u32,
+    pub resolve: std::time::Duration,
+    /// Materials built (passes translated and patched).
+    pub materials_built: u32,
+    pub materials: std::time::Duration,
+    /// Selecting each mask's parts and making its mesh.
+    pub meshes: std::time::Duration,
+}
+
+impl std::fmt::Display for Halo3ObjectMeshStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} builds; {} models loaded in {:.2?}; {} materials resolved in {:.2?}; {} built in {:.2?}; meshes {:.2?}",
+            self.builds, self.models_loaded, self.load, self.materials_resolved, self.resolve, self.materials_built, self.materials, self.meshes
+        )
+    }
 }
 
 impl<'a> Halo3ObjectMeshes<'a> {
@@ -471,7 +515,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// `shaders` for `depth` (a level view: `Direct`), its materials lit by
     /// `lights` (B-7's `Halo3LevelObjects::lights`, by probe index).
     pub fn new(source: &'a TagSource, shaders: &'a mut Halo3Shaders, depth: DepthConvention, lights: Option<Arc<[Halo3ObjectLight]>>) -> Self {
-        Self { source, shaders, depth, lights, objects: None, names: None, materials: HashMap::new(), notes: Vec::new() }
+        Self { source, shaders, depth, lights, objects: None, names: None, models: HashMap::new(), materials: HashMap::new(), notes: Vec::new(), stats: Halo3ObjectMeshStats::default() }
     }
 
     /// Every material built reads each level object's change colours,
@@ -493,7 +537,20 @@ impl<'a> Halo3ObjectMeshes<'a> {
         }
     }
 
-    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+    /// `path` as the object preview loads it, once: later asks (another
+    /// mask, another placement) take the same load.
+    fn model(&mut self, path: &str) -> Result<std::rc::Rc<LoadedModel>, String> {
+        if let Some(known) = self.models.get(path) {
+            return known.clone().ok_or_else(|| "did not load (noted at its first build)".to_owned());
+        }
+        let started = std::time::Instant::now();
+        let loaded = self.load_model(path);
+        self.stats.load += started.elapsed();
+        self.models.insert(path.to_owned(), loaded.as_ref().ok().cloned());
+        loaded
+    }
+
+    fn load_model(&mut self, path: &str) -> Result<std::rc::Rc<LoadedModel>, String> {
         use crate::core::format::TagNameIndexExt as _;
         let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
         if self.names.is_none() {
@@ -502,7 +559,6 @@ impl<'a> Halo3ObjectMeshes<'a> {
             self.names = Some(std::rc::Rc::new(names));
         }
         let names = self.names.clone().expect("loaded above");
-        let path = &model.render_model;
         let tag = crate::app::export::load_referenced_tag_from_source(self.source, path, "render_model", *b"mode").map_err(|error| error.to_string())?;
         let key = format!("{path}.render_model");
         let entry = crate::core::source::TagEntry {
@@ -514,9 +570,72 @@ impl<'a> Halo3ObjectMeshes<'a> {
         };
         let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
         let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
-        let preview = &data.preview;
-        let textures = crate::app::model_preview::materials::resolve_model_textures(self.source, None, &preview.materials, true);
+        // Halo 3's `Nodes[70]`: the last slot is the spare.
+        let vertices = skinned_vertices(&data.preview.vertices, DEFAULT_NODE_SLOTS - 1)?;
+        self.stats.models_loaded += 1;
+        Ok(std::rc::Rc::new(LoadedModel {
+            vertices: Arc::from(vertices),
+            indices: Arc::from(data.preview.indices.as_slice()),
+            preview: data.preview,
+        }))
+    }
+
+    /// The scene materials of `wanted` (preview material indices of `preview`)
+    /// not built yet: each render method resolved and built once, whatever
+    /// model or mask first asks for it.
+    fn build_materials(&mut self, scene: &mut Scene, preview: &crate::app::model_preview::data::RenderModelPreview, wanted: &[usize]) {
+        let mut fresh: Vec<usize> = Vec::new();
+        for &index in wanted {
+            let Some(material) = preview.materials.get(index) else { continue };
+            let path = &material.shader_path;
+            if !self.materials.contains_key(path) && !fresh.iter().any(|&known| preview.materials[known].shader_path == *path) {
+                fresh.push(index);
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        let subset: Vec<_> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
+        let started = std::time::Instant::now();
+        let textures = crate::app::model_preview::materials::resolve_model_textures(self.source, None, &subset, true);
+        self.stats.resolve += started.elapsed();
+        self.stats.materials_resolved += subset.len() as u32;
+        let started = std::time::Instant::now();
         let reader = TagReader::new(self.source);
+        for (material, resolved) in subset.iter().zip(&textures) {
+            let (shaders, depth) = (&mut *self.shaders, self.depth);
+            let made = resolved
+                .gen3
+                .clone()
+                .ok_or_else(|| "no Halo 3 shader".to_owned())
+                .and_then(|gen3| read_method(&reader, material).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, false)));
+            let built = match made {
+                Ok(made) => {
+                    if let Some(lights) = &self.lights {
+                        made.set_lights(Arc::clone(lights));
+                    }
+                    if let Some(objects) = &self.objects {
+                        made.set_objects(Arc::clone(objects));
+                    }
+                    let blended = made.blended();
+                    scene.materials.push(MaterialEntry { passes: Arc::new(made) });
+                    self.stats.materials_built += 1;
+                    Some((MaterialId(scene.materials.len() as u32 - 1), blended))
+                }
+                Err(why) => {
+                    self.notes.push(format!("{}: {why}", material.shader_path));
+                    None
+                }
+            };
+            self.materials.insert(material.shader_path.clone(), built);
+        }
+        self.stats.materials += started.elapsed();
+    }
+
+    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+        self.stats.builds += 1;
+        let loaded = self.model(&model.render_model)?;
+        let preview = &*loaded.preview;
         // The batches the mask draws: a region at its chosen permutation (the
         // first where the mask says nothing of it), none where it says none.
         let drawn = |region: &str, permutation: &str| {
@@ -530,44 +649,18 @@ impl<'a> Halo3ObjectMeshes<'a> {
             };
             model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
         };
+        let batches: Vec<_> = preview
+            .batches
+            .iter()
+            .filter(|batch| matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) && drawn(&batch.region_name, &batch.permutation_name))
+            .collect();
+        let wanted: Vec<usize> = batches.iter().map(|batch| usize::from(batch.material_index)).collect();
+        self.build_materials(scene, preview, &wanted);
+        let started = std::time::Instant::now();
         let mut parts = Vec::new();
-        for batch in &preview.batches {
-            if !matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) || !drawn(&batch.region_name, &batch.permutation_name) {
-                continue;
-            }
-            let index = usize::from(batch.material_index);
-            let Some(material) = preview.materials.get(index) else { continue };
-            let known = self.materials.get(&material.shader_path).copied();
-            let built = match known {
-                Some(known) => known,
-                None => {
-                    let gen3 = textures.get(index).and_then(|resolved| resolved.gen3.clone());
-                    let (shaders, depth) = (&mut *self.shaders, self.depth);
-                    let made = gen3
-                        .ok_or_else(|| "no Halo 3 shader".to_owned())
-                        .and_then(|gen3| read_method(&reader, material).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, false)));
-                    let built = match made {
-                        Ok(made) => {
-                            if let Some(lights) = &self.lights {
-                                made.set_lights(Arc::clone(lights));
-                            }
-                            if let Some(objects) = &self.objects {
-                                made.set_objects(Arc::clone(objects));
-                            }
-                            let blended = made.blended();
-                            scene.materials.push(MaterialEntry { passes: Arc::new(made) });
-                            Some((MaterialId(scene.materials.len() as u32 - 1), blended))
-                        }
-                        Err(why) => {
-                            self.notes.push(format!("{}: {why}", material.shader_path));
-                            None
-                        }
-                    };
-                    self.materials.insert(material.shader_path.clone(), built);
-                    built
-                }
-            };
-            let Some((id, blended)) = built else { continue };
+        for batch in batches {
+            let Some(material) = preview.materials.get(usize::from(batch.material_index)) else { continue };
+            let Some(Some((id, blended))) = self.materials.get(&material.shader_path).copied() else { continue };
             parts.push(MeshPart {
                 index_start: batch.index_start,
                 index_count: batch.index_count,
@@ -577,21 +670,20 @@ impl<'a> Halo3ObjectMeshes<'a> {
             });
         }
         if parts.is_empty() {
+            self.stats.meshes += started.elapsed();
             return Ok(Vec::new());
         }
-        // Halo 3's `Nodes[70]`: the last slot is the spare.
-        let vertices = skinned_vertices(&preview.vertices, DEFAULT_NODE_SLOTS - 1)?;
-        let bounds = Aabb { min: preview.bounds_min, max: preview.bounds_max };
         scene.meshes.push(MeshEntry {
             desc: MeshDesc {
                 layout: skinned_layout(),
-                vertices: Arc::from(vertices),
-                indices: Arc::from(preview.indices.as_slice()),
+                vertices: Arc::clone(&loaded.vertices),
+                indices: Arc::clone(&loaded.indices),
                 parts,
                 streams: Vec::new(),
-                bounds,
+                bounds: Aabb { min: preview.bounds_min, max: preview.bounds_max },
             },
         });
+        self.stats.meshes += started.elapsed();
         Ok(vec![(MeshId(scene.meshes.len() as u32 - 1), IDENTITY_FRAME)])
     }
 }
@@ -693,8 +785,22 @@ mod tests {
         assert!(parts > 0 && materials > 0);
         let again = meshes.build(&mut scene, &model, &RegionMask::default());
         assert_eq!((again.len(), scene.meshes.len(), scene.materials.len()), (1, 2, materials), "materials are shared");
+        // A second placement (another mask) of the same model: loaded once,
+        // its arrays shared (one GPU upload), no material resolved again.
+        let resolved = meshes.stats.materials_resolved;
+        let first_region_only = RegionMask { permutations: (0..model.regions.len()).map(|at| (at == 0).then_some(0)).collect() };
+        let other = meshes.build(&mut scene, &model, &first_region_only);
+        eprintln!("NOTE {}", meshes.stats);
+        assert_eq!(meshes.stats.models_loaded, 1, "two placements of one model load it once");
+        assert_eq!(meshes.stats.materials_resolved, resolved, "no render method resolved twice");
+        if let Some((mesh, _)) = other.first() {
+            let (a, b) = (&scene.meshes[first[0].0.0 as usize].desc, &scene.meshes[mesh.0 as usize].desc);
+            assert!(Arc::ptr_eq(&a.vertices, &b.vertices) && Arc::ptr_eq(&a.indices, &b.indices), "one vertex array for every mesh of a model");
+            assert!(b.parts.len() <= a.parts.len());
+        }
         let none = RegionMask { permutations: vec![None; model.regions.len()] };
         assert!(meshes.build(&mut scene, &model, &none).is_empty(), "a mask drawing no region draws nothing");
+        assert_eq!(meshes.stats.models_loaded, 1);
     }
 
     fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {

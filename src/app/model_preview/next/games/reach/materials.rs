@@ -192,6 +192,20 @@ fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, fr
     material_texture(gen3, if fallback { "" } else { name }, kind, frame)
 }
 
+/// Each part's node map, by (mesh index, part index): slot `k` of the part's
+/// `Nodes` holds the model's node `map[k]`. The game skins a mesh through its
+/// own node map (`Nodes[70]` holds one map at a time), so no draw needs more
+/// slots than its map has.
+pub type NodeMaps = HashMap<(u32, u32), Arc<[usize]>>;
+
+/// `pose` (three rows a model node) as a part's slots: slot `k` takes node
+/// `map[k]`'s rows; a node the pose does not reach stays at the bind pose
+/// (identity rows).
+pub fn mapped_pose(pose: &[[f32; 4]], map: &[usize]) -> Vec<[f32; 4]> {
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    map.iter().flat_map(|&node| std::array::from_fn::<_, 3, _>(|row| pose.get(node * 3 + row).copied().unwrap_or(identity[row]))).collect()
+}
+
 /// What one Reach object's passes read this frame (the object view's, or a
 /// level draw's).
 #[derive(Debug, Clone, Default)]
@@ -227,6 +241,9 @@ pub struct ReachMaterial {
     passes: Vec<EntryPass>,
     stages: Vec<ShaderStage>,
     object: Mutex<Option<Arc<ReachObjectValues>>>,
+    /// Each part's node map, by (mesh, part): a part's vertices name its
+    /// map's slots, and its draw uploads those nodes' rows ([`NodeMaps`]).
+    node_maps: Mutex<Option<Arc<NodeMaps>>>,
     lights: Mutex<Option<Arc<[ReachObjectLighting]>>>,
     entries: Vec<(EntryName, String)>,
 }
@@ -276,7 +293,7 @@ impl ReachMaterial {
             passes.push(EntryPass { entry, pass, interface });
             entries.push((entry, name.to_owned()));
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), entries })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -343,11 +360,19 @@ impl ReachMaterial {
         value.map(MemberValue::Value)
     }
 
-    fn block_bytes(&self, block: &UniformBlock, values: &ReachObjectValues) -> Vec<u8> {
+    fn block_bytes(&self, block: &UniformBlock, values: &ReachObjectValues, map: Option<&[usize]>) -> Vec<u8> {
         let mut bytes = vec![0u8; block.size as usize];
         for member in &block.members {
             if member.name == "Nodes" {
-                let rows = node_rows(member.count as usize, &values.pose, values.transform.as_ref());
+                let local;
+                let pose = match map {
+                    Some(map) => {
+                        local = mapped_pose(&values.pose, map);
+                        &local
+                    }
+                    None => &values.pose,
+                };
+                let rows = node_rows(member.count as usize, pose, values.transform.as_ref());
                 write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 continue;
             }
@@ -356,6 +381,12 @@ impl ReachMaterial {
             }
         }
         bytes
+    }
+
+    /// The parts' node maps (`object_frame::split_by_node_maps`); `None`
+    /// where every part names the model's nodes directly.
+    pub fn set_node_maps(&self, maps: Option<Arc<NodeMaps>>) {
+        *self.node_maps.lock().unwrap_or_else(PoisonError::into_inner) = maps;
     }
 
     /// The object view's values for this frame.
@@ -460,7 +491,9 @@ impl MaterialPasses for ReachMaterial {
 
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
         let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
-        self.block_bytes(block, &self.draw_values(draw))
+        let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
+        self.block_bytes(block, &self.draw_values(draw), map.map(|map| &map[..]))
     }
 
     fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
@@ -530,6 +563,19 @@ mod tests {
         let static_only = definition(&["albedo", "static_per_vertex"]);
         assert_eq!(reach_entries(&static_only, Gen3Blend::Additive), Some(vec![(LIT, "static_per_vertex")]));
         assert_eq!(reach_entries(&definition(&["shadow_generate"]), Gen3Blend::Opaque), None);
+    }
+
+    /// A part's slots take its map's nodes' rows; an empty pose stays bound;
+    /// a node past the pose stays identity.
+    #[test]
+    fn a_node_map_picks_the_parts_rows() {
+        let pose: Vec<[f32; 4]> = (0..9).map(|i| [i as f32; 4]).collect();
+        let local = mapped_pose(&pose, &[2, 0, 5]);
+        assert_eq!(local.len(), 9);
+        assert_eq!(local[0], [6.0; 4], "slot 0 is node 2's first row");
+        assert_eq!(local[3], [0.0; 4], "slot 1 is node 0");
+        assert_eq!(local[6], [1.0, 0.0, 0.0, 0.0], "node 5 is past the pose: identity");
+        assert_eq!(mapped_pose(&[], &[3])[1], [0.0, 1.0, 0.0, 0.0]);
     }
 
     /// A level draw's globals: the probe's vMF and analytical light, the

@@ -44,6 +44,20 @@ pub(crate) fn resolve_model_textures(
     textures
 }
 
+/// [`resolve_model_textures`] with the caller's reader and caches, so a
+/// level resolving many models decodes each bitmap and reads the kit's
+/// names once (the wgpu level view's object builder).
+#[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
+pub(in crate::app::model_preview) fn resolve_model_textures_with(
+    reader: &TagReader,
+    caches: &mut ResolveCaches,
+    materials: &[RenderModelPreviewMaterial],
+) -> Vec<MaterialTextures> {
+    let mut textures: Vec<MaterialTextures> = materials.iter().map(|material| guarded_resolve(reader, material, caches)).collect();
+    finish_materials(materials, &mut textures);
+    textures
+}
+
 /// The caches one model's resolve shares across its materials, with the
 /// kit's own group names.
 pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> ResolveCaches {

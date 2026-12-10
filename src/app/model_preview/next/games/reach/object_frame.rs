@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{LIT, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
+use super::materials::{LIT, NodeMaps, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
 use super::shaders::ReachShaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
@@ -196,6 +196,66 @@ pub(in crate::app::model_preview) fn reach_skinned_vertices(vertices: &[RenderMo
     Ok(bytes)
 }
 
+/// Whether any vertex weights a node at or past `spare`.
+fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+    vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
+}
+
+/// The preview's mesh with every part on its own node map.
+pub(in crate::app::model_preview) struct SplitMesh {
+    pub vertices: Vec<RenderModelPreviewVertex>,
+    pub indices: Vec<u32>,
+    pub parts: Vec<MeshPart>,
+    /// Part `i`'s map: slot `k` is model node `maps[i][k]`.
+    pub maps: Vec<Arc<[usize]>>,
+}
+
+/// Each part's vertices copied out with node indices local to the part's own
+/// map (the weighted nodes in first-use order), and its indices onto those
+/// copies, as the game skins a mesh through its node map. A part whose map
+/// passes `spare` slots is refused.
+pub(in crate::app::model_preview) fn split_by_node_maps(vertices: &[RenderModelPreviewVertex], indices: &[u32], parts: Vec<MeshPart>, spare: usize) -> Result<SplitMesh, String> {
+    let mut split = SplitMesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::with_capacity(parts.len()), maps: Vec::with_capacity(parts.len()) };
+    for part in parts {
+        let range = part.index_start as usize..(part.index_start + part.index_count) as usize;
+        let source = indices.get(range).ok_or("a part past the index buffer")?;
+        let mut copied: HashMap<u32, u32> = HashMap::new();
+        let mut map: Vec<usize> = Vec::new();
+        let start = split.indices.len() as u32;
+        for &index in source {
+            let local = match copied.get(&index) {
+                Some(&local) => local,
+                None => {
+                    let mut vertex = *vertices.get(index as usize).ok_or("an index past the vertices")?;
+                    for (node, weight) in vertex.node_indices.iter_mut().zip(vertex.node_weights) {
+                        if weight <= 0.0 {
+                            *node = 0.0;
+                            continue;
+                        }
+                        let model = node.max(0.0) as usize;
+                        let slot = map.iter().position(|known| *known == model).unwrap_or_else(|| {
+                            map.push(model);
+                            map.len() - 1
+                        });
+                        *node = slot as f32;
+                    }
+                    let local = split.vertices.len() as u32;
+                    split.vertices.push(vertex);
+                    copied.insert(index, local);
+                    local
+                }
+            };
+            split.indices.push(local);
+        }
+        if map.len() > spare {
+            return Err(format!("a part weights {} nodes, past the {spare} Reach's `Nodes` holds before its spare", map.len()));
+        }
+        split.parts.push(MeshPart { index_start: start, index_count: source.len() as u32, ..part });
+        split.maps.push(Arc::from(map));
+    }
+    Ok(split)
+}
+
 fn read_method(reader: &TagReader, material: &RenderModelPreviewMaterial) -> Result<RenderMethod, String> {
     let extension = blam_tags::paths::group_tag_to_extension(material.shader_group).ok_or_else(|| format!("no extension for group {:08x}", material.shader_group))?;
     let tag = reader.load(&material.shader_path, extension, material.shader_group.to_be_bytes()).map_err(|error| error.to_string())?;
@@ -255,9 +315,23 @@ pub(in crate::app::model_preview) fn reach_object_scene(source: &TagSource, fram
         notes.push(format!("{left_out} visible batches have no Reach material and are left out"));
     }
     let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
-    let vertices = reach_skinned_vertices(&frame.preview.vertices, slots.saturating_sub(1))?;
+    let spare = slots.saturating_sub(1);
+    let (vertices, indices, parts) = if names_past(&frame.preview.vertices, spare) {
+        // The preview names the skeleton's nodes; Reach's `Nodes` holds one
+        // mesh's map at a time, so each part gets its own map.
+        let split = split_by_node_maps(&frame.preview.vertices, &frame.preview.indices, parts, spare)?;
+        let maps: NodeMaps = split.maps.into_iter().enumerate().map(|(part, map)| ((0, part as u32), map)).collect();
+        let maps = Arc::new(maps);
+        for (_, material) in &materials {
+            material.set_node_maps(Some(Arc::clone(&maps)));
+        }
+        notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
+        (reach_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
+    } else {
+        (reach_skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts)
+    };
     let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
-    let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(frame.preview.indices.as_slice()), parts, streams: Vec::new(), bounds };
+    let mesh = MeshDesc { layout: reach_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
     let scene = Scene {
         meshes: vec![MeshEntry { desc: mesh }],
         instances: vec![Instance {
@@ -377,6 +451,29 @@ mod tests {
             node_indices: indices,
             node_weights: weights,
         }
+    }
+
+    /// Two parts weighting nodes 71 and 3, and 3 and 80: each copies its
+    /// vertices with slots of its own map, its indices onto its copies; a
+    /// shared vertex is copied into both. The control: the unsplit vertices
+    /// are refused at 69 slots.
+    #[test]
+    fn parts_are_skinned_through_their_own_node_maps() {
+        let weighted = |nodes: [f32; 2]| vertex([0.0, 1.0, 0.0], [nodes[0], nodes[1], 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]);
+        let vertices = [weighted([71.0, 3.0]), weighted([3.0, 80.0]), weighted([3.0, 3.0])];
+        let part = |start, count| MeshPart { index_start: start, index_count: count, material: MaterialId(0), kind: PartKind::Opaque, sort: None };
+        let indices = [0, 2, 2, 1, 2, 2];
+        assert!(reach_skinned_vertices(&vertices, 69).is_err(), "unsplit, node 71 does not fit");
+        let split = split_by_node_maps(&vertices, &indices, vec![part(0, 3), part(3, 3)], 69).unwrap();
+        assert_eq!(&*split.maps[0], &[71, 3]);
+        assert_eq!(&*split.maps[1], &[3, 80]);
+        assert_eq!(split.vertices.len(), 4, "vertex 2 is copied into both parts");
+        assert_eq!(split.indices, [0, 1, 1, 2, 3, 3]);
+        assert_eq!((split.parts[1].index_start, split.parts[1].index_count), (3, 3));
+        assert_eq!(split.vertices[0].node_indices[..2], [0.0, 1.0], "71 → slot 0, 3 → slot 1");
+        assert_eq!(split.vertices[2].node_indices[..2], [0.0, 1.0], "3 → slot 0, 80 → slot 1");
+        assert!(reach_skinned_vertices(&split.vertices, 69).is_ok());
+        assert!(split_by_node_maps(&vertices, &indices, vec![part(0, 3)], 1).is_err(), "a map past the slots is refused");
     }
 
     /// 80-byte records: the position's w is the handedness (1 on `N × T`'s

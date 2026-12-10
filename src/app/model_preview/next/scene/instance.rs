@@ -76,13 +76,16 @@ impl DrawableTags {
     /// It was `1 << 9` beside the caster mirrors' `1 << 9`, so the decal
     /// bump stage gathered every mirror; every bit is named here now.
     pub const DECAL_BUMP: DrawableTags = DrawableTags(1 << 13);
+    /// A full-screen quad a game's frame draws in its own stage (Halo 2's
+    /// fog, bloom and gamma passes: H2-B).
+    pub const SCREEN: DrawableTags = DrawableTags(1 << 20);
     /// What a level's rig adds only for its own stages: never drawn by the
     /// frame's stages, never picked.
     pub const RIG: DrawableTags =
         Self::SHADOW_CASTER.union(Self::SHADOW_VOLUME).union(Self::LIGHT_VOLUME).union(Self::FLARE);
     pub const ALL: DrawableTags = DrawableTags(u32::MAX);
     /// Every named bit, for the test that keeps them apart.
-    pub const NAMED: [DrawableTags; 14] = [
+    pub const NAMED: [DrawableTags; 15] = [
         Self::STRUCTURE,
         Self::INSTANCE,
         Self::SKY,
@@ -97,6 +100,7 @@ impl DrawableTags {
         Self::LIGHT_VOLUME,
         Self::FLARE,
         Self::DECAL_BUMP,
+        Self::SCREEN,
     ];
 
     pub const fn union(self, other: DrawableTags) -> DrawableTags {
