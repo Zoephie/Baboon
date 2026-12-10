@@ -21,12 +21,15 @@
 //!   fed by the engine's still field (W9b);
 //! - [`lens_flares`]: the sky's lens flares through the kit's flare blob,
 //!   fed by the engine's sprites (W9c);
+//! - [`dynamic_lights`]: the scenario's and objects' sphere lights on what
+//!   they reach, `render_lights`' diffuse layer (W9d);
 //! - [`level`]: a level's structure and sky as drawables (LV-2): their
 //!   vertices, and one material per resolved level pass with its values
 //!   from the level view (`next::level::halo2_compose` builds the scene).
 
 pub mod decals;
 pub mod decorators;
+pub mod dynamic_lights;
 pub mod lens_flares;
 pub mod level;
 pub mod level_frame;

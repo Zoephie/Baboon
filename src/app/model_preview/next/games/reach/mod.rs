@@ -23,3 +23,4 @@ pub mod patchy_fog;
 pub mod screen_fog;
 pub mod shaders;
 pub mod shadows;
+pub mod water;

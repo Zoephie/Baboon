@@ -91,7 +91,8 @@ use crate::app::model_preview::next::games::halo3::camera_fx::{CameraFxLayer, Ca
 use crate::app::model_preview::next::games::halo3::decals::halo3_decals_layer;
 use crate::app::model_preview::next::games::halo3::level_frame::{Halo3LayerMaterials, Halo3LevelState, LevelSource};
 use crate::app::model_preview::next::games::halo3::transparents::{FrameSlot, Layer, LayerTargets};
-use crate::app::model_preview::next::games::halo3::water::{halo3_water_layer, water_inputs_load};
+use crate::app::model_preview::next::games::halo3::water::{WaterFrame, WaterSetup, WaterSwitches, water_volumes_load};
+use crate::app::model_preview::next::games::reach::water::{ReachWaterSetup, reach_water_layer};
 use blam_sim::structures::structure_runtime_decals::runtime_decal_inputs_load;
 use crate::app::model_preview::next::games::halo3::objects::{
     Halo3ObjectInputs, Halo3ObjectModel, PlacedObjects, cluster_at, halo3_level_objects, halo3_object_definition, halo3_place_object_meshes,
@@ -242,6 +243,10 @@ impl ReachPart {
     pub fn set_frame_view(&self, view: View) {
         if let Ok(mut held) = self.view.lock() {
             *held = Some(view);
+        }
+        // The water's cull and underwater constants follow the camera.
+        if let Some(state) = &self.layer_state {
+            state.set_frame_view(view);
         }
     }
 
@@ -799,8 +804,22 @@ pub fn dress_reach(level: &Level, out: &mut LevelScene, source: &LevelSource, as
         let systems = runtime_decal_inputs_load(&mut provider, level);
         let decals = halo3_decals_layer(&assembly.decals, &systems, &mut materials, &targets);
         merge_layer(out, decals, "reach runtime decals", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
-        let water = water_inputs_load(&mut provider, level);
-        let layer = halo3_water_layer(level, &water, &mut materials, &targets);
+        // Reach's water (R-W, `reach::water`): MCC's switches (tessellation
+        // and interaction on: M `0x140812670`), the design's water volumes,
+        // the level view's camera through the layer state.
+        let water_setup = ReachWaterSetup {
+            source: tag_source.clone(),
+            frame: Arc::new(WaterFrame::new(WaterSetup {
+                switches: WaterSwitches::default(),
+                volumes: water_volumes_load(&mut provider, level),
+                state: Some(Arc::clone(&layer_state)),
+                ..WaterSetup::default()
+            })),
+            cubemaps: Some(Arc::clone(&cubemaps)),
+            sky_light: Some(sky_index),
+        };
+        let (layer, water_stats) = reach_water_layer(level, assembly, &mut provider, &mut materials, &targets, &water_setup);
+        notes.push(format!("water: {water_stats:?}"));
         merge_layer(out, layer, "reach water", &mut layers, &mut stages, &mut layer_shaders, &mut notes);
         notes.extend(materials.failures.iter().map(|f| format!("layers: {f}")));
         for stage in std::mem::take(&mut materials.stages) {
@@ -1787,6 +1806,13 @@ mod tests {
                 let shaded = mask_bytes.as_chunks::<4>().0.iter().filter(|p| p[0] < 255 || p[3] < 255).count();
                 let darkest = mask_bytes.as_chunks::<4>().0.iter().fold((255u8, 255u8), |(r, a), p| (r.min(p[0]), a.min(p[3])));
                 println!("    mask: {shaded} texels under 1, darkest r {} a {}", darkest.0, darkest.1);
+                // What the picture holds where the mask is shaded: a pixel
+                // black or saturated cannot darken (R-W's diagnostic).
+                let under: Vec<[u8; 4]> = mask_bytes.as_chunks::<4>().0.iter().zip(with.as_chunks::<4>().0).filter(|(m, _)| m[0] < 255 || m[3] < 255).map(|(_, p)| *p).collect();
+                let black = under.iter().filter(|p| p[..3].iter().all(|c| *c <= 2)).count();
+                let white = under.iter().filter(|p| p[..3].iter().all(|c| *c >= 253)).count();
+                let mean = under.iter().map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2])).sum::<u64>() / (3 * under.len().max(1) as u64);
+                println!("    picture under the shaded mask: {} px, {black} black, {white} saturated, mean {mean}", under.len());
             }
             // Probes of the apply (each writes 0 where its condition holds):
             // the prism's coverage, the receivers under it, those inside the
@@ -2359,6 +2385,60 @@ mod tests {
     #[test]
     fn forge_halo_composes_through_reachs_frame() {
         reach_level_gate("levels\\multi\\forge_halo\\forge_halo", true, true, false, false, true, true);
+    }
+
+    /// R-W's water gate: forge_halo's water parts draw through Reach's own
+    /// water passes (the entry answered, its block holding Reach's
+    /// `k_ps_texcoord_to_world_matrix`; the control: Halo 3's
+    /// `static_per_vertex` entry is not answered), and from a camera framing
+    /// a part: leaving the part out must change the picture (the must-fail
+    /// control: water that draws nothing agrees), and the frame without its
+    /// scene copy must too (the water refracts the copy; forge_halo's
+    /// methods are `refraction dynamic`).
+    #[test]
+    fn forge_halo_water_draws_its_own_passes_over_the_scene_copy() {
+        use crate::app::model_preview::next::games::reach::water::REACH_WATER_ENTRY;
+        use crate::app::model_preview::next::scene::VertexKind;
+        let Some((level, scene, gpu)) = load_reach("levels\\multi\\forge_halo\\forge_halo") else { return };
+        let part = scene.reach.as_ref().expect("a Reach part");
+        for note in part.notes.iter().filter(|n| n.starts_with("water") || n.starts_with("reach water") || n.starts_with("layers")) {
+            println!("  note: {note}");
+        }
+        let waters: Vec<u32> = scene.scene.instances.iter().enumerate().filter(|(_, i)| i.tags.intersects(DrawableTags::WATER)).map(|(i, _)| i as u32).collect();
+        println!("forge_halo: {} water instances", waters.len());
+        assert!(!waters.is_empty(), "forge_halo's water did not compose");
+        for &i in &waters {
+            let instance = &scene.scene.instances[i as usize];
+            let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
+            let passes = &scene.scene.materials[desc.parts[0].material.0 as usize].passes;
+            let pass = passes.pass(REACH_WATER_ENTRY, VertexKind::World).expect("a Reach water pass");
+            let members: Vec<&str> = pass.interface.as_ref().and_then(|i| i.block.as_ref()).map(|b| b.members.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
+            assert!(members.contains(&"k_ps_texcoord_to_world_matrix"), "instance {i}: not Reach's water block: {members:?}");
+            assert!(passes.pass(crate::app::model_preview::next::games::halo3::water::WATER_ENTRY, VertexKind::World).is_none(), "the control: Halo 3's entry");
+        }
+        let frame = part.frame();
+        let without_copy = FrameDesc { stages: frame.stages.iter().filter(|s| s.name != "reach water scene copy").cloned().collect(), ..frame.clone() };
+        assert_eq!(without_copy.stages.len() + 1, frame.stages.len(), "one scene copy stage");
+        let mut caches = ResourceCaches::new(&gpu, Budget { limit_bytes: u64::MAX });
+        let (mut shown, mut refracted) = (0usize, 0usize);
+        for &i in waters.iter().take(6) {
+            let camera = super::super::scene_build::aim_at_bounds(&group_bounds(&scene, &[i]));
+            let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let culled = super::super::debug_frame::visible_level(&level, &scene, &camera, SIZE, true, &mut state).visible;
+            let in_set = culled.instances.iter().any(|(k, _)| *k == i);
+            let view = camera.view(SIZE);
+            let (with, stats) = draw(&gpu, &mut caches, &frame, &scene.scene, &culled, &view);
+            assert_eq!(stats.pipelines_failed, 0, "water pipelines failed: {:?}", stats.errors);
+            let rest = VisibleSet { instances: culled.instances.iter().copied().filter(|(k, _)| *k != i).collect(), objects: culled.objects.clone() };
+            let (bare, _) = draw(&gpu, &mut caches, &frame, &scene.scene, &rest, &view);
+            let (uncopied, _) = draw(&gpu, &mut caches, &without_copy, &scene.scene, &culled, &view);
+            let (water, copy) = (differing(&with, &bare), differing(&with, &uncopied));
+            println!("  water {i}: in the culled set {in_set}, {} draws, {} without pass; {water} px without it, {copy} px without the scene copy, errors {:?}", stats.draws, stats.parts_without_pass, stats.errors.iter().take(3).collect::<Vec<_>>());
+            shown = shown.max(water);
+            refracted = refracted.max(copy);
+        }
+        assert!(shown > 0, "no water part changed its own view: the control agrees");
+        assert!(refracted > 0, "the water refracts nothing: without the scene copy the picture is the same");
     }
 
     #[test]

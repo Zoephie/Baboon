@@ -63,7 +63,7 @@ use super::level_frame::{BILINEAR_CLAMP, H4Slot};
 use super::materials::{H4LevelGlobals, engine_sampler_groups, slot_states};
 use super::shaders::H4Shaders;
 use crate::app::model_preview::gen3::shaders::{Gen3Material, Gen3Value};
-use crate::app::model_preview::h4::materials::resolve_h4_material;
+use crate::app::model_preview::h4::materials::resolve_h4_water_material;
 use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw};
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::next::cache::shaders::ShaderStage;
@@ -80,6 +80,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
+use crate::core::hlsl::parse::TextureKind as ParseTextureKind;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, WgpuInterface};
 use crate::core::source::TagSource;
 
@@ -389,13 +390,35 @@ impl H4Water {
 /// A water material resolved and its passes built.
 type ResolvedWater = (Arc<Gen3Material>, PassRef, PassRef, Arc<WgpuInterface>, Arc<[ShaderStage]>);
 
-/// The water `material` at `path`, resolved as the GL preview resolves it,
-/// with its passes.
+/// The sampler names `interface` binds, each with the shape the material
+/// bake reads its bitmap in (`baked_texture`'s `wanted`).
+pub(crate) fn water_wanted(interface: &WgpuInterface) -> Vec<(String, ParseTextureKind)> {
+    interface
+        .textures
+        .iter()
+        .map(|binding| {
+            let kind = match binding.kind {
+                InterfaceTextureKind::D2 => ParseTextureKind::Flat,
+                InterfaceTextureKind::D2Array => ParseTextureKind::FlatArray,
+                InterfaceTextureKind::Cube => ParseTextureKind::Cube,
+                InterfaceTextureKind::D3 => ParseTextureKind::Volume,
+            };
+            (binding.name.clone(), kind)
+        })
+        .collect()
+}
+
+/// The water `material` at `path` baked, with its passes. Water's
+/// techniques go unnamed with one pass `water`, so the GL preview's resolve
+/// (`resolve_h4_material`) finds no pass it draws and leaves water out: the
+/// water pass is translated first for the samplers it names, the material
+/// baked for those (`resolve_h4_water_material`, entry 2's phases), then
+/// the pass again in the material's sampler groups.
 fn resolve_water(reader: &TagReader, caches: &mut crate::app::model_preview::materials::ResolveCaches, shaders: &mut H4Shaders, path: &str) -> Result<ResolvedWater, String> {
     let tag = reader.load(path, "material", *b"mat ").map_err(|e| format!("{path}: {e}"))?;
     let shader = blam_tags::material::Material::from_tag(&tag).shader;
-    let textures = resolve_h4_material(reader, &tag, caches);
-    let gen3 = textures.gen3.ok_or_else(|| format!("{path}: {}", textures.error.unwrap_or_else(|| "not resolved".to_owned())))?;
+    let (_, _, named, _) = h4_water_passes(shaders, &shader, Vec::new()).map_err(|e| format!("{path}: {e}"))?;
+    let gen3 = Arc::new(resolve_h4_water_material(reader, &tag, caches, water_wanted(&named)).map_err(|e| format!("{path}: Halo 4 water material not baked: {e}"))?);
     let (colour, depth, interface, stages) = h4_water_passes(shaders, &shader, sampler_groups(&gen3)).map_err(|e| format!("{path}: {e}"))?;
     Ok((gen3, colour, depth, interface, Arc::from(stages)))
 }

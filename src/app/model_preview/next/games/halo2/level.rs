@@ -415,6 +415,21 @@ pub struct H2InstanceData {
     /// An object's own state: its change colours and its functions (W9b).
     /// `None` for structure, whose passes read neither.
     pub object: Option<Arc<H2ObjectState>>,
+    /// A dynamic light's receiver (W9d): the light its light passes draw.
+    pub light: Option<H2DrawLight>,
+}
+
+/// What a dynamic light hands its passes (W9d, `rasterizer_light_begin` M
+/// `0x947870`): its position and radius (the light stages' `to_light ×
+/// −0.5/radius + 0.5` into the `LIGHT falloff` volume, as the GL preview's
+/// `Dx9Light`), and its colours (`LIGHT diffuse color`, `LIGHT specular
+/// color`), each already scaled by its brightness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H2DrawLight {
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub diffuse: [f32; 3],
+    pub specular: [f32; 3],
 }
 
 /// What an object's passes read of the object itself (W9b): its change
@@ -506,6 +521,9 @@ pub struct H2LevelPassMaterial {
     default_lightmap: MaterialTexture,
     /// The view's fog, for a planar fog pass's rows and `FOG …` externs.
     fog: Option<H2FogShared>,
+    /// A light layer's pass reads the light's specular colour (layer 13)
+    /// rather than its diffuse one (W9d).
+    specular_light: bool,
 }
 
 impl H2LevelPassMaterial {
@@ -580,6 +598,7 @@ impl H2LevelPassMaterial {
             instances,
             default_lightmap,
             fog,
+            specular_light: level_pass.layer == crate::app::model_preview::dx9::passes::Dx9Layer::LightSpecular,
         })
     }
 
@@ -638,6 +657,17 @@ impl H2LevelPassMaterial {
                     value[*component] = change_colors[*channel][*component];
                 }
             }
+            // A receiver's light (W9d): `LIGHT diffuse color` / `LIGHT
+            // specular color` (the pass reader's `light_colors`, as the GL
+            // preview's `PassValues` fill them from its `Dx9Light`).
+            if let Some(light) = data.and_then(|d| d.light.as_ref()) {
+                let color = if self.specular_light { light.specular } else { light.diffuse };
+                for (changed, component) in &self.pass.light_colors {
+                    if changed == register {
+                        value[*component] = color[*component];
+                    }
+                }
+            }
             for (changed, component, name) in &self.object_externs {
                 let filled = match &fog {
                     Some(view) if name.starts_with("FOG ") => fog_extern_value(name, &view.fog),
@@ -669,6 +699,8 @@ impl H2LevelPassMaterial {
                 "u_light_indirect" => indirect.to_vec(),
                 "zwriteout" => vec![1.0; 4],
                 "u_fog_rows" => fog.as_ref()?.rows.as_flattened().to_vec(),
+                "u_light_position" => data?.light?.position.to_vec(),
+                "u_light_falloff" => vec![0.5 / data?.light?.radius],
                 "c" => engine_bank(view, &bones, &rows, back).as_flattened().to_vec(),
                 _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
                 _ if name == PIN_FAR_MEMBER => vec![pin],

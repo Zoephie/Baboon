@@ -504,3 +504,71 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     caches.h4.shaders.insert(material.shader, Ok(shader));
     textures
 }
+
+/// A water material for the wgpu water draw (`next::games::halo4::water`).
+/// Water's techniques go unnamed, one pass `water` each, whose vertex stage
+/// reads its triangles from a structured buffer, so [`resolve_h4_material`]
+/// finds no pass to draw and leaves water out. This bakes it as that resolve
+/// does: values, the textures the samplers in `wanted` name, and per-draw
+/// functions on entry 2's phases (`render_water`'s refractive entry, M
+/// `0x1408A0010`). `lit` names `wanted` alone and has no sources: nothing
+/// draws it.
+pub(in crate::app::model_preview) fn resolve_h4_water_material(
+    reader: &TagReader,
+    tag: &TagFile,
+    caches: &mut ResolveCaches,
+    wanted: Vec<(String, TextureKind)>,
+) -> Result<Gen3Material, String> {
+    const ENTRY_WATER: usize = 2;
+    let material = Material::from_tag(tag);
+    if material.shader.is_empty() {
+        return Err("the material names no material shader".to_owned());
+    }
+    let shader = match caches.h4.shaders.remove(&material.shader) {
+        Some(known) => known,
+        None => read_shader(reader, &material.shader).map_err(Arc::<str>::from),
+    };
+    let baked = match &shader {
+        Ok(shader) => Ok(bake_material(reader, &material, &shader.shader, caches)),
+        Err(error) => Err(format!("Halo 4 material shader not read: {error}")),
+    };
+    caches.h4.shaders.insert(material.shader.clone(), shader);
+    let baked = baked?;
+    let mut submit = H4Submit::new(baked.clone(), ENTRY_WATER, ENTRY_WATER, None);
+    let values = submit.baked_values();
+    let mut textures: Vec<Gen3Texture> = Vec::new();
+    for texture in &baked.textures {
+        let Some((read, count)) = baked_texture(reader, texture, &wanted, &textures, Frames::Indexed) else {
+            continue;
+        };
+        if let Some(function) = texture.frame_index_function
+            && count > 1
+        {
+            submit.add_frames(read.uniform.clone(), function, count);
+        }
+        textures.push(read);
+    }
+    let lit = Arc::new(Gen3Pass { fullscreen: false, vertex: String::new(), pixel: String::new(), uniforms: Vec::new(), textures: wanted });
+    Ok(Gen3Material {
+        dialect: Gen3MaterialDialect::Halo4(Arc::new(submit)),
+        albedo: None,
+        lit,
+        fringe: None,
+        screen_maps: Vec::new(),
+        decal: false,
+        decal_modulates_specular: false,
+        after_lighting: false,
+        sort_layer: baked.sort_layer,
+        prt: [None, None, None],
+        camo: None,
+        shadow_generate: None,
+        dynamic_light: None,
+        blend: h4_blend(baked.alpha_blend_mode),
+        values,
+        textures,
+        change_colors: Vec::new(),
+        animations: Vec::new(),
+        shield: None,
+        decorator: false,
+    })
+}

@@ -208,9 +208,11 @@ impl MaterialPasses for ObjectEntries {
 /// is immutable once built): each frame draws it with `View_Projection` =
 /// this view's projection × `built`'s view, which puts the quad at this
 /// view's screen corners at view depth 1 (the quad is fixed in the built
-/// camera's frame). Its `world_space` varying stays the built quad's: the
-/// view vector the height fade reads is `built`'s, a known difference while
-/// the camera has turned since the load.
+/// camera's frame). Its `world_space` varying stays the built quad's, so
+/// the eye terms are written against `built` ([`built_eye_constants`]): the
+/// view ray the height fade and the sun term read is `built`'s ray through
+/// the pixel, a known difference while the camera has turned since the load
+/// (a move alone is exact).
 pub struct PatchyFogDraw {
     pub fog: PatchyFog,
     pub settings: Vec<PatchyFogSetting>,
@@ -309,12 +311,43 @@ impl Halo3Frame {
         fog.fog.state.advance(view, weighted.wind_direction, spacing, dt);
         let shown = if draws { weighted } else { PatchyFogWeighted { density: 0.0, ..weighted } };
         let mut constants = patchy_fog_constants(view, &fog.fog.globals, &shown, &fog.fog.state);
+        built_eye_constants(&mut constants, &fog.built, view);
         // The quad is fixed in the built camera's frame: this projection of
         // that camera's view puts it at this view's screen corners.
         let fixed = View { view: fog.built.view, ..*view };
         constants.push(("View_Projection".into(), flat(&halo3_view_projection(&fixed))));
         let borrowed: Vec<(&str, &[f32])> = constants.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
         fog.fog.material.set_values(&borrowed);
+    }
+}
+
+/// Patchy fog's eye terms for a quad built at `built` and drawn from `view`.
+/// The pixel stage takes its view ray as `normalize(world_space −
+/// eye_position)`, and `world_space` is the built quad's corner (the
+/// vertex stage passes the vertex through). With this view's eye that ray
+/// points from wherever the camera now stands toward the built camera's
+/// quad, a direction unrelated to the pixel once the camera has moved (from
+/// guardian's clusters the starting camera's quad sits ~95 units off and
+/// 23 up, so every sheet's height fade read heights above the fog). So
+/// `eye_position` stays the built eye, which makes the ray the built
+/// camera's ray through the pixel (this view's own while the camera has not
+/// turned since the load), and the height fade's base moves to this eye:
+/// the shader's height is `ray.z · d + eye_position.z`, so `attenuation_data.x`
+/// (the full-intensity height) takes `built.z − view.z`, which gives
+/// `exp(k · (full − (ray.z · d + view.z)))`, the engine's height at this eye
+/// (`render_patchy_fog.cpp`'s constants, D.5.4).
+pub fn built_eye_constants(constants: &mut [(String, Vec<f32>)], built: &View, view: &View) {
+    let lift = built.position[2] - view.position[2];
+    for (name, value) in constants.iter_mut() {
+        match name.as_str() {
+            "eye_position" => *value = vec![built.position[0], built.position[1], built.position[2], 1.0],
+            "attenuation_data" => {
+                if let Some(full) = value.first_mut() {
+                    *full += lift;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -616,6 +649,59 @@ mod tests {
         assert_eq!(some, LayerCounts { objects: 1, ..Default::default() });
     }
 
+    /// Patchy fog's eye terms: the pixel stage's height for sheet distance
+    /// `d` is `ray.z · d + eye_position.z` with `ray = normalize(world_space
+    /// − eye_position)` and `world_space` the built quad's corner, faded by
+    /// `exp(k · (attenuation_data.x − height))`. Drawn from a camera moved
+    /// (not turned) from the built one, the written constants give the
+    /// engine's fade at the new eye: the ray through the corner from there,
+    /// the height above the new eye. The control, this view's own eye and
+    /// height, reads a ray toward the far quad and another fade.
+    #[test]
+    fn patchy_fog_eye_terms_follow_a_moved_camera() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        use crate::app::model_preview::next::games::halo3::transparents::patchy_fog_quad;
+        use blam_tags::math::RealPoint3d;
+        let camera = |x: f32, y: f32, z: f32| FreeCamera { position: RealPoint3d { x, y, z }, yaw: 0.8, pitch: -0.35, fov_y: 1.2, speed: 1.0 }.view([480, 270]);
+        let (built, view) = (camera(-61.0, -74.0, 40.0), camera(8.0, -10.0, 17.0));
+        let quad = patchy_fog_quad(&built, 100.0);
+        // The bottom-left corner (vertex 1, 24 bytes each): its ray looks
+        // down, while the ray from the moved eye to it climbs toward the
+        // built camera.
+        let corner: [f32; 3] = std::array::from_fn(|k| f32::from_le_bytes(quad.vertices[24 + k * 4..24 + k * 4 + 4].try_into().expect("four bytes")));
+        let (full, k) = (8.5_f32, 0.55_f32);
+        let globals = PatchyFogGlobals { distance_between_sheets: 2.0, ..PatchyFogGlobals::default() };
+        let weighted = PatchyFogWeighted { full_intensity_height: full, half_intensity_height: full + std::f32::consts::LN_2 / k, density: 1.0, ..PatchyFogWeighted::default() };
+        let state = crate::app::model_preview::next::games::halo3::transparents::PatchyFogState::default();
+        let shader_fade = |constants: &[(String, Vec<f32>)], d: f32| {
+            let get = |name: &str| constants.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).expect(name);
+            let (eye, attenuation) = (get("eye_position"), get("attenuation_data"));
+            let ray: [f32; 3] = std::array::from_fn(|i| corner[i] - eye[i]);
+            let length = ray.iter().map(|v| v * v).sum::<f32>().sqrt();
+            (attenuation[1] * (attenuation[0] - (ray[2] / length * d + eye[2]))).exp().min(1.0)
+        };
+        // The engine's: the pixel's ray from this eye (the same turn as the
+        // built camera's, so the built ray through the corner).
+        let ray: [f32; 3] = std::array::from_fn(|i| corner[i] - built.position[i]);
+        let length = ray.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let engine = |d: f32| (k * (full - (ray[2] / length * d + view.position[2]))).exp().min(1.0);
+        let own = patchy_fog_constants(&view, &globals, &weighted, &state);
+        let mut written = own.clone();
+        built_eye_constants(&mut written, &built, &view);
+        for d in [2.0_f32, 8.0, 16.0] {
+            let (want, got, control) = (engine(d), shader_fade(&written, d), shader_fade(&own, d));
+            println!("d {d}: engine {want:e}, written {got:e}, this eye's own {control:e}");
+            assert!((got - want).abs() <= want * 1e-3 + 1e-12, "the written terms give the engine's fade ({got} vs {want})");
+            // At d 2 the own terms read 0.007 against 0.018; at 16, 0.001 against 1.
+            assert!((control - want).abs() > want * 0.3, "the control must disagree ({control} vs {want})");
+        }
+        // Unmoved, the terms are this view's own.
+        let mut same = patchy_fog_constants(&built, &globals, &weighted, &state);
+        let before = same.clone();
+        built_eye_constants(&mut same, &built, &built);
+        assert_eq!(same, before);
+    }
+
     /// FX's level gate: spacecamp's effect scenery (guardian places none) drawn through the Halo 3
     /// frame changes the picture, and the control (the same frame with the
     /// particle stage's visible set emptied) draws exactly the frame without
@@ -766,6 +852,18 @@ mod tests {
             frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
             keep: &dyn Fn(u32) -> bool,
         ) -> Vec<u8> {
+            shoot_counted(loaded, gpu, caches, camera, frame_of, keep).0
+        }
+
+        /// [`shoot`], with the last frame's stats.
+        fn shoot_counted(
+            loaded: &LoadedLevel,
+            gpu: &'static Gpu,
+            caches: &mut ResourceCaches,
+            camera: FreeCamera,
+            frame_of: Option<&dyn Fn(&View) -> FrameDesc>,
+            keep: &dyn Fn(u32) -> bool,
+        ) -> (Vec<u8>, crate::app::model_preview::next::stages::executor::FrameStats) {
             let mut walk = blam_sim::visibility::visibility_collection::CameraClusterState::default();
             let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, true, &mut walk);
             let view = camera.view(SIZE);
@@ -776,14 +874,14 @@ mod tests {
             let mut set = visible.visible.clone();
             set.instances.retain(|(i, _)| keep(*i));
             let targets = SceneTargets::new(gpu, SIZE);
-            let mut last = Vec::new();
+            let mut last = (Vec::new(), Default::default());
             for _ in 0..12 {
                 let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &set, caches, &view, encoder, &targets));
                 if !shot.stats.errors.is_empty() {
                     println!("  errors {:?}", shot.stats.errors);
                 }
                 let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
-                last = shot.ldr;
+                last = (shot.ldr, shot.stats);
                 if settled {
                     break;
                 }
@@ -838,23 +936,69 @@ mod tests {
             Vec::new()
         }
 
+        /// Cameras square on to the largest decals: 2.5 units out along the
+        /// decal's normal (its first vertex's, `decal_layout`'s `NORMAL0` at
+        /// byte 20), looking back at its centre, the pitch kept off the
+        /// vertical. The layer's own cameras stand 4 units off on four
+        /// sides and 2.5 up, which leaves a wall decal behind its wall from
+        /// three of them and a floor decal at a grazing 32°; guardian's
+        /// stains are 0.4 to 1.2 units across. Prints each decal's size and
+        /// pass.
+        fn decal_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
+            let scene = &loaded.scene.scene;
+            let tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
+            let mut decals: Vec<(f32, u32)> = scene
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.tags.intersects(tags))
+                .map(|(k, i)| (scene.meshes[i.mesh.0 as usize].desc.bounds.radius(), k as u32))
+                .collect();
+            decals.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut cameras = Vec::new();
+            for &(radius, index) in decals.iter().take(6) {
+                let instance = &scene.instances[index as usize];
+                let desc = &scene.meshes[instance.mesh.0 as usize].desc;
+                let float = |at: usize| desc.vertices.get(at..at + 4).map_or(0.0, |b| f32::from_le_bytes(b.try_into().expect("four bytes")));
+                let normal = [float(20), float(24), float(28)];
+                let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+                if length < 1e-3 {
+                    continue;
+                }
+                let toward = normal.map(|v| -v / length);
+                let pitch = toward[2].clamp(-1.0, 1.0).asin().clamp(-1.4, 1.4);
+                let yaw = if toward[0].abs() + toward[1].abs() > 1e-3 { toward[1].atan2(toward[0]) } else { 0.0 };
+                let look = [yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin()];
+                let centre = desc.bounds.transformed(&instance.transform).center();
+                let position: [f32; 3] = std::array::from_fn(|k| centre[k] - look[k] * 2.5);
+                println!("  decal {index}: radius {radius}, tags {:?}, at {centre:?}, normal {normal:?}", instance.tags);
+                cameras.push(FreeCamera { position: engine_point(position), yaw, pitch, fov_y: 1.2, speed: 1.0 });
+            }
+            cameras
+        }
+
         /// Cameras inside the clusters whose atmosphere setting draws patchy
         /// fog (`Patchy Fog` set, sheet density above 0.001: the callback's
-        /// test, `render_patchy_fog.cpp:221-224`), at the middle of each
-        /// such cluster's placed instances, looking two ways. Patchy fog
-        /// draws for the camera's cluster's setting alone
-        /// (`setting_weights`), so a camera outside them sees none.
+        /// test, `render_patchy_fog.cpp:221-224`). Patchy fog draws for the
+        /// camera's cluster's setting alone (`setting_weights`), so a camera
+        /// outside them sees none. Each camera takes the starting camera's
+        /// turn (the quad's: its view ray is the built camera's,
+        /// [`built_eye_constants`]), and stands over the middle of the
+        /// cluster's placed instances, as low as the cluster allows toward
+        /// the setting's full-intensity height (`sea level` + `full intensity
+        /// height`: the height fade halves every `half − full` above it, so
+        /// a camera far above sees nothing), then at the middle. The lowest
+        /// over the fog come first, at most 10.
         fn patchy_fog_cameras(loaded: &LoadedLevel) -> Vec<FreeCamera> {
             let Some(halo3) = loaded.scene.halo3.as_ref() else { return Vec::new() };
             let Some(settings) = halo3.frame.patchy_fog.as_ref().and_then(|fog| fog.lock().ok().map(|fog| fog.settings.clone())) else { return Vec::new() };
-            let fogged = |setting: u16| settings.get(usize::from(setting)).is_some_and(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
+            let fogged = |setting: u16| settings.get(usize::from(setting)).filter(|s| s.enabled && s.patchy && s.sheet_density > 0.001);
+            let start = crate::app::next::level::scene_build::starting_camera(&loaded.scene.scene);
             let scene = &loaded.scene.scene;
-            let mut cameras = Vec::new();
+            let mut cameras: Vec<(f32, FreeCamera)> = Vec::new();
             for (bsp, selections) in &halo3.state.clusters {
                 for (cluster, setting) in selections.atmosphere.iter().enumerate() {
-                    if !setting.is_some_and(fogged) {
-                        continue;
-                    }
+                    let Some(fog) = setting.and_then(fogged) else { continue };
                     let Some(listed) = loaded.scene.bucket_instances.get(&(*bsp, cluster as u16)) else { continue };
                     let bounds = listed.iter().filter_map(|&i| scene.instances.get(i as usize)).fold(Aabb::EMPTY, |all, i| {
                         all.union(scene.meshes[i.mesh.0 as usize].desc.bounds.transformed(&i.transform))
@@ -862,14 +1006,23 @@ mod tests {
                     if bounds.is_empty() {
                         continue;
                     }
-                    println!("  patchy fog cluster {bsp}:{cluster} (setting {setting:?}) about {:?}", bounds.center());
-                    for yaw in [0.0, std::f32::consts::PI] {
-                        cameras.push(FreeCamera { position: engine_point(bounds.center()), yaw, pitch: -0.1, fov_y: 1.2, speed: 1.0 });
+                    let top = fog.sea_level + fog.full_intensity_height;
+                    let centre = bounds.center();
+                    let low = (top + 1.5).clamp(bounds.min[2] + 1.0, centre[2].max(bounds.min[2] + 1.0));
+                    println!(
+                        "  patchy fog cluster {bsp}:{cluster} (setting {setting:?}, density {}, full intensity at z {top}) about {centre:?}, z {}..{}",
+                        fog.sheet_density, bounds.min[2], bounds.max[2]
+                    );
+                    for z in [low, centre[2]] {
+                        let camera = FreeCamera { position: engine_point([centre[0], centre[1], z]), ..start };
+                        if !cameras.iter().any(|(_, c)| *c == camera) {
+                            cameras.push(((z - top).max(0.0), camera));
+                        }
                     }
                 }
             }
-            cameras.truncate(8);
-            cameras
+            cameras.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cameras.into_iter().take(10).map(|(_, camera)| camera).collect()
         }
 
         /// One layer's pixel control: from cameras at some of its instances
@@ -909,12 +1062,24 @@ mod tests {
                 cameras.extend(extra(loaded.as_ref()));
                 let mut best = 0;
                 for camera in cameras {
-                    let with = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
+                    let (with, drawn) = shoot_counted(&loaded, gpu, &mut caches, camera, None, &|_| true);
                     let again = shoot(&loaded, gpu, &mut caches, camera, None, &|_| true);
-                    let without = shoot(&loaded, gpu, &mut caches, camera, None, &|i| !layer.contains(&i));
+                    let (without, left) = shoot_counted(&loaded, gpu, &mut caches, camera, None, &|i| !layer.contains(&i));
                     let (changed, control) = (differing(&with, &without), differing(&with, &again));
                     let cluster = loaded.scene.halo3.as_ref().and_then(|h| h.state.view().cluster);
-                    println!("  {what} at {:?} (cluster {cluster:?}): {changed} px; the redrawn control {control} px", camera.position);
+                    // Whether the layer drew at all: its draws and instances
+                    // are the difference the two frames record.
+                    println!(
+                        "  {what} at {:?} (cluster {cluster:?}): {changed} px; the redrawn control {control} px; the layer's draws {}, instances {}, triangles {} (without pass {}, layout mismatches {}, missing textures {}, failed pipelines {})",
+                        camera.position,
+                        i64::from(drawn.draws) - i64::from(left.draws),
+                        drawn.instances as i64 - left.instances as i64,
+                        drawn.triangles as i64 - left.triangles as i64,
+                        drawn.parts_without_pass,
+                        drawn.layout_mismatches,
+                        drawn.missing_textures,
+                        drawn.pipelines_failed,
+                    );
                     assert!(control <= 4, "the same frame twice must agree ({control} px)");
                     best = best.max(changed);
                     if best >= bar {
@@ -933,7 +1098,7 @@ mod tests {
         #[test]
         fn halo3_decals_change_the_level_picture() {
             let tags = DrawableTags::DECAL.union(DrawableTags::DECAL_LIT);
-            layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture", &no_cameras);
+            layer_changes_the_picture(&["levels\\multi\\guardian\\guardian", "levels\\multi\\riverworld\\riverworld"], tags, "decals", 30, "halo3_decals_change_the_level_picture", &decal_cameras);
         }
 
         #[test]
@@ -958,6 +1123,9 @@ mod tests {
             layer_changes_the_picture(
                 &[
                     "levels\\multi\\guardian\\guardian",
+                    // Narrows: one setting, density 100, full intensity
+                    // below z 55 (sea -10 + 65), so the whole level is in it.
+                    "levels\\multi\\chill\\chill",
                     "levels\\multi\\snowbound\\snowbound",
                     "levels\\multi\\isolation\\isolation",
                     "levels\\multi\\construct\\construct",

@@ -1717,6 +1717,27 @@ mod tests {
         caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
         size: [u32; 2],
     ) -> Vec<u8> {
+        level_shot_with_stats(loaded, camera, edit, keep, caches, size).0
+    }
+
+    /// The frame's counts beside a shot, for a gate to tell a stage that
+    /// drew nothing from one whose draws changed no pixel.
+    fn stats_line(stats: &crate::app::model_preview::next::stages::FrameStats) -> String {
+        format!(
+            "{} stages, {} draws, {} instances, {} waiting, {} failed pipelines, {} parts without pass, {} layout mismatches, {} missing textures, {} frame textures",
+            stats.stages, stats.draws, stats.instances, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.frame_textures
+        )
+    }
+
+    /// [`level_shot`] with the last frame's counts.
+    fn level_shot_with_stats(
+        loaded: &super::super::load::LoadedLevel,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        edit: &dyn Fn(&mut FrameDesc, &crate::app::model_preview::next::camera::View),
+        keep: &dyn Fn(u32) -> bool,
+        caches: &mut crate::app::model_preview::next::cache::ResourceCaches,
+        size: [u32; 2],
+    ) -> (Vec<u8>, crate::app::model_preview::next::stages::FrameStats) {
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::{device, shot::shoot_into};
         use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
@@ -1729,7 +1750,7 @@ mod tests {
         let mut frame = loaded.scene.frame(DebugColour::Game);
         edit(&mut frame, &view);
         let targets = SceneTargets::new(gpu, size);
-        let mut last = Vec::new();
+        let mut last = (Vec::new(), crate::app::model_preview::next::stages::FrameStats::default());
         let mut told = std::collections::HashSet::new();
         for _ in 0..12 {
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, &frame, &loaded.scene.scene, &visible, caches, &view, encoder, &targets));
@@ -1748,7 +1769,7 @@ mod tests {
                     println!("  error: {text}");
                 }
             }
-            last = shot.ldr;
+            last = (shot.ldr, shot.stats);
             if settled {
                 break;
             }
@@ -1813,8 +1834,13 @@ mod tests {
         assert!(!blocks.is_empty(), "no decorator block in the scene");
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let all = |_: u32| true;
-        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite");
+        // Stage 12 also moves what the instance imposters stamped (mode 9)
+        // into the light, and gore valley has imposters: every shot drops
+        // their stage, so the composite carries the decorators' stamps alone.
+        let with = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "instance imposters");
+        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite" && s.name != "instance imposters");
         let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
+            frame.stages.retain(|s| s.name != "instance imposters");
             for stage in frame.stages.iter_mut().filter(|s| s.name == "decorators") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -1826,11 +1852,18 @@ mod tests {
             // window in whole numbers, so a small window shortens every LOD.
             const SIZE: [u32; 2] = [1280, 720];
             let camera = FreeCamera { position: engine_point([place[0] - 3.0, place[1], place[2] + 1.0]), yaw: 0.0, pitch: -0.32, fov_y: 1.2, speed: 1.0 };
-            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let shown = level_shot(&loaded, camera, &with, &all, &mut caches, SIZE);
+            // The shot set this camera's view: the frame now holds its stages.
+            let imposter_stages = {
+                let mut frame = loaded.scene.frame(crate::app::model_preview::next::level::debug_frame::DebugColour::Game);
+                let before = frame.stages.len();
+                with(&mut frame, &camera.view(SIZE));
+                before - frame.stages.len()
+            };
             let without = level_shot(&loaded, camera, &neither, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
-            let (changed, agreed) = (differing(&with, &without), differing(&control, &without));
-            println!("  at {place:?}: decorators change {changed} px; the empty control {agreed} px");
+            let (changed, agreed) = (differing(&shown, &without), differing(&control, &without));
+            println!("  at {place:?}: decorators change {changed} px; the empty control {agreed} px ({imposter_stages} imposter stages dropped)");
             assert!(agreed <= 4, "stage 12 drew where stage 5 stamped nothing ({agreed} px)");
             best = best.max(changed);
         }
@@ -2266,11 +2299,12 @@ mod tests {
             const SIZE: [u32; 2] = [640, 360];
             let eye = [centre[0] + 2.5 * n[0], centre[1] + 2.5 * n[1], centre[2] + 2.5 * n[2]];
             let camera = FreeCamera { position: engine_point(eye), yaw: (-n[1]).atan2(-n[0]), pitch: (-n[2]).clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), fov_y: 1.2, speed: 1.0 };
-            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
-            let without = level_shot(&loaded, camera, &neither, &all, &mut caches, SIZE);
+            let (with, with_stats) = level_shot_with_stats(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let (without, without_stats) = level_shot_with_stats(&loaded, camera, &neither, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
             let (changed, agreed) = (differing(&with, &without), differing(&control, &without));
             println!("  decal at {centre:?} facing {n:?}: changes {changed} px; the empty control {agreed} px");
+            println!("    with: {}\n    without: {}", stats_line(&with_stats), stats_line(&without_stats));
             assert!(agreed <= 4, "a decal stage with nothing visible changed the picture ({agreed} px)");
             best = best.max(changed);
         }
@@ -2484,11 +2518,13 @@ mod tests {
             const SIZE: [u32; 2] = [640, 360];
             let (c, r) = (caster.sphere.center, caster.sphere.radius);
             let camera = camera_at([c[0] - 3.0 * r - 1.5, c[1] - 1.0, c[2] + 2.0 * r + 1.0], [c[0], c[1], c[2] - r]);
-            let with = level_shot(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
-            let bare = level_shot(&loaded, camera, &without, &all, &mut caches, SIZE);
+            let (with, with_stats) = level_shot_with_stats(&loaded, camera, &|_, _| {}, &all, &mut caches, SIZE);
+            let (bare, bare_stats) = level_shot_with_stats(&loaded, camera, &without, &all, &mut caches, SIZE);
             let control = level_shot(&loaded, camera, &empty, &all, &mut caches, SIZE);
             let (changed, agreed) = (differing(&with, &bare), differing(&control, &bare));
-            println!("  caster {} at {c:?}: shadows change {changed} px; the empty apply {agreed} px", caster.object);
+            let seen = shadows.visible(&camera.view(SIZE)).len();
+            println!("  caster {} at {c:?} (blob {}, knockout {:.2}, {seen} casters in view): shadows change {changed} px; the empty apply {agreed} px", caster.object, caster.blob, caster.knockout);
+            println!("    with: {}\n    without: {}", stats_line(&with_stats), stats_line(&bare_stats));
             assert!(agreed <= 4, "the shadow stages changed the picture with no apply ({agreed} px)");
             best = best.max(changed);
         }

@@ -408,6 +408,13 @@ fn unit_texture(source: Option<&Dx9TextureSource>, mips: Option<&Arc<[Image]>>, 
     }
 }
 
+/// A decoded image as a material texture sampled by `sampler` (W9d: the
+/// level's `LIGHT falloff` volume, `globals.rasterizer data.distance
+/// attenuation`).
+pub fn image_texture(image: &Arc<Image>, kind: InterfaceTextureKind, sampler: SamplerState) -> MaterialTexture {
+    MaterialTexture { sampler, ..unit_texture(Some(&Dx9TextureSource::Image(Some(Arc::clone(image)))), None, kind, MipTies::Up) }
+}
+
 /// The textures `interface` binds (`s<slot>` each), in its order, from
 /// `pass`'s units.
 pub fn pass_textures(pass: &Dx9DrawPass, interface: &WgpuInterface) -> Vec<MaterialTexture> {

@@ -891,7 +891,13 @@ impl ReachMaterial {
                 let value = match name {
                     "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
                     "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
-                    "shadow_mask_enabled" if shadow_mask.is_some() => Some(Gen3Value::Integer(1)),
+                    // The single-pass stage (4) draws before the mask is made
+                    // (stage 7); stage 8 multiplies the mask onto its output
+                    // instead (explicit 144). A single-pass draw reading the
+                    // mask would read the one the last frame left in the
+                    // target (the executor keeps targets between frames) and
+                    // then take stage 8's on top: off for it.
+                    "shadow_mask_enabled" if shadow_mask.is_some() && canonical(entry) != super::level_frame::SINGLE_PASS => Some(Gen3Value::Integer(1)),
                     // Ahead of `reach_level_global`, which answers
                     // `simple_light_count` 0.
                     _ => simple_light_global(name, entry, &simple_lights)

@@ -96,6 +96,14 @@ pub(in crate::app::model_preview) enum H2LevelUse {
     Object,
     /// A sky's part: render layer 15 alone (1-h2-level §4.3).
     Sky,
+    /// A part a dynamic light reaches (W9d, `rasterizer_render_light` M
+    /// `0x6B9840`): render layer 12 (`lightaccum diffuse`, template layer
+    /// `diffuse`) of the light's `diffuse contrast` (0 default, 1 high, 2
+    /// low, 3 very low), at a sphere light's implementation. Layer 13
+    /// (specular) is never drawn for a sphere outside a cinematic
+    /// (`rasterizer_light_begin` M `0x947870` zeroes its colour), and layer
+    /// 14 (albedo, into the texaccum target) is not composed.
+    Light { contrast: u8 },
 }
 
 #[cfg_attr(not(feature = "wgpu-preview"), allow(dead_code))]
@@ -124,6 +132,12 @@ impl H2LevelUse {
                 Dx9Layer::Transparent,
             ],
             Self::Sky => &[Dx9Layer::Transparent],
+            Self::Light { contrast } => match contrast {
+                1 => &[Dx9Layer::LightDiffuseHigh],
+                2 => &[Dx9Layer::LightDiffuseLow],
+                3 => &[Dx9Layer::LightDiffuseVeryLow],
+                _ => &[Dx9Layer::LightDiffuse],
+            },
         }
     }
 }
@@ -311,6 +325,9 @@ impl H2LevelResolver {
         for &layer in level_use.layers() {
             let implementation = match layer {
                 Dx9Layer::Lightmap | Dx9Layer::ObjectLightmap => mode.implementation(),
+                // A sphere light's diffuse implementation (the light layers
+                // are only in `H2LevelUse::Light`'s lists).
+                Dx9Layer::LightDiffuse | Dx9Layer::LightDiffuseHigh | Dx9Layer::LightDiffuseLow | Dx9Layer::LightDiffuseVeryLow => layer.implementation(),
                 _ => 0,
             };
             let reader = &self.reader;
@@ -577,6 +594,13 @@ mod tests {
         assert!(H2LevelUse::Structure.layers().contains(&Dx9Layer::Lightmap) && !H2LevelUse::Structure.layers().contains(&Dx9Layer::ObjectLightmap));
         assert!(H2LevelUse::Object.layers().contains(&Dx9Layer::ObjectLightmap));
         assert_eq!(H2LevelUse::Sky.layers(), [Dx9Layer::Transparent]);
+        // The light uses list their contrast's diffuse layer alone; the
+        // control: no other use lists a light layer (the GL dump's lists
+        // stay as they were).
+        assert_eq!(H2LevelUse::Light { contrast: 0 }.layers(), [Dx9Layer::LightDiffuse]);
+        assert_eq!(H2LevelUse::Light { contrast: 3 }.layers(), [Dx9Layer::LightDiffuseVeryLow]);
+        let light_layer = |l: &Dx9Layer| matches!(l, Dx9Layer::LightDiffuse | Dx9Layer::LightDiffuseHigh | Dx9Layer::LightDiffuseLow | Dx9Layer::LightDiffuseVeryLow | Dx9Layer::LightSpecular);
+        assert!(![H2LevelUse::Structure, H2LevelUse::Object, H2LevelUse::Sky].iter().any(|u| u.layers().iter().any(light_layer)));
         assert!(is_object_lighting_extern("LIGHTMAP object direct color") && !is_object_lighting_extern("LIGHTMAP"));
     }
 
@@ -615,5 +639,20 @@ mod tests {
             assert!(fallback.passes.iter().filter(|p| p.layer == Dx9Layer::Lightmap).all(|p| p.pass.vertex_source.is_none() && p.lightmap_slot.is_none()));
         }
         assert!(checked > 0, "no shader of {alternatives:?} had a lightmap layer");
+        // W9d: the light use resolves the diffuse layer at a sphere's
+        // implementation, binding `LIGHT falloff`; the control: the
+        // structure use resolves no light layer.
+        let mut lit = 0;
+        for shader in alternatives {
+            let light = resolver.shader(shader, H2LevelUse::Light { contrast: 0 }, H2LightmapMode::Default);
+            eprintln!("NOTE {shader} light: {} passes, notes {:?}", light.passes.len(), light.notes);
+            assert!(light.passes.iter().all(|p| p.layer == Dx9Layer::LightDiffuse));
+            if light.passes.iter().any(|p| p.extern_textures.iter().any(|(_, name)| name == "LIGHT falloff")) {
+                lit += 1;
+            }
+            let structure = resolver.shader(shader, H2LevelUse::Structure, H2LightmapMode::PerPixel);
+            assert!(!structure.passes.iter().any(|p| p.layer == Dx9Layer::LightDiffuse));
+        }
+        assert!(lit > 0, "no shader of {alternatives:?} had a diffuse light pass binding LIGHT falloff");
     }
 }
