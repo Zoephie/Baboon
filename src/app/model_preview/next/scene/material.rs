@@ -184,6 +184,14 @@ pub trait MaterialPasses: Send + Sync {
         self.uniforms(entry)
     }
 
+    /// The blend constant `entry`'s draws blend with
+    /// (`BlendFactor::Constant`, e.g. a decal's `to_constant` alpha); `None`
+    /// takes the stage's ([`StageDesc::blend_constant`](crate::app::model_preview::next::stages::StageDesc::blend_constant)).
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        let _ = entry;
+        None
+    }
+
     /// The layer its transparent parts sort in.
     fn sort_layer(&self) -> SortLayer {
         SortLayer::NORMAL

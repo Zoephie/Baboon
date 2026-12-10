@@ -26,7 +26,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{ALBEDO, ALBEDO_TARGET, Halo3Material, Halo3ObjectValues, LIT, NORMAL_TARGET, SKINNED_STRIDE, skinned_layout};
+use super::materials::{ALBEDO, Halo3Material, Halo3ObjectValues, LIT, SKINNED_STRIDE, skinned_layout};
+use super::objects::{Halo3ObjectLight, Halo3ObjectModel};
 use super::shaders::Halo3Shaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
@@ -34,16 +35,14 @@ use crate::app::model_preview::frame::ModelGpuFrame;
 use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
 use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, plain_frame_values, view_projection};
 use crate::app::model_preview::load::TagReader;
-use crate::app::model_preview::next::cache::ResourceCaches;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
-use crate::app::model_preview::next::cache::textures::TextureKey;
 use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
-use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Gpu, PassState, ShaderId};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::Aabb;
 use crate::app::model_preview::next::scene::{
     DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart,
-    PartKind, PickId, Scene, SortPoint, VisibleSet,
+    PartKind, PickId, RegionMask, Scene, SortPoint, VisibleSet,
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetDesc, TargetSet};
@@ -52,11 +51,9 @@ use blam_tags::render_method::RenderMethod;
 
 /// The albedo target: `Gen3Targets`' `RGBA16F`.
 pub const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The normal target. The GL preview's is `RGBA16F` too, but the executor
-/// keys a frame's own targets by format and size (`FrameBuffers::target`),
-/// so two of one format would be one texture; 32-bit float keeps every value
-/// the 16-bit target would (see the B-5 notes).
-pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// The normal target: `RGBA16F` too (the executor keeps each frame target
+/// its own texture, whatever their formats).
+pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The node slots Halo 3's `Nodes` holds when no pass of the object reads
 /// them: `float4 Nodes[70][3]`.
@@ -195,6 +192,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 stencil_reference: 0,
                 depth_read_only: false,
                 view: None,
+                blend_constant: None,
             },
             StageDesc {
                 name: "static lighting",
@@ -208,6 +206,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 stencil_reference: 0,
                 depth_read_only: false,
                 view: None,
+                blend_constant: None,
             },
             StageDesc {
                 name: "transparents",
@@ -221,6 +220,7 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 stencil_reference: 0,
                 depth_read_only: false,
                 view: None,
+                blend_constant: None,
             },
             StageDesc {
                 name: "composite",
@@ -234,23 +234,10 @@ pub fn halo3_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
                 stencil_reference: 0,
                 depth_read_only: false,
                 view: None,
+                blend_constant: None,
             },
         ],
         shaders: Vec::new(),
-    }
-}
-
-/// The frame's albedo and normal targets into the texture cache under the
-/// keys the lit passes' `albedo_texture` and `normal_texture` name, pinned
-/// and outside the budget: the same textures the executor renders the
-/// albedo stage into (`FrameBuffers::target`, by format and the scene
-/// targets' `size`). Call before each `run_frame` of the object frame.
-pub fn bind_frame_targets(gpu: &Gpu, caches: &mut ResourceCaches, size: [u32; 2]) {
-    for (name, format) in [(ALBEDO_TARGET, ALBEDO_FORMAT), (NORMAL_TARGET, NORMAL_FORMAT)] {
-        let target = caches.meshes.frame.target(gpu, format, size);
-        let key = TextureKey::new(name, 0);
-        caches.textures.store.insert(key.clone(), target, 0);
-        caches.textures.store.pin(&key);
     }
 }
 
@@ -416,7 +403,7 @@ impl Halo3ObjectScene {
         VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
     }
 
-    /// Every material's uniforms and maps for `frame` drawn at `size`, as
+    /// Every material's values for `frame` drawn at `size`, as
     /// the GL preview's `draw_pass` resolves them: the camera's matrices, the
     /// pose, the owner's change colours and function values, the engine's
     /// globals (`plain_frame_values`), and `bound_sphere` from the preview's
@@ -445,9 +432,155 @@ impl Halo3ObjectScene {
                 bound_sphere: [center[0], center[1], center[2], radius],
                 time: frame.time,
                 owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
+                functions: frame.function_values_of(*index).cloned(),
             };
-            material.bake(&values, frame.function_values_of(*index));
+            material.set_object(values);
         }
+    }
+}
+
+/// A placement's node frame when its meshes are object space: identity.
+const IDENTITY_FRAME: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
+/// B-7's `ObjectMeshes` for Halo 3: a placed object's render model loaded as
+/// the object preview loads it (`load_model_preview`, the GL preview's
+/// material resolve), the parts of the regions and permutations its mask
+/// draws made one skinned mesh in object space (node frame identity: the
+/// placement reaches the vertex stage as every node's frame), drawn with
+/// [`Halo3Material`]s shared by every object of one render method, each
+/// draw lit by its instance's probe. Call it from
+/// `halo3_place_object_meshes(scene, objects, &mut |scene, model, regions|
+/// meshes.build(scene, model, regions))`.
+pub struct Halo3ObjectMeshes<'a> {
+    source: &'a TagSource,
+    shaders: &'a mut Halo3Shaders,
+    depth: DepthConvention,
+    lights: Option<Arc<[Halo3ObjectLight]>>,
+    names: Option<std::rc::Rc<crate::core::format::TagNameIndex>>,
+    /// Each render method built, by path: its scene material and whether it
+    /// blends, or `None` where it did not build.
+    materials: HashMap<String, Option<(MaterialId, bool)>>,
+    /// What was left out, and why.
+    pub notes: Vec<String>,
+}
+
+impl<'a> Halo3ObjectMeshes<'a> {
+    /// A builder reading `source` (a loose kit), translating through
+    /// `shaders` for `depth` (a level view: `Direct`), its materials lit by
+    /// `lights` (B-7's `Halo3LevelObjects::lights`, by probe index).
+    pub fn new(source: &'a TagSource, shaders: &'a mut Halo3Shaders, depth: DepthConvention, lights: Option<Arc<[Halo3ObjectLight]>>) -> Self {
+        Self { source, shaders, depth, lights, names: None, materials: HashMap::new(), notes: Vec::new() }
+    }
+
+    /// `model` under `regions` into `scene`: its mesh and any material not
+    /// yet built; the mesh with its node frame (none when nothing draws).
+    pub fn build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Vec<(MeshId, [f32; 12])> {
+        match self.try_build(scene, model, regions) {
+            Ok(meshes) => meshes,
+            Err(why) => {
+                self.notes.push(format!("{}: {why}", model.render_model));
+                Vec::new()
+            }
+        }
+    }
+
+    fn try_build(&mut self, scene: &mut Scene, model: &Halo3ObjectModel, regions: &RegionMask) -> Result<Vec<(MeshId, [f32; 12])>, String> {
+        use crate::core::format::TagNameIndexExt as _;
+        let root = self.source.loose_root().ok_or("only a loose kit's objects are read")?;
+        if self.names.is_none() {
+            let definitions = self.source.definitions_root().ok_or("the source names no definitions")?;
+            let names = crate::core::format::TagNameIndex::load_game(definitions, crate::core::game::GameId::Halo3).map_err(|error| error.to_string())?;
+            self.names = Some(std::rc::Rc::new(names));
+        }
+        let names = self.names.clone().expect("loaded above");
+        let path = &model.render_model;
+        let tag = crate::app::export::load_referenced_tag_from_source(self.source, path, "render_model", *b"mode").map_err(|error| error.to_string())?;
+        let key = format!("{path}.render_model");
+        let entry = crate::core::source::TagEntry {
+            display_path: key.clone(),
+            group_tag: u32::from_be_bytes(*b"mode"),
+            group_name: Some(crate::core::source::intern_group_name("render_model")),
+            location: crate::core::source::TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
+            key,
+        };
+        let settings = crate::app::model_preview::load::PreviewLoadSettings { game_shaders: true, ..Default::default() };
+        let data = crate::app::model_preview::load::load_model_preview(&tag, &entry, &names, Some(self.source), &settings)?;
+        let preview = &data.preview;
+        let textures = crate::app::model_preview::materials::resolve_model_textures(self.source, None, &preview.materials, true);
+        let reader = TagReader::new(self.source);
+        // The batches the mask draws: a region at its chosen permutation (the
+        // first where the mask says nothing of it), none where it says none.
+        let drawn = |region: &str, permutation: &str| {
+            let Some(at) = model.regions.iter().position(|(name, _)| name.eq_ignore_ascii_case(region)) else {
+                return false;
+            };
+            let chosen = match regions.permutations.get(at) {
+                Some(Some(index)) => usize::from(*index),
+                Some(None) => return false,
+                None => 0,
+            };
+            model.regions[at].1.get(chosen).is_some_and(|name| name.eq_ignore_ascii_case(permutation))
+        };
+        let mut parts = Vec::new();
+        for batch in &preview.batches {
+            if !matches!(batch.layer, crate::app::model_preview::data::ModelPreviewLayer::Render) || !drawn(&batch.region_name, &batch.permutation_name) {
+                continue;
+            }
+            let index = usize::from(batch.material_index);
+            let Some(material) = preview.materials.get(index) else { continue };
+            let known = self.materials.get(&material.shader_path).copied();
+            let built = match known {
+                Some(known) => known,
+                None => {
+                    let gen3 = textures.get(index).and_then(|resolved| resolved.gen3.clone());
+                    let (shaders, depth) = (&mut *self.shaders, self.depth);
+                    let made = gen3
+                        .ok_or_else(|| "no Halo 3 shader".to_owned())
+                        .and_then(|gen3| read_method(&reader, material).and_then(|method| Halo3Material::new(shaders, &method, gen3, depth, false)));
+                    let built = match made {
+                        Ok(made) => {
+                            if let Some(lights) = &self.lights {
+                                made.set_lights(Arc::clone(lights));
+                            }
+                            let blended = made.blended();
+                            scene.materials.push(MaterialEntry { passes: Arc::new(made) });
+                            Some((MaterialId(scene.materials.len() as u32 - 1), blended))
+                        }
+                        Err(why) => {
+                            self.notes.push(format!("{}: {why}", material.shader_path));
+                            None
+                        }
+                    };
+                    self.materials.insert(material.shader_path.clone(), built);
+                    built
+                }
+            };
+            let Some((id, blended)) = built else { continue };
+            parts.push(MeshPart {
+                index_start: batch.index_start,
+                index_count: batch.index_count,
+                material: id,
+                kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
+                sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+            });
+        }
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Halo 3's `Nodes[70]`: the last slot is the spare.
+        let vertices = skinned_vertices(&preview.vertices, DEFAULT_NODE_SLOTS - 1)?;
+        let bounds = Aabb { min: preview.bounds_min, max: preview.bounds_max };
+        scene.meshes.push(MeshEntry {
+            desc: MeshDesc {
+                layout: skinned_layout(),
+                vertices: Arc::from(vertices),
+                indices: Arc::from(preview.indices.as_slice()),
+                parts,
+                streams: Vec::new(),
+                bounds,
+            },
+        });
+        Ok(vec![(MeshId(scene.meshes.len() as u32 - 1), IDENTITY_FRAME)])
     }
 }
 
@@ -456,7 +589,7 @@ mod tests {
     use super::*;
 
     /// The frame is the GL pipeline's order, its albedo stage writes both
-    /// targets of distinct formats (so the executor makes two textures), and
+    /// targets (`RGBA16F`, as the GL preview's), and
     /// the composite reads the accumulation onto the LDR target cleared to
     /// the background.
     #[test]
@@ -464,7 +597,8 @@ mod tests {
         let frame = halo3_object_frame(ShaderId(7), [0.1, 0.2, 0.3]);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
         assert_eq!(names, ["albedo", "static lighting", "transparents", "composite"]);
-        assert_ne!(frame.targets[0].format, frame.targets[1].format, "the executor keys frame targets by format");
+        assert_eq!((frame.targets[0].format, frame.targets[1].format), (ALBEDO_FORMAT, NORMAL_FORMAT));
+        assert_eq!(NORMAL_FORMAT, wgpu::TextureFormat::Rgba16Float, "the GL preview's RGBA16F");
         assert_eq!(frame.stages[0].entry, ALBEDO);
         assert_eq!(frame.stages[1].entry, LIT);
         assert_eq!(frame.stages[2].order, DrawOrder::BackToFront);
@@ -494,6 +628,61 @@ mod tests {
         let StageSource::Wgsl(text) = &stage.source else { panic!("a WGSL stage") };
         assert!(text.contains("fn fs_halo3_composite") && !text.contains("inf") && !text.contains("NaN"));
         assert_eq!(literal(0.1), "0.1");
+    }
+
+    /// B-7's builder on the kit: the Chief's render model under an empty
+    /// mask (each region at its first permutation) makes one mesh with
+    /// parts and materials; built again it adds a mesh but no material (one
+    /// material per render method); a mask that draws no region adds nothing.
+    #[test]
+    fn object_meshes_build_once_per_render_method() {
+        use crate::app::model_preview::harness::kit::kit_source;
+        let Some(source) = kit_source(crate::core::game::GameId::Halo3) else {
+            eprintln!("object_meshes_build_once_per_render_method: kit skipped");
+            return;
+        };
+        let mut shaders = Halo3Shaders::new(&source);
+        let mut meshes = Halo3ObjectMeshes::new(&source, &mut shaders, DepthConvention::Direct, None);
+        let model = Halo3ObjectModel {
+            render_model: "objects\\characters\\masterchief\\masterchief".to_owned(),
+            lod_render_model: None,
+            regions: Vec::new(),
+            markers: Vec::new(),
+        };
+        let mut scene = Scene::default();
+        // No region list: no region is known, so nothing draws.
+        assert!(meshes.build(&mut scene, &model, &RegionMask::default()).is_empty());
+        // The regions as the preview names them, each at its first permutation.
+        let preview_regions = {
+            let tag = crate::app::export::load_referenced_tag_from_source(&source, &model.render_model, "render_model", *b"mode").expect("the Chief reads");
+            let regions = crate::app::model_preview::common::fields::elements(tag.root(), "regions");
+            regions
+                .into_iter()
+                .map(|region| {
+                    let name = region.read_string_id("name").unwrap_or_default();
+                    let permutations = crate::app::model_preview::common::fields::elements(region, "permutations")
+                        .into_iter()
+                        .map(|permutation| permutation.read_string_id("name").unwrap_or_default())
+                        .collect();
+                    (name, permutations)
+                })
+                .collect::<Vec<(String, Vec<String>)>>()
+        };
+        let model = Halo3ObjectModel { regions: preview_regions, ..model };
+        let first = meshes.build(&mut scene, &model, &RegionMask::default());
+        for note in &meshes.notes {
+            eprintln!("NOTE {note}");
+        }
+        assert_eq!(first.len(), 1, "one mesh");
+        assert_eq!(first[0].1, IDENTITY_FRAME);
+        let parts = scene.meshes[0].desc.parts.len();
+        let materials = scene.materials.len();
+        eprintln!("NOTE masterchief: {parts} parts, {materials} materials");
+        assert!(parts > 0 && materials > 0);
+        let again = meshes.build(&mut scene, &model, &RegionMask::default());
+        assert_eq!((again.len(), scene.meshes.len(), scene.materials.len()), (1, 2, materials), "materials are shared");
+        let none = RegionMask { permutations: vec![None; model.regions.len()] };
+        assert!(meshes.build(&mut scene, &model, &none).is_empty(), "a mask drawing no region draws nothing");
     }
 
     fn vertex(indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
@@ -543,9 +732,9 @@ mod gate {
     use super::*;
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
-    use crate::app::model_preview::next::cache::Budget;
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::camera::View;
-    use crate::app::model_preview::next::gpu::SceneTargets;
+    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
     use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -576,7 +765,6 @@ mod gate {
         let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
         let mut last = None;
         for _ in 0..8 {
-            bind_frame_targets(gpu, caches, targets.size);
             let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
             // Settled only once a frame drew with nothing waiting: a frame
             // whose pipelines finished just after it skipped those draws.

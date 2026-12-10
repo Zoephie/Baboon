@@ -29,10 +29,10 @@
 //! cull distance is the group's fade. Groups past [`DECORATOR_BYTES_LIMIT`]
 //! are left out and counted.
 //!
-//! The decorator stencil write needs the stage's stencil reference 32,
-//! which the executor does not set yet (notes-b8-h3-layers.md); decals test
-//! "bit 32 clear" against reference 0, so with reference 0 decorators only
-//! fail to mask decals.
+//! The decorator stage sets the stencil reference 32 its passes replace
+//! with; the decal stages keep reference 0 and test "bit 32 clear"
+//! (`decals.rs`). Each group's block is written per draw from the draw's
+//! view (`transparents::ExplicitMaterial`).
 
 use std::sync::Arc;
 
@@ -40,7 +40,6 @@ use blam_sim::decorators::decorator_bake::{BspDecorators, DecoratorBakeInputs, D
 use blam_sim::tag_files::{TagProvider, TagRef};
 use blam_tags::render_model::{DecoratorSubpartGeometry, extract_decorator_subparts};
 
-use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::gpu::pipeline::{CullKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
@@ -53,6 +52,7 @@ use crate::app::model_preview::next::scene::{
 };
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind};
 
+use super::level_frame::Halo3LevelState;
 use super::shaders::{Halo3Decorator, Halo3Explicit, Halo3Shaders};
 use super::transparents::{ExplicitMaterial, FrameSlot, Layer, LayerMaterials, LayerOutput, LayerStage, LayerTargets, attribute, pick_kind, push_f32s};
 
@@ -201,37 +201,25 @@ pub fn decorator_stage(targets: &LayerTargets) -> LayerStage {
             entry: DECORATOR_ENTRY,
             order: DrawOrder::StateSorted,
             state_override: None,
-            stencil_reference: 0,
+            // Stencil mode `decorators` replaces with 32 (2-h3 §5.4).
+            stencil_reference: 32,
             depth_read_only: false,
             view: None,
+            blend_constant: None,
         },
     }
 }
 
-/// The decorators in a scene: each group's material (to update per frame)
-/// with its set's fades, and one material per set holding the stages.
+/// What [`halo3_decorators`] added: its output and one material per set
+/// drawn (each group's material shares its pass and stages).
 pub struct DecoratorLayer {
     pub output: LayerOutput,
-    pub groups: Vec<(Arc<ExplicitMaterial>, f32, f32)>,
-    /// One per set drawn, for [`ExplicitMaterial::register`].
     pub templates: Vec<Arc<ExplicitMaterial>>,
 }
 
-impl DecoratorLayer {
-    /// Each frame: the LOD constants at the view's size, and the frame's own
-    /// values (`View_Projection`, `Camera_Position`, `g_exposure`, wind,
-    /// atmosphere) on every group.
-    pub fn frame(&self, view: &View, values: &[(&str, &[f32])]) {
-        for (material, start, end) in &self.groups {
-            let lod = lod_constants(*start, *end, view.size);
-            material.set_values(&[("LOD_constants", &lod)]);
-            material.set_values(values);
-        }
-    }
-}
-
-/// [`halo3_decorators`] as a layer for the level frame, with the handles
-/// it updates each frame ([`DecoratorLayer::frame`]).
+/// [`halo3_decorators`] as a layer for the level frame. Every group's
+/// material writes its block per draw (the view's globals from `level`, its
+/// LOD constants at the draw's view size), so nothing is pushed per frame.
 #[allow(clippy::too_many_arguments)]
 pub fn halo3_decorators_layer(
     groups: &DecoratorGroups,
@@ -240,13 +228,13 @@ pub fn halo3_decorators_layer(
     shaders: &mut Halo3Shaders,
     materials: &mut dyn LayerMaterials,
     targets: &LayerTargets,
+    level: Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
-) -> (Layer, DecoratorLayer) {
+) -> Layer {
     let mut scene = Scene::default();
-    let mut decorators = halo3_decorators(&mut scene, groups, inputs, models, shaders, materials, targets, sun);
-    let output = std::mem::take(&mut decorators.output);
+    let decorators = halo3_decorators(&mut scene, groups, inputs, models, shaders, materials, targets, level, sun);
     let stages = decorators.templates.iter().flat_map(|t| t.stages.iter().cloned()).collect();
-    (Layer::from_output("halo3 decorators", scene, output, stages), decorators)
+    Layer::from_output("halo3 decorators", scene, decorators.output, stages)
 }
 
 /// Add every active BSP's decorator groups to `scene`. `sun` gives a
@@ -260,9 +248,10 @@ pub fn halo3_decorators(
     shaders: &mut Halo3Shaders,
     materials: &mut dyn LayerMaterials,
     targets: &LayerTargets,
+    level: Option<Arc<Halo3LevelState>>,
     sun: &dyn Fn(u8, u16) -> Option<([f32; 3], [f32; 3])>,
 ) -> DecoratorLayer {
-    let mut layer = DecoratorLayer { output: LayerOutput::default(), groups: Vec::new(), templates: Vec::new() };
+    let mut layer = DecoratorLayer { output: LayerOutput::default(), templates: Vec::new() };
     let layout = decorator_layout();
     let layout_id = layout.id();
     // Per scenario set: its template material (or why there is none).
@@ -293,6 +282,7 @@ pub fn halo3_decorators(
                                     found.unwrap_or_else(|| super::transparents::missing_texture(name))
                                 })
                                 .collect();
+                            material.globals.clone_from(&level);
                             let material = Arc::new(material);
                             layer.templates.push(material.clone());
                             Some(material)
@@ -312,7 +302,9 @@ pub fn halo3_decorators(
                     over_budget += 1;
                     continue;
                 }
-                let material = Arc::new(ExplicitMaterial::new(template.pass.clone(), DECORATOR_ENTRY, template.textures.clone(), SortLayer::NORMAL));
+                let mut material = ExplicitMaterial::sharing(&template);
+                material.lod = Some((definition.start_fade, definition.end_fade));
+                let material = Arc::new(material);
                 let n = model.geometry.subpart_indices.first().map_or(0, Vec::len) as f32;
                 let [ox, oy, oz] = group.bounds_min;
                 let [sx, sy, sz] = group.bounds_scale;
@@ -321,7 +313,6 @@ pub fn halo3_decorators(
                     ("instance_compression_offset", &[ox, oy, oz, 0.0]),
                     ("instance_compression_scale", &[sx, sy, sz, 0.0]),
                     ("instance_data", &[n, 0.0, 0.0, 0.0]),
-                    ("LOD_constants", &lod_constants(definition.start_fade, definition.end_fade, [1280, 720])),
                     ("translucency", &model.translucency),
                     ("wave_flow", &model.wave),
                     ("contrast", &[model.contrast[0], model.contrast[1], 0.0]),
@@ -331,10 +322,12 @@ pub fn halo3_decorators(
                     ("vertex_compression_offset", &[0.0; 4]),
                     ("texture_compression", &[1.0, 1.0, 0.0, 0.0]),
                     ("v_simple_light_count", &[0.0, 0.0, 5.0, 0.0]),
+                    // No wind tag is read: no bend (`wind_data2.w`, the
+                    // time, is the draw's).
+                    ("wind_data", &[0.0, 0.0, 1.0, 0.0]),
                 ]);
                 let material_id = MaterialId(scene.materials.len() as u32);
                 scene.materials.push(MaterialEntry { passes: material.clone() });
-                layer.groups.push((material, definition.start_fade, definition.end_fade));
                 let count = (bytes.len() / DECORATOR_VERTEX_BYTES as usize) as u32;
                 layer.output.bytes += bytes.len() as u64 + u64::from(count) * 4;
                 let c = group.center;

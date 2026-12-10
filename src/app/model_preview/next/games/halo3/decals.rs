@@ -29,8 +29,20 @@
 //!   `end ≥ start + 0.0001` at cache build) is [`DistanceFade::Linear`],
 //!   measured from the decal mesh's centre. A decal faded to 0 is not drawn.
 //!
-//! Not drawn as the engine does: the bump-modulating second draw into the
-//! normal target, the specular multiplier's constant blend factor, the
+//! - **Bump** (`c_decal::render`, Ares `decals.cpp:3244-3343`): a
+//!   bump-modulating post-albedo decal draws twice: first with the normal
+//!   target's writes off, then with the albedo target's off, the normal
+//!   target's all, blended `alpha_blend`. The second draws are a stage of
+//!   their own after the first ([`DECAL_BUMP`]), so where two bump decals
+//!   overlap the engine's per-decal interleave is not kept.
+//! - **Specular**: a specular-modulating albedo draw writes the albedo
+//!   target's alpha too, with the separate alpha blend `to_constant`
+//!   (`rasterizer_states.cpp:609`: `BLEND_FACTOR`, `INV_SRC_ALPHA`, add) and
+//!   the blend factor `real_alpha_to_pixel32(specular multiplier)`
+//!   ([`LayerMaterial::blend_constant`]; the executor sets no blend constant
+//!   yet, so wgpu's 0 is used until it does).
+//!
+//! Not drawn as the engine does: the
 //! constant depth bias (−0.000005 of the D3D9 range: no float-depth
 //! equivalent), the per-decal `fade` constant (the material's, 1) and a
 //! sprite chosen per decal (the material's is the definition's).
@@ -41,7 +53,7 @@ use std::sync::Arc;
 use blam_sim::structures::structure_runtime_decals::{DecalMesh, DecalPass, DecalSystemDefinition, RuntimeDecalInputs};
 
 use crate::app::model_preview::gen3::shaders::Gen3Blend;
-use crate::app::model_preview::next::gpu::pipeline::{CullKey, DepthBiasKey, StencilKey};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey, StencilKey};
 use crate::app::model_preview::next::gpu::PassState;
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::instance::DistanceFade;
@@ -55,12 +67,13 @@ use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Selec
 use super::materials::{LIT, pass_state};
 use super::shaders::Halo3Vertex;
 use super::transparents::{
-    DECAL_LIT, FrameSlot, Layer, LayerMaterial, LayerMaterials, LayerOutput, LayerStage, LayerTargets, MethodRef, attribute, pick_kind,
+    DECAL_BUMP, DECAL_LIT, FrameSlot, Layer, LayerMaterial, LayerMaterials, LayerOutput, LayerStage, LayerTargets, MethodRef, attribute, pick_kind,
     push_f32s,
 };
 
-/// The stage entries of the two passes.
+/// The stage entries of the two passes, and of the bump decals' second draw.
 pub const DECAL_ALBEDO_ENTRY: EntryName = EntryName("halo3_decal_post_albedo");
+pub const DECAL_BUMP_ENTRY: EntryName = EntryName("halo3_decal_bump");
 pub const DECAL_LIT_ENTRY: EntryName = EntryName("halo3_decal_post_lighting");
 
 /// The render-method entry a decal draws (`decal_fx` `default_vs/ps`).
@@ -130,32 +143,68 @@ pub fn decal_blend(options: &[(String, String)]) -> Gen3Blend {
     HALO3_BLENDS[blam_tags::render_method::BlendDialect::Halo3.mode_index(name)]
 }
 
-/// The state a decal draws in (module doc).
-pub fn decal_state(blend: Gen3Blend, pass: DecalPass, specular_modulate: bool) -> PassState {
-    // The method's blend as an object's blended pass takes it.
-    let blended = pass_state(LIT, if blend == Gen3Blend::Opaque { Gen3Blend::AlphaBlend } else { blend }, true);
-    let blend_keys = if blend == Gen3Blend::Opaque { PassState::default().blend } else { blended.blend };
-    let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
-    let all = wgpu::ColorWrites::ALL.bits() as u8;
-    let write_mask = match pass {
-        DecalPass::PostAlbedo => [if specular_modulate { all } else { rgb }, 0, 0, 0],
-        DecalPass::PostStaticLighting => [rgb; 4],
-    };
+fn decal_stencil() -> StencilKey {
     let face = wgpu::StencilFaceState {
         compare: wgpu::CompareFunction::Equal,
         fail_op: wgpu::StencilOperation::Keep,
         depth_fail_op: wgpu::StencilOperation::Keep,
         pass_op: wgpu::StencilOperation::Keep,
     };
+    StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 32, write_mask: 0 })
+}
+
+/// The `decals` z-mode, stencil mode and cull, with `blend` and `write_mask`.
+fn decal_base(blend: [BlendKey; 4], write_mask: [u8; 4]) -> PassState {
     PassState {
-        blend: blend_keys,
+        blend,
         depth_write: false,
-        stencil: StencilKey::new(&wgpu::StencilState { front: face, back: face, read_mask: 32, write_mask: 0 }),
+        stencil: decal_stencil(),
         cull: CullKey::NONE,
         bias: DepthBiasKey::new(0, 0.5),
         write_mask,
         ..PassState::default()
     }
+}
+
+/// `_separate_alpha_blend_to_constant`: alpha `src·K + dst·(1 − src.a)`.
+const TO_CONSTANT: wgpu::BlendComponent = wgpu::BlendComponent {
+    src_factor: wgpu::BlendFactor::Constant,
+    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+    operation: wgpu::BlendOperation::Add,
+};
+
+/// The state a decal's (first) draw is in (module doc).
+pub fn decal_state(blend: Gen3Blend, pass: DecalPass, specular_modulate: bool) -> PassState {
+    // The method's blend as an object's blended pass takes it.
+    let blended = pass_state(LIT, if blend == Gen3Blend::Opaque { Gen3Blend::AlphaBlend } else { blend }, true);
+    let mut blend_keys = if blend == Gen3Blend::Opaque { PassState::default().blend } else { blended.blend };
+    let rgb = wgpu::ColorWrites::COLOR.bits() as u8;
+    let all = wgpu::ColorWrites::ALL.bits() as u8;
+    let specular = specular_modulate && pass == DecalPass::PostAlbedo;
+    if specular {
+        let color = blend_keys[0].state().map_or(wgpu::BlendComponent::REPLACE, |state| state.color);
+        blend_keys[0] = BlendKey::new(Some(wgpu::BlendState { color, alpha: TO_CONSTANT }));
+    }
+    let write_mask = match pass {
+        DecalPass::PostAlbedo => [if specular { all } else { rgb }, 0, 0, 0],
+        DecalPass::PostStaticLighting => [rgb; 4],
+    };
+    decal_base(blend_keys, write_mask)
+}
+
+/// A bump-modulating decal's second draw: the normal target only, every
+/// channel, `alpha_blend`.
+pub fn decal_bump_state() -> PassState {
+    // `_alpha_blend_alpha_blend`, as an object's blended pass takes it.
+    let alpha = pass_state(LIT, Gen3Blend::AlphaBlend, true).blend[0];
+    decal_base([BlendKey::NONE, alpha, BlendKey::NONE, BlendKey::NONE], [0, wgpu::ColorWrites::ALL.bits() as u8, 0, 0])
+}
+
+/// `real_alpha_to_pixel32(multiplier)` as the blend constant: the
+/// multiplier through a byte.
+pub fn specular_blend_constant(multiplier: f32) -> [f64; 4] {
+    let k = f64::from((multiplier.clamp(0.0, 1.0) * 255.0).round()) / 255.0;
+    [k; 4]
 }
 
 /// A system's distance fade as a scene fade: `(0, 0)` is already E-G's
@@ -166,8 +215,9 @@ pub fn decal_fade(system: &DecalSystemDefinition) -> FadeRange {
     FadeRange { distance: Some(DistanceFade::Linear { begin: start, disappear: end }), ..FadeRange::default() }
 }
 
-/// The two decal stages: post-albedo decals into the albedo target, and
-/// post-lighting decals into the lit targets.
+/// The decal stages: post-albedo decals into the albedo targets, the bump
+/// decals' second draw into them, and post-lighting decals into the lit
+/// targets.
 pub fn decal_stages(targets: &LayerTargets) -> Vec<LayerStage> {
     let stage = |name: &'static str, tags: DrawableTags, entry: EntryName, color: &[TargetRef]| StageDesc {
         name,
@@ -182,9 +232,11 @@ pub fn decal_stages(targets: &LayerTargets) -> Vec<LayerStage> {
         stencil_reference: 0,
         depth_read_only: false,
         view: None,
+        blend_constant: None,
     };
     vec![
         LayerStage { slot: FrameSlot::AlbedoDecals, stage: stage("halo3 decals post albedo", DrawableTags::DECAL, DECAL_ALBEDO_ENTRY, targets.albedo.as_slice()) },
+        LayerStage { slot: FrameSlot::AlbedoDecals, stage: stage("halo3 decals bump", DECAL_BUMP, DECAL_BUMP_ENTRY, targets.albedo.as_slice()) },
         LayerStage { slot: FrameSlot::StaticLightingDecals, stage: stage("halo3 decals post lighting", DECAL_LIT, DECAL_LIT_ENTRY, targets.lit.as_slice()) },
     ]
 }
@@ -251,8 +303,17 @@ pub fn halo3_decals(
                 DecalPass::PostStaticLighting => DECAL_LIT_ENTRY,
             };
             let state = decal_state(decal_blend(&definition.options), definition.pass, definition.specular_modulate);
+            let mut passes = LayerMaterial::new(inner, layout_id, entry, state, inner_entry);
+            if definition.pass == DecalPass::PostAlbedo {
+                if definition.bump_modulate {
+                    passes.entries.push((DECAL_BUMP_ENTRY, decal_bump_state()));
+                }
+                if definition.specular_modulate {
+                    passes.blend_constant = Some(specular_blend_constant(definition.specular_multiplier));
+                }
+            }
             let id = MaterialId(scene.materials.len() as u32);
-            scene.materials.push(MaterialEntry { passes: Arc::new(LayerMaterial { inner, layout: layout_id, state, entry, inner_entry }) });
+            scene.materials.push(MaterialEntry { passes: Arc::new(passes) });
             Some(id)
         });
         let Some(material) = material else {
@@ -275,6 +336,7 @@ pub fn halo3_decals(
             },
         });
         let tags = match definition.pass {
+            DecalPass::PostAlbedo if definition.bump_modulate => DrawableTags::DECAL.union(DECAL_BUMP),
             DecalPass::PostAlbedo => DrawableTags::DECAL,
             DecalPass::PostStaticLighting => DECAL_LIT,
         };
@@ -354,6 +416,21 @@ mod tests {
         let stencil = albedo.stencil.state();
         assert_eq!((stencil.read_mask, stencil.write_mask, stencil.front.compare), (32, 0, wgpu::CompareFunction::Equal));
         assert!(albedo.bias.state().slope_scale > 0.0, "toward the camera under reversed depth");
+        // Specular: the alpha goes to the blend factor, the colour keeps the
+        // method's blend (replace for opaque); a lit decal has no such draw.
+        let specular = decal_state(Gen3Blend::Multiply, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
+        assert_eq!(specular.alpha, TO_CONSTANT);
+        assert_eq!(Some(specular.color), albedo.blend[0].state().map(|b| b.color));
+        let opaque = decal_state(Gen3Blend::Opaque, DecalPass::PostAlbedo, true).blend[0].state().expect("blended");
+        assert_eq!((opaque.color, opaque.alpha), (wgpu::BlendComponent::REPLACE, TO_CONSTANT));
+        assert_eq!(decal_state(Gen3Blend::Opaque, DecalPass::PostAlbedo, false).blend[0], BlendKey::NONE);
+        assert_eq!(decal_state(Gen3Blend::Opaque, DecalPass::PostStaticLighting, true).blend[0], BlendKey::NONE);
+        assert_eq!(specular_blend_constant(0.5), [128.0 / 255.0; 4]);
+        // Bump: the normal target only, alpha blended.
+        let bump = decal_bump_state();
+        assert_eq!(bump.write_mask, [0, wgpu::ColorWrites::ALL.bits() as u8, 0, 0]);
+        assert_eq!(bump.blend[1].state().map(|b| b.color.src_factor), Some(wgpu::BlendFactor::SrcAlpha));
+        assert_eq!(bump.stencil, albedo.stencil);
     }
 
     #[test]
@@ -460,6 +537,130 @@ mod tests {
         assert!(passes.pass(DECAL_LIT_ENTRY, VertexKind::World).is_none());
         let stages = decal_stages(&targets);
         assert_eq!(stages[0].stage.targets.color, targets.albedo);
-        assert_eq!(stages[1].stage.select.tags, DECAL_LIT);
+        assert_eq!(stages[1].stage.select.tags, DECAL_BUMP);
+        assert_eq!(stages[2].stage.select.tags, DECAL_LIT);
+        // The bump decal (index 1 of the system, post lighting here) is not
+        // a post-albedo bump: no second draw.
+        assert!(scene.materials[1].passes.pass(DECAL_BUMP_ENTRY, VertexKind::World).is_none());
+    }
+
+    // ------------------------------------------------------------ GPU gates
+
+    /// Decal materials over B-8's two-target plain material (`gpu_test`).
+    struct GateMaterials {
+        color: [f32; 4],
+    }
+
+    impl LayerMaterials for GateMaterials {
+        fn method(&mut self, _method: &MethodRef<'_>, _vertex: Halo3Vertex, _entry: &str) -> Option<(Arc<dyn MaterialPasses>, EntryName)> {
+            let inner = super::super::transparents::gpu_test::TwoTargets { color: self.color, answers: EntryName("inner") };
+            Some((Arc::new(inner) as Arc<dyn MaterialPasses>, EntryName("inner")))
+        }
+        fn bitmap(&mut self, _path: &str, _sampler: crate::app::model_preview::next::gpu::SamplerState) -> Option<MaterialTexture> {
+            None
+        }
+        fn frame_texture(&mut self, _name: &str) -> Option<MaterialTexture> {
+            None
+        }
+    }
+
+    /// A decal quad facing the camera (which looks down +x) at `x`, half
+    /// side `h`, as E-G's strip.
+    fn facing(x: f32, h: f32, bump: bool) -> (DecalMesh, RuntimeDecalInputs) {
+        let v = |y: f32, z: f32| DecalVertex { position: RealPoint3d { x, y, z }, texcoord: [0.5, 0.5], normal: [-1.0, 0.0, 0.0], ..Default::default() };
+        let mesh = DecalMesh {
+            definition: TagRef { group: "decal_system".into(), path: "gate".into() },
+            vertices: vec![v(-h, -h), v(-h, h), v(h, -h), v(h, h)],
+            indices: vec![0, 1, 2, 3],
+            ..Default::default()
+        };
+        let definition = DecalDefinition { pass: DecalPass::PostAlbedo, bump_modulate: bump, options: vec![("blend_mode".into(), "opaque".into())], ..Default::default() };
+        let mut systems = RuntimeDecalInputs::default();
+        systems.systems.insert("gate".into(), DecalSystemDefinition { distance_fade_range: (10.0, 15.0), decals: vec![definition], ..Default::default() });
+        (mesh, systems)
+    }
+
+    fn gate_frame(stages: Vec<StageDesc>) -> crate::app::model_preview::next::stages::desc::FrameDesc {
+        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc};
+        let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+        FrameDesc { targets: vec![target("b8 gate 0"), target("b8 gate 1")], stages, ..FrameDesc::default() }
+    }
+
+    /// A decorator (B-8's decorator state and stage, reference 32) and a
+    /// larger decal in front of it (B-8's decal state and stage): the decal
+    /// covers everything but the decorator, whose stencil bit 32 rejects it,
+    /// so the decorator's blue survives inside the decal's red. The control,
+    /// the decorator stage at reference 0 (the executor before B-9), writes
+    /// 0 and the decal covers the decorator: no blue.
+    #[test]
+    fn decorators_mask_decals_through_the_stage_stencil_reference() {
+        use super::super::decorators::{DECORATOR_ENTRY, decorator_stage, decorator_state};
+        use super::super::transparents::gpu_test::{boxed, clear_stage, dominant, draw, encode_stage, gpu, placed, setup};
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        let Some(gpu) = gpu() else { return };
+        let (out, mut caches) = setup(&gpu);
+        if !out.depth.format.has_stencil_aspect() {
+            println!("SKIPPED: the depth target has no stencil ({:?})", out.depth.format);
+            return;
+        }
+        let targets = LayerTargets { albedo: vec![TargetRef::Hdr, TargetRef::Frame(0)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(1) };
+        let all = wgpu::ColorWrites::ALL.bits() as u8;
+        // The plain material writes one target: the decorator keeps to it.
+        let decorator = LayerMaterial::new(
+            Arc::new(PlainMaterial::new([0.0, 0.0, 1.0, 1.0])),
+            VertexLayout::plain().id(),
+            DECORATOR_ENTRY,
+            PassState { write_mask: [all, 0, 0, 0], ..decorator_state(true) },
+            plain::MATERIAL,
+        );
+        let mut scene = Scene { materials: vec![MaterialEntry { passes: Arc::new(decorator) }], meshes: vec![boxed(MaterialId(0), 1.0)], ..Scene::default() };
+        scene.instances.push(placed(0, [6.0, 0.0, 0.0], DrawableTags::DECORATOR));
+        let (mesh, systems) = facing(4.0, 3.0, false);
+        let added = halo3_decals(&mut scene, &[mesh], &systems, &mut GateMaterials { color: [1.0, 0.0, 0.0, 1.0] }, &targets);
+        assert_eq!(added.instances, 1);
+        let albedo_decals = added.stages.iter().find(|s| s.slot == FrameSlot::AlbedoDecals).expect("the albedo decals").stage.clone();
+        let run = |caches: &mut crate::app::model_preview::next::cache::ResourceCaches, reference: u32| {
+            let mut decorators = decorator_stage(&targets).stage;
+            assert_eq!(decorators.stencil_reference, 32, "the layer's stage");
+            decorators.stencil_reference = reference;
+            let frame = gate_frame(vec![clear_stage(vec![TargetRef::Hdr, TargetRef::Frame(0)]), decorators, albedo_decals.clone(), encode_stage()]);
+            let (picture, stats) = draw(&gpu, caches, &scene, &frame, &out);
+            (dominant(&picture, 2), dominant(&picture, 0), stats)
+        };
+        let (blue, red, stats) = run(&mut caches, 32);
+        let (blue_control, red_control, _) = run(&mut caches, 0);
+        println!("reference 32: blue {blue}, red {red}; reference 0: blue {blue_control}, red {red_control}; draws {}", stats.draws);
+        assert!(blue > 200, "the decorator shows through the decal ({blue})");
+        assert!(red > blue, "the decal covers the rest ({red})");
+        assert_eq!(blue_control, 0, "without the reference the decal covers the decorator");
+        assert!(red_control > red, "and so more red ({red_control} <= {red})");
+    }
+
+    /// A bump-modulating decal draws its second pass into the normal target
+    /// (here the HDR target, which the frame reads back): red there. The
+    /// same decal without bump modulation leaves the normal target black:
+    /// its one draw writes the albedo target only. Dropping the bump stage
+    /// loses the red too.
+    #[test]
+    fn a_bump_decal_draws_its_normal_pass_second() {
+        use super::super::transparents::gpu_test::{clear_stage, dominant, draw, encode_stage, gpu, setup};
+        let Some(gpu) = gpu() else { return };
+        let (out, mut caches) = setup(&gpu);
+        let targets = LayerTargets { albedo: vec![TargetRef::Frame(0), TargetRef::Hdr], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(1) };
+        let mut run = |bump: bool, keep_bump_stage: bool| {
+            let mut scene = Scene::default();
+            let (mesh, systems) = facing(4.0, 1.0, bump);
+            let added = halo3_decals(&mut scene, &[mesh], &systems, &mut GateMaterials { color: [1.0, 0.0, 0.0, 1.0] }, &targets);
+            let mut stages = vec![clear_stage(vec![TargetRef::Frame(0), TargetRef::Hdr])];
+            stages.extend(added.stages.iter().filter(|s| s.slot == FrameSlot::AlbedoDecals && (keep_bump_stage || s.stage.entry != DECAL_BUMP_ENTRY)).map(|s| s.stage.clone()));
+            stages.push(encode_stage());
+            let (picture, _) = draw(&gpu, &mut caches, &scene, &gate_frame(stages), &out);
+            dominant(&picture, 0)
+        };
+        let (bump, flat, no_stage) = (run(true, true), run(false, true), run(true, false));
+        println!("normal target red: bump {bump}, not bump {flat}, bump without its stage {no_stage}");
+        assert!(bump > 200, "the second draw writes the normal target ({bump})");
+        assert_eq!(flat, 0, "a decal that does not bump-modulate leaves it");
+        assert_eq!(no_stage, 0, "the bump stage is what draws it");
     }
 }

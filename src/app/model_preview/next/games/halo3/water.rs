@@ -53,7 +53,8 @@ use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::tag_files::TagProvider;
 use blam_tags::TagStruct;
 
-use crate::app::model_preview::next::gpu::PassState;
+use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
 use crate::app::model_preview::next::gpu::pipeline::CullKey;
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
 use crate::app::model_preview::next::scene::mesh::VertexFormat;
@@ -280,6 +281,7 @@ pub fn water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
                 stencil_reference: 0,
                 depth_read_only: false,
                 view: None,
+                blend_constant: None,
             },
         },
         LayerStage {
@@ -294,10 +296,24 @@ pub fn water_stages(targets: &LayerTargets) -> Vec<LayerStage> {
                 order: DrawOrder::StateSorted,
                 state_override: None,
                 stencil_reference: 0,
-                depth_read_only: false,
+                // Water `Load`s the depth it is tested against (the read-only
+                // alias, 1-h3 B.2 row 4).
+                depth_read_only: true,
                 view: None,
+                blend_constant: None,
             },
         },
+    ]
+}
+
+/// The frame targets water's externs name (1-h3 B.2.1): `scene_ldr_texture`
+/// the scene copy (clamp, bilinear: `submit_extern_texture`, MCC
+/// `0x180288510`), `depth_buffer` the depth (`Load`, point).
+pub fn water_frame_textures(targets: &LayerTargets) -> Vec<(String, MaterialTexture)> {
+    let bilinear_clamp = SamplerState { filter: Filter::Bilinear, ..SamplerState::point_clamp() };
+    vec![
+        ("scene_ldr_texture".to_owned(), MaterialTexture::frame(targets.scene_copy, bilinear_clamp)),
+        ("depth_buffer".to_owned(), MaterialTexture::frame(targets.depth, SamplerState::point_clamp())),
     ]
 }
 
@@ -342,7 +358,10 @@ pub fn halo3_water(scene: &mut Scene, level: &Level, inputs: &WaterInputs, mater
                 let (inner, inner_entry) =
                     materials.method(&MethodRef::Tag { group: &method.group, path: &method.path }, Halo3Vertex::World, WATER_ENTRY.0)?;
                 let id = MaterialId(scene.materials.len() as u32);
-                let passes = LayerMaterial { inner, layout: layout_id, state: water_state(), entry: WATER_ENTRY, inner_entry };
+                let passes = LayerMaterial {
+                    frame_textures: water_frame_textures(targets),
+                    ..LayerMaterial::new(inner, layout_id, WATER_ENTRY, water_state(), inner_entry)
+                };
                 scene.materials.push(MaterialEntry { passes: Arc::new(passes) });
                 Some(id)
             });
@@ -390,6 +409,7 @@ pub fn halo3_water(scene: &mut Scene, level: &Level, inputs: &WaterInputs, mater
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model_preview::next::scene::MaterialPasses;
     use blam_sim::geometry::geometry_definitions::{LevelPart, LevelVertex};
     use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
 
@@ -574,5 +594,91 @@ mod tests {
         assert!(parts > 0, "riverworld has water parts");
         assert_eq!(conflicts, 0, "a mesh vertex maps to one water vertex");
         assert!(shifted_conflicts > 0, "indices read one triangle off must disagree");
+    }
+
+    /// A plain white material whose pass names its one texture
+    /// `scene_ldr_texture`, as water's interface does.
+    struct NamedTexture;
+
+    impl MaterialPasses for NamedTexture {
+        fn pass(&self, entry: EntryName, vertex: crate::app::model_preview::next::scene::VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            use crate::core::shader_interface::{TextureBinding, TextureKind, WgpuInterface};
+            let pass = crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).pass(entry, vertex)?;
+            let interface = WgpuInterface {
+                block: None,
+                textures: vec![TextureBinding { name: "scene_ldr_texture".into(), kind: TextureKind::D2, binding: 0, sampler_slot: 0 }],
+                samplers: Vec::new(),
+                buffers: Vec::new(),
+                attributes: Vec::new(),
+                varyings: Vec::new(),
+            };
+            Some(crate::app::model_preview::next::scene::PassRef { interface: Some(Arc::new(interface)), ..pass })
+        }
+
+        fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+            crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).textures(entry)
+        }
+
+        fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+            crate::app::model_preview::next::stages::plain::PlainMaterial::new([1.0; 4]).uniforms(entry)
+        }
+    }
+
+    /// Water's stages (scene copy, then a depth-read-only draw) and its
+    /// layer material binding `scene_ldr_texture` to the copy: the water box
+    /// shows the copied scene (a green box on black), never the white its
+    /// own material would bind. The control, the same material without the
+    /// frame textures, draws white over its whole footprint.
+    #[test]
+    fn water_samples_the_scene_copy_through_its_frame_texture() {
+        use super::super::transparents::gpu_test::{boxed, clear_stage, draw, encode_stage, gpu, placed, setup, white_at};
+        use crate::app::model_preview::next::stages::desc::{FrameDesc, TargetDesc, TargetRef};
+        use crate::app::model_preview::next::stages::plain::{self, PlainMaterial};
+        let Some(gpu) = gpu() else { return };
+        let (out, mut caches) = setup(&gpu);
+        let targets = LayerTargets { albedo: vec![TargetRef::Frame(1)], lit: vec![TargetRef::Hdr], depth: TargetRef::Depth, scene_copy: TargetRef::Frame(0) };
+        let mut run = |frame_textures: bool| {
+            let water = LayerMaterial {
+                frame_textures: if frame_textures { water_frame_textures(&targets) } else { Vec::new() },
+                ..LayerMaterial::new(Arc::new(NamedTexture), VertexLayout::plain().id(), WATER_ENTRY, water_state(), plain::MATERIAL)
+            };
+            let mut scene = Scene {
+                materials: vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.0, 1.0, 0.0, 1.0])) }, MaterialEntry { passes: Arc::new(water) }],
+                meshes: vec![boxed(MaterialId(0), 1.0), boxed(MaterialId(1), 1.0)],
+                ..Scene::default()
+            };
+            scene.instances.push(placed(0, [7.0, 1.0, 0.0], DrawableTags::STRUCTURE));
+            scene.instances.push(placed(1, [4.0, -0.6, 0.0], DrawableTags::WATER));
+            let lit = StageDesc {
+                name: "opaque world",
+                kind: StageKind::Draw,
+                targets: targets.set(&targets.lit),
+                select: Select { tags: DrawableTags::STRUCTURE, pass: PassFilter::All },
+                entry: plain::MATERIAL,
+                ..StageDesc::default()
+            };
+            let mut stages = vec![clear_stage(vec![TargetRef::Hdr]), lit];
+            stages.extend(water_stages(&targets).into_iter().map(|s| s.stage));
+            stages.push(encode_stage());
+            let target = |name| TargetDesc { name, format: wgpu::TextureFormat::Rgba16Float, size: None };
+            let frame = FrameDesc { targets: vec![target("b8 scene copy"), target("b8 unused")], stages, ..FrameDesc::default() };
+            draw(&gpu, &mut caches, &scene, &frame, &out)
+        };
+        let (white, control) = run(false);
+        let footprint: Vec<usize> = (0..white.len() / 4).filter(|&i| white[i * 4..i * 4 + 3].iter().all(|&c| c > 200)).collect();
+        let (copied, stats) = run(true);
+        let green = copied.chunks(4).filter(|p| p[1] > 150 && p[0] < 100 && p[2] < 100).count();
+        println!(
+            "water footprint {} pixels; white there with the copy bound: {}; green {green}; frame textures {} (control {})",
+            footprint.len(),
+            white_at(&copied, &footprint),
+            stats.frame_textures,
+            control.frame_textures
+        );
+        assert!(footprint.len() > 200, "the control draws its white texture ({})", footprint.len());
+        assert_eq!(control.frame_textures, 0);
+        assert!(stats.frame_textures >= 1, "{:?}", stats.errors);
+        assert_eq!(white_at(&copied, &footprint), 0, "the water shows the scene copy, not white");
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
     }
 }

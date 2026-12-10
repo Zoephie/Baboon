@@ -108,6 +108,13 @@ pub struct Halo3Part {
     pub stats: Halo3BuildStats,
     /// What did not read (tags, a lightmap block of the wrong size).
     pub warnings: Vec<String>,
+    /// What the composed layers update each frame.
+    pub frame: super::halo3_compose::Halo3Frame,
+    /// What composing placed and left out.
+    pub placed: crate::app::model_preview::next::games::halo3::objects::PlacedObjects,
+    pub notes: Vec<String>,
+    /// Layer names, in the order added.
+    pub layers: Vec<&'static str>,
 }
 
 impl LevelScene {
@@ -118,7 +125,16 @@ impl LevelScene {
         match (&self.halo3, colour) {
             (Some(halo3), DebugColour::Game) => {
                 let post = halo3.state.view().camera_fx.post_chain();
-                halo3_frame(&post, &halo3.stages, &halo3.shaders)
+                match halo3.state.frame_view().filter(|_| !halo3.frame.per_view.is_empty()) {
+                    Some(view) => {
+                        let mut stages = halo3.stages.clone();
+                        for made in &halo3.frame.per_view {
+                            stages.extend(made(&view));
+                        }
+                        halo3_frame(&post, &stages, &halo3.shaders)
+                    }
+                    None => halo3_frame(&post, &halo3.stages, &halo3.shaders),
+                }
             }
             (_, colour) => debug_frame(colour),
         }
@@ -382,8 +398,16 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
     use blam_sim::scenario::scenario_lightmap::{LightmapRecordKind, cluster_part_lighting, instance_lighting};
     use crate::app::model_preview::next::scene::VertexKind;
 
+    use crate::app::model_preview::next::games::halo3::cubemaps::{Halo3Cubemaps, instance_cubemap, structure_part_cubemap};
     let mut warnings = Vec::new();
-    let state = Arc::new(halo3_level_state(level, assembly, source, &mut warnings));
+    let mut state = halo3_level_state(level, assembly, source, &mut warnings);
+    state.cubemaps = Halo3Cubemaps::new(level);
+    {
+        let mut provider = super::provider::SourceProvider::loose(&source.tags_root, source.game, &source.definitions_root);
+        warnings.extend(state.cubemaps.read_image_counts(&mut provider));
+    }
+    state.source = Some(source.clone());
+    let state = Arc::new(state);
     let mut builder = Halo3MaterialBuilder::new(&source.tag_source(), &source.definitions_root, Arc::clone(&state));
     let game = level.scenario.game;
     let mut meshes: Vec<MeshEntry> = Vec::new();
@@ -455,6 +479,13 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
                     None => (base_layout(), vertices),
                 };
                 instance.mesh = push(&mut meshes, &mut mesh_origins, MeshDesc { layout, vertices, indices, parts, streams: Vec::new(), bounds });
+                // `render_cluster_mesh_part`'s cubemap: entry 0 of the cluster's list.
+                let lists = level.bsps.iter().position(|b| b.index == bsp_index).and_then(|p| assembly.bsps.get(p)).and_then(|b| b.cubemaps.as_ref());
+                instance.cubemap = loaded
+                    .structure
+                    .clusters
+                    .get(usize::from(cluster))
+                    .and_then(|info| structure_part_cubemap(lists, info, cluster));
                 instance.lighting = match (per_vertex, lightmap) {
                     (Some(_), _) => InstanceLighting::PerVertex { bsp: bsp_index, offset: 0 },
                     (None, Some(_)) => InstanceLighting::PerPixel { bsp: bsp_index },
@@ -464,6 +495,8 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
             InstanceOrigin::Instance { index, .. } => {
                 let index = usize::from(index);
                 let record = lightmap.and_then(|l| l.instances.get(index));
+                // Its stored `cubemap 0 bitmap index`, as stored.
+                instance.cubemap = Some(instance_cubemap(&loaded.structure.instances[index]));
                 // PRT streams are not uploaded yet: a PRT instance draws its
                 // probe with `static_sh` (`render_mesh_part_default` with no PRT).
                 let mut lighting = Halo3Lighting::from_record(instance_lighting(&loaded.structure, lightmap, index), None);
@@ -529,12 +562,36 @@ fn dress_halo3(level: &Level, out: &mut LevelScene, source: &LevelSource, assemb
         }
     }
     let material_origin = builder.origins();
-    let (materials, shaders, stats) = builder.finish();
+    let (materials, mut shaders, stats) = builder.finish();
     out.scene.instances = instances;
     out.scene.meshes = meshes;
     out.meshes = mesh_origins;
     out.scene.materials = materials;
-    out.halo3 = Some(Halo3Part { state, stages: Vec::new(), shaders, material_origin, stats, warnings });
+    // The objects and B-8's layers after the structure: instance indices of
+    // the structure (picking, buckets) stay as they are.
+    let mut composed_scene = crate::app::model_preview::next::games::halo3::level_frame::Halo3Scene {
+        scene: std::mem::take(&mut out.scene),
+        ..Default::default()
+    };
+    let composed = super::halo3_compose::compose_halo3_layers(level, assembly, source, &state, &mut composed_scene);
+    out.scene = composed_scene.scene;
+    for stage in composed_scene.shaders.into_iter().chain(composed.shaders) {
+        if !shaders.iter().any(|s| s.id() == stage.id()) {
+            shaders.push(stage);
+        }
+    }
+    out.halo3 = Some(Halo3Part {
+        state,
+        stages: composed_scene.stages,
+        shaders,
+        material_origin,
+        stats,
+        warnings,
+        frame: composed.frame,
+        placed: composed.placed,
+        notes: composed.notes,
+        layers: composed_scene.layers,
+    });
 }
 
 /// The camera a level view starts with. Sapien's own initial camera is

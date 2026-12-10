@@ -82,6 +82,9 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
     let mut best: Option<Picked> = None;
     for &i in visible {
         let Some(instance) = scene.scene.instances.get(i as usize) else { continue };
+        // A layer's drawables (objects, decals, water, decorators) come
+        // after the level's own and have no origin to name yet.
+        let Some(&instance_origin) = scene.origins.get(i as usize) else { continue };
         let desc = &scene.scene.meshes[instance.mesh.0 as usize].desc;
         if desc.bounds.is_empty() {
             continue;
@@ -102,7 +105,7 @@ pub fn pick(scene: &LevelScene, visible: &[u32], origin: [f32; 3], direction: [f
                 }
                 best = Some(Picked {
                     instance: i,
-                    origin: scene.origins.get(i as usize).copied().unwrap_or(InstanceOrigin::Cluster { bsp: 0, cluster: 0 }),
+                    origin: instance_origin,
                     cluster: instance.cluster.map(|(bsp, cluster)| ClusterReference { bsp, cluster }),
                     mesh: scene.meshes.get(instance.mesh.0 as usize).copied().unwrap_or(MeshOrigin { bsp: 0, mesh: 0 }),
                     part: p as u16,

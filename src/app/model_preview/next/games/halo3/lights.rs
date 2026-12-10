@@ -521,6 +521,9 @@ pub struct ExpensiveLight {
     /// The shadow camera (direct reversed depth), for `shadow casting`.
     pub shadow_view: View,
     pub shadow_casting: bool,
+    /// `m_light_intensity_scale × distance_fade²` this frame; `rows`
+    /// already hold it.
+    pub scale: f32,
 }
 
 /// The lights a view draws.
@@ -617,7 +620,7 @@ impl Halo3Lights {
                 if !tag.expensive() || (out.expensive.len() >= caps.max_expensive && !never) {
                     continue;
                 }
-                out.expensive.push(self.expensive(index, light, tag, color));
+                out.expensive.push(self.expensive(index, light, tag, color, scale));
             } else {
                 if out.simple.len() >= caps.max_simple.min(SIMPLE_LIGHT_SLOTS) && !never {
                     continue;
@@ -640,13 +643,22 @@ impl Halo3Lights {
         out
     }
 
+    /// Light `index`'s expensive pass at rest: its colour at `time`, scale
+    /// 1 (the per-frame scale is applied on top); none for a light that is
+    /// not the drawing expensive kind.
+    pub fn expensive_at_rest(&self, index: usize, time: f32) -> Option<ExpensiveLight> {
+        let light = self.lights.get(index)?;
+        let tag = &self.tags[light.tag as usize];
+        tag.expensive().then(|| self.expensive(index as u32, light, tag, self.color(light, time), 1.0))
+    }
+
     /// The expensive pass's geometry (G `0x18039EC5C`): `skew = (target −
     /// position) / ((target − position)·forward)`, apex `origin = position −
     /// skew · near_width / (2 tan(fov / 2))`; the shadow camera at the apex
     /// along forward, `z_far = offset + cutoff`, `z_near = max(offset,
     /// z_far / 100)` (Ares `render/render_lights.cpp:167–271`). The gel's
     /// aspect is not read: the frustum takes the height scale alone.
-    fn expensive(&self, index: u32, light: &Halo3Light, tag: &Halo3LightTag, color: [f32; 3]) -> ExpensiveLight {
+    fn expensive(&self, index: u32, light: &Halo3Light, tag: &Halo3LightTag, color: [f32; 3], scale: f32) -> ExpensiveLight {
         let g = &light.geometry;
         let delta: [f32; 3] = std::array::from_fn(|i| light.target[i] - light.position[i]);
         let along = dot3(delta, light.forward);
@@ -672,8 +684,253 @@ impl Halo3Lights {
             origin,
             shadow_view,
             shadow_casting: tag.shadow_casting,
+            scale,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// GPU: expensive lights (round 2)
+//
+// Per drawing expensive light (`allow shadows and gels`, a frustum), as
+// `c_lights_view::render` orders it: if it casts, its shadow map from its
+// shadow camera (every caster mirror whose sphere meets the light's
+// frustum, objects and structure alike; G `0x18039EC5C`'s camera, 512²),
+// then its light added into the first lit target. The engine re-draws the
+// lit geometry with each material's `dynamic_light` entry; here a volume
+// round the light (its bounding sphere's cube, back faces) lights each
+// pixel from the frame's own targets instead: world position from the
+// depth, albedo and normal from the albedo pass's targets (`normal × 2 −
+// 1`, as `shadow_apply.hlsl` reads the normal buffer), the light's
+// `s_simple_light` rows (`simple_lights_fx`'s falloff) and its shadow map
+// (bias 0.0008, one tap). `[inferred]`: no specular and no gel (each
+// material's own), and the dark target is not written. The per-frame
+// scale rides in the instance record's fade.
+
+use std::sync::Arc;
+
+use super::shadows::{
+    DRAW_HEADER_WGSL, Halo3LightingRig, RECORDS_WGSL, RigFrame, RigTargets, WORLD_AT_WGSL, block, invert4, mat4_floats, volume_mesh,
+    wgsl_stage,
+};
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
+use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId};
+use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
+use crate::app::model_preview::next::scene::{
+    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshEntry, MeshId, PassRef,
+    PickId, VertexKind,
+};
+use super::level_frame::{Halo3Layer, Halo3Slot};
+use crate::app::model_preview::next::stages::TargetRef;
+
+/// Expensive lights' volumes, drawn only by light-apply stages.
+pub const LIGHT_VOLUME: DrawableTags = DrawableTags(1 << 11);
+/// The volume pass that adds a light.
+pub const LIGHT_APPLY: EntryName = EntryName("halo3_light_apply");
+/// The light pass's shadow comparison bias (`render_lights`' z mode 4:
+/// bias 0.0008).
+pub const LIGHT_SHADOW_BIAS: f32 = 0.0008;
+
+/// The light pass's source.
+pub fn light_apply_source() -> String {
+    format!(
+        r"struct Draw {{
+{DRAW_HEADER_WGSL}    inverse_view_proj: mat4x4<f32>,
+    shadow_view_proj: mat4x4<f32>,
+    rows: array<vec4<f32>, 5>,
+    // x: casts a shadow; y: albedo bound; z: normal bound; w: map side.
+    settings: vec4<f32>,
+}};
+@group(0) @binding(0) var<uniform> draw: Draw;
+@group(1) @binding(0) var zbuffer: texture_2d<f32>;
+@group(1) @binding(2) var shadow_map: texture_2d<f32>;
+@group(1) @binding(4) var albedo_buffer: texture_2d<f32>;
+@group(1) @binding(6) var normal_buffer: texture_2d<f32>;
+{RECORDS_WGSL}
+{WORLD_AT_WGSL}
+struct VsOut {{
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) scale: f32,
+}};
+
+@vertex
+fn vs_light(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> VsOut {{
+    let r = records[i];
+    var out: VsOut;
+    out.clip = to_clip(draw.view_proj * vec4<f32>(place(r, position), 1.0));
+    out.scale = r.fade.x;
+    return out;
+}}
+
+@fragment
+fn fs_light(i: VsOut) -> @location(0) vec4<f32> {{
+    let pix = vec2<i32>(i.clip.xy);
+    let d = textureLoad(zbuffer, pix, 0).r;
+    if (d <= 0.0) {{
+        discard;
+    }}
+    let w = world_at(i.clip.xy, d);
+    let toward = draw.rows[0].xyz - w;
+    let d2 = dot(toward, toward);
+    if (d2 >= draw.rows[4].x) {{
+        discard;
+    }}
+    let l = normalize(toward);
+    let fx = max(1e-4, (1.0 / (draw.rows[0].w + d2)) * draw.rows[3].x + draw.rows[3].z);
+    let fy = max(1e-4, dot(l, draw.rows[1].xyz) * draw.rows[3].y + draw.rows[3].w);
+    let falloff = clamp(fx, 0.0, 1.0) * clamp(pow(fy, draw.rows[2].w) + draw.rows[1].w, 0.0, 1.0);
+    var n = l;
+    if (draw.settings.z > 0.5) {{
+        n = normalize(textureLoad(normal_buffer, pix, 0).xyz * 2.0 - 1.0);
+    }}
+    var shadow = 1.0;
+    if (draw.settings.x > 0.5) {{
+        let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
+        if (s.w <= 0.0) {{
+            discard;
+        }}
+        let q = s.xyz / s.w;
+        if (any(abs(q.xy) > vec2<f32>(1.0)) || q.z < 0.0 || q.z > 1.0) {{
+            discard;
+        }}
+        let side = draw.settings.w;
+        let t = clamp(floor((q.xy + 1.0) * 0.5 * side), vec2<f32>(0.0), vec2<f32>(side - 1.0));
+        let stored = textureLoad(shadow_map, vec2<i32>(t), 0).r;
+        shadow = select(0.0, 1.0, stored <= q.z + {bias});
+    }}
+    var albedo = vec3<f32>(1.0);
+    if (draw.settings.y > 0.5) {{
+        albedo = textureLoad(albedo_buffer, pix, 0).rgb;
+    }}
+    let rgb = draw.rows[2].rgb * i.scale * falloff * max(dot(n, l), 0.0) * shadow * albedo * draw.eye.w;
+    return vec4<f32>(rgb, 0.0);
+}}
+",
+        bias = LIGHT_SHADOW_BIAS,
+    )
+}
+
+/// Back faces, no depth, added into the first lit target.
+pub fn light_apply_state() -> PassState {
+    let mut state = PassState { depth_write: false, cull: CullKey::FRONT, ..PassState::blended(BlendKey::additive()) };
+    for mask in state.write_mask.iter_mut().skip(1) {
+        *mask = 0;
+    }
+    state
+}
+
+/// One expensive light's pass: its rows at rest (scale 1) and its shadow
+/// camera's matrix.
+pub struct LightApplyMaterial {
+    rows: [[f32; 4]; 5],
+    shadow_view_proj: crate::app::model_preview::next::camera::projection::Mat4,
+    shadow_casting: bool,
+    targets: RigTargets,
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+}
+
+impl MaterialPasses for LightApplyMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == LIGHT_APPLY).then(|| PassRef {
+            vertex: self.vertex.id(),
+            fragment: Some(self.fragment.id()),
+            layout: super::shadows::position_layout().id(),
+            interface: None,
+            state: light_apply_state(),
+        })
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|s| s.id() == id).cloned()
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        let _ = entry;
+        let point = SamplerState::point_clamp();
+        let t = &self.targets;
+        vec![
+            MaterialTexture::frame(t.depth, point),
+            MaterialTexture::frame(t.light_shadow(), point),
+            MaterialTexture::frame(t.albedo.unwrap_or(t.depth), point),
+            MaterialTexture::frame(t.normal.unwrap_or(t.depth), point),
+        ]
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = entry;
+        let inverse = invert4(&draw.view.view_projection()).unwrap_or(crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+        let mut values: Vec<f32> = mat4_floats(&inverse).chain(mat4_floats(&self.shadow_view_proj)).collect();
+        values.extend(self.rows.iter().flatten());
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        values.extend([flag(self.shadow_casting), flag(self.targets.albedo.is_some()), flag(self.targets.normal.is_some()), super::shadows::SHADOW_RESOLUTION as f32]);
+        block(&values)
+    }
+}
+
+/// A unit cube (−1..1), outward faces.
+pub fn cube_mesh(material: MaterialId) -> crate::app::model_preview::next::scene::MeshDesc {
+    let positions: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 != 0 { 1.0 } else { -1.0 }, if i & 2 != 0 { 1.0 } else { -1.0 }, if i & 4 != 0 { 1.0 } else { -1.0 }]).collect();
+    let faces: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+    let triangles: Vec<[u32; 3]> = faces.iter().flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]).collect();
+    volume_mesh(&positions, &triangles, material)
+}
+
+/// Add a volume per drawing expensive light to the rig's layer.
+pub(super) fn add_light_volumes(rig: &mut Halo3LightingRig, layer: &mut Halo3Layer, lights: &Halo3Lights) {
+    let source: Arc<str> = Arc::from(light_apply_source());
+    let cube = cube_mesh(MaterialId(0));
+    for (index, light) in lights.lights.iter().enumerate() {
+        let Some(at_rest) = lights.expensive_at_rest(index, 0.0) else { continue };
+        let sphere = light.sphere();
+        layer.materials.push(MaterialEntry {
+            passes: Arc::new(LightApplyMaterial {
+                rows: at_rest.rows,
+                shadow_view_proj: at_rest.shadow_view.view_projection(),
+                shadow_casting: at_rest.shadow_casting,
+                targets: rig.targets.clone(),
+                vertex: wgsl_stage("halo3 light apply", &source, "vs_light"),
+                fragment: wgsl_stage("halo3 light apply", &source, "fs_light"),
+            }),
+        });
+        let mut desc = cube.clone();
+        desc.parts[0].material = MaterialId((layer.materials.len() - 1) as u32);
+        layer.meshes.push(MeshEntry { desc });
+        let r = sphere.radius.max(1e-3);
+        let c = sphere.center;
+        layer.instances.push(Instance {
+            mesh: MeshId((layer.meshes.len() - 1) as u32),
+            transform: [r, 0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, r, c[0], c[1], c[2]],
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags: LIGHT_VOLUME,
+            pick: PickId::new(12, index as u32),
+        });
+        rig.light_volumes.insert(index as u32, (layer.instances.len() - 1) as u32);
+    }
+    rig.stats.light_volumes = rig.light_volumes.len();
+}
+
+/// This frame's expensive-light stages: per light the view draws, its
+/// shadow map (if it casts) then its volume.
+pub(super) fn light_stages(rig: &Halo3LightingRig, instance_base: u32, frame: &RigFrame<'_>) -> Vec<(Halo3Slot, crate::app::model_preview::next::stages::StageDesc)> {
+    let mut out = Vec::new();
+    let lights = frame.lights.for_view(frame.view, frame.caps);
+    for e in &lights.expensive {
+        let Some(&volume) = rig.light_volumes.get(&e.light) else { continue };
+        if e.shadow_casting {
+            let planes = e.shadow_view.frustum();
+            let casters: Vec<(u32, f32)> = rig.mirrors_in(&planes).into_iter().map(|local| (instance_base + local, 1.0)).collect();
+            out.push((Halo3Slot::Lights, rig.generate_stage("halo3 light shadow", rig.targets.light_shadow(), e.shadow_view, casters, super::shadows::SHADOW_RESOLUTION)));
+        }
+        let color = vec![rig.targets.lit.first().copied().unwrap_or(TargetRef::Hdr)];
+        out.push((Halo3Slot::Lights, rig.volume_stage("halo3 light apply", (LIGHT_VOLUME, LIGHT_APPLY), frame.view, vec![(instance_base + volume, e.scale)], color)));
+    }
+    out
 }
 
 #[cfg(test)]

@@ -46,21 +46,18 @@ use blam_tags::TagStruct;
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
 use crate::app::model_preview::next::cache::textures::TextureKey;
 use crate::app::model_preview::next::camera::View;
-use crate::app::model_preview::next::camera::projection::DepthConvention;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{PassState, SamplerState, ShaderId, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM, cross, dot, normalize};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
 use crate::app::model_preview::next::scene::{
-    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
+    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc,
     MeshEntry, MeshId, MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VertexLayout,
 };
 use crate::app::model_preview::next::stages::desc::{DrawOrder, PassFilter, Select, StageDesc, StageKind, TargetRef, TargetSet};
 use crate::core::hlsl::emit::Stage;
-use crate::core::shader_interface::{ValueType, WgpuInterface};
-
-use super::materials::patch_stage;
+use super::level_frame::{BlockValue, Halo3LevelState, Halo3ViewGlobals, halo3_global, write_block};
 use super::shaders::{Halo3Explicit, Halo3Shaders, Halo3Vertex};
 
 // ---------------------------------------------------------------- tags
@@ -68,9 +65,12 @@ use super::shaders::{Halo3Explicit, Halo3Shaders, Halo3Vertex};
 /// Decals drawn after static lighting (`_pass_post_static_lighting`). Decals
 /// drawn after albedo carry [`DrawableTags::DECAL`]. A B-8 bit, past B-2's
 /// seven (`scene/instance.rs`).
-pub const DECAL_LIT: DrawableTags = DrawableTags(1 << 7);
+pub const DECAL_LIT: DrawableTags = DrawableTags::DECAL_LIT;
 /// The patchy fog quad.
-pub const PATCHY_FOG: DrawableTags = DrawableTags(1 << 8);
+pub const PATCHY_FOG: DrawableTags = DrawableTags::PATCHY_FOG;
+/// Post-albedo decals that bump-modulate: their second draw, into the
+/// normal target (Ares `decals.cpp:3329`). A B-8 bit, past B-9's.
+pub const DECAL_BUMP: DrawableTags = DrawableTags(1 << 9);
 
 /// What picking names for a B-8 drawable: the kind in [`PickId`]'s top bits
 /// (B-2 uses 1 and 2).
@@ -198,35 +198,89 @@ pub trait LayerMaterials {
 }
 
 /// A material a layer made from the frame's: the inner material's textures,
-/// uniforms and sort, with every pass reading the layer's mesh layout and
-/// drawing in the layer's state, for the layer's entries only.
+/// uniforms, per-draw answers and sort, with every pass reading the layer's
+/// mesh layout and drawing in the state of the layer entry asked for (each
+/// asks the inner material for `inner_entry`); entries not listed have no
+/// pass. Interface textures named in `frame_textures` are bound to frame
+/// targets instead of the inner material's (water's scene copy and depth).
 pub struct LayerMaterial {
     pub inner: Arc<dyn MaterialPasses>,
     /// The layout of the meshes the layer built for this material.
     pub layout: VertexLayoutId,
-    /// The state every pass draws in (the engine's state for the layer).
-    pub state: PassState,
-    /// The entry point the layer's stage names, and the one asked of the
-    /// inner material. Other entries have no pass.
-    pub entry: EntryName,
+    /// The layer's entries and the state each draws in.
+    pub entries: Vec<(EntryName, PassState)>,
     pub inner_entry: EntryName,
+    pub frame_textures: Vec<(String, MaterialTexture)>,
+    /// The blend factor of a specular-modulating decal's albedo draw
+    /// (`set_blend_factor(real_alpha_to_pixel32(multiplier))`). The executor
+    /// sets no blend constant yet (notes-b8-h3-layers.md): until it does,
+    /// wgpu's default (0) is used.
+    pub blend_constant: Option<[f64; 4]>,
+}
+
+impl LayerMaterial {
+    /// One entry, drawn in `state`.
+    pub fn new(inner: Arc<dyn MaterialPasses>, layout: VertexLayoutId, entry: EntryName, state: PassState, inner_entry: EntryName) -> Self {
+        Self { inner, layout, entries: vec![(entry, state)], inner_entry, frame_textures: Vec::new(), blend_constant: None }
+    }
+
+    fn state(&self, entry: EntryName) -> Option<&PassState> {
+        self.entries.iter().find(|(known, _)| *known == entry).map(|(_, state)| state)
+    }
+
+    /// The blend constant draws of `entry` use (see the field).
+    pub fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        self.state(entry).and(self.blend_constant)
+    }
 }
 
 impl MaterialPasses for LayerMaterial {
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
-        if entry != self.entry {
-            return None;
-        }
+        let state = self.state(entry)?.clone();
         let pass = self.inner.pass(self.inner_entry, vertex)?;
-        Some(PassRef { layout: self.layout, state: self.state.clone(), ..pass })
+        Some(PassRef { layout: self.layout, state, ..pass })
     }
 
     fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        if entry == self.entry { self.inner.textures(self.inner_entry) } else { Vec::new() }
+        if self.state(entry).is_some() { self.inner.textures(self.inner_entry) } else { Vec::new() }
     }
 
     fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-        if entry == self.entry { self.inner.uniforms(self.inner_entry) } else { Vec::new() }
+        if self.state(entry).is_some() { self.inner.uniforms(self.inner_entry) } else { Vec::new() }
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        self.inner.merges_instances(self.inner_entry) || self.state(entry).is_none()
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        self.state(entry)?;
+        self.inner.draw_block(self.inner_entry, draw)
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.inner.stage(id)
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if self.state(entry).is_none() {
+            return Vec::new();
+        }
+        let mut textures = self.inner.draw_textures(self.inner_entry, draw);
+        if let Some(interface) = draw.pass.interface.as_deref() {
+            for (i, binding) in interface.textures.iter().enumerate() {
+                let Some((_, frame)) = self.frame_textures.iter().find(|(name, _)| *name == binding.name) else { continue };
+                if textures.len() <= i {
+                    textures.resize_with(i + 1, || missing_texture(&binding.name));
+                }
+                textures[i] = frame.clone();
+            }
+        }
+        textures
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if self.state(entry).is_some() { self.inner.draw_uniforms(self.inner_entry, draw) } else { Vec::new() }
     }
 
     fn sort_layer(&self) -> SortLayer {
@@ -239,31 +293,37 @@ impl MaterialPasses for LayerMaterial {
 }
 
 /// A material for an explicit shader (patchy fog, decorators): one pass for
-/// one entry, its textures, and a uniform block filled by member name. The
-/// frame's own values (`View_Projection`, `Camera_Position`, `g_exposure`,
-/// the vertex atmosphere constants) are pushed each frame with
-/// [`ExplicitMaterial::set_values`], as the layer's own are.
+/// one entry, its textures, and its whole uniform block written per draw
+/// ([`MaterialPasses::draw_block`]) by member name: the values the layer set
+/// ([`Self::set_values`]), then the frame's per-view globals from B-6's
+/// [`halo3_global`] for the draw's view (`View_Projection` with y turned,
+/// `Camera_Position`, `g_exposure`, `v_atmosphere_constant_*`, which also
+/// answer the pixel stages' `atmosphere_constant_*`). Decorators' LOD
+/// constants follow the draw's view size; `wind_data2.w` is the scene time.
 pub struct ExplicitMaterial {
     pub pass: PassRef,
     pub entry: EntryName,
     pub textures: Vec<MaterialTexture>,
     pub layer: SortLayer,
-    /// The pass's stages as the renderer draws them (B-5's `patch_stage`:
-    /// the executor's header first in the block, y turned), for
-    /// [`Self::register`].
+    /// The pass's stages (the translator's text as B-6's level passes take
+    /// it: the block is the shader's own, no header), registered by the
+    /// executor through [`MaterialPasses::stage`].
     pub stages: Vec<ShaderStage>,
+    /// The level's per-view values; `None`: B-6's defaults.
+    pub globals: Option<Arc<Halo3LevelState>>,
+    /// A decorator set's `start fade`, `end fade`.
+    pub lod: Option<(f32, f32)>,
     values: Mutex<Vec<(String, Vec<f32>)>>,
 }
 
 impl ExplicitMaterial {
     pub fn new(pass: PassRef, entry: EntryName, textures: Vec<MaterialTexture>, layer: SortLayer) -> Self {
-        Self { pass, entry, textures, layer, stages: Vec::new(), values: Mutex::new(Vec::new()) }
+        Self { pass, entry, textures, layer, stages: Vec::new(), globals: None, lod: None, values: Mutex::new(Vec::new()) }
     }
 
     /// `shader`'s pass (S-2's [`Halo3Shaders::explicit`]) for meshes of
-    /// `layout`, drawn in `state` for `entry`, its stages patched as B-5
-    /// patches an object's (direct depth: the level view's camera). Textures
-    /// are set by the caller, in the interface's order.
+    /// `layout`, drawn in `state` for `entry`. Textures are set by the
+    /// caller, in the interface's order.
     pub fn explicit(
         shaders: &mut Halo3Shaders,
         shader: Halo3Explicit,
@@ -276,10 +336,9 @@ impl ExplicitMaterial {
         let mut stages = Vec::new();
         let mut stage_of = |id, kind: Stage| -> Result<ShaderId, String> {
             let kept = shaders.stage(id).ok_or_else(|| format!("{shader:?}: a stage S-2 did not keep"))?;
-            let text = patch_stage(&kept.source, kind, DepthConvention::Direct).map_err(|why| format!("{shader:?}: {why}"))?;
             let stage = ShaderStage {
                 label: "halo3 explicit",
-                source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel },
+                source: StageSource::Glsl { source: kept.source.clone(), fragment: kind == Stage::Pixel },
                 entry: "main".to_owned(),
             };
             let id = stage.id();
@@ -292,8 +351,18 @@ impl ExplicitMaterial {
         Ok(Self { stages, ..Self::new(pass, entry, Vec::new(), layer) })
     }
 
-    /// The pass's stages into `cache`, which must hold them before a frame
-    /// draws the material.
+    /// A material drawing `template`'s pass with its textures, stages and
+    /// globals (a decorator group of a set).
+    pub fn sharing(template: &ExplicitMaterial) -> Self {
+        Self {
+            stages: template.stages.clone(),
+            globals: template.globals.clone(),
+            ..Self::new(template.pass.clone(), template.entry, template.textures.clone(), template.layer)
+        }
+    }
+
+    /// The pass's stages into `cache` (the executor also registers them on
+    /// first need through [`MaterialPasses::stage`]).
     pub fn register(&self, cache: &mut ShaderCache) {
         for stage in &self.stages {
             cache.register(stage.clone());
@@ -322,6 +391,27 @@ impl ExplicitMaterial {
         let held = self.values.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         held.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone())
     }
+
+    /// What one draw seen from `view` at scene time `time` writes for the
+    /// member `name` (the type doc's order).
+    pub fn member(&self, name: &str, view: &View, time: f32, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
+        if name == "LOD_constants"
+            && let Some((start, end)) = self.lod
+        {
+            return Some(BlockValue::vec4(super::decorators::lod_constants(start, end, view.size)));
+        }
+        if let Some(value) = self.value(name) {
+            let rows = value.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).copied().unwrap_or(0.0))).collect();
+            return Some(BlockValue::Floats(rows));
+        }
+        if name == "wind_data2" {
+            return Some(BlockValue::vec4([0.0, 0.0, 0.0, time]));
+        }
+        if let Some(n) = name.strip_prefix("atmosphere_constant_") {
+            return halo3_global(&format!("v_atmosphere_constant_{n}"), view, globals);
+        }
+        halo3_global(name, view, globals)
+    }
 }
 
 impl MaterialPasses for ExplicitMaterial {
@@ -333,68 +423,23 @@ impl MaterialPasses for ExplicitMaterial {
         if entry == self.entry { self.textures.clone() } else { Vec::new() }
     }
 
-    /// The pass's whole uniform block (std140), every member this material
-    /// holds a value for written at its interface offset, the rest zero.
-    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-        let Some(interface) = self.pass.interface.as_deref().filter(|_| entry == self.entry) else {
-            return Vec::new();
-        };
-        let held = self.values.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut block = empty_block(interface);
-        for (name, value) in held.iter() {
-            write_member(&mut block, interface, name, value);
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        if entry != self.entry {
+            return None;
         }
-        block
+        let interface = draw.pass.interface.as_deref()?;
+        let globals = self.globals.as_ref().map(|state| state.view()).unwrap_or_default();
+        let time = draw.scene.constants.view.time;
+        Some(write_block(interface, |name| self.member(name, draw.view, time, &globals)))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
     }
 
     fn sort_layer(&self) -> SortLayer {
         self.layer
     }
-}
-
-/// A zeroed uniform block the size of `interface`'s.
-pub fn empty_block(interface: &WgpuInterface) -> Vec<u8> {
-    vec![0; interface.block.as_ref().map_or(0, |b| b.size as usize)]
-}
-
-/// Floats one element of `ty` takes, and the floats per column (matrices
-/// are columns of `vec4` in std140; a `mat4x3` is four `vec3` columns).
-fn shape(ty: ValueType) -> (usize, usize) {
-    match ty {
-        ValueType::Float | ValueType::Int | ValueType::UInt => (1, 1),
-        ValueType::Vec2 | ValueType::IVec2 | ValueType::UVec2 => (2, 2),
-        ValueType::Vec3 | ValueType::IVec3 | ValueType::UVec3 => (3, 3),
-        ValueType::Vec4 | ValueType::IVec4 | ValueType::UVec4 => (4, 4),
-        ValueType::Mat3 => (9, 3),
-        ValueType::Mat4 => (16, 4),
-        ValueType::Mat4x3 => (12, 3),
-    }
-}
-
-/// Write `values` into the member `name` of `block` (std140, `interface`'s
-/// offsets): an array's elements at its stride, a matrix's columns 16 bytes
-/// apart, integer members as their integers. Values past the member are
-/// ignored; `false` when the block has no such member.
-pub fn write_member(block: &mut [u8], interface: &WgpuInterface, name: &str, values: &[f32]) -> bool {
-    let Some(member) = interface.block.as_ref().and_then(|b| b.members.iter().find(|m| m.name == name)) else {
-        return false;
-    };
-    let (per_element, per_column) = shape(member.ty);
-    let integer = matches!(
-        member.ty,
-        ValueType::Int | ValueType::IVec2 | ValueType::IVec3 | ValueType::IVec4 | ValueType::UInt | ValueType::UVec2 | ValueType::UVec3 | ValueType::UVec4
-    );
-    let stride = if member.stride > 0 { member.stride as usize } else { 16 };
-    for (element, chunk) in values.chunks(per_element).take(member.count.max(1) as usize).enumerate() {
-        for (k, value) in chunk.iter().enumerate() {
-            let at = member.offset as usize + element * stride + (k / per_column) * 16 + (k % per_column) * 4;
-            let bytes = if integer { (*value as i32).to_le_bytes() } else { value.to_le_bytes() };
-            if let Some(slot) = block.get_mut(at..at + 4) {
-                slot.copy_from_slice(&bytes);
-            }
-        }
-    }
-    true
 }
 
 /// `attribute`'s fixed location (`core::hlsl::wgpu`'s table, by canonical
@@ -444,8 +489,10 @@ pub fn transparents_stage(targets: &LayerTargets, entry: EntryName) -> LayerStag
             order: DrawOrder::BackToFront,
             state_override: None,
             stencil_reference: 0,
-            depth_read_only: false,
+            // Patchy fog samples the depth it tests against.
+            depth_read_only: true,
             view: None,
+            blend_constant: None,
         },
     }
 }
@@ -668,15 +715,14 @@ pub fn inverse_z_transform(view: &View) -> [f32; 4] {
     [d, -c, -b, a]
 }
 
-/// The patchy fog pixel constants for `view` (D.5.4). `atmosphere` is the
-/// view's seven atmosphere vectors (`atmosphere_constant_0..5`, `_extra`)
-/// from B-6's atmosphere.
+/// The patchy fog pixel constants for `view` (D.5.4), but the seven
+/// atmosphere vectors, which the material answers per draw from the level's
+/// view globals ([`ExplicitMaterial`]).
 pub fn patchy_fog_constants(
     view: &View,
     globals: &PatchyFogGlobals,
     weighted: &PatchyFogWeighted,
     state: &PatchyFogState,
-    atmosphere: &[[f32; 4]; 7],
 ) -> Vec<(String, Vec<f32>)> {
     let s = globals.distance_between_sheets.max(1e-3);
     let (half, full) = (weighted.half_intensity_height, weighted.full_intensity_height);
@@ -699,10 +745,6 @@ pub fn patchy_fog_constants(
     // coordinates: centre 0.5, half extents 0.5, y down `[inferred: the
     // engine's pixel-rectangle form reduces to this for a full window]`.
     put("window_pixel_bounds".into(), vec![0.5, 0.5, 0.5, -0.5]);
-    for (k, vector) in atmosphere.iter().enumerate() {
-        let name = if k == 6 { "atmosphere_constant_extra".to_owned() } else { format!("atmosphere_constant_{k}") };
-        put(name, vector.to_vec());
-    }
     let nearest = ((state.distance_to_first_sheet - PATCHY_FOG_NEAR) / s).min(1.0);
     let furthest = 1.0 - nearest;
     let density = weighted.density;
@@ -805,6 +847,8 @@ pub fn multiply_add_blend() -> BlendKey {
 pub fn patchy_fog_layer(
     shaders: &mut Halo3Shaders,
     materials: &mut dyn LayerMaterials,
+    targets: &LayerTargets,
+    level: Option<Arc<Halo3LevelState>>,
     globals: PatchyFogGlobals,
     view: &View,
     notes: &mut Vec<String>,
@@ -834,7 +878,12 @@ pub fn patchy_fog_layer(
     let mut textures = Vec::new();
     let bilinear_wrap = SamplerState { filter: crate::app::model_preview::next::gpu::Filter::Bilinear, ..SamplerState::wrap() };
     for name in &material.texture_names() {
-        let texture = if name == "tex_noise" { materials.bitmap(&bitmap, bilinear_wrap) } else { materials.frame_texture(name) };
+        let texture = match name.as_str() {
+            "tex_noise" => materials.bitmap(&bitmap, bilinear_wrap),
+            // Sampler 1: `_surface_depth_stencil`, clamp, point.
+            "tex_scene_depth" => Some(MaterialTexture::frame(targets.depth, SamplerState::point_clamp())),
+            _ => materials.frame_texture(name),
+        };
         match texture {
             Some(texture) => textures.push(texture),
             None => {
@@ -844,6 +893,7 @@ pub fn patchy_fog_layer(
         }
     }
     material.textures = textures;
+    material.globals = level;
     layer.shaders.clone_from(&material.stages);
     let material = Arc::new(material);
     layer.scene.materials.push(MaterialEntry { passes: material.clone() });
@@ -884,7 +934,6 @@ pub fn patchy_fog_follow(
     fog: &mut PatchyFog,
     view: &View,
     weighted: &PatchyFogWeighted,
-    atmosphere: &[[f32; 4]; 7],
     dt: f32,
 ) {
     let mut desc = patchy_fog_quad(view, fog.globals.transparent_sort_distance);
@@ -895,7 +944,7 @@ pub fn patchy_fog_follow(
     let draws = weighted.draws(&fog.globals);
     fog.state.advance(view, weighted.wind_direction, fog.globals.distance_between_sheets, dt);
     let shown = if draws { *weighted } else { PatchyFogWeighted { density: 0.0, ..*weighted } };
-    let constants = patchy_fog_constants(view, &fog.globals, &shown, &fog.state, atmosphere);
+    let constants = patchy_fog_constants(view, &fog.globals, &shown, &fog.state);
     let borrowed: Vec<(&str, &[f32])> = constants.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect();
     fog.material.set_values(&borrowed);
 }
@@ -910,7 +959,7 @@ mod tests {
     use crate::app::model_preview::next::stages::executor::plan_frame;
     use crate::app::model_preview::next::stages::FrameDesc;
     use crate::app::model_preview::next::stages::plain::PlainMaterial;
-    use crate::core::shader_interface::{UniformBlock, UniformMember};
+    use crate::core::shader_interface::{UniformBlock, UniformMember, ValueType, WgpuInterface};
     use blam_tags::math::RealPoint3d;
 
     fn view() -> View {
@@ -1015,25 +1064,53 @@ mod tests {
         f32::from_le_bytes(block[at..at + 4].try_into().unwrap())
     }
 
+    /// An explicit material's per-draw block: the layer's own values win,
+    /// then the decorators' LOD at the draw's view size, the scene time in
+    /// `wind_data2`, the pixel stage's `atmosphere_constant_*` answered by
+    /// the view's vertex constants, and B-6's globals for the draw's view
+    /// (`View_Projection` changes with the view; a value the layer set does
+    /// not).
     #[test]
-    fn members_land_at_their_std140_offsets() {
+    fn an_explicit_block_is_written_per_draw_from_the_draws_view() {
         let interface = block(&[
-            ("a", ValueType::Vec3, 0, 16, 1),
-            ("lights", ValueType::Vec4, 16, 16, 3),
-            ("m", ValueType::Mat4x3, 64, 64, 1),
-            ("n", ValueType::Int, 128, 16, 1),
+            ("View_Projection", ValueType::Mat4, 0, 64, 1),
+            ("instance_compression_offset", ValueType::Vec3, 64, 16, 1),
+            ("LOD_constants", ValueType::Vec4, 80, 16, 1),
+            ("wind_data2", ValueType::Vec4, 96, 16, 1),
+            ("atmosphere_constant_1", ValueType::Vec4, 112, 16, 1),
         ]);
-        let mut b = empty_block(&interface);
-        assert!(write_member(&mut b, &interface, "a", &[1.0, 2.0, 3.0, 99.0]));
-        assert!(write_member(&mut b, &interface, "lights", &[1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0]));
-        assert!(write_member(&mut b, &interface, "m", &(0..12).map(|i| i as f32).collect::<Vec<_>>()));
-        assert!(write_member(&mut b, &interface, "n", &[7.0]));
-        assert!(!write_member(&mut b, &interface, "nothing", &[1.0]));
-        assert_eq!([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8), f32_at(&b, 12)], [1.0, 2.0, 3.0, 0.0], "a vec3 takes three");
-        assert_eq!([f32_at(&b, 16), f32_at(&b, 32), f32_at(&b, 48)], [1.0, 2.0, 3.0], "elements at the stride; the fourth is past the array");
-        // mat4x3: four vec3 columns, 16 bytes apart.
-        assert_eq!([f32_at(&b, 64), f32_at(&b, 72), f32_at(&b, 80), f32_at(&b, 108), f32_at(&b, 120)], [0.0, 2.0, 3.0, 0.0, 11.0]);
-        assert_eq!(i32::from_le_bytes(b[128..132].try_into().unwrap()), 7);
+        let pass = PassRef {
+            vertex: ShaderId(1),
+            fragment: None,
+            layout: VertexLayoutId(0),
+            interface: Some(Arc::new(interface)),
+            state: PassState::default(),
+        };
+        let mut material = ExplicitMaterial::new(pass.clone(), EntryName("explicit"), Vec::new(), SortLayer::NORMAL);
+        material.lod = Some((12.0, 14.0));
+        material.set_values(&[("instance_compression_offset", &[1.0, 2.0, 3.0])]);
+        let mut scene = Scene::default();
+        scene.constants.view.time = 7.5;
+        let draw = |view: &View| {
+            let context = DrawContext { stage: "test", view, scene: &scene, instance: 0, instances: &[0], mesh: MeshId(0), part: 0, pass: &pass };
+            material.draw_block(EntryName("explicit"), &context).expect("a block")
+        };
+        let small = view();
+        let large = FreeCamera { position: RealPoint3d { x: 9.0, y: 2.0, z: 3.0 }, yaw: 0.3, pitch: -0.2, fov_y: 1.1, speed: 1.0 }.view([1920, 1080]);
+        let (a, b) = (draw(&small), draw(&large));
+        assert_eq!([f32_at(&a, 64), f32_at(&a, 68), f32_at(&a, 72)], [1.0, 2.0, 3.0], "the layer's value");
+        assert_eq!(&a[64..76], &b[64..76], "whatever the view");
+        assert_ne!(&a[0..64], &b[0..64], "View_Projection follows the draw's view");
+        let expected = super::super::level_frame::halo3_view_projection(&small);
+        assert_eq!(f32_at(&a, 4), expected[0][1], "B-6's matrix, y turned");
+        assert_eq!(f32_at(&a, 108), 7.5, "the scene time");
+        let Some(BlockValue::Floats(fog)) = halo3_global("v_atmosphere_constant_1", &small, &Halo3ViewGlobals::default()) else {
+            panic!("B-6 answers the vertex atmosphere constants")
+        };
+        assert_eq!([f32_at(&a, 112), f32_at(&a, 116), f32_at(&a, 120), f32_at(&a, 124)], fog[0], "the pixel stage's name, the view's value");
+        // LOD at 640x360 (res 0.5) against 1920x1080 (res 1.5).
+        assert!((f32_at(&a, 80) - 0.7 / (6.0 - 7.0)).abs() < 1e-5 && (f32_at(&b, 80) - 0.7 / (18.0 - 21.0)).abs() < 1e-5);
+        assert!(material.draw_block(EntryName("other"), &DrawContext { stage: "test", view: &small, scene: &scene, instance: 0, instances: &[0], mesh: MeshId(0), part: 0, pass: &pass }).is_none());
     }
 
     #[test]
@@ -1105,7 +1182,7 @@ mod tests {
         let v = view();
         let mut state = PatchyFogState::default();
         state.advance(&v, [0.0; 3], 4.0, 0.0);
-        let constants = patchy_fog_constants(&v, &globals, &weighted, &state, &[[0.0; 4]; 7]);
+        let constants = patchy_fog_constants(&v, &globals, &weighted, &state);
         let get = |name: &str| constants.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap();
         let attenuation = get("attenuation_data");
         assert_eq!(attenuation[0], 2.5 + 10.0, "full height + the datum plane");
@@ -1124,5 +1201,187 @@ mod tests {
         let right = normalize(cross(v.forward, [0.0, 0.0, 1.0]));
         state.advance(&v, right, 4.0, 1.0);
         assert_ne!(before, state.lateral);
+    }
+}
+
+/// What B-8's GPU gates share: a windowless device, the scene targets, a
+/// frame run to completion in a validation error scope, plain-layout boxes,
+/// and a two-output plain material (a decal's second draw writes target 1).
+#[cfg(test)]
+pub(super) mod gpu_test {
+    use std::sync::Arc;
+
+    use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::camera::{FreeCamera, View};
+    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets, ShaderId, read_back_rgba8, with_error_scope};
+    use crate::app::model_preview::next::scene::bounds::{Aabb, translation};
+    use crate::app::model_preview::next::scene::cull::cull;
+    use crate::app::model_preview::next::scene::material::MaterialTexture;
+    use crate::app::model_preview::next::scene::{
+        DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
+        MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VertexLayout,
+    };
+    use crate::app::model_preview::next::stages::desc::{ClearValues, FrameDesc, StageDesc, TargetRef, TargetSet};
+    use crate::app::model_preview::next::stages::executor::{FrameStats, run_frame};
+    use crate::app::model_preview::next::stages::plain::{self, PLAIN_WGSL, PlainColour, PlainMaterial, plain_frame};
+
+    pub const SIZE: [u32; 2] = [256, 144];
+
+    pub fn gpu() -> Option<Gpu> {
+        match Gpu::windowless() {
+            Ok(gpu) => Some(gpu),
+            Err(error) => {
+                println!("SKIPPED: no windowless adapter ({error})");
+                None
+            }
+        }
+    }
+
+    pub fn setup(gpu: &Gpu) -> (SceneTargets, ResourceCaches) {
+        (SceneTargets::new(gpu, SIZE), ResourceCaches::new(gpu, Budget::UNLIMITED))
+    }
+
+    /// Looking down +x from the origin.
+    pub fn ahead() -> View {
+        FreeCamera { fov_y: 1.2, speed: 1.0, ..FreeCamera::default() }.view(SIZE)
+    }
+
+    /// Run `frame` until every pipeline is built; the LDR picture and the
+    /// frame's stats. A frame wgpu refuses fails the test.
+    pub fn draw(gpu: &Gpu, caches: &mut ResourceCaches, scene: &Scene, frame: &FrameDesc, out: &SceneTargets) -> (Vec<u8>, FrameStats) {
+        let view = ahead();
+        let vis = cull(scene, &view, None);
+        for _ in 0..100 {
+            let stats = with_error_scope(gpu, || {
+                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                let stats = run_frame(gpu, frame, scene, &vis, caches, &view, &mut enc, out);
+                gpu.queue.submit([enc.finish()]);
+                stats
+            })
+            .unwrap_or_else(|error| panic!("wgpu refused the frame: {error}"));
+            if stats.draws_waiting == 0 {
+                gpu.wait_idle();
+                assert_eq!(stats.pipelines_failed, 0, "{:?}", stats.errors);
+                return (read_back_rgba8(gpu, &out.ldr), stats);
+            }
+            caches.pipelines.wait_idle();
+        }
+        panic!("pipelines never finished");
+    }
+
+    /// The plain frame's last stage: HDR to LDR, sRGB-encoded.
+    pub fn encode_stage() -> StageDesc {
+        plain_frame(PlainColour::Material, false).stages.pop().expect("the encode")
+    }
+
+    /// Clear `color` to black and the depth and stencil.
+    pub fn clear_stage(color: Vec<TargetRef>) -> StageDesc {
+        StageDesc {
+            name: "clear",
+            targets: TargetSet { color, depth: Some(TargetRef::Depth), inputs: Vec::new() },
+            clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: Some(0.0), stencil: Some(0) }),
+            ..StageDesc::default()
+        }
+    }
+
+    /// A box of half-side `size`, in the plain layout
+    /// (zero normals: the plain shading is 1), texcoords from its corners.
+    pub fn boxed(material: MaterialId, size: f32) -> MeshEntry {
+        let mut bytes = Vec::new();
+        let mut points = Vec::new();
+        for i in 0..8u32 {
+            let p = [if i & 1 == 0 { -size } else { size }, if i & 2 == 0 { -size } else { size }, if i & 4 == 0 { -size } else { size }];
+            points.push(p);
+            super::push_f32s(&mut bytes, &[p[0], p[1], p[2], 0.0, 0.0, 0.0, f32::from(u8::from(i & 2 != 0)), f32::from(u8::from(i & 4 != 0))]);
+        }
+        let faces: [[u32; 4]; 6] = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+        // Both windings, so a culling state keeps one face of each pair.
+        let indices: Vec<u32> = faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3], f[2], f[1], f[0], f[3], f[2], f[0]]).collect();
+        MeshEntry {
+            desc: MeshDesc {
+                layout: VertexLayout::plain(),
+                vertices: Arc::from(bytes),
+                indices: Arc::from(indices),
+                parts: vec![MeshPart { index_start: 0, index_count: 72, material, kind: PartKind::Opaque, sort: None }],
+                streams: Vec::new(),
+                bounds: Aabb::from_points(points),
+            },
+        }
+    }
+
+    pub fn placed(mesh: u32, at: [f32; 3], tags: DrawableTags) -> Instance {
+        Instance {
+            mesh: MeshId(mesh),
+            transform: translation(at),
+            lighting: InstanceLighting::None,
+            cubemap: None,
+            fade: FadeRange::default(),
+            cluster: None,
+            tags,
+            pick: PickId(mesh + 1),
+        }
+    }
+
+    /// Pixels where channel `c` exceeds 150 and the other two stay under 100.
+    pub fn dominant(picture: &[u8], c: usize) -> usize {
+        picture.chunks(4).filter(|p| p[c] > 150 && (0..3).filter(|&k| k != c).all(|k| p[k] < 100)).count()
+    }
+
+    /// Pixels of `picture` at the indices `at` that are near white.
+    pub fn white_at(picture: &[u8], at: &[usize]) -> usize {
+        at.iter().filter(|&&i| picture[i * 4..i * 4 + 3].iter().all(|&c| c > 200)).count()
+    }
+
+    /// The plain shaders with a fragment entry writing the colour to two
+    /// targets, both at the material's colour.
+    const TWO_TARGETS: &str = "
+@fragment
+fn fs_two(i: VsOut) -> TwoOut {
+    var out: TwoOut;
+    out.a = vec4<f32>(draw.color.rgb * draw.eye.w, draw.color.a);
+    out.b = out.a;
+    return out;
+}
+
+struct TwoOut {
+    @location(0) a: vec4<f32>,
+    @location(1) b: vec4<f32>,
+};
+";
+
+    fn two_stage(entry: &str) -> ShaderStage {
+        ShaderStage { label: "b8 two targets", source: StageSource::Wgsl(Arc::from(format!("{PLAIN_WGSL}{TWO_TARGETS}"))), entry: entry.to_owned() }
+    }
+
+    /// A plain colour drawn into targets 0 and 1, for entry `answers`
+    /// (registered through [`MaterialPasses::stage`]).
+    pub struct TwoTargets {
+        pub color: [f32; 4],
+        pub answers: EntryName,
+    }
+
+    impl MaterialPasses for TwoTargets {
+        fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
+            (entry == self.answers).then(|| PassRef {
+                vertex: two_stage("vs_main").id(),
+                fragment: Some(two_stage("fs_two").id()),
+                layout: VertexLayout::plain().id(),
+                interface: None,
+                state: plain::opaque_state(),
+            })
+        }
+
+        fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+            PlainMaterial::new(self.color).textures(if entry == self.answers { plain::MATERIAL } else { entry })
+        }
+
+        fn uniforms(&self, _entry: EntryName) -> Vec<u8> {
+            self.color.iter().flat_map(|c| c.to_le_bytes()).collect()
+        }
+
+        fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+            ["vs_main", "fs_two"].into_iter().map(two_stage).find(|stage| stage.id() == id)
+        }
     }
 }

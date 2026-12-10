@@ -378,6 +378,8 @@ struct Prepared {
     offset: u32,
     indices: Range<u32>,
     instances: Range<u32>,
+    /// The material's blend constant, if it has one.
+    blend_constant: Option<[f64; 4]>,
 }
 
 /// A full-screen stage ready to record.
@@ -652,6 +654,7 @@ fn prepare_batch(
         offset,
         indices: part.index_start..part.index_start + part.index_count,
         instances: batch.first..batch.first + batch.count,
+        blend_constant: material.blend_constant(stage.entry),
     })
 }
 
@@ -892,12 +895,25 @@ pub fn run_frame(
             multiview_mask: None,
         });
         pass.set_stencil_reference(stage.stencil_reference);
+        // The stage's blend constant, and each material's own where it has
+        // one. Always set at the start of the pass: wgpu refuses a draw whose
+        // pipeline blends with the constant unless the pass has set one, even
+        // to its default 0.
+        let stage_constant = stage.blend_constant.unwrap_or([0.0; 4]);
+        let colour = |c: [f64; 4]| wgpu::Color { r: c[0], g: c[1], b: c[2], a: c[3] };
+        pass.set_blend_constant(colour(stage_constant));
+        let mut constant = stage_constant;
         if let Some([x, y, w, h]) = viewport {
             pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, w, h);
         }
         for draw in &draws[s] {
             let Some(groups) = shared.get(&(Arc::as_ptr(&draw.layout) as usize)) else { continue };
+            let wanted = draw.blend_constant.unwrap_or(stage_constant);
+            if wanted != constant {
+                pass.set_blend_constant(colour(wanted));
+                constant = wanted;
+            }
             pass.set_pipeline(&draw.pipeline);
             pass.set_bind_group(UNIFORM_GROUP, &groups[0], &[draw.offset]);
             pass.set_bind_group(TEXTURE_GROUP, &draw.textures, &[]);
@@ -1116,6 +1132,7 @@ pub(crate) mod tests {
             stencil_reference: 0,
             depth_read_only: false,
             view: None,
+            blend_constant: None,
         };
         let vis = all_visible(&scene);
         let run = |s: StageDesc| plan_frame(&FrameDesc { stages: vec![s], ..FrameDesc::default() }, &scene, &vis, &view_down_x(0.0), &formats());
@@ -1158,6 +1175,7 @@ pub(crate) mod tests {
             stencil_reference: 0,
             depth_read_only: false,
             view: None,
+            blend_constant: None,
         };
         let frame = FrameDesc { stages: vec![stage], ..FrameDesc::default() };
         let plan = plan_frame(&frame, &scene, &all_visible(&scene), &view_down_x(0.0), &formats());
@@ -1308,7 +1326,7 @@ mod gpu_gates {
     use crate::app::model_preview::next::cache::Budget;
     use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
     use crate::app::model_preview::next::camera::FreeCamera;
-    use crate::app::model_preview::next::gpu::pipeline::CompareKey;
+    use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
     use crate::app::model_preview::next::gpu::{DEPTH_FORMAT, TextureKind, read_back_rgba8, with_error_scope};
     use crate::app::model_preview::next::scene::bounds::{Aabb, scale_translation};
     use crate::app::model_preview::next::scene::cull::cull;
@@ -1916,5 +1934,68 @@ mod gpu_gates {
         println!("merged: red {red}, green {green}, {merged_draws} draws");
         assert_eq!(green, 0, "merged, both take instance 0's red");
         assert!(merged_draws < draws, "merged draws fewer");
+    }
+
+    /// A plain material with its own blend constant.
+    struct OwnConstant([f64; 4]);
+
+    impl MaterialPasses for OwnConstant {
+        fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<crate::app::model_preview::next::scene::PassRef> {
+            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).pass(entry, vertex)
+        }
+
+        fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).textures(entry)
+        }
+
+        fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+            PlainMaterial::new([1.0, 0.0, 0.0, 1.0]).uniforms(entry)
+        }
+
+        fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+            let _ = entry;
+            Some(self.0)
+        }
+    }
+
+    /// A red box drawn with colour = constant (`Constant`, `Zero`): green
+    /// under the stage's constant, black (wgpu's 0) without one, blue where
+    /// the material's own constant replaces the stage's.
+    #[test]
+    fn a_stage_blend_constant_is_what_constant_blends_read() {
+        let Some(gpu) = gpu() else { return };
+        let out = targets(&gpu);
+        let mut caches = ResourceCaches::new(&gpu, Budget::UNLIMITED);
+        let to_constant = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        let state = PassState { blend: [BlendKey::new(Some(to_constant)); 4], ..plain::opaque_state() };
+        let view = ahead();
+        let run = |caches: &mut ResourceCaches, material: MaterialEntry, constant: Option<[f64; 4]>| {
+            let scene = Scene {
+                materials: vec![material],
+                meshes: vec![cube(MaterialId(0), PartKind::Opaque, 2.0)],
+                instances: vec![place(0, scale_translation(1.0, [5.0, 0.0, 0.0]), 0)],
+                ..Scene::default()
+            };
+            let frame = FrameDesc {
+                stages: vec![
+                    StageDesc { state_override: Some(state.clone()), blend_constant: constant, ..colour_stage("constant", DrawableTags::ALL, true) },
+                    encode_stage(),
+                ],
+                ..FrameDesc::default()
+            };
+            frame_once(&gpu, caches, &scene, &frame, &view, &cull(&scene, &view, None), &out);
+            pixel(&read_back_rgba8(&gpu, &out.ldr), SIZE[0] / 2, SIZE[1] / 2)
+        };
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let set = run(&mut caches, material([1.0, 0.0, 0.0, 1.0]), Some(green));
+        let unset = run(&mut caches, material([1.0, 0.0, 0.0, 1.0]), None);
+        let own = run(&mut caches, MaterialEntry { passes: Arc::new(OwnConstant([0.0, 0.0, 1.0, 1.0])) }, Some(green));
+        println!("stage constant {set:?}, none {unset:?}, the material's own {own:?}");
+        assert!(set[1] > 200 && set[0] < 30 && set[2] < 30, "the stage's constant (green): {set:?}");
+        assert!(unset.iter().take(3).all(|&c| c < 30), "no constant: wgpu's 0 (black): {unset:?}");
+        assert!(own[2] > 200 && own[0] < 30 && own[1] < 30, "the material's constant (blue): {own:?}");
     }
 }

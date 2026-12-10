@@ -28,14 +28,20 @@
 //!   `Cw`, finding 7), and depth is reversed; the fix-ups follow each write
 //!   of `gl_Position`, so varyings computed from the clip position stay as
 //!   the GL preview's (whose matrix the object view uploads unchanged).
-//! - **The frame's own targets as textures.** The lit passes read the albedo
-//!   pass's targets (`albedo_texture`, `normal_texture`). The executor binds
-//!   material textures from the texture cache only, so the object frame puts
-//!   its two frame targets in the cache under [`ALBEDO_TARGET`] and
-//!   [`NORMAL_TARGET`] before each frame (`object_frame::bind_frame_targets`).
+//!
+//! The lit passes read the albedo pass's targets (`albedo_texture`,
+//! `normal_texture`) as the frame's targets 0 and 1
+//! ([`MaterialTexture::frame`]). Every answer is per draw
+//! ([`MaterialPasses::draw_uniforms`], [`MaterialPasses::draw_textures`]),
+//! so one material serves every object drawing its render method: the
+//! object view sets the GL preview's exact values once a frame
+//! ([`Halo3Material::set_object`]); a level draw takes the view, the
+//! instance's placement and its probe ([`Halo3Material::set_lights`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use super::objects::Halo3ObjectLight;
 
 use blam_tags::bitmap::SubresourceOrder;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode, RenderMethod};
@@ -51,7 +57,10 @@ use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, TextureKind};
 use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
-use crate::app::model_preview::next::scene::{EntryName, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
 use crate::core::hlsl::emit::Stage;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
@@ -63,10 +72,11 @@ pub const ALBEDO: EntryName = EntryName("albedo");
 /// among the transparents.
 pub const LIT: EntryName = EntryName("halo3_object_lit");
 
-/// The texture key the object frame's albedo target is cached under.
-pub const ALBEDO_TARGET: &str = "<halo3 object frame>\\albedo";
-/// The texture key the object frame's normal target is cached under.
-pub const NORMAL_TARGET: &str = "<halo3 object frame>\\normal";
+/// The frame target the lit passes read as `albedo_texture` (the object
+/// frame's and the level frame's target 0).
+pub const ALBEDO_TARGET: TargetRef = TargetRef::Frame(0);
+/// The frame target they read as `normal_texture` (target 1).
+pub const NORMAL_TARGET: TargetRef = TargetRef::Frame(1);
 
 /// The header members put first in a translated block: the executor's
 /// view-projection, eye and params (`stages/executor.rs`, `header`).
@@ -449,16 +459,6 @@ impl TextureSource for SolidSource {
     }
 }
 
-/// A frame target, which the object frame puts in the cache itself; asked
-/// to load, it was not put there.
-struct FrameTargetSource(&'static str);
-
-impl TextureSource for FrameTargetSource {
-    fn load(&self) -> Result<OwnedTexture, String> {
-        Err(format!("{} was not bound before the frame (object_frame::bind_frame_targets)", self.0))
-    }
-}
-
 /// A texture as a pass binds it: its key, where its pixels come from, and
 /// the sampler state it asks for.
 type BoundTexture = (TextureKey, Arc<dyn TextureSource>, SamplerState);
@@ -468,14 +468,14 @@ type BoundTexture = (TextureKey, Arc<dyn TextureSource>, SamplerState);
 /// own map (the image an animation picks, as `uploaded_key` does), or the
 /// fallback for its kind.
 fn material_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
-    match name {
-        "albedo_texture" | "ps_view_albedo" => {
-            return (TextureKey::new(ALBEDO_TARGET, 0), Arc::new(FrameTargetSource(ALBEDO_TARGET)), SamplerState::point_clamp());
-        }
-        "normal_texture" | "ps_view_normal" => {
-            return (TextureKey::new(NORMAL_TARGET, 0), Arc::new(FrameTargetSource(NORMAL_TARGET)), SamplerState::point_clamp());
-        }
-        _ => {}
+    let target = match name {
+        "albedo_texture" | "ps_view_albedo" => Some(ALBEDO_TARGET),
+        "normal_texture" | "ps_view_normal" => Some(NORMAL_TARGET),
+        _ => None,
+    };
+    if let Some(target) = target {
+        let texture = MaterialTexture::frame(target, SamplerState::point_clamp());
+        return (texture.key, texture.source, texture.sampler);
     }
     if let Some(texture) = gen3.textures.iter().find(|texture| texture.uniform == name) {
         let index = frame.filter(|at| *at < texture.frames.len());
@@ -628,6 +628,73 @@ pub struct Halo3ObjectValues {
     pub time: f32,
     /// The object owning the material (0 the opened one), for animations.
     pub owner: u8,
+    /// The owner's function values, which animations read.
+    pub functions: Option<FunctionValues>,
+}
+
+/// `View`: forward, left, up and the eye in its columns, rowed for HLSL
+/// (`gen3::pipeline::uniforms::view_matrix`); and `Camera_To_World`: right,
+/// up, backward and the eye (`camera_to_world`), from `forward`, `up` and
+/// `eye`.
+pub fn camera_matrices(forward: [f32; 3], up: [f32; 3], eye: [f32; 3]) -> ([f32; 16], [f32; 16]) {
+    // forward × up is right (y × z = x in the preview's frame).
+    let right = [forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2], forward[0] * up[1] - forward[1] * up[0]];
+    let columns = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+        let mut matrix = [0.0; 16];
+        for row in 0..3 {
+            matrix[row * 4] = a[row];
+            matrix[row * 4 + 1] = b[row];
+            matrix[row * 4 + 2] = c[row];
+            matrix[row * 4 + 3] = eye[row];
+        }
+        matrix[15] = 1.0;
+        matrix
+    };
+    let left = right.map(|x| -x);
+    let backward = forward.map(|x| -x);
+    (columns(forward, left, up), columns(right, up, backward))
+}
+
+/// What the engine's globals hold for an object in a level drawn from
+/// `view`, by uniform name: `frame_value`'s constants (`gen3/pipeline/
+/// uniforms.rs`, Halo 3's), the eye and target size from the view, and the
+/// probe's lighting constants and dominant light (`light`; the GL preview's
+/// defaults without one).
+pub fn level_global(name: &str, view: &View, light: Option<&Halo3ObjectLight>) -> Option<Gen3Value> {
+    let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
+    if let Some(index) = name
+        .strip_prefix("p_lighting_constant_")
+        .or_else(|| name.strip_prefix("v_lighting_constant_"))
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        return light.and_then(|light| light.constants.get(index).copied()).and_then(floats);
+    }
+    let [width, height] = view.size.map(|side| side.max(1) as f32);
+    let eye = view.position;
+    match name {
+        "v_always_true" | "p_shader_pc_specular_enabled" | "actually_calc_albedo" | "pixel_kill_enabled" => Some(Gen3Value::Integer(1)),
+        "Position_Compression_Scale" | "fade" => floats([1.0; 4]),
+        "screenspace_xform" | "UV_Compression_Scale_Offset" | "ps_global_viewport_res_multipliers" => floats([1.0, 1.0, 0.0, 0.0]),
+        // `DOMINANT_DIRECTION` and `DOMINANT_INTENSITY` where no probe lights it.
+        "k_ps_dominant_light_direction" => {
+            floats(light.map_or([0.0, 0.0, -1.0, 1.0], |l| [l.sample.dominant_direction[0], l.sample.dominant_direction[1], l.sample.dominant_direction[2], 1.0]))
+        }
+        "k_ps_dominant_light_intensity" => {
+            floats(light.map_or([1.0; 4], |l| [l.sample.dominant_intensity[0], l.sample.dominant_intensity[1], l.sample.dominant_intensity[2], 1.0]))
+        }
+        "Camera_Position_PS" => floats([eye[0], eye[1], eye[2], 0.0]),
+        "g_exposure" => floats([crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
+        "g_alt_exposure" => floats([1.0, crate::app::model_preview::gen3::pipeline::H3_RENDER_EXPOSURE, 0.0, 0.0]),
+        "v_atmosphere_constant_1" => floats([0.0, 0.0, 0.0, -1.0]),
+        "dynamic_environment_blend" => floats([1.0, 0.0, 0.0, 0.0]),
+        "sprite" => floats([0.0, 0.0, 1.0, 1.0]),
+        "simple_light_count" | "dynamic_light_shadowing" => Some(Gen3Value::Integer(0)),
+        "ps_global_viewport_res" | "ps_global_render_resolution" | "texture_size" => floats([width, height, 0.0, 0.0]),
+        "ps_global_render_pixel_size" => floats([1.0 / width, 1.0 / height, 0.0, 0.0]),
+        "ps_global_viewport_bounds_uv" => floats([0.0, 0.0, 1.0, 1.0]),
+        "k_ps_active_camo_factor" => floats([1.0, 1.0, -1.0, 0.0]),
+        _ => None,
+    }
 }
 
 /// One entry's pass and what it reads.
@@ -638,12 +705,6 @@ struct EntryPass {
     interface: Arc<WgpuInterface>,
 }
 
-/// What [`Halo3Material::bake`] made for this frame.
-#[derive(Default)]
-struct Baked {
-    uniforms: HashMap<&'static str, Vec<u8>>,
-    textures: HashMap<&'static str, Vec<MaterialTexture>>,
-}
 
 /// A Halo 3 render method drawn on an object, with the GL preview's
 /// resolved material (values, maps, change colours, animations).
@@ -651,7 +712,11 @@ pub struct Halo3Material {
     gen3: Arc<Gen3Material>,
     passes: Vec<EntryPass>,
     stages: Vec<ShaderStage>,
-    baked: Mutex<Baked>,
+    /// The object view's values for this frame ([`Self::set_object`]);
+    /// `None` in a level, whose draws take their own.
+    object: Mutex<Option<Arc<Halo3ObjectValues>>>,
+    /// The level's object probes, by `InstanceLighting::Probe` index.
+    lights: Mutex<Option<Arc<[Halo3ObjectLight]>>>,
     /// Translated entries by name, for reports.
     entries: Vec<(EntryName, String)>,
 }
@@ -737,7 +802,7 @@ impl Halo3Material {
             passes.push(EntryPass { entry, pass, interface });
             entries.push((entry, name.to_owned()));
         }
-        Ok(Self { gen3, passes, stages, baked: Mutex::new(Baked::default()), entries })
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), lights: Mutex::new(None), entries })
     }
 
     /// The material's stages into `cache`, which must hold them before a
@@ -786,7 +851,7 @@ impl Halo3Material {
     /// `name`'s value, in `draw_pass`'s order: the camera's matrices and the
     /// nodes first, then the object's change colour, the engine's globals,
     /// the material's own value, and its animations over whichever won.
-    fn value(&self, name: &str, values: &Halo3ObjectValues, functions: Option<&FunctionValues>) -> Option<MemberValue> {
+    fn value(&self, name: &str, values: &Halo3ObjectValues) -> Option<MemberValue> {
         match name {
             "View_Projection" => return Some(MemberValue::Matrix(values.view_projection)),
             "View" => return Some(MemberValue::Matrix(values.view)),
@@ -806,14 +871,14 @@ impl Halo3Material {
                 Some(Gen3Value::Floats(slot)) => slot,
                 _ => [0.0; 4],
             };
-            animation.apply(&mut slot, values.time, values.owner, functions);
+            animation.apply(&mut slot, values.time, values.owner, values.functions.as_ref());
             value = Some(Gen3Value::Floats(slot));
         }
         value.map(MemberValue::Value)
     }
 
     /// `block` as this material fills it for `values`.
-    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues, functions: Option<&FunctionValues>) -> Vec<u8> {
+    fn block_bytes(&self, block: &UniformBlock, values: &Halo3ObjectValues) -> Vec<u8> {
         let mut bytes = vec![0u8; block.size as usize];
         for member in &block.members {
             if member.name == "Nodes" {
@@ -821,36 +886,70 @@ impl Halo3Material {
                 write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
                 continue;
             }
-            if let Some(value) = self.value(&member.name, values, functions) {
+            if let Some(value) = self.value(&member.name, values) {
                 write_member(&mut bytes, member, &value);
             }
         }
         bytes
     }
 
-    /// The frame's uniforms and maps for every entry, from `values`; what
-    /// [`MaterialPasses::uniforms`] and [`MaterialPasses::textures`] hand the
-    /// executor until the next bake.
-    pub fn bake(&self, values: &Halo3ObjectValues, functions: Option<&FunctionValues>) {
-        let mut baked = Baked::default();
-        for pass in &self.passes {
-            let bytes = pass.interface.block.as_ref().map(|block| self.block_bytes(block, values, functions)).unwrap_or_default();
-            baked.uniforms.insert(pass.entry.0, bytes);
-            baked.textures.insert(pass.entry.0, self.pass_textures(&pass.interface, values, functions));
+    /// The object view's values for this frame: every draw of the material
+    /// takes them as they are (the GL preview's matrices, pose, globals and
+    /// functions), whatever its view or instance.
+    pub fn set_object(&self, values: Halo3ObjectValues) {
+        *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
+    }
+
+    /// A level's object probes (B-7's `Halo3LevelObjects::lights`): a draw
+    /// whose instance is lit by `InstanceLighting::Probe(i)` reads light `i`.
+    pub fn set_lights(&self, lights: Arc<[Halo3ObjectLight]>) {
+        *self.lights.lock().unwrap_or_else(PoisonError::into_inner) = Some(lights);
+    }
+
+    /// What one draw reads: the object view's values if set, else the
+    /// level's from the draw's view, its instance's placement and probe.
+    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<Halo3ObjectValues> {
+        if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return object;
         }
-        *self.baked.lock().unwrap_or_else(PoisonError::into_inner) = baked;
+        let lights = self.lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let light = match instance.map(|instance| instance.lighting) {
+            Some(InstanceLighting::Probe(index)) => lights.as_deref().and_then(|lights| lights.get(index as usize)),
+            _ => None,
+        };
+        let view = draw.view;
+        let vp = view.view_projection();
+        let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+        // World to camera, OpenGL's way: its rows are right, up and backward.
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let globals = self.uniform_names().into_iter().filter_map(|name| level_global(name, view, light).map(|value| (name.to_owned(), value))).collect();
+        Arc::new(Halo3ObjectValues {
+            view_projection,
+            view: view_matrix,
+            camera_to_world,
+            pose: Vec::new(),
+            transform: instance.map(|instance| instance.transform),
+            change_colors: [[1.0; 3]; 4],
+            globals,
+            bound_sphere: [0.0, 0.0, 0.0, 1.0],
+            time: draw.scene.constants.view.time,
+            owner: 0,
+            functions: None,
+        })
     }
 
     /// `interface`'s textures in binding order, each with the sampler of the
     /// slot its position names (the executor binds texture `i`'s sampler at
     /// sampler binding `i`, which the shader reads as slot `i`).
-    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues, functions: Option<&FunctionValues>) -> Vec<MaterialTexture> {
+    fn pass_textures(&self, interface: &WgpuInterface, values: &Halo3ObjectValues) -> Vec<MaterialTexture> {
         let mut bindings: Vec<_> = interface.textures.iter().collect();
         bindings.sort_by_key(|binding| binding.binding);
         let resolved: Vec<(BoundTexture, u32)> = bindings
             .iter()
             .map(|binding| {
-                let frame = self.animated_frame(&binding.name, values, functions);
+                let frame = self.animated_frame(&binding.name, values);
                 (material_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
             })
             .collect();
@@ -865,7 +964,7 @@ impl Halo3Material {
     }
 
     /// The image a `FrameIndex` animation picks for `uniform` (`uploaded_key`).
-    fn animated_frame(&self, uniform: &str, values: &Halo3ObjectValues, functions: Option<&FunctionValues>) -> Option<usize> {
+    fn animated_frame(&self, uniform: &str, values: &Halo3ObjectValues) -> Option<usize> {
         let count = self.gen3.textures.iter().find(|texture| texture.uniform == uniform).map_or(0, |texture| texture.frames.len());
         if count == 0 {
             return None;
@@ -874,7 +973,7 @@ impl Halo3Material {
             .animations
             .iter()
             .find(|animation| animation.writes == Gen3Animated::Frame && animation.uniform == uniform)
-            .map(|animation| animation.frame(count, values.time, values.owner, functions))
+            .map(|animation| animation.frame(count, values.time, values.owner, values.functions.as_ref()))
     }
 
     fn entry_pass(&self, entry: EntryName) -> Option<&EntryPass> {
@@ -890,17 +989,26 @@ impl MaterialPasses for Halo3Material {
         self.entry_pass(entry).map(|pass| pass.pass.clone())
     }
 
-    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
-        self.baked.lock().unwrap_or_else(PoisonError::into_inner).textures.get(entry.0).cloned().unwrap_or_default()
+    /// Never: every draw's block holds its own instance's nodes and probe.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
     }
 
-    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
-        let baked = self.baked.lock().unwrap_or_else(PoisonError::into_inner);
-        match baked.uniforms.get(entry.0) {
-            Some(bytes) => bytes.clone(),
-            // Not baked: zeros the size of the block, so the binding is never short.
-            None => vec![0; self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()).map_or(0, |block| block.size as usize)],
-        }
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
+        self.pass_textures(&pass.interface, &self.draw_values(draw))
+    }
+
+    /// The pass's block after the executor's header (which the patched
+    /// block declares first).
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
+        self.block_bytes(block, &self.draw_values(draw))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
     }
 
     fn sort_layer(&self) -> SortLayer {
@@ -1055,6 +1163,35 @@ mod tests {
         let opaque = pass_state(LIT, Gen3Blend::Opaque, false);
         assert!(opaque.depth_write && opaque.blend[0] == BlendKey::NONE && opaque.cull == CullKey::BACK);
         assert_eq!(pass_state(ALBEDO, Gen3Blend::Opaque, false), opaque);
+    }
+
+    /// `View` and `Camera_To_World` from a camera looking down +y with +z up:
+    /// left is -x (as `view_matrix` unrotates it), right +x, backward -y.
+    #[test]
+    fn camera_matrices_follow_the_gl_preview() {
+        let (view, to_world) = camera_matrices([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 2.0, 3.0]);
+        let column = |m: &[f32; 16], c: usize| [m[c], m[4 + c], m[8 + c]];
+        assert_eq!(column(&view, 1), [-1.0, 0.0, 0.0], "left");
+        assert_eq!(column(&view, 3), [1.0, 2.0, 3.0], "the eye");
+        assert_eq!(column(&to_world, 0), [1.0, 0.0, 0.0], "right");
+        assert_eq!(column(&to_world, 2), [0.0, -1.0, 0.0], "backward");
+    }
+
+    /// A level draw's globals: a probe's lighting constants and dominant
+    /// light where the instance has one; the GL preview's default dominant
+    /// light and no constants where it has none; the frame's constants either way.
+    #[test]
+    fn level_globals_take_the_probe() {
+        let light = Halo3ObjectLight::new(blam_sim::geometry::geometry_sampling::Sh9Light::default_sample());
+        let view = View { size: [800, 600], position: [1.0, 2.0, 3.0], ..View::default() };
+        assert_eq!(level_global("p_lighting_constant_3", &view, Some(&light)), Some(Gen3Value::Floats(light.constants[3])));
+        assert_eq!(level_global("p_lighting_constant_3", &view, None), None);
+        let d = light.sample.dominant_direction;
+        assert_eq!(level_global("k_ps_dominant_light_direction", &view, Some(&light)), Some(Gen3Value::Floats([d[0], d[1], d[2], 1.0])));
+        assert_eq!(level_global("k_ps_dominant_light_direction", &view, None), Some(Gen3Value::Floats([0.0, 0.0, -1.0, 1.0])));
+        assert_eq!(level_global("v_always_true", &view, None), Some(Gen3Value::Integer(1)));
+        assert_eq!(level_global("ps_global_viewport_res", &view, None), Some(Gen3Value::Floats([800.0, 600.0, 0.0, 0.0])));
+        assert_eq!(level_global("Camera_Position_PS", &view, None), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 0.0])));
     }
 
     /// The skinned layout packs its seven attributes in 88 bytes at the fixed

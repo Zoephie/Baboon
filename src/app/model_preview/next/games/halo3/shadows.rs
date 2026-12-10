@@ -1,5 +1,7 @@
 //! Halo 3's object shadows: which objects cast this frame, how strongly,
-//! and each caster's box, camera, map size and apply shader. Owned by B-7.
+//! and each caster's box, camera, map size and apply shader; and (round 2)
+//! the GPU rig that draws them, the expensive lights and the flares as
+//! stages of the level frame. Owned by B-7.
 //!
 //! `c_lightmap_shadows_view::render` (Ares
 //! `render/render_lightmap_shadows.cpp:1313`, G `0x1802A05F4`, 2-h3-placed
@@ -7,13 +9,9 @@
 //! shadow`, [`super::objects::casts_lightmap_shadow`]) with a shadow alpha
 //! above zero gets its own orthographic map along its lighting's shadow
 //! direction; there is no hard cap, the fade range shrinks instead. The map
-//! is then applied in screen space inside an octagonal prism round the box.
-//!
-//! What this file gives is the data each caster's passes need. The passes
-//! are not drawn here: the executor draws a frame from one view, and a
-//! generate pass per caster needs a stage that overrides the view; the
-//! apply needs explicit shaders 52 (`shadow_geometry`, stencil 64) and
-//! 76–79 ([`ShadowApplyQuality`]).
+//! is then applied in screen space inside an octagonal prism round the box
+//! (`shadow_apply.hlsl`, read from the kit's `shaders\shadow_apply_hlsl`).
+//! [`Halo3LightingRig`] draws both through `StageDesc::view` (B-9).
 
 use super::objects::{Halo3LevelObjects, cross3, dot3, length3, normalize3};
 use super::shaders::ShadowApplyQuality;
@@ -318,6 +316,766 @@ pub fn halo3_shadow_casters(objects: &Halo3LevelObjects, view: &View, settings: 
     ShadowFrame { casters, fade_scale }
 }
 
+// ---------------------------------------------------------------------------
+// GPU: the stages the level frame composes (round 2, on B-9's stage views)
+//
+// Everything here draws through the executor with WGSL passes of this
+// file's own, so it needs nothing from the game materials:
+//
+// - **Casters** are mirrors of the scene's structure, instance and object
+//   instances ([`SHADOW_CASTER`]): the same vertex and index buffers (the
+//   mesh cache keys by them, so nothing is uploaded twice) with one
+//   depth-only material per vertex layout ([`SHADOW_GENERATE`]). A shadow
+//   map is a depth target drawn from the caster's orthographic camera
+//   through `StageDesc::view` into a `side × side` viewport.
+// - **Apply** draws the caster's box (its octagonal prism, back faces, so a
+//   camera inside the box still covers it) over the lit targets: each pixel
+//   rebuilds its world position from the scene depth, keeps to the box,
+//   and darkens by `shadow_apply.hlsl`'s rule (`darken = saturate(1.01 −
+//   darkness + pc·darkness)²`, blended `dst·darken`). The prism's per-frame
+//   values ride in the instance record's fade: `side·256 + alpha`.
+//   Not the engine's stencil-64 prism (the depth reconstruction replaces it),
+//   no inscatter (`inscatter·(1 − darken)` is left out), first-person bit not
+//   tested.
+//
+// [`Halo3LightingRig`] holds every part: [`Halo3LightingRig::take_layer`]
+// gives the [`Halo3Layer`] to add once at load, [`Halo3LightingRig::append_targets`]
+// and [`Halo3LightingRig::frame_stages`] what each frame adds.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::level_frame::{Halo3Layer, Halo3Slot};
+use crate::app::model_preview::next::cache::shaders::{ShaderStage, StageSource};
+use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CullKey, DepthBiasKey};
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, PassState, SamplerState, ShaderId, VertexLayoutId};
+use crate::app::model_preview::next::scene::bounds::Aabb;
+use crate::app::model_preview::next::scene::cull::instance_sphere;
+use crate::app::model_preview::next::scene::material::{DrawContext, MaterialTexture};
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat};
+use crate::app::model_preview::next::scene::{
+    DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry,
+    MeshId, MeshPart, PartKind, PassRef, PickId, Scene, VertexKind, VertexLayout, VisibleSet,
+};
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
+
+/// Mirrors of the scene's casters, drawn only by shadow-generate stages.
+pub const SHADOW_CASTER: DrawableTags = DrawableTags(1 << 9);
+/// Shadow boxes, drawn only by shadow-apply stages.
+pub const SHADOW_VOLUME: DrawableTags = DrawableTags(1 << 10);
+/// The depth-only pass of a shadow map.
+pub const SHADOW_GENERATE: EntryName = EntryName("halo3_shadow_generate");
+/// The box pass that darkens the lit targets.
+pub const SHADOW_APPLY: EntryName = EntryName("halo3_shadow_apply");
+/// What a shadow map is.
+pub const SHADOW_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// The executor's per-draw header (96 bytes) as the first members of a
+/// WGSL block.
+pub(super) const DRAW_HEADER_WGSL: &str = "    view_proj: mat4x4<f32>,\n    eye: vec4<f32>,\n    params: vec4<f32>,\n";
+
+/// The instance records (group 3) and the clip-space rule every renderer
+/// shader follows (the GL fix-up under `params.x`, then `y = −y`).
+pub(super) const RECORDS_WGSL: &str = r"
+struct Record {
+    row0: vec4<f32>,
+    row1: vec4<f32>,
+    row2: vec4<f32>,
+    fade: vec4<f32>,
+    ids: vec4<u32>,
+};
+@group(3) @binding(0) var<storage, read> records: array<Record>;
+
+fn place(r: Record, p: vec3<f32>) -> vec3<f32> {
+    let q = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(r.row0, q), dot(r.row1, q), dot(r.row2, q));
+}
+
+fn to_clip(c: vec4<f32>) -> vec4<f32> {
+    var o = c;
+    if (draw.params.x > 0.5) {
+        o.z = (o.z + o.w) * 0.5;
+    }
+    o.y = -o.y;
+    return o;
+}
+";
+
+/// A pixel's world position from the scene depth (needs
+/// `draw.inverse_view_proj`): row = (GL ndc y + 1) / 2 × height, as the
+/// renderer's `y = −y` leaves it.
+pub(super) const WORLD_AT_WGSL: &str = r"
+fn world_at(frag: vec2<f32>, d: f32) -> vec3<f32> {
+    let ndc = vec2<f32>(frag.x / draw.params.y * 2.0 - 1.0, frag.y / draw.params.z * 2.0 - 1.0);
+    var z = d;
+    if (draw.params.x > 0.5) {
+        z = d * 2.0 - 1.0;
+    }
+    let h = draw.inverse_view_proj * vec4<f32>(ndc, z, 1.0);
+    return h.xyz / h.w;
+}
+";
+
+/// The inverse of a column-major 4×4 matrix, or `None` when singular.
+pub fn invert4(m: &Mat4) -> Option<Mat4> {
+    let a: [f32; 16] = std::array::from_fn(|i| m[i / 4][i % 4]);
+    let mut inv = [0.0f32; 16];
+    inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] + a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] - a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] + a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] - a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] - a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] + a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] - a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] + a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] + a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] - a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] + a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] - a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] - a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] + a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] - a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] + a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+    let det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+    if det.abs() < 1e-30 {
+        return None;
+    }
+    Some(std::array::from_fn(|c| std::array::from_fn(|r| inv[c * 4 + r] / det)))
+}
+
+/// Floats as a block's bytes.
+pub(super) fn block(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+pub(super) fn mat4_floats(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
+    m.iter().flatten().copied()
+}
+
+/// A stage of `source`'s entry `entry`.
+pub(super) fn wgsl_stage(label: &'static str, source: &Arc<str>, entry: &str) -> ShaderStage {
+    ShaderStage { label, source: StageSource::Wgsl(source.clone()), entry: entry.to_owned() }
+}
+
+/// A position-only layout (location 0, `Float32x3`).
+pub(super) fn position_layout() -> VertexLayout {
+    VertexLayout { stride: 12, attributes: vec![VertexAttribute { location: 0, format: VertexFormat::Float32x3, offset: 0 }] }
+}
+
+/// A closed mesh with outward faces (counter-clockwise seen from outside,
+/// front under the renderer's winding) of `triangles`, one part.
+pub(super) fn volume_mesh(positions: &[[f32; 3]], triangles: &[[u32; 3]], material: MaterialId) -> MeshDesc {
+    let center = positions.iter().fold([0.0; 3], |a, p| std::array::from_fn(|i| a[i] + p[i] / positions.len() as f32));
+    let mut indices = Vec::with_capacity(triangles.len() * 3);
+    for t in triangles {
+        let [a, b, c] = t.map(|i| positions[i as usize]);
+        let n = cross3(std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+        let mid: [f32; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0 - center[i]);
+        if dot3(n, mid) >= 0.0 { indices.extend(t) } else { indices.extend([t[0], t[2], t[1]]) }
+    }
+    let vertices: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let count = indices.len() as u32;
+    MeshDesc {
+        layout: position_layout(),
+        vertices: Arc::from(vertices),
+        indices: Arc::from(indices),
+        parts: vec![MeshPart { index_start: 0, index_count: count, material, kind: PartKind::Opaque, sort: None }],
+        streams: Vec::new(),
+        bounds: Aabb::from_points(positions.iter().copied()),
+    }
+}
+
+/// The octagonal prism (14 quads of [`OCTAGON_QUADS`], box-local) as a
+/// closed triangle mesh.
+pub fn prism_mesh(material: MaterialId) -> MeshDesc {
+    let positions: Vec<[f32; 3]> = OCTAGON_QUADS.iter().map(|v| v.map(|c| f32::from(c) / 32767.0)).collect();
+    let triangles: Vec<[u32; 3]> = (0..14u32).flat_map(|q| [[4 * q, 4 * q + 1, 4 * q + 2], [4 * q, 4 * q + 2, 4 * q + 3]]).collect();
+    volume_mesh(&positions, &triangles, material)
+}
+
+/// Back faces only, no depth, blended `dst·src.a` (+ `src·(1 − src.a)`,
+/// which is black here): `shadow_apply`'s blend into the lit targets.
+pub fn shadow_apply_state(targets: usize) -> PassState {
+    let darken = BlendKey::new(Some(wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            dst_factor: wgpu::BlendFactor::SrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    }));
+    let mut state = PassState { depth_write: false, cull: CullKey::FRONT, ..PassState::blended(darken) };
+    for (i, mask) in state.write_mask.iter_mut().enumerate() {
+        if i >= targets {
+            *mask = 0;
+        }
+    }
+    state
+}
+
+/// Depth only, both faces, biased away from the light (reversed depth:
+/// negative), the slope of `set_shadow_generate_mode`; its constant 0.003
+/// is the apply's comparison bias instead.
+pub fn shadow_generate_state() -> PassState {
+    PassState { depth_write: true, cull: CullKey::NONE, bias: DepthBiasKey::new(0, -GENERATE_SLOPE_BIAS), ..PassState::default() }
+}
+
+/// The depth-only caster pass for meshes whose position (location 0) is
+/// `Float32x3` or `Float32x4`.
+fn generate_source(position: VertexFormat) -> Option<String> {
+    let ty = match position {
+        VertexFormat::Float32x3 => "vec3<f32>",
+        VertexFormat::Float32x4 => "vec4<f32>",
+        _ => return None,
+    };
+    Some(format!(
+        "struct Draw {{\n{DRAW_HEADER_WGSL}}};\n@group(0) @binding(0) var<uniform> draw: Draw;\n{RECORDS_WGSL}\n\
+@vertex\nfn vs_generate(@location(0) position: {ty}, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {{\n\
+    let w = place(records[i], position.xyz);\n    return to_clip(draw.view_proj * vec4<f32>(w, 1.0));\n}}\n"
+    ))
+}
+
+/// The depth-only material of one vertex layout.
+pub struct ShadowGenerateMaterial {
+    layout: VertexLayoutId,
+    vertex: ShaderStage,
+}
+
+impl ShadowGenerateMaterial {
+    /// `None` when the layout's location 0 is no float position.
+    pub fn new(layout: &VertexLayout) -> Option<Self> {
+        let position = layout.attributes.iter().find(|a| a.location == 0)?;
+        let source: Arc<str> = Arc::from(generate_source(position.format)?);
+        Some(Self { layout: layout.id(), vertex: wgsl_stage("halo3 shadow generate", &source, "vs_generate") })
+    }
+}
+
+impl MaterialPasses for ShadowGenerateMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == SHADOW_GENERATE).then(|| PassRef {
+            vertex: self.vertex.id(),
+            fragment: None,
+            layout: self.layout,
+            interface: None,
+            state: shadow_generate_state(),
+        })
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        (id == self.vertex.id()).then(|| self.vertex.clone())
+    }
+}
+
+/// The apply pass's source, writing `targets` lit targets (1 or 2).
+pub fn shadow_apply_source(targets: usize) -> String {
+    let (outputs, second) = if targets > 1 {
+        ("    @location(0) c0: vec4<f32>,\n    @location(1) c1: vec4<f32>,\n", "    out.c1 = out.c0;\n")
+    } else {
+        ("    @location(0) c0: vec4<f32>,\n", "")
+    };
+    format!(
+        r"struct Draw {{
+{DRAW_HEADER_WGSL}    inverse_view_proj: mat4x4<f32>,
+    shadow_view_proj: mat4x4<f32>,
+    // The box: centre; forward, left and up (w: the half extent along each).
+    box_center: vec4<f32>,
+    box_forward: vec4<f32>,
+    box_left: vec4<f32>,
+    box_up: vec4<f32>,
+    // x: a normal target is bound; y: the shadow target's side (512).
+    settings: vec4<f32>,
+}};
+@group(0) @binding(0) var<uniform> draw: Draw;
+@group(1) @binding(0) var zbuffer: texture_2d<f32>;
+@group(1) @binding(2) var shadow_map: texture_2d<f32>;
+@group(1) @binding(4) var normal_buffer: texture_2d<f32>;
+{RECORDS_WGSL}
+{WORLD_AT_WGSL}
+struct VsOut {{
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) fade: f32,
+}};
+
+@vertex
+fn vs_apply(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> VsOut {{
+    let r = records[i];
+    var out: VsOut;
+    out.clip = to_clip(draw.view_proj * vec4<f32>(place(r, position), 1.0));
+    out.fade = r.fade.x;
+    return out;
+}}
+
+fn tap(p: vec2<f32>, o: vec2<f32>, side: f32) -> f32 {{
+    let t = clamp(floor(p + o), vec2<f32>(0.0), vec2<f32>(side - 1.0));
+    return textureLoad(shadow_map, vec2<i32>(t), 0).r;
+}}
+
+// Lit when the map is no nearer the light than the receiver (reversed
+// depth: nearer is greater).
+fn lit(stored: f32, receiver: f32) -> f32 {{
+    return select(0.0, 1.0, stored <= receiver);
+}}
+
+// `sample_percentage_closer_PCF_3x3_block` with bilinear edges at full
+// size, a bilinear 2×2 (`[inferred]`: the faster shader was not read) above
+// 92 pixels, one tap below; the comparison depth moved to each tap's far
+// corner by the slope bias (1, √20, 3 for the centre, edges and corners).
+fn pcf(p: vec2<f32>, z: f32, bias: f32, side: f32) -> f32 {{
+    let m0 = z + bias;
+    let m1 = z + bias * sqrt(20.0);
+    let m2 = z + bias * 3.0;
+    if (side <= 92.0) {{
+        return lit(tap(p, vec2<f32>(0.0, 0.0), side), m0);
+    }}
+    let b = fract(p);
+    let c = vec2<f32>(1.0) - b;
+    if (side < 512.0) {{
+        return c.x * c.y * lit(tap(p, vec2<f32>(0.0, 0.0), side), m0)
+            + b.x * c.y * lit(tap(p, vec2<f32>(1.0, 0.0), side), m1)
+            + c.x * b.y * lit(tap(p, vec2<f32>(0.0, 1.0), side), m1)
+            + b.x * b.y * lit(tap(p, vec2<f32>(1.0, 1.0), side), m2);
+    }}
+    let s = c.x * c.y * lit(tap(p, vec2<f32>(-1.0, -1.0), side), m2)
+        + c.y * lit(tap(p, vec2<f32>(0.0, -1.0), side), m1)
+        + b.x * c.y * lit(tap(p, vec2<f32>(1.0, -1.0), side), m2)
+        + c.x * lit(tap(p, vec2<f32>(-1.0, 0.0), side), m1)
+        + lit(tap(p, vec2<f32>(0.0, 0.0), side), m0)
+        + b.x * lit(tap(p, vec2<f32>(1.0, 0.0), side), m1)
+        + c.x * b.y * lit(tap(p, vec2<f32>(-1.0, 1.0), side), m2)
+        + b.y * lit(tap(p, vec2<f32>(0.0, 1.0), side), m1)
+        + b.x * b.y * lit(tap(p, vec2<f32>(1.0, 1.0), side), m2);
+    return s * 0.25;
+}}
+
+struct Lit {{
+{outputs}}};
+
+@fragment
+fn fs_apply(i: VsOut) -> Lit {{
+    let pix = vec2<i32>(i.clip.xy);
+    let d = textureLoad(zbuffer, pix, 0).r;
+    if (d <= 0.0) {{
+        discard;
+    }}
+    let w = world_at(i.clip.xy, d);
+    let rel = w - draw.box_center.xyz;
+    let in_box = vec3<f32>(
+        dot(rel, draw.box_forward.xyz) / draw.box_forward.w,
+        dot(rel, draw.box_left.xyz) / draw.box_left.w,
+        dot(rel, draw.box_up.xyz) / draw.box_up.w,
+    );
+    if (any(abs(in_box) > vec3<f32>(1.0))) {{
+        discard;
+    }}
+    let side = floor(i.fade / 256.0);
+    let alpha = (i.fade - side * 256.0) / 255.0;
+    let s = draw.shadow_view_proj * vec4<f32>(w, 1.0);
+    let receiver = s.z / s.w;
+    let p = vec2<f32>((s.x / s.w + 1.0) * 0.5, (s.y / s.w + 1.0) * 0.5) * side;
+    var cosine = 1.0;
+    if (draw.settings.x > 0.5) {{
+        let n = textureLoad(normal_buffer, pix, 0).xyz * 2.0 - 1.0;
+        cosine = dot(n, -draw.box_forward.xyz);
+    }}
+    // z from 0 at the light's end of the box to 1 at the far end.
+    var falloff = clamp((1.0 - receiver) * 2.0 - 1.0, 0.0, 1.0);
+    falloff = falloff * falloff;
+    let darkness = alpha * (1.0 - falloff * falloff) * clamp(cosine, 0.0, 1.0);
+    if (darkness <= 0.001) {{
+        discard;
+    }}
+    let c = max(cosine, 0.24253562);
+    let slope = sqrt(1.0 - c * c) / c + 0.2;
+    let bias = slope * sqrt(2.0) / draw.settings.y;
+    let pc = pcf(p, receiver, bias, side);
+    var darken = clamp(1.01 - darkness + pc * darkness, 0.0, 1.0);
+    darken = darken * darken;
+    var out: Lit;
+    out.c0 = vec4<f32>(0.0, 0.0, 0.0, darken);
+{second}    return out;
+}}
+"
+    )
+}
+
+/// One caster's apply: its box and the shadow camera's matrix.
+pub struct ShadowApplyMaterial {
+    pub bounds: ShadowBox,
+    shadow_view_proj: Mat4,
+    targets: RigTargets,
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+}
+
+impl ShadowApplyMaterial {
+    pub fn new(bounds: ShadowBox, source: &Arc<str>, targets: &RigTargets) -> Self {
+        Self {
+            bounds,
+            shadow_view_proj: shadow_view(&bounds, SHADOW_RESOLUTION).view_projection(),
+            targets: targets.clone(),
+            vertex: wgsl_stage("halo3 shadow apply", source, "vs_apply"),
+            fragment: wgsl_stage("halo3 shadow apply", source, "fs_apply"),
+        }
+    }
+}
+
+impl MaterialPasses for ShadowApplyMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == SHADOW_APPLY).then(|| PassRef {
+            vertex: self.vertex.id(),
+            fragment: Some(self.fragment.id()),
+            layout: position_layout().id(),
+            interface: None,
+            state: shadow_apply_state(self.targets.lit.len()),
+        })
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|s| s.id() == id).cloned()
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        let _ = entry;
+        let point = SamplerState::point_clamp();
+        let normal = self.targets.normal.unwrap_or(self.targets.depth);
+        vec![
+            MaterialTexture::frame(self.targets.depth, point),
+            MaterialTexture::frame(self.targets.object_shadow(), point),
+            MaterialTexture::frame(normal, point),
+        ]
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let _ = entry;
+        let inverse = invert4(&draw.view.view_projection()).unwrap_or(crate::app::model_preview::next::camera::projection::MAT4_IDENTITY);
+        let b = &self.bounds;
+        let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
+        let mut values: Vec<f32> = mat4_floats(&inverse).chain(mat4_floats(&self.shadow_view_proj)).collect();
+        for v in [v4(b.center, 1.0), v4(b.forward, b.extents[0]), v4(b.left, b.extents[1]), v4(b.up, b.extents[2])] {
+            values.extend(v);
+        }
+        values.extend([if self.targets.normal.is_some() { 1.0 } else { 0.0 }, SHADOW_RESOLUTION as f32, 0.0, 0.0]);
+        block(&values)
+    }
+}
+
+/// The frame targets the rig samples and adds. The rig's own come after
+/// the frame's `base` targets: the object shadow map, the light shadow map
+/// and the flare occlusion row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigTargets {
+    /// How many targets the frame has before the rig's.
+    pub base: u32,
+    pub depth: TargetRef,
+    /// The albedo pass's targets (expensive lights read them); `None` reads
+    /// white albedo and the light's own direction as the normal.
+    pub albedo: Option<TargetRef>,
+    pub normal: Option<TargetRef>,
+    /// The lit targets shadows darken (HDR, then the dark target); lights
+    /// and flares add into the first.
+    pub lit: Vec<TargetRef>,
+}
+
+impl RigTargets {
+    /// The Halo 3 level frame's (`level_frame::halo3_frame`: its seven own
+    /// targets, `SCENE_COPY` the last).
+    pub fn halo3() -> Self {
+        use super::level_frame::{ALBEDO_TARGET, DARK_TARGET, NORMAL_TARGET, SCENE_COPY};
+        Self {
+            base: SCENE_COPY.index() - TargetRef::Frame(0).index() + 1,
+            depth: TargetRef::Depth,
+            albedo: Some(ALBEDO_TARGET),
+            normal: Some(NORMAL_TARGET),
+            lit: vec![TargetRef::Hdr, DARK_TARGET],
+        }
+    }
+
+    pub fn object_shadow(&self) -> TargetRef {
+        TargetRef::Frame(self.base)
+    }
+
+    pub fn light_shadow(&self) -> TargetRef {
+        TargetRef::Frame(self.base + 1)
+    }
+
+    pub fn flare_occlusion(&self) -> TargetRef {
+        TargetRef::Frame(self.base + 2)
+    }
+
+    /// The three targets, in their order.
+    pub fn descs() -> Vec<TargetDesc> {
+        let map = [SHADOW_RESOLUTION; 2];
+        vec![
+            TargetDesc { name: "halo3 object shadow", format: SHADOW_MAP_FORMAT, size: Some(map) },
+            TargetDesc { name: "halo3 light shadow", format: SHADOW_MAP_FORMAT, size: Some(map) },
+            TargetDesc { name: "halo3 flare occlusion", format: super::flares::RESOLVE_FORMAT, size: Some([super::flares::MAX_FLARES as u32, 1]) },
+        ]
+    }
+}
+
+/// Counts of what the rig built.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RigStats {
+    pub mirrored_instances: usize,
+    pub mirrored_meshes: usize,
+    /// Instances whose layout has no float position at location 0.
+    pub unmirrored: usize,
+    pub shadow_boxes: usize,
+    pub light_volumes: usize,
+    pub flares: usize,
+}
+
+/// What one frame asks of the rig.
+pub struct RigFrame<'a> {
+    pub objects: &'a Halo3LevelObjects,
+    pub lights: &'a super::lights::Halo3Lights,
+    pub view: &'a View,
+    pub shadows: &'a ShadowSettings,
+    pub caps: &'a super::lights::LightCaps,
+    pub flares: bool,
+}
+
+/// Every GPU part of placements and lighting: caster mirrors, shadow
+/// boxes, light volumes, flare quads.
+pub struct Halo3LightingRig {
+    pub targets: RigTargets,
+    layer: Option<Halo3Layer>,
+    /// Object index → its mirror instances (layer-local).
+    object_mirrors: HashMap<u32, Vec<u32>>,
+    /// Every mirror instance (layer-local) and the original's sphere.
+    mirrors: Vec<(u32, BoundingSphere)>,
+    /// Object index → its box instance (layer-local).
+    boxes: HashMap<u32, u32>,
+    /// Light index → its volume instance (layer-local).
+    pub(super) light_volumes: HashMap<u32, u32>,
+    /// Flare quad instances (layer-local), by source index.
+    pub(super) flare_quads: Vec<u32>,
+    pub stats: RigStats,
+}
+
+/// The scene instances that cast: structure, instanced geometry, objects.
+const CASTS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT);
+
+impl Halo3LightingRig {
+    /// Build the rig over `scene` (with the structure, objects and other
+    /// layers already in it). `source` reads the flares' bitmaps.
+    pub fn new(
+        scene: &Scene,
+        objects: &Halo3LevelObjects,
+        lights: &super::lights::Halo3Lights,
+        flares: &super::flares::Halo3Flares,
+        source: &crate::core::source::TagSource,
+        targets: RigTargets,
+    ) -> Self {
+        let mut layer = Halo3Layer { name: "halo3 placements lighting", ..Halo3Layer::default() };
+        let mut stats = RigStats::default();
+        // Caster mirrors: one depth material per layout, one mirror mesh
+        // per caster mesh.
+        let mut layout_materials: HashMap<VertexLayoutId, Option<u32>> = HashMap::new();
+        let mut mirror_meshes: HashMap<u32, u32> = HashMap::new();
+        let mut object_mirrors: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut mirrors = Vec::new();
+        for (index, instance) in scene.instances.iter().enumerate() {
+            if !instance.tags.intersects(CASTS) || instance.tags.intersects(DrawableTags::SKY) {
+                continue;
+            }
+            let Some(mesh) = scene.meshes.get(instance.mesh.0 as usize) else { continue };
+            let layout = mesh.desc.layout.id();
+            let material = *layout_materials.entry(layout).or_insert_with(|| {
+                ShadowGenerateMaterial::new(&mesh.desc.layout).map(|m| {
+                    layer.materials.push(MaterialEntry { passes: Arc::new(m) });
+                    (layer.materials.len() - 1) as u32
+                })
+            });
+            let Some(material) = material else {
+                stats.unmirrored += 1;
+                continue;
+            };
+            let local_mesh = *mirror_meshes.entry(instance.mesh.0).or_insert_with(|| {
+                let desc = &mesh.desc;
+                layer.meshes.push(MeshEntry {
+                    desc: MeshDesc {
+                        layout: desc.layout.clone(),
+                        vertices: desc.vertices.clone(),
+                        indices: desc.indices.clone(),
+                        parts: desc
+                            .parts
+                            .iter()
+                            .filter(|p| p.kind == PartKind::Opaque)
+                            .map(|p| MeshPart { material: MaterialId(material), sort: None, ..p.clone() })
+                            .collect(),
+                        streams: Vec::new(),
+                        bounds: desc.bounds,
+                    },
+                });
+                (layer.meshes.len() - 1) as u32
+            });
+            let local = layer.instances.len() as u32;
+            layer.instances.push(Instance {
+                mesh: MeshId(local_mesh),
+                transform: instance.transform,
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: instance.cluster,
+                tags: SHADOW_CASTER,
+                pick: instance.pick,
+            });
+            let sphere = instance_sphere(scene, index as u32).unwrap_or_default();
+            mirrors.push((local, sphere));
+            if instance.tags.intersects(DrawableTags::OBJECT)
+                && let crate::app::model_preview::next::scene::instance::Picked::Object(object) = instance.pick.decode()
+            {
+                object_mirrors.entry(object).or_default().push(local);
+            }
+        }
+        stats.mirrored_instances = mirrors.len();
+        stats.mirrored_meshes = mirror_meshes.len();
+
+        // Shadow boxes: one per object that may cast (its box is fixed: its
+        // lighting does not move).
+        let apply_source: Arc<str> = Arc::from(shadow_apply_source(targets.lit.len()));
+        let prism = prism_mesh(MaterialId(0));
+        let mut boxes = HashMap::new();
+        for (index, object) in objects.objects.iter().enumerate() {
+            if !object.casts_shadow || object.parent.is_some() || object.instance.is_none() {
+                continue;
+            }
+            let bounds = caster_box(objects, index);
+            layer.materials.push(MaterialEntry { passes: Arc::new(ShadowApplyMaterial::new(bounds, &apply_source, &targets)) });
+            let material = MaterialId((layer.materials.len() - 1) as u32);
+            let mut desc = prism.clone();
+            desc.parts[0].material = material;
+            layer.meshes.push(MeshEntry { desc });
+            let local = layer.instances.len() as u32;
+            layer.instances.push(Instance {
+                mesh: MeshId((layer.meshes.len() - 1) as u32),
+                transform: box_transform(&bounds),
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: object.cluster,
+                tags: SHADOW_VOLUME,
+                pick: PickId::new(11, index as u32),
+            });
+            boxes.insert(index as u32, local);
+        }
+        stats.shadow_boxes = boxes.len();
+
+        let mut rig = Self { targets, layer: None, object_mirrors, mirrors, boxes, light_volumes: HashMap::new(), flare_quads: Vec::new(), stats };
+        super::lights::add_light_volumes(&mut rig, &mut layer, lights);
+        super::flares::add_flare_quads(&mut rig, &mut layer, flares, source);
+        rig.layer = Some(layer);
+        rig
+    }
+
+    /// The layer to add to the level once (`Halo3Scene::add_layer`). Its
+    /// instances' scene indices start at the scene's instance count before
+    /// the add: pass that as `instance_base` to [`Self::frame_stages`].
+    pub fn take_layer(&mut self) -> Halo3Layer {
+        self.layer.take().unwrap_or_default()
+    }
+
+    /// Append the rig's targets to `frame` (built by `halo3_frame`, before
+    /// any other target is added): an error, and nothing appended, if the
+    /// frame does not have exactly `base` targets.
+    pub fn append_targets(&self, frame: &mut FrameDesc) -> Result<(), String> {
+        if frame.targets.len() != self.targets.base as usize {
+            return Err(format!("the frame has {} targets; the rig was built for {}", frame.targets.len(), self.targets.base));
+        }
+        frame.targets.extend(RigTargets::descs());
+        Ok(())
+    }
+
+    /// This frame's stages, each at its slot of the level frame: per caster
+    /// a generate and an apply stage (slot `Shadows`), per expensive light a
+    /// generate (if it casts) and an apply stage (`Lights`), and the flare
+    /// resolve and draw (`AfterTransparents`).
+    pub fn frame_stages(&self, instance_base: u32, frame: &RigFrame<'_>) -> Vec<(Halo3Slot, StageDesc)> {
+        let mut out = Vec::new();
+        let shadow = halo3_shadow_casters(frame.objects, frame.view, frame.shadows);
+        for caster in &shadow.casters {
+            let Some(&box_instance) = self.boxes.get(&caster.object) else { continue };
+            let family: Vec<(u32, f32)> = frame
+                .objects
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.root == caster.object)
+                .flat_map(|(i, _)| self.object_mirrors.get(&(i as u32)).into_iter().flatten())
+                .map(|&local| (instance_base + local, 1.0))
+                .collect();
+            out.push((Halo3Slot::Shadows, self.generate_stage("halo3 shadow generate", self.targets.object_shadow(), caster.view, family, caster.map_side)));
+            let fade = (caster.map_side * 256 + u32::from(caster.alpha)) as f32;
+            out.push((Halo3Slot::Shadows, self.volume_stage("halo3 shadow apply", (SHADOW_VOLUME, SHADOW_APPLY), frame.view, vec![(instance_base + box_instance, fade)], self.targets.lit.clone())));
+        }
+        out.extend(super::lights::light_stages(self, instance_base, frame));
+        if frame.flares {
+            out.extend(super::flares::flare_stages(self, instance_base, frame.view));
+        }
+        out
+    }
+
+    /// A depth-only stage into `target`, from `view`, drawing `visible`
+    /// mirrors into a `side × side` viewport after clearing the target.
+    pub(super) fn generate_stage(&self, name: &'static str, target: TargetRef, mut view: View, visible: Vec<(u32, f32)>, side: u32) -> StageDesc {
+        view.size = [side, side];
+        StageDesc {
+            name,
+            kind: StageKind::Draw,
+            targets: TargetSet { color: Vec::new(), depth: Some(target), inputs: Vec::new() },
+            clear: Some(ClearValues { color: None, depth: Some(DEPTH_CLEAR), stencil: None }),
+            select: Select { tags: SHADOW_CASTER, pass: PassFilter::Opaque },
+            entry: SHADOW_GENERATE,
+            order: DrawOrder::StateSorted,
+            view: Some(Arc::new(StageView { view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: Some([0, 0, side, side]) })),
+            ..StageDesc::default()
+        }
+    }
+
+    /// A stage drawing the rig's own volumes (`visible`, with their fades)
+    /// from the frame's view into `color`.
+    pub(super) fn volume_stage(&self, name: &'static str, select: (DrawableTags, EntryName), view: &View, visible: Vec<(u32, f32)>, color: Vec<TargetRef>) -> StageDesc {
+        let (tags, entry) = select;
+        StageDesc {
+            name,
+            kind: StageKind::Draw,
+            targets: TargetSet { color, depth: None, inputs: Vec::new() },
+            select: Select { tags, pass: PassFilter::All },
+            entry,
+            order: DrawOrder::StateSorted,
+            view: Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: visible, objects: Vec::new() }), viewport: None })),
+            ..StageDesc::default()
+        }
+    }
+
+    /// Every mirror whose original's sphere meets `planes`, layer-local.
+    pub(super) fn mirrors_in(&self, planes: &[crate::app::model_preview::next::scene::bounds::Plane]) -> Vec<u32> {
+        self.mirrors.iter().filter(|(_, s)| sphere_test(planes, s) != SphereTest::Outside).map(|(local, _)| *local).collect()
+    }
+}
+
+/// Object `index`'s shadow box ([`shadow_radii`] over its family,
+/// [`shadow_box`] along its lighting's shadow direction).
+pub fn caster_box(objects: &Halo3LevelObjects, index: usize) -> ShadowBox {
+    let o = &objects.objects[index];
+    let direction = objects.lights.get(o.light as usize).map_or([0.0, 0.0, -1.0], |l| l.shadow_direction);
+    let forward = normalize3(direction);
+    let family: Vec<BoundingSphere> = objects.objects.iter().filter(|c| c.root as usize == index).map(|c| c.sphere).collect();
+    let (rf, rp) = shadow_radii(o.sphere.center, forward, o.sphere.radius, &family);
+    shadow_box(o.sphere.center, forward, rf, rp)
+}
+
+/// The box as an instance transform: box-local `[-1, 1]` per axis onto the
+/// box.
+pub fn box_transform(b: &ShadowBox) -> [f32; 12] {
+    let s = |v: [f32; 3], k: f32| v.map(|x| x * k);
+    let (f, l, u) = (s(b.forward, b.extents[0]), s(b.left, b.extents[1]), s(b.up, b.extents[2]));
+    [f[0], f[1], f[2], l[0], l[1], l[2], u[0], u[1], u[2], b.center[0], b.center[1], b.center[2]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +1166,407 @@ mod tests {
         assert!(count(s) <= 5, "{} cast at scale {s}", count(s));
         assert!(count(s) >= 4, "the scale stops once under the cap: {} at {s}", count(s));
         assert_eq!(settle_fade_scale(5, 1000, |_| 3), 1.0, "a few casters keep the scale at 1");
+    }
+
+    // ------------------------------------------------------------------
+    // Round 2: the rig's shaders and stages
+
+    fn validate(label: &str, source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+    }
+
+    #[test]
+    fn every_rig_shader_validates_in_naga() {
+        validate("generate f32x3", &generate_source(VertexFormat::Float32x3).unwrap());
+        validate("generate f32x4", &generate_source(VertexFormat::Float32x4).unwrap());
+        assert!(generate_source(VertexFormat::Snorm16x4).is_none(), "a packed position has no caster pass");
+        validate("apply, one target", &shadow_apply_source(1));
+        validate("apply, two targets", &shadow_apply_source(2));
+        validate("light", &super::super::lights::light_apply_source());
+        validate("flare resolve", &super::super::flares::flare_resolve_source());
+        validate("flare draw", &super::super::flares::flare_draw_source());
+    }
+
+    #[test]
+    fn matrices_invert_and_volumes_face_out() {
+        let camera = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 1.0, y: -4.0, z: 3.0 },
+            yaw: 1.2,
+            pitch: -0.5,
+            fov_y: 1.0,
+            speed: 1.0,
+        };
+        let vp = camera.view([320, 200]).view_projection();
+        let inverse = invert4(&vp).expect("invertible");
+        let id = crate::app::model_preview::next::camera::projection::mat_mul(&vp, &inverse);
+        for (c, column) in id.iter().enumerate() {
+            for (r, v) in column.iter().enumerate() {
+                assert!((v - if c == r { 1.0 } else { 0.0 }).abs() < 1e-3, "{id:?}");
+            }
+        }
+        assert!(invert4(&[[0.0; 4]; 4]).is_none());
+        // Every face of the prism and the cube points away from its centre.
+        for desc in [prism_mesh(MaterialId(0)), super::super::lights::cube_mesh(MaterialId(0))] {
+            let p = |i: u32| -> [f32; 3] {
+                let at = i as usize * 12;
+                std::array::from_fn(|k| f32::from_le_bytes(desc.vertices[at + k * 4..at + k * 4 + 4].try_into().unwrap()))
+            };
+            let count = desc.vertices.len() / 12;
+            let center = (0..count as u32).fold([0.0; 3], |a, i| std::array::from_fn(|k| a[k] + p(i)[k] / count as f32));
+            for t in desc.indices.chunks(3) {
+                let [a, b, c] = [p(t[0]), p(t[1]), p(t[2])];
+                let n = cross3(std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+                let mid: [f32; 3] = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0 - center[k]);
+                assert!(dot3(n, mid) >= 0.0, "an inward face");
+            }
+        }
+        // The box transform puts the unit corners on the box.
+        let b = shadow_box([1.0, 2.0, 3.0], [0.0, 0.0, -1.0], 2.0, 1.0);
+        let t = box_transform(&b);
+        let corner = crate::app::model_preview::next::scene::bounds::transform_point(&t, [1.0, 1.0, 1.0]);
+        assert!((0..3).all(|k| (corner[k] - b.world([1.0, 1.0, 1.0])[k]).abs() < 1e-5));
+        assert_eq!(RigTargets::halo3().base, 7, "after the level frame's seven targets");
+        assert_eq!(RigTargets::halo3().flare_occlusion(), TargetRef::Frame(9));
+    }
+
+    // A ground plane and a unit cube over it, a white plain material.
+    mod scenes {
+        use std::sync::Arc;
+
+        use crate::app::model_preview::next::scene::bounds::Aabb;
+        use crate::app::model_preview::next::scene::{
+            DrawableTags, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MeshDesc, MeshEntry, MeshId, MeshPart, PartKind, PickId,
+            Scene, VertexLayout,
+        };
+        use crate::app::model_preview::next::stages::plain::PlainMaterial;
+
+        fn mesh(quads: &[([f32; 3], [[f32; 3]; 4])]) -> MeshDesc {
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            let mut points = Vec::new();
+            for (n, corners) in quads {
+                let base = (vertices.len() / 32) as u32;
+                for c in corners {
+                    for v in c.iter().chain(n.iter()).chain([0.0f32, 0.0].iter()) {
+                        vertices.extend_from_slice(&v.to_le_bytes());
+                    }
+                    points.push(*c);
+                }
+                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+            let count = indices.len() as u32;
+            MeshDesc {
+                layout: VertexLayout::plain(),
+                vertices: Arc::from(vertices),
+                indices: Arc::from(indices),
+                parts: vec![MeshPart { index_start: 0, index_count: count, material: MaterialId(0), kind: PartKind::Opaque, sort: None }],
+                streams: Vec::new(),
+                bounds: Aabb::from_points(points),
+            }
+        }
+
+        /// Ground at z = 0 (instance 0, structure) and a unit cube centred at
+        /// (0, 0, 1) (instance 1, object 0).
+        pub fn ground_and_cube() -> Scene {
+            let s = 10.0;
+            let ground = mesh(&[([0.0, 0.0, 1.0], [[-s, -s, 0.0], [s, -s, 0.0], [s, s, 0.0], [-s, s, 0.0]])]);
+            let h = 0.5;
+            let faces = [
+                ([1.0, 0.0, 0.0], [[h, -h, -h], [h, h, -h], [h, h, h], [h, -h, h]]),
+                ([-1.0, 0.0, 0.0], [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]]),
+                ([0.0, 1.0, 0.0], [[-h, h, -h], [-h, h, h], [h, h, h], [h, h, -h]]),
+                ([0.0, -1.0, 0.0], [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]]),
+                ([0.0, 0.0, 1.0], [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]]),
+                ([0.0, 0.0, -1.0], [[-h, -h, -h], [-h, h, -h], [h, h, -h], [h, -h, -h]]),
+            ];
+            let cube = mesh(&faces);
+            let place = |mesh: u32, z: f32, tags: DrawableTags, pick: PickId| Instance {
+                mesh: MeshId(mesh),
+                transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, z],
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags,
+                pick,
+            };
+            let mut scene = Scene::default();
+            scene.bounds = ground.bounds.union(cube.bounds);
+            scene.meshes = vec![MeshEntry { desc: ground }, MeshEntry { desc: cube }];
+            scene.materials = vec![MaterialEntry { passes: Arc::new(PlainMaterial::new([0.8, 0.8, 0.8, 1.0])) }];
+            scene.instances = vec![
+                place(0, 0.0, DrawableTags::STRUCTURE, PickId::instance(0)),
+                place(1, 1.0, DrawableTags::OBJECT, PickId::object(0)),
+            ];
+            scene
+        }
+    }
+
+    /// The cube as a casting object lit from straight above.
+    fn cube_object(reduce_to_l1: f32) -> Halo3LevelObjects {
+        use blam_sim::geometry::geometry_sampling::Sh9Light;
+        use blam_sim::objects::object_placement::ObjectType;
+        use blam_sim::scenario::scenario_constants::BspMask;
+        use super::super::objects::{Halo3LevelObject, Halo3ObjectDefinition, Halo3ObjectLight};
+        use crate::app::model_preview::next::scene::{FadeRange, RegionMask};
+        let light = Halo3ObjectLight::new(Sh9Light { dominant_direction: [0.0, 0.0, 1.0], dominant_intensity: [1.0; 3], contrast: 8.0, ..Sh9Light::default_sample() });
+        Halo3LevelObjects {
+            objects: vec![Halo3LevelObject {
+                created: 0,
+                placement: 0,
+                kind: ObjectType::Biped,
+                definition: Some(0),
+                model: Some(0),
+                name: None,
+                variant: String::new(),
+                regions: RegionMask::default(),
+                change_colors: [[1.0; 3]; 4],
+                transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                sphere: BoundingSphere { center: [0.0, 0.0, 1.0], radius: 0.87 },
+                parent: None,
+                root: 0,
+                bsps: BspMask::EMPTY,
+                cluster: None,
+                device: None,
+                light: 0,
+                casts_shadow: true,
+                cubemap: None,
+                fade: FadeRange::default(),
+                instance: Some(0),
+            }],
+            definitions: vec![Halo3ObjectDefinition { reduce_to_l1, ..Default::default() }],
+            lights: vec![light],
+            ..Default::default()
+        }
+    }
+
+    fn gate_targets() -> RigTargets {
+        RigTargets { base: 0, depth: TargetRef::Depth, albedo: None, normal: None, lit: vec![TargetRef::Hdr] }
+    }
+
+    fn missing_source() -> crate::core::source::TagSource {
+        crate::core::source::TagSource::LooseFolder {
+            root: std::env::temp_dir().join("baboon-b7-rig-test-missing-root"),
+            game: None,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+        }
+    }
+
+    /// Looking at the cube from (0, −4, 3).
+    fn gate_view() -> View {
+        let camera = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 0.0, y: -4.0, z: 3.0 },
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: -0.6435,
+            fov_y: 1.0,
+            speed: 1.0,
+        };
+        camera.view([256, 256])
+    }
+
+    /// The plain frame (prepass, white colour) with `stages` after the
+    /// colour stage and the rig's targets.
+    fn gate_frame(rig: &Halo3LightingRig, stages: Vec<StageDesc>) -> FrameDesc {
+        use crate::app::model_preview::next::stages::plain::{PlainColour, plain_frame};
+        let mut frame = plain_frame(PlainColour::Material, false);
+        rig.append_targets(&mut frame).expect("the plain frame has no targets of its own");
+        let tail = frame.stages.split_off(2);
+        frame.stages.extend(stages);
+        frame.stages.extend(tail);
+        frame
+    }
+
+    /// Red of HDR pixel at world `p`.
+    fn red_at(shot: &crate::app::model_preview::next::harness::shot::Shot, view: &View, p: [f32; 3]) -> f32 {
+        let (pixel, _) = super::super::flares::project(view, p).expect("in front");
+        let (x, y) = (pixel[0] as usize, pixel[1] as usize);
+        crate::app::model_preview::next::gpu::readback::half_to_f32(shot.hdr[(y * view.size[0] as usize + x) * 4])
+    }
+
+    struct Gate {
+        scene: Scene,
+        rig: Halo3LightingRig,
+        base: u32,
+    }
+
+    fn gate(objects: &Halo3LevelObjects, lights: &super::super::lights::Halo3Lights, flares: &super::super::flares::Halo3Flares) -> Gate {
+        let scene = scenes::ground_and_cube();
+        let mut rig = Halo3LightingRig::new(&scene, objects, lights, flares, &missing_source(), gate_targets());
+        let mut level = super::super::level_frame::Halo3Scene { scene, ..Default::default() };
+        let base = level.scene.instances.len() as u32;
+        level.add_layer(rig.take_layer());
+        Gate { scene: level.scene, rig, base }
+    }
+
+    /// A caster's generate and apply stages darken the ground under it: the
+    /// pixel under the cube reads under half the open ground's. Controls:
+    /// the generate stage drawing no mirror (an empty map) darkens nothing;
+    /// a caster out of its fade range (`reduce to L1` 0, 4 units away, 7
+    /// radii 6.1: still cast) against one past it (no stage at all).
+    #[test]
+    fn a_casters_shadow_darkens_the_ground_under_it_and_only_there() {
+        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_casters_shadow_darkens_the_ground_under_it_and_only_there") else { return };
+        let objects = cube_object(100.0);
+        let g = gate(&objects, &Default::default(), &Default::default());
+        assert_eq!((g.rig.stats.mirrored_instances, g.rig.stats.shadow_boxes), (2, 1));
+        let view = gate_view();
+        let settings = ShadowSettings::default();
+        let caps = super::super::lights::LightCaps::default();
+        let frame_in = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: false };
+        let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(stages.len(), 2, "one caster: generate and apply");
+        let under = [0.0, -0.3, 0.0];
+        let open = [3.0, -0.3, 0.0];
+        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages.clone()), &view, view.size);
+        println!("shadow gate: errors {:?}, frame textures {}", shot.stats.errors, shot.stats.frame_textures);
+        let (dark, light) = (red_at(&shot, &view, under), red_at(&shot, &view, open));
+        println!("shadow gate: under the cube {dark}, open ground {light}");
+        assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+        assert!(light > 0.1, "the open ground is drawn");
+        assert!(dark < 0.5 * light, "the shadow darkens the ground under the cube");
+        // Control: the map from no caster.
+        let mut empty = stages.clone();
+        if let Some(view) = &mut empty[0].view {
+            Arc::make_mut(view).visible = Some(VisibleSet { instances: Vec::new(), objects: Vec::new() });
+        }
+        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, empty), &view, view.size);
+        let (dark, light) = (red_at(&shot, &view, under), red_at(&shot, &view, open));
+        println!("shadow gate control (empty map): under {dark}, open {light}");
+        assert!(dark > 0.9 * light, "with nothing in the map nothing is darkened");
+        // Past its fade range the caster has no stages.
+        let far = cube_object(0.0);
+        let far_view = crate::app::model_preview::next::camera::FreeCamera {
+            position: blam_tags::math::RealPoint3d { x: 0.0, y: -12.0, z: 3.0 },
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: -0.2,
+            fov_y: 1.0,
+            speed: 1.0,
+        }
+        .view([256, 256]);
+        let frame_far = RigFrame { objects: &far, view: &far_view, ..frame_in };
+        assert!(g.rig.frame_stages(g.base, &frame_far).is_empty(), "12 units off, past 7 radii, no shadow");
+    }
+
+    /// An expensive shadow-casting light over the ground adds light round
+    /// the cube and none under it. Control: the same light not casting
+    /// lights under the cube too.
+    #[test]
+    fn an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow() {
+        use super::super::lights::{Halo3Light, Halo3LightTag, Halo3Lights, LightCaps, LightGeometry, LightSource};
+        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("an_expensive_light_lights_the_ground_and_its_shadow_map_keeps_the_cube_s_shadow") else { return };
+        let lights_with = |casting: bool| {
+            let tag = Halo3LightTag {
+                path: "t".into(),
+                allow_shadows_and_gels: true,
+                shadow_casting: casting,
+                first_person_only: false,
+                never_priority_cull: true,
+                frustum: true,
+                maximum_distance: 10.0,
+                near_width: 0.2,
+                height_scale: 1.0,
+                field_of_view: 1.6,
+                color: None,
+                intensity: None,
+                gel: None,
+                diffusion: 1.0,
+                smoothness: 1.0,
+                spherical: 0.0,
+                destroy_after: 0.0,
+                priority: (0, 0, 0),
+                lens_flare: None,
+            };
+            let geometry = LightGeometry { frustum: true, radius: 10.0, near_width: 0.2, height_scale: 1.0, field_of_view: 1.6, falloff: 10.0, cutoff: 10.0 };
+            Halo3Lights {
+                tags: vec![tag],
+                lights: vec![Halo3Light {
+                    source: LightSource::Scenario(0),
+                    tag: 0,
+                    position: [0.0, 0.0, 3.0],
+                    forward: [0.0, 0.0, -1.0],
+                    up: [1.0, 0.0, 0.0],
+                    target: [0.0, 0.0, -7.0],
+                    geometry,
+                    cinematic_only: false,
+                    tint: None,
+                }],
+                ..Default::default()
+            }
+        };
+        let objects = Halo3LevelObjects::default();
+        let view = gate_view();
+        let settings = ShadowSettings::default();
+        let caps = LightCaps { intensity_scale: 20.0, ..LightCaps::default() };
+        let under = [0.0, -0.3, 0.0];
+        let lit = [1.5, -0.3, 0.0];
+        let mut added = Vec::new();
+        for casting in [true, false] {
+            let lights = lights_with(casting);
+            let g = gate(&objects, &lights, &Default::default());
+            assert_eq!(g.rig.stats.light_volumes, 1);
+            let frame_in = RigFrame { objects: &objects, lights: &lights, view: &view, shadows: &settings, caps: &caps, flares: false };
+            let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
+            assert_eq!(stages.len(), if casting { 2 } else { 1 });
+            let base = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view, view.size);
+            let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages), &view, view.size);
+            assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+            let diff = |p| red_at(&shot, &view, p) - red_at(&base, &view, p);
+            added.push((diff(under), diff(lit)));
+        }
+        println!("light gate: (under, lit) added, casting {:?}, not casting {:?}", added[0], added[1]);
+        assert!(added[0].1 > 0.01, "the light adds round the cube");
+        assert!(added[0].0 < 0.1 * added[0].1, "its shadow map keeps light from under the cube");
+        assert!(added[1].0 > 0.5 * added[1].1, "control: not casting, the light reaches under the cube");
+    }
+
+    /// Flares: one in the open adds light at its pixel, one inside the cube
+    /// (its patch behind the cube's face) adds none — the resolve's
+    /// fraction reaching the draw in the same frame.
+    #[test]
+    fn a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden() {
+        use super::super::flares::{FlareOffset, FlareOwner, FlareSource, Halo3FlareTag, Halo3Flares};
+        let Some(_gpu) = crate::app::model_preview::next::harness::device::gpu_for("a_flare_draws_where_its_patch_is_seen_and_not_where_it_is_hidden") else { return };
+        let tag = Halo3FlareTag {
+            path: "f".into(),
+            tests_occlusion: true,
+            first_person_only: false,
+            falloff: 0,
+            occlusion_offset: 0.0,
+            offset_direction: FlareOffset::TowardViewer,
+            inner_share: 1.0,
+            radius: [0.3, 0.3],
+            radius_by_distance: false,
+            bitmap: None,
+            bitmap_index: 0,
+            color: [1.0; 3],
+            modulation: 0.0,
+            tint_power: 4.0,
+            brightness: [1.0; 2],
+            legacy: false,
+        };
+        let open = [2.0, -1.0, 1.0];
+        let hidden = [0.0, 0.0, 1.0];
+        let source = |p: [f32; 3], i: u32| FlareSource { owner: FlareOwner::Light(i), tag: 0, position: p, forward: [1.0, 0.0, 0.0], tint: [1.0; 3], scale: 1.0 };
+        let flares = Halo3Flares { tags: vec![tag], sources: vec![source(open, 0), source(hidden, 1)], warnings: Vec::new() };
+        let objects = Halo3LevelObjects::default();
+        let g = gate(&objects, &Default::default(), &flares);
+        assert_eq!(g.rig.stats.flares, 2);
+        let view = gate_view();
+        let settings = ShadowSettings::default();
+        let caps = super::super::lights::LightCaps::default();
+        let frame_in = RigFrame { objects: &objects, lights: &Default::default(), view: &view, shadows: &settings, caps: &caps, flares: true };
+        let stages: Vec<StageDesc> = g.rig.frame_stages(g.base, &frame_in).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(stages.len(), 2, "resolve and draw");
+        let base = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, Vec::new()), &view, view.size);
+        let shot = crate::app::model_preview::next::harness::shot::shoot(&g.scene, &gate_frame(&g.rig, stages), &view, view.size);
+        assert!(shot.stats.errors.is_empty(), "{:?}", shot.stats.errors);
+        let diff = |p| red_at(&shot, &view, p) - red_at(&base, &view, p);
+        let (seen, behind) = (diff(open), diff(hidden));
+        println!("flare gate: added at the open flare {seen}, at the hidden one {behind}");
+        assert!(seen > 0.5, "the open flare draws (white bitmap: 2 × brightness)");
+        assert!(behind.abs() < 1e-3, "the hidden flare draws nothing");
     }
 }

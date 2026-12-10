@@ -163,6 +163,9 @@ pub fn visible_level(
     // sky its clusters see.
     if let Some(halo3) = &scene.halo3 {
         halo3.state.update_view(level, visible.start, &visible.clusters);
+        let view = camera.view(size);
+        halo3.state.set_frame_view(view);
+        halo3.frame.update(&halo3.state, &view);
     }
     visible
 }

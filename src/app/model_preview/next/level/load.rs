@@ -93,14 +93,12 @@ pub fn load_level(request: LevelRequest) -> LevelLoadResult {
     }
     let level = level_load(&mut provider, &scenario, selection, &CreationOptions::default())
         .map_err(|error| describe_level_error(&error))?;
-    // The game frame's assembly and materials are read and translated here,
-    // on the worker. The object lighting, decal and decorator builders wait
-    // for the layers that draw them (B-7, B-8).
+    // The game frame's assembly (every builder: object lighting, decals,
+    // decorators), materials and layers are read and translated here, on
+    // the worker.
     let source = LevelSource { tags_root, game, definitions_root };
-    let assembly = (level.scenario.game == GameId::Halo3).then(|| {
-        let options = AssemblyOptions { object_lighting: false, decals: false, decorators: false, light_decorators: false, ..AssemblyOptions::default() };
-        halo3_level_assembly_with(&level, &mut provider, &options)
-    });
+    let assembly = (level.scenario.game == GameId::Halo3)
+        .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
     let scene = Arc::new(build_level_scene_with(&level, assembly.as_ref().map(|a| (&source, a))));
     Ok(Arc::new(LoadedLevel {
         id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),
@@ -234,12 +232,27 @@ mod tests {
         frame_nr: u64,
         colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
     ) -> (Vec<u8>, crate::app::model_preview::next::level::debug_frame::VisibleLevel) {
+        use crate::app::model_preview::next::level::debug_frame::visible_level;
+        let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+        let visible = visible_level(&loaded.level, &loaded.scene, &camera, GATE_SIZE, all_clusters, &mut state);
+        let pixels = draw_visible(gpu, resources, loaded, camera, &visible.visible, frame_nr, colour);
+        (pixels, visible)
+    }
+
+    /// `loaded` drawn from `camera` in `colour` with `visible` as the culled
+    /// set (the caller's, so a control can leave things out), as LDR.
+    fn draw_visible(
+        gpu: &crate::app::model_preview::next::gpu::Gpu,
+        resources: &mut crate::app::model_preview::next::host::egui::ViewportResources,
+        loaded: &Arc<LoadedLevel>,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+        visible: &crate::app::model_preview::next::scene::VisibleSet,
+        frame_nr: u64,
+        colour: crate::app::model_preview::next::level::debug_frame::DebugColour,
+    ) -> Vec<u8> {
         use crate::app::model_preview::next::host::egui::{LevelFrame, ViewCallback};
         use crate::app::model_preview::next::host::viewport::OrbitCamera;
-        use crate::app::model_preview::next::level::debug_frame::visible_level;
         const SIZE: [u32; 2] = GATE_SIZE;
-        let mut state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
-        let visible = visible_level(&loaded.level, &loaded.scene, &camera, SIZE, all_clusters, &mut state);
         let call = ViewCallback {
             view: 1,
             size_px: SIZE,
@@ -248,7 +261,7 @@ mod tests {
             level: Some(LevelFrame {
                 scene: Arc::clone(&loaded.scene),
                 frame: loaded.scene.frame(colour),
-                visible: visible.visible.clone(),
+                visible: visible.clone(),
                 camera,
             }),
         };
@@ -269,7 +282,7 @@ mod tests {
         let stats = resources.last_stats().cloned().unwrap_or_default();
         println!(
             "  frame: {} survive cull and fade, {} draws, {} instances drawn, {} triangles, {} waiting, {} failed",
-            visible.visible.instances.len(),
+            visible.instances.len(),
             stats.draws,
             stats.instances,
             stats.triangles,
@@ -278,7 +291,7 @@ mod tests {
         );
         assert!(resources.failure().is_none(), "{:?}", resources.failure());
         assert!(resources.level_failure().is_none(), "{:?}", resources.level_failure());
-        (read_ldr(gpu, resources, 1), visible)
+        read_ldr(gpu, resources, 1)
     }
 
     /// The gates' view size: a realistic window, as instance fades are in
@@ -515,5 +528,156 @@ mod tests {
         assert!(distinct(&game) >= 32, "a flat picture ({} colours)", distinct(&game));
         assert!(mean > 0.02, "a black picture (mean {mean})");
         assert!(differing > game.len() / 4 / 10, "the game frame must not be the debug picture");
+    }
+
+    /// What `frame` draws of each layer kind from `camera` over `visible`:
+    /// the distinct instances its draw stages plan a draw for (each with a
+    /// pass, on its mesh's layout).
+    fn drawn_counts(
+        loaded: &LoadedLevel,
+        frame: &crate::app::model_preview::next::stages::FrameDesc,
+        visible: &crate::app::model_preview::next::scene::VisibleSet,
+        camera: crate::app::model_preview::next::camera::FreeCamera,
+    ) -> super::super::halo3_compose::LayerCounts {
+        use crate::app::model_preview::next::stages::desc::TargetFormats;
+        use crate::app::model_preview::next::stages::executor::plan_frame;
+        let plan = plan_frame(frame, &loaded.scene.scene, visible, &camera.view(GATE_SIZE), &TargetFormats::scene(frame));
+        let mut drawn: Vec<u32> = plan
+            .stages
+            .iter()
+            .flat_map(|stage| stage.batches.iter())
+            .flat_map(|batch| (batch.first..batch.first + batch.count).map(|k| plan.record_instances[k as usize]))
+            .collect();
+        drawn.sort_unstable();
+        drawn.dedup();
+        super::super::halo3_compose::LayerCounts::of(&loaded.scene.scene, Some(&drawn))
+    }
+
+    /// A camera a few units from scene instance `index`, looking at it.
+    fn camera_at_instance(loaded: &LoadedLevel, index: usize) -> crate::app::model_preview::next::camera::FreeCamera {
+        use crate::app::model_preview::next::level::scene_build::aim_at_bounds;
+        use crate::app::model_preview::next::scene::Aabb;
+        let scene = &loaded.scene.scene;
+        let instance = &scene.instances[index];
+        let bounds = scene.meshes[instance.mesh.0 as usize].desc.bounds.transformed(&instance.transform);
+        let c = bounds.center();
+        let r = bounds.radius().clamp(1.0, 6.0);
+        aim_at_bounds(&Aabb { min: [c[0] - r, c[1] - r, c[2] - r], max: [c[0] + r, c[1] + r, c[2] + r] })
+    }
+
+    /// B-10's gate: a Halo 3 level with its objects (B-7 placed, B-5
+    /// shaded), runtime decals, decorators, water and patchy fog composed
+    /// into the frame. For each of objects, decals and decorators, a camera
+    /// beside one of them draws through the Halo 3 frame: the frame plans
+    /// draws of that kind (printed, must exceed 0), no pipeline fails, no
+    /// validation error. The must-differ control: the same object view with
+    /// the objects left out of the culled set changes the picture.
+    fn composition_gate(scenario: &str, zone_set: Option<&str>) {
+        use crate::app::model_preview::next::level::debug_frame::{DebugColour, visible_level};
+        use crate::app::model_preview::next::scene::{DrawableTags, VisibleSet};
+        let tags = crate::core::test_kits::kit_tags(GameId::Halo3);
+        let file = tags.join(format!("{}.scenario", scenario.replace('\\', "/")));
+        if !file.exists() {
+            crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &file);
+            return;
+        }
+        let Ok(gpu) = crate::app::model_preview::next::gpu::Gpu::windowless() else {
+            eprintln!("skip: no wgpu adapter");
+            return;
+        };
+        let request = |selection| LevelRequest {
+            tags_root: tags.clone(),
+            game: GameId::Halo3,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            scenario: scenario.to_owned(),
+            document: None,
+            selection,
+        };
+        let mut loaded = load_level(request(None)).unwrap_or_else(|error| panic!("{scenario}: {error}"));
+        if let Some(wanted) = zone_set {
+            let i = loaded.level.scenario.zone_sets.iter().position(|set| set.name.contains(wanted)).expect("the zone set");
+            loaded = load_level(request(Some(BspSelection::ZoneSet(i as u16)))).expect("the zone set loads");
+        }
+        let halo3 = loaded.scene.halo3.as_ref().expect("a Halo 3 level has its game frame");
+        let scene = &loaded.scene.scene;
+        let total = super::super::halo3_compose::LayerCounts::of(scene, None);
+        println!(
+            "{scenario}: layers {:?}; {} layer stages; in the scene {total:?}; objects placed {:?}; {} notes; load {:?}",
+            halo3.layers,
+            halo3.stages.len(),
+            halo3.placed,
+            halo3.notes.len(),
+            loaded.elapsed
+        );
+        for note in halo3.notes.iter().take(25) {
+            println!("  NOTE {note}");
+        }
+        let frame = loaded.scene.frame(DebugColour::Game);
+        println!("  stages: {:?}", frame.stages.iter().map(|s| s.name).collect::<Vec<_>>());
+        let mut resources = crate::app::model_preview::next::host::egui::ViewportResources::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut frame_nr = 1;
+        let kinds: [(&str, DrawableTags); 3] = [
+            ("objects", DrawableTags::OBJECT),
+            ("decals", DrawableTags::DECAL.union(DrawableTags::DECAL_LIT)),
+            ("decorators", DrawableTags::DECORATOR),
+        ];
+        let mut object_view = None;
+        for (name, tag) in kinds {
+            let index = scene.instances.iter().position(|i| i.tags.intersects(tag)).unwrap_or_else(|| panic!("{scenario}: no {name} in the scene"));
+            let camera = camera_at_instance(&loaded, index);
+            let mut cluster_state = blam_sim::visibility::visibility_collection::CameraClusterState::default();
+            let visible = visible_level(&loaded.level, &loaded.scene, &camera, GATE_SIZE, true, &mut cluster_state);
+            let frame = loaded.scene.frame(DebugColour::Game);
+            let counts = drawn_counts(&loaded, &frame, &visible.visible, camera);
+            let pixels = draw_visible(&gpu, &mut resources, &loaded, camera, &visible.visible, frame_nr, DebugColour::Game);
+            frame_nr += 1;
+            let stats = resources.last_stats().cloned().unwrap_or_default();
+            println!(
+                "  beside {name} (instance {index}): drawn {counts:?}; {} draws, {} without pass, {} missing textures, {} frame textures, {} colours, errors {:?}",
+                stats.draws,
+                stats.parts_without_pass,
+                stats.missing_textures,
+                stats.frame_textures,
+                distinct(&pixels),
+                stats.errors
+            );
+            assert_eq!(stats.pipelines_failed, 0, "{name}: {:?}", stats.errors);
+            assert_eq!(stats.layout_mismatches, 0, "{name}");
+            let drawn = match name {
+                "objects" => counts.objects,
+                "decals" => counts.decals,
+                _ => counts.decorators,
+            };
+            assert!(drawn > 0, "{scenario}: no {name} drawn beside one");
+            if name == "objects" {
+                object_view = Some((camera, visible.visible, pixels));
+            }
+        }
+        // Control: the object view without its objects must differ.
+        let (camera, visible, with_objects) = object_view.expect("the object view");
+        let objects_out = VisibleSet {
+            instances: visible.instances.iter().copied().filter(|&(i, _)| !scene.instances[i as usize].tags.intersects(DrawableTags::OBJECT)).collect(),
+            objects: Vec::new(),
+        };
+        let without = draw_visible(&gpu, &mut resources, &loaded, camera, &objects_out, frame_nr, DebugColour::Game);
+        let differing = with_objects.as_chunks::<4>().0.iter().zip(without.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        println!("  objects left out: {differing} px differ");
+        if let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let name = scenario.rsplit('\\').next().unwrap_or(scenario);
+            let _ = image::RgbaImage::from_raw(GATE_SIZE[0], GATE_SIZE[1], with_objects.clone()).map(|image| image.save(dir.join(format!("level_{name}_objects.png"))));
+        }
+        assert!(differing > 0, "{scenario}: leaving the objects out must change the picture");
+    }
+
+    #[test]
+    fn guardian_composes_objects_decals_and_decorators() {
+        composition_gate("levels\\multi\\guardian\\guardian", None);
+    }
+
+    #[test]
+    fn voi_intro_composes_objects_decals_and_decorators() {
+        composition_gate("levels\\solo\\040_voi\\040_voi", Some("intro"));
     }
 }

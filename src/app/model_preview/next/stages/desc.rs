@@ -218,6 +218,10 @@ pub struct StageDesc {
     pub depth_read_only: bool,
     /// Draw from another camera; `None` is the frame's view.
     pub view: Option<Arc<StageView>>,
+    /// The blend constant (`BlendFactor::Constant`) set after the pass
+    /// begins; `None` leaves wgpu's 0. A material's own
+    /// (`MaterialPasses::blend_constant`) replaces it for its draws.
+    pub blend_constant: Option<[f64; 4]>,
 }
 
 impl Default for StageDesc {
@@ -235,6 +239,7 @@ impl Default for StageDesc {
             stencil_reference: 0,
             depth_read_only: false,
             view: None,
+            blend_constant: None,
         }
     }
 }

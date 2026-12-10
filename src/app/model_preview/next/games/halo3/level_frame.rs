@@ -55,6 +55,7 @@ use blam_tags::render_method::{
 
 use super::atmosphere::{self, AtmosphereConstants, LevelAtmosphere};
 use super::camera_fx::{CameraFxLayer, CameraFxValues, PaletteOverride, PostChain, camera_fx_values};
+use super::cubemaps::{CubemapChoice, CubemapSource, Halo3Cubemaps, cubemap_sampler};
 use super::lightmaps::{Halo3Lighting, PerPixelLightmap, ProbeLighting};
 use super::shaders::{Halo3Shaders, Halo3Vertex};
 use super::sky::{self, SkyLight};
@@ -253,6 +254,7 @@ fn draw_stage(name: &'static str, color: Vec<TargetRef>, pass: PassFilter, entry
         stencil_reference: 0,
         depth_read_only: false,
         view: None,
+        blend_constant: None,
     }
 }
 
@@ -269,6 +271,7 @@ fn full_screen(name: &'static str, shader: ShaderId, color: TargetRef, inputs: V
         stencil_reference: 0,
         depth_read_only: false,
         view: None,
+        blend_constant: None,
     }
 }
 
@@ -293,6 +296,7 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
         stencil_reference: 0,
         depth_read_only: false,
         view: None,
+        blend_constant: None,
     }];
     stages.extend(at(Halo3Slot::AlbedoFirst));
     stages.push(draw_stage("halo3 albedo", vec![ALBEDO_TARGET, NORMAL_TARGET], PassFilter::Opaque, ALBEDO, DrawOrder::FrontToBack));
@@ -303,7 +307,12 @@ pub fn halo3_frame(post: &PostChain, layers: &[(Halo3Slot, StageDesc)], layer_sh
     stages.extend(at(Halo3Slot::Lights));
     stages.extend(at(Halo3Slot::Water));
     stages.extend(at(Halo3Slot::Transparents));
-    stages.push(draw_stage("halo3 transparents", lit, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront));
+    // Depth read-only: patchy fog, drawn in this sort, samples the depth it
+    // is tested against (1-h3 D.5); no transparent writes depth.
+    stages.push(StageDesc {
+        depth_read_only: true,
+        ..draw_stage("halo3 transparents", lit, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront)
+    });
     stages.extend(at(Halo3Slot::AfterTransparents));
     let [small, medium, large] = &post.blurs;
     stages.extend([
@@ -550,13 +559,57 @@ pub struct Halo3LevelState {
     /// Per active BSP index, per cluster: its skya setting (E-H's
     /// `get_atmosphere_setting`) and its camera fx palette entry.
     pub clusters: Vec<(u8, ClusterSelections)>,
+    /// Each active BSP's cubemap bitmap (B-7's), for the dynamic cubemaps.
+    pub cubemaps: Halo3Cubemaps,
+    /// Where the cubemaps are read from (`None`: the default cube's
+    /// stand-in, a white cube).
+    pub source: Option<LevelSource>,
     view: RwLock<Halo3ViewGlobals>,
+    /// The level view's last camera view.
+    frame_view: RwLock<Option<View>>,
 }
 
 impl Halo3LevelState {
     /// The frame's per-view values.
     pub fn view(&self) -> Halo3ViewGlobals {
         self.view.read().map(|v| *v).unwrap_or_default()
+    }
+
+    /// The level view's last camera view: what per-view stages (object
+    /// shadows, expensive lights) are made from when the frame is built.
+    pub fn frame_view(&self) -> Option<View> {
+        self.frame_view.read().ok().and_then(|v| *v)
+    }
+
+    /// Set [`Self::frame_view`].
+    pub fn set_frame_view(&self, view: View) {
+        if let Ok(mut held) = self.frame_view.write() {
+            *held = Some(view);
+        }
+    }
+
+    /// The dynamic cubemap `instance` binds as `dynamic_environment_map_0/1`
+    /// (`render_method_submit_dynamic_cubemap`, B-7's `Halo3Cubemaps::resolve`):
+    /// image `instance.cubemap` of its cluster's BSP's cubemap bitmap, else
+    /// the default cube. Clamp, trilinear.
+    pub fn dynamic_cubemap(&self, instance: &Instance) -> MaterialTexture {
+        let choice = match instance.cluster {
+            Some((bsp, _)) => self.cubemaps.resolve(bsp, instance.cubemap),
+            None => CubemapChoice::Default,
+        };
+        let Some(source) = &self.source else {
+            return constant_texture(InterfaceTextureKind::Cube, [255; 4]);
+        };
+        MaterialTexture {
+            key: Halo3Cubemaps::texture_key(&choice),
+            sampler: cubemap_sampler(),
+            source: Arc::new(CubemapSource {
+                tags_root: source.tags_root.clone(),
+                game: source.game,
+                definitions_root: source.definitions_root.clone(),
+                choice,
+            }),
+        }
     }
 
     /// The per-view values with the camera in `camera` seeing `visible`
@@ -886,7 +939,24 @@ enum Fog {
 struct MaterialPass {
     pass: PassRef,
     textures: Vec<MaterialTexture>,
+    /// The positions in `textures` of the dynamic cubemaps, which each draw
+    /// takes from its instance ([`Halo3LevelState::dynamic_cubemap`]).
+    dynamic: Vec<usize>,
     stages: Vec<ShaderStage>,
+}
+
+/// `textures` with each dynamic cubemap (positions `dynamic`) replaced by
+/// the one `draw`'s instance binds.
+fn draw_cubemaps(textures: &[MaterialTexture], dynamic: &[usize], state: &Halo3LevelState, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+    let mut out = textures.to_vec();
+    if let Some(instance) = draw.scene.instances.get(draw.instance as usize) {
+        for &i in dynamic {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = state.dynamic_cubemap(instance);
+            }
+        }
+    }
+    out
 }
 
 /// A structure part's material: a render method, its BSP, and the lighting
@@ -931,10 +1001,26 @@ impl Halo3LevelMaterial {
 
     /// A uniform's value for one draw.
     fn value(&self, name: &str, draw: &DrawContext<'_>, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
+        let values = MethodValues { params: &self.params, fog: self.fog, bsp: Some(self.bsp), state: &self.state };
+        values.value(name, draw.scene.instances.get(draw.instance as usize), draw.view, globals)
+    }
+}
+
+/// What a game pass's block reads beyond the engine's globals: a render
+/// method's own values and fog, the lightmap of its BSP, and the level's
+/// probes.
+struct MethodValues<'a> {
+    params: &'a HashMap<String, BlockValue>,
+    fog: Fog,
+    bsp: Option<u8>,
+    state: &'a Halo3LevelState,
+}
+
+impl MethodValues<'_> {
+    fn value(&self, name: &str, instance: Option<&Instance>, view: &View, globals: &Halo3ViewGlobals) -> Option<BlockValue> {
         if let Some(found) = self.params.get(name) {
             return Some(found.clone());
         }
-        let instance = draw.scene.instances.get(draw.instance as usize);
         if name == "Nodes" {
             let rows = instance.map_or_else(|| node_rows(&crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM), |i| node_rows(&i.transform));
             return Some(BlockValue::Floats(rows.to_vec()));
@@ -947,7 +1033,8 @@ impl Halo3LevelMaterial {
             return probe_value(name, &lighting);
         }
         if let Some(n) = name.strip_prefix("p_lightmap_compress_constant_") {
-            let lightmap = self.state.lightmap(self.bsp);
+            let bsp = self.bsp.or_else(|| instance.and_then(|i| i.cluster).map(|(b, _)| b));
+            let lightmap = bsp.and_then(|b| self.state.lightmap(b));
             if n == "using_dxt" {
                 return Some(BlockValue::Int(i32::from(lightmap.is_none_or(|l| l.using_dxt))));
             }
@@ -966,9 +1053,9 @@ impl Halo3LevelMaterial {
                         .unwrap_or(atmosphere::DISABLED);
                 }
             }
-            return halo3_global(name, draw.view, &fogged);
+            return halo3_global(name, view, &fogged);
         }
-        halo3_global(name, draw.view, globals)
+        halo3_global(name, view, globals)
     }
 }
 
@@ -1004,6 +1091,14 @@ impl MaterialPasses for Halo3LevelMaterial {
         let interface = draw.pass.interface.as_deref()?;
         let globals = self.state.view();
         Some(write_block(interface, |name| self.value(name, draw, &globals)))
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if Self::is_plain(entry) {
+            return self.plain.textures(entry);
+        }
+        let vertex = [VertexKind::World, VertexKind::Rigid, VertexKind::Skinned].into_iter().find_map(|v| self.game_pass(entry, v));
+        vertex.map(|p| draw_cubemaps(&p.textures, &p.dynamic, &self.state, draw)).unwrap_or_default()
     }
 
     fn merges_instances(&self, entry: EntryName) -> bool {
@@ -1064,6 +1159,8 @@ struct Method {
     options: Vec<usize>,
     params: HashMap<String, BlockValue>,
     bitmaps: MethodBitmaps,
+    /// `UserParameterTexture_<name>` of each dynamic cubemap extern.
+    dynamic: Vec<String>,
     fog: Fog,
     sort_layer: SortLayer,
 }
@@ -1161,31 +1258,7 @@ impl Halo3MaterialBuilder {
             .ok_or_else(|| format!("{}: unknown group {}", reference.path, reference.group))?;
         let tag = self.reader.load(&reference.path, &reference.group, group.to_be_bytes()).map_err(|e| format!("{}: {e}", reference.path))?;
         let method = RenderMethod::from_tag(&tag).map_err(|e| format!("{}: {e}", reference.path))?;
-        let rmdf = self
-            .reader
-            .render_method_definition(&method.definition_path)
-            .ok_or_else(|| format!("{}: {} did not read", reference.path, method.definition_path))?;
-        let definition = self
-            .shaders
-            .definition(&method.definition_path)
-            .ok_or_else(|| format!("{}: {} has no shader source", reference.path, method.definition_path))?;
-        let reader = &self.reader;
-        let resolved = ResolvedRenderMethod::resolve(&method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
-        let (params, bitmaps) = method_parameters(&method, &resolved);
-        let fog = if method.flags.contains(GlobalRenderMethodFlags::UseCustomSetting) {
-            Fog::Custom(method.custom_fog_setting_index)
-        } else if method.flags.contains(GlobalRenderMethodFlags::DontFogMe) {
-            Fog::Off
-        } else {
-            Fog::View
-        };
-        let sort_layer = match method.sort_layer.get() {
-            GlobalSortLayer::PrePass => SortLayer::PRE,
-            GlobalSortLayer::PostPass => SortLayer::POST,
-            _ => SortLayer::NORMAL,
-        };
-        let options = method.options.iter().map(|o| (*o).max(0) as usize).collect();
-        Ok(Method { definition, options, params, bitmaps, fog, sort_layer })
+        resolve_method(&self.reader, &mut self.shaders, &reference.path, &method)
     }
 
     /// One pass of `method` translated and its textures chosen, or why not.
@@ -1211,6 +1284,7 @@ impl Halo3MaterialBuilder {
         let vertex_id = register(made.vertex)?;
         let fragment_id = made.fragment.map(&mut register).transpose()?;
         let textures = interface.textures.iter().map(|t| self.texture(method, request, &t.name, t.kind)).collect();
+        let dynamic = dynamic_positions(&interface, &method.dynamic);
         let transparent = method.definition.blend(&method.options) != Gen3Blend::Opaque;
         let state = if entry == "albedo" {
             PassState { cull: CullKey::NONE, ..PassState::opaque() }
@@ -1222,6 +1296,7 @@ impl Halo3MaterialBuilder {
         Ok(MaterialPass {
             pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: layout.id(), interface: Some(interface), state },
             textures,
+            dynamic,
             stages,
         })
     }
@@ -1307,6 +1382,260 @@ impl Halo3MaterialBuilder {
     }
 }
 
+/// `method` resolved (`what` names it in errors): its definition's shader
+/// source, options, parameters as uniforms and textures, fog and sort layer.
+fn resolve_method(reader: &TagReader, shaders: &mut Halo3Shaders, what: &str, method: &RenderMethod) -> Result<Method, String> {
+    let rmdf = reader
+        .render_method_definition(&method.definition_path)
+        .ok_or_else(|| format!("{what}: {} did not read", method.definition_path))?;
+    let definition = shaders
+        .definition(&method.definition_path)
+        .ok_or_else(|| format!("{what}: {} has no shader source", method.definition_path))?;
+    let resolved = ResolvedRenderMethod::resolve(method, &rmdf, |path| reader.render_method_option(path).map(|o| (*o).clone()));
+    let (params, bitmaps, dynamic) = method_parameters(method, &resolved);
+    let fog = if method.flags.contains(GlobalRenderMethodFlags::UseCustomSetting) {
+        Fog::Custom(method.custom_fog_setting_index)
+    } else if method.flags.contains(GlobalRenderMethodFlags::DontFogMe) {
+        Fog::Off
+    } else {
+        Fog::View
+    };
+    let sort_layer = match method.sort_layer.get() {
+        GlobalSortLayer::PrePass => SortLayer::PRE,
+        GlobalSortLayer::PostPass => SortLayer::POST,
+        _ => SortLayer::NORMAL,
+    };
+    let options = method.options.iter().map(|o| (*o).max(0) as usize).collect();
+    Ok(Method { definition, options, params, bitmaps, dynamic, fog, sort_layer })
+}
+
+// ---------------------------------------------------------------------------
+// B-8's layer materials
+
+/// The entry a layer method material answers (B-8's `LayerMaterial` asks
+/// its inner material for it).
+pub const LAYER_METHOD: EntryName = EntryName("halo3_layer_method");
+
+/// A frame target a pass samples by name: the scene copy water refracts
+/// (`scene_ldr_texture`), the depth (`depth_buffer`, `tex_scene_depth`),
+/// the albedo stage's targets.
+pub fn frame_texture_named(name: &str) -> Option<MaterialTexture> {
+    let name = name.strip_prefix("GlobalTexture_").unwrap_or(name);
+    let target = match name {
+        "scene_ldr_texture" => SCENE_COPY,
+        "depth_buffer" | "tex_scene_depth" | "scene_depth_texture" => TargetRef::Depth,
+        "albedo_texture" => ALBEDO_TARGET,
+        "normal_texture" => NORMAL_TARGET,
+        _ => return None,
+    };
+    Some(MaterialTexture::frame(target, SamplerState::point_clamp()))
+}
+
+/// One render-method pass a B-8 layer draws (water's `static_per_vertex`,
+/// a decal's `default`): its block is the shader's own, written per draw
+/// ([`MaterialPasses::draw_block`], forwarded by B-8's `LayerMaterial`)
+/// from the draw's view and instance, as the structure's passes are.
+pub struct Halo3LayerMethodMaterial {
+    pass: PassRef,
+    textures: Vec<MaterialTexture>,
+    dynamic: Vec<usize>,
+    params: HashMap<String, BlockValue>,
+    fog: Fog,
+    sort_layer: SortLayer,
+    state: Arc<Halo3LevelState>,
+    stages: Vec<ShaderStage>,
+}
+
+impl Halo3LayerMethodMaterial {
+    fn block(&self, instance: Option<&Instance>, view: &View) -> Vec<u8> {
+        let Some(interface) = self.pass.interface.as_deref() else { return Vec::new() };
+        let globals = self.state.view();
+        let values = MethodValues { params: &self.params, fog: self.fog, bsp: None, state: &self.state };
+        write_block(interface, |name| values.value(name, instance, view, &globals))
+    }
+
+    /// The stages its pass names.
+    pub fn stages(&self) -> &[ShaderStage] {
+        &self.stages
+    }
+}
+
+impl MaterialPasses for Halo3LayerMethodMaterial {
+    fn pass(&self, entry: EntryName, _vertex: VertexKind) -> Option<PassRef> {
+        (entry == LAYER_METHOD).then(|| self.pass.clone())
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == LAYER_METHOD { self.textures.clone() } else { Vec::new() }
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if entry == LAYER_METHOD { draw_cubemaps(&self.textures, &self.dynamic, &self.state, draw) } else { Vec::new() }
+    }
+
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        (entry == LAYER_METHOD).then(|| self.block(draw.scene.instances.get(draw.instance as usize), draw.view))
+    }
+
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        // The block holds the instance's nodes and probe.
+        entry != LAYER_METHOD
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|s| s.id() == id).cloned()
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.sort_layer
+    }
+}
+
+/// B-8's `LayerMaterials` over the level's render methods, bitmaps and frame
+/// targets. Materials are made at once (a layer builds its meshes around
+/// them); their stages are kept for the frame's list ([`Self::stages`]).
+pub struct Halo3LayerMaterials {
+    source: TagSource,
+    reader: TagReader,
+    shaders: Halo3Shaders,
+    names: blam_tags::text::TagNameIndex,
+    state: Arc<Halo3LevelState>,
+    made: HashMap<(String, String, Halo3Vertex), Option<Arc<Halo3LayerMethodMaterial>>>,
+    /// Every stage the materials made name, once.
+    pub stages: Vec<ShaderStage>,
+    /// What could not be made, once each.
+    pub failures: Vec<String>,
+}
+
+impl Halo3LayerMaterials {
+    pub fn new(source: &TagSource, definitions_root: &Path, state: Arc<Halo3LevelState>) -> Self {
+        let game = source.game().map_or("halo3", |g| g.as_str());
+        Self {
+            source: source.clone(),
+            reader: TagReader::new(source),
+            shaders: Halo3Shaders::new(source),
+            names: blam_tags::text::TagNameIndex::load_game_folder(definitions_root, game).unwrap_or_default(),
+            state,
+            made: HashMap::new(),
+            stages: Vec::new(),
+            failures: Vec::new(),
+        }
+    }
+
+    fn fail(&mut self, why: String) {
+        if !self.failures.contains(&why) {
+            self.failures.push(why);
+        }
+    }
+
+    /// The render method `method` names, read.
+    fn read(&mut self, method: &super::transparents::MethodRef<'_>) -> Result<(String, RenderMethod), String> {
+        use super::transparents::MethodRef;
+        match *method {
+            MethodRef::Tag { group, path } => {
+                let tag_group = self.names.group_tag_for(group).ok_or_else(|| format!("{path}: unknown group {group}"))?;
+                let tag = self.reader.load(path, group, tag_group.to_be_bytes()).map_err(|e| format!("{path}: {e}"))?;
+                let found = RenderMethod::from_tag(&tag).map_err(|e| format!("{path}: {e}"))?;
+                Ok((path.to_owned(), found))
+            }
+            MethodRef::Decal { system, decal } => {
+                let what = format!("{system}#{decal}");
+                let tag = self.reader.load(system, "decal_system", *b"decs").map_err(|e| format!("{system}: {e}"))?;
+                let decals = crate::app::model_preview::common::fields::elements(tag.root(), "decals");
+                let element = decals.get(usize::from(decal)).ok_or_else(|| format!("{what}: no such decal"))?;
+                // The layout names it `actual shader?`; the `?` is part of the name.
+                let shader = element
+                    .field("actual shader?")
+                    .or_else(|| element.field("actual shader"))
+                    .and_then(|f| f.as_struct())
+                    .ok_or_else(|| format!("{what}: no embedded render method"))?;
+                let found = RenderMethod::from_struct(&shader).map_err(|e| format!("{what}: {e}"))?;
+                Ok((what, found))
+            }
+        }
+    }
+
+    fn make(&mut self, method: &super::transparents::MethodRef<'_>, vertex: Halo3Vertex, entry: &str) -> Result<Halo3LayerMethodMaterial, String> {
+        let (what, method) = self.read(method)?;
+        let resolved = resolve_method(&self.reader, &mut self.shaders, &what, &method)?;
+        let made = self.shaders.method_pass(&resolved.definition, &resolved.options, entry, vertex, &[])?;
+        let interface = made.interface.clone().ok_or_else(|| format!("{what} {entry}: a pass without an interface"))?;
+        let mut stages = Vec::new();
+        let mut stage_of = |id: ShaderId, shaders: &Halo3Shaders| -> Result<ShaderId, String> {
+            let kept = shaders.stage(id).ok_or_else(|| format!("{what} {entry}: a stage not kept"))?;
+            let stage = ShaderStage {
+                label: "halo3 layer pass",
+                source: StageSource::Glsl { source: kept.source.clone(), fragment: kept.stage == Stage::Pixel },
+                entry: "main".to_owned(),
+            };
+            let id = stage.id();
+            stages.push(stage);
+            Ok(id)
+        };
+        let vertex_id = stage_of(made.vertex, &self.shaders)?;
+        let fragment_id = made.fragment.map(|id| stage_of(id, &self.shaders)).transpose()?;
+        let textures = interface.textures.iter().map(|t| self.texture(&resolved, &t.name, t.kind)).collect();
+        let dynamic = dynamic_positions(&interface, &resolved.dynamic);
+        Ok(Halo3LayerMethodMaterial {
+            pass: PassRef { vertex: vertex_id, fragment: fragment_id, layout: made.layout, interface: Some(interface), state: made.state },
+            textures,
+            dynamic,
+            params: resolved.params,
+            fog: resolved.fog,
+            sort_layer: resolved.sort_layer,
+            state: Arc::clone(&self.state),
+            stages,
+        })
+    }
+
+    fn texture(&self, method: &Method, name: &str, kind: InterfaceTextureKind) -> MaterialTexture {
+        if let Some((path, image, sampler)) = method.bitmaps.get(name) {
+            return BitmapSource { source: self.source.clone(), path: path.clone(), image: *image, kind }.texture(*sampler);
+        }
+        if let Some(frame) = frame_texture_named(name).filter(|_| kind == InterfaceTextureKind::D2) {
+            return frame;
+        }
+        constant_texture(kind, [255; 4])
+    }
+}
+
+impl super::transparents::LayerMaterials for Halo3LayerMaterials {
+    fn method(&mut self, method: &super::transparents::MethodRef<'_>, vertex: Halo3Vertex, entry: &str) -> Option<(Arc<dyn MaterialPasses>, EntryName)> {
+        use super::transparents::MethodRef;
+        let key = match *method {
+            MethodRef::Tag { group, path } => (format!("{group}:{path}").to_ascii_lowercase(), entry.to_owned(), vertex),
+            MethodRef::Decal { system, decal } => (format!("decal:{system}#{decal}").to_ascii_lowercase(), entry.to_owned(), vertex),
+        };
+        if let Some(found) = self.made.get(&key) {
+            return found.clone().map(|m| (m as Arc<dyn MaterialPasses>, LAYER_METHOD));
+        }
+        let made = match self.make(method, vertex, entry) {
+            Ok(material) => {
+                for stage in material.stages() {
+                    if !self.stages.iter().any(|s| s.id() == stage.id()) {
+                        self.stages.push(stage.clone());
+                    }
+                }
+                Some(Arc::new(material))
+            }
+            Err(why) => {
+                self.fail(why);
+                None
+            }
+        };
+        self.made.insert(key, made.clone());
+        made.map(|m| (m as Arc<dyn MaterialPasses>, LAYER_METHOD))
+    }
+
+    fn bitmap(&mut self, path: &str, sampler: SamplerState) -> Option<MaterialTexture> {
+        Some(BitmapSource { source: self.source.clone(), path: path.to_owned(), image: 0, kind: InterfaceTextureKind::D2 }.texture(sampler))
+    }
+
+    fn frame_texture(&mut self, name: &str) -> Option<MaterialTexture> {
+        frame_texture_named(name)
+    }
+}
+
 /// `set_alpha_blend_mode_no_cache` per post-process blend mode (the GL
 /// preview's `gen3_blend_state`).
 pub fn blend_key(blend: Gen3Blend) -> BlendKey {
@@ -1333,9 +1662,10 @@ pub fn blend_key(blend: Gen3Blend) -> BlendKey {
 /// translated stages give them (`UserParameter_<name>`,
 /// `UserParameter_<name>_xform`, `UserParameterTexture_<name>`; the GL
 /// preview's `bind_pass_values` / `bind_pass_textures`).
-fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> (HashMap<String, BlockValue>, MethodBitmaps) {
+fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> (HashMap<String, BlockValue>, MethodBitmaps, Vec<String>) {
     let mut values = HashMap::new();
     let mut bitmaps = HashMap::new();
+    let mut dynamic = Vec::new();
     for parameter in &resolved.parameters {
         let name = &parameter.name;
         match &parameter.source {
@@ -1364,6 +1694,9 @@ fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> 
             }
             ParameterSource::Extern(source) => {
                 let source: &'static str = source.into();
+                if source.starts_with("dynamic environment map") {
+                    dynamic.push(format!("UserParameterTexture_{name}"));
+                }
                 if let Some(path) = extern_bitmap(source) {
                     bitmaps.insert(format!("UserParameterTexture_{name}"), (path.to_owned(), 0, SamplerState::wrap()));
                     values.insert(format!("UserParameter_{name}_xform"), BlockValue::vec4([1.0, 1.0, 0.0, 0.0]));
@@ -1373,7 +1706,19 @@ fn method_parameters(method: &RenderMethod, resolved: &ResolvedRenderMethod) -> 
             }
         }
     }
-    (values, bitmaps)
+    (values, bitmaps, dynamic)
+}
+
+/// The positions among `interface`'s textures of the cube bindings named
+/// in `dynamic`.
+fn dynamic_positions(interface: &WgpuInterface, dynamic: &[String]) -> Vec<usize> {
+    interface
+        .textures
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == InterfaceTextureKind::Cube && dynamic.contains(&t.name))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// A map's `_xform`: identity, then the shader's own animators at time 0
@@ -1404,7 +1749,7 @@ fn xform(method: &RenderMethod, parameter: &str) -> [f32; 4] {
 // The level's camera fx, atmosphere and selections
 
 /// Where a level's tags are read from.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct LevelSource {
     pub tags_root: PathBuf,
     pub game: blam_tags::game::GameId,
@@ -1641,6 +1986,60 @@ mod tests {
                 assert!(stage.targets.inputs.iter().all(|i| !stage.targets.color.contains(i)), "{} reads what it writes", stage.name);
             }
         }
+    }
+
+    /// Frame textures by the names the passes give them; a bitmap's name is
+    /// not one.
+    #[test]
+    fn frame_textures_are_named_as_the_passes_name_them() {
+        assert_eq!(frame_texture_named("scene_ldr_texture").and_then(|t| t.frame_target()), Some(SCENE_COPY));
+        assert_eq!(frame_texture_named("GlobalTexture_depth_buffer").and_then(|t| t.frame_target()), Some(TargetRef::Depth));
+        assert_eq!(frame_texture_named("tex_scene_depth").and_then(|t| t.frame_target()), Some(TargetRef::Depth));
+        assert_eq!(frame_texture_named("normal_texture").and_then(|t| t.frame_target()), Some(NORMAL_TARGET));
+        assert!(frame_texture_named("UserParameterTexture_base_map").is_none());
+    }
+
+    /// Only the sorted transparents stage is read-only depth (patchy fog
+    /// samples it there); the opaque stages write it.
+    #[test]
+    fn only_the_transparents_stage_reads_depth_only() {
+        let frame = halo3_frame(&CameraFxValues::default().post_chain(), &[], &[]);
+        let stage = |name: &str| frame.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert!(stage("halo3 transparents").depth_read_only);
+        assert!(!stage("halo3 albedo").depth_read_only, "the albedo stage lays depth");
+        assert!(!stage("halo3 static lighting").depth_read_only);
+    }
+
+    /// An instance's dynamic cubemap is its index of its cluster's BSP's
+    /// bitmap; past the image count, without a cluster or a bitmap, the
+    /// default cube (B-7's resolve).
+    #[test]
+    fn dynamic_cubemaps_follow_the_instance() {
+        use super::super::cubemaps::{BspCubemaps, DEFAULT_DYNAMIC_CUBE_MAP};
+        use crate::app::model_preview::next::scene::{FadeRange, MeshId, PickId};
+        let state = Halo3LevelState {
+            cubemaps: Halo3Cubemaps {
+                bsps: vec![BspCubemaps { bsp: 0, bitmap: Some(TagRef { group: "bitmap".into(), path: "a\\cubes".into() }), images: Some(3) }],
+            },
+            source: Some(LevelSource { tags_root: PathBuf::from("/nowhere"), game: blam_tags::game::GameId::Halo3, definitions_root: PathBuf::from("/nowhere") }),
+            ..Default::default()
+        };
+        let instance = |cluster: Option<(u8, u16)>, cubemap: Option<u16>| Instance {
+            mesh: MeshId(0),
+            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            lighting: InstanceLighting::None,
+            cubemap,
+            fade: FadeRange::default(),
+            cluster,
+            tags: DrawableTags::STRUCTURE,
+            pick: PickId(0),
+        };
+        let key = |i: &Instance| state.dynamic_cubemap(i).key;
+        let two = key(&instance(Some((0, 4)), Some(2)));
+        assert_eq!((two.tag.as_ref(), two.image), ("a\\cubes", 2));
+        assert_eq!(key(&instance(Some((0, 4)), Some(3))).tag.as_ref(), DEFAULT_DYNAMIC_CUBE_MAP, "past the image count");
+        assert_eq!(key(&instance(None, Some(1))).tag.as_ref(), DEFAULT_DYNAMIC_CUBE_MAP, "no cluster");
+        assert_ne!(key(&instance(Some((0, 4)), Some(1))), two, "another index, another image");
     }
 
     #[test]
