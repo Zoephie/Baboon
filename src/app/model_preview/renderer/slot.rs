@@ -667,7 +667,7 @@ impl ModelGpuSlot {
                     let key = (Arc::as_ptr(&image.rgba) as usize, image.repeat_x, image.repeat_y);
                     uploaded.textures[index] =
                         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-                        slots.get(key, || Arc::clone(&image.rgba), || unsafe { upload_image(gl, &Image::Flat(image.clone())) });
+                        slots.get(key, || Arc::clone(&image.rgba), || unsafe { upload_dx9_image(gl, &Image::Flat(image.clone()), None) });
                 }
                 uploaded.detail = material.detail;
                 let mut upload = |passes: &[Dx9DrawPass]| -> Vec<Vec<Option<glow::NativeTexture>>> {

@@ -723,6 +723,16 @@ impl RenderCore {
                     }
                     own.bind_own_batch(gl, frame, batch_index, &program, pass);
                     dx9_pass_state(pass).apply(gl);
+                    // `set_shadow_generate_mode`'s bias (Halo 3's and ODST's
+                    // `ShadowStyle::bias`, Ares render_lightmap_shadows.cpp
+                    // 465-481): the pass's own state above turns the polygon
+                    // offset off, so the caster takes the style's back
+                    // (without it the self shadow was acne).
+                    if pass.stage == Dx9VertexStage::ShadowCaster
+                        && let Some((slope, units)) = self.dx9.shadow.and_then(|style| style.bias)
+                    {
+                        PassState::new().enable(glow::POLYGON_OFFSET_FILL).polygon_offset(slope, units).apply(gl);
+                    }
                     gl.draw_elements(
                         glow::TRIANGLES,
                         index_count,

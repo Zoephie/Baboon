@@ -5,8 +5,10 @@
 //!
 //! The choice follows the GL preview's: `renderer::game::Route::of` picks
 //! the drawing by the preview's game (Halo 3 and ODST share one; a gen3 tag
-//! of no game draws as Halo 3's; anything else of no game, Chimp's meshes and
-//! Campaign Evolved, draws plainly), and each game draws its own passes only
+//! of no game, or of a game with no route of its own such as Campaign
+//! Evolved, draws as Halo 3's; anything else, Chimp's meshes, draws plainly
+//! — a Campaign Evolved tab has no kit source, so it falls to the plain look
+//! in `build_object_draws` with a note), and each game draws its own passes only
 //! with Game Shaders on, the materials resolved and a textured look. Every
 //! other look is the plain one.
 //!
@@ -44,7 +46,7 @@ use crate::app::model_preview::next::stages::TargetRef;
 use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::next::games::halo3::object_frame::{CompositeSettings, Halo3ObjectScene, halo3_object_scene_with};
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Shaders;
-use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectScene, h4_object_scene};
+use crate::app::model_preview::next::games::halo4::object_frame::{H4CompositeSettings, H4ObjectFeatures, H4ObjectScene, h4_object_scene};
 use crate::app::model_preview::next::games::halo4::shaders::H4Shaders;
 use crate::app::model_preview::next::games::halo_ce::object_frame::{CeObjectScene, ce_object_frame, ce_object_scene_after};
 use crate::app::model_preview::next::games::reach::object_features::{ObjectFeatureSwitches, ReachObjectFeatures};
@@ -69,8 +71,8 @@ pub(in crate::app::model_preview) enum ObjectRoute {
     Halo4,
     HaloCe,
     Halo2,
-    /// No game's passes: Chimp's meshes, Campaign Evolved, Halo 2
-    /// Anniversary, Halo 5.
+    /// No game's passes: Chimp's meshes, and a tag of a game with no route
+    /// of its own that is not gen3.
     Plain,
 }
 
@@ -116,6 +118,37 @@ pub(in crate::app::model_preview) struct ObjectSceneKey {
     /// The frame's time, where the scene is built every frame: a Halo CE
     /// object with flags (their cloth is in the mesh; `notes-sw-ce.md`).
     pub every_frame: Option<u32>,
+    /// What the game's builder decides to build of its features from the
+    /// frame ([`feature_key`]), where that is decided at build.
+    pub features: Option<FeatureKey>,
+}
+
+/// The features a game's object scene is built with, as its builder decides
+/// them from the frame: Reach's `ObjectFeatureSwitches::of_frame` (self
+/// shadow, bloom, camo, and whether the panel shows any of the object's
+/// particle systems), Halo 4's `H4ObjectFeatures::of` (`h4_object_scene`'s:
+/// self shadow, lights, bloom, camo, the shield showing by
+/// `object_shield::shows_shield`, particles). Both are frozen into the
+/// built scene and its frame, so a change must rebuild. Halo 3's features
+/// are decided per frame (`Halo3ObjectFeatures::of` in `frame_desc`) over a
+/// scene built with every feature's passes, so it needs none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum FeatureKey {
+    Reach(ObjectFeatureSwitches),
+    Halo4(H4ObjectFeatures),
+}
+
+/// `frame`'s [`FeatureKey`]: `None` where no game frame with build-time
+/// features draws (another route, or the game's passes not drawn).
+pub(in crate::app::model_preview) fn feature_key(frame: &ModelGpuFrame) -> Option<FeatureKey> {
+    if !draws_game_passes(frame) {
+        return None;
+    }
+    match route(&frame.preview) {
+        ObjectRoute::Reach => Some(FeatureKey::Reach(ObjectFeatureSwitches::of_frame(frame))),
+        ObjectRoute::Halo4 => Some(FeatureKey::Halo4(H4ObjectFeatures::of(frame))),
+        _ => None,
+    }
 }
 
 /// `frame`'s key, `has_source` saying whether the view was given the kit.
@@ -157,6 +190,7 @@ pub(in crate::app::model_preview) fn scene_key(frame: &ModelGpuFrame, has_source
         ],
         shown_passes,
         every_frame: rebuilds_every_frame(frame).then(|| frame.time.to_bits()),
+        features: feature_key(frame),
     }
 }
 
@@ -561,8 +595,9 @@ mod tests {
     use eframe::egui;
 
     /// Each game's preview goes to its own frame, as the GL preview's
-    /// `Route::of`; a gen3 tag of no game to Halo 3's; anything else of no
-    /// game (Chimp's meshes, Campaign Evolved) to the plain look.
+    /// `Route::of`; a gen3 tag of a game with no route of its own (Campaign
+    /// Evolved) or of no game to Halo 3's; anything else (Chimp's meshes) to
+    /// the plain look.
     #[test]
     fn a_preview_routes_as_the_gl_preview_routes_it() {
         use blam_tags::game::Game;
@@ -575,7 +610,13 @@ mod tests {
         assert_eq!(route_of(Some(GameId::Halo2), None), ObjectRoute::Halo2);
         assert_eq!(route_of(None, Some(Game::Halo3)), ObjectRoute::Halo3);
         assert_eq!(route_of(None, None), ObjectRoute::Plain);
-        assert_eq!(route_of(Some(GameId::CampaignEvolved), Some(Game::Halo3)), ObjectRoute::Plain);
+        // Campaign Evolved's tags are gen3 files (`Game::of`: no classic
+        // engine), so GL's `Route::of` falls through to the generation and
+        // draws them as Halo 3's; a game of no route with no gen3 tag is plain.
+        assert_eq!(route_of(Some(GameId::CampaignEvolved), Some(Game::Halo3)), ObjectRoute::Halo3);
+        assert_eq!(route_of(Some(GameId::CampaignEvolved), None), ObjectRoute::Plain);
+        assert_eq!(route_of(Some(GameId::CampaignEvolved), Some(Game::Halo1)), ObjectRoute::Plain);
+        assert_eq!(route_of(None, Some(Game::Halo2)), ObjectRoute::Plain);
     }
 
     fn frame_of(state: &ModelPreviewState, time: f32) -> ModelGpuFrame {
@@ -633,5 +674,43 @@ mod tests {
         let mut chimp = frame.clone();
         Arc::make_mut(&mut chimp.preview).game = None;
         assert!(!draws_game_passes(&chimp));
+    }
+
+    /// Reach's and Halo 4's scenes freeze the features their builders
+    /// decide from the frame, so the key carries exactly those decisions
+    /// (`ObjectFeatureSwitches::of_frame`, `H4ObjectFeatures::of`) and a
+    /// change in them rebuilds; Halo 3 decides per frame and carries none,
+    /// nor does a frame that draws no game passes.
+    #[test]
+    fn build_time_features_rebuild() {
+        let state = ModelPreviewState { game_shaders: true, render_mode: ModelRenderMode::Textured, ..Default::default() };
+        let mut frame = frame_of(&state, 0.0);
+        frame.textures = Some(Arc::new(Vec::new()));
+        frame.game_shaders = true;
+        frame.render_mode = ModelRenderMode::Textured;
+        let as_game = |frame: &ModelGpuFrame, game: GameId| {
+            let mut frame = frame.clone();
+            Arc::make_mut(&mut frame.preview).game = Some(game);
+            frame
+        };
+        let reach = as_game(&frame, GameId::HaloReach);
+        assert_eq!(feature_key(&reach), Some(FeatureKey::Reach(ObjectFeatureSwitches::of_frame(&reach))));
+        let halo4 = as_game(&frame, GameId::Halo4);
+        assert_eq!(feature_key(&halo4), Some(FeatureKey::Halo4(H4ObjectFeatures::of(&halo4))));
+        assert_eq!(feature_key(&as_game(&frame, GameId::Halo3)), None, "Halo 3 decides per frame");
+        let mut off = reach.clone();
+        off.game_shaders = false;
+        assert_eq!(feature_key(&off), None, "no game passes, no features");
+        for game in [GameId::HaloReach, GameId::Halo4] {
+            let base = as_game(&frame, game);
+            let key = scene_key(&base, true);
+            let mut bloom = base.clone();
+            bloom.bloom = !bloom.bloom;
+            assert_ne!(feature_key(&bloom), feature_key(&base), "{game:?}: the bloom is a build-time feature");
+            assert_ne!(scene_key(&bloom, true), key);
+            let mut moved = base.clone();
+            moved.time += 3.0;
+            assert_eq!(scene_key(&moved, true), key, "{game:?}: time alone does not rebuild");
+        }
     }
 }

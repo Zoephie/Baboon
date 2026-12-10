@@ -44,6 +44,7 @@ pub mod level_frame;
 pub mod materials;
 pub mod object_frame;
 pub mod object_screen;
+pub mod object_sprites;
 pub mod objects;
 pub mod patchy_fog;
 pub mod rest_pose;

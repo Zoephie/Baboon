@@ -440,16 +440,29 @@ mod kit {
         let mut shaders = H4Shaders::new(&source);
         let reader = TagReader::new(&source);
         let pass = translate_shield_pass(&mut shaders, &reader, &[], DepthConvention::GlFixup).unwrap_or_else(|why| panic!("{why}"));
+        // The stages as drawn carry the executor's header members first in
+        // their block (`patch_stage`), which the interface leaves out (the
+        // executor writes them): they validate, and hold the header.
         for (stage, kind) in [(&pass.vertex, Stage::Vertex), (&pass.fragment, Stage::Pixel)] {
             let StageSource::Glsl { source, .. } = &stage.source else { panic!("a GLSL stage") };
+            naga_check(source, kind).unwrap_or_else(|why| panic!("{why}"));
+            assert!(source.contains("mat4 baboon_draw_view_projection;"), "the drawn stage holds the executor's header");
+        }
+        // The linked stages, before the patch, agree with the interface
+        // member by member (the materials' kit tests check the same).
+        let path = h4_explicit_path(&reader, SHIELD_IMPACT, ExplicitStage::Pixel).unwrap();
+        let program = shaders.program(&path).unwrap();
+        let vertex = indexed_stage(&program, 0, "skinned", Stage::Vertex, &[]).unwrap_or_else(|why| panic!("{why}"));
+        let pixel = indexed_stage(&program, 0, "_default", Stage::Pixel, &[]).unwrap_or_else(|why| panic!("{why}"));
+        let linked = link(&vertex, &pixel, &[]).unwrap_or_else(|why| panic!("{why}"));
+        for (source, kind) in [(&linked.vertex, Stage::Vertex), (&linked.pixel, Stage::Pixel)] {
             let module = naga_check(source, kind).unwrap_or_else(|why| panic!("{why}"));
-            assert_eq!(block_disagreement(&module, &pass.interface), None);
+            assert_eq!(block_disagreement(&module, &linked.interface), None);
         }
         let names: Vec<_> = pass.interface.block.iter().flat_map(|block| block.members.iter().map(|member| member.name.clone())).collect();
         eprintln!("NOTE shield pass uniforms: {names:?}; textures {:?}", pass.interface.textures.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
         assert!(names.iter().any(|name| name == "vs_model_skinning_matrices"), "{names:?}");
-        let path = h4_explicit_path(&reader, SHIELD_IMPACT, ExplicitStage::Pixel).unwrap();
-        let program = shaders.program(&path).unwrap();
+        assert!(!names.iter().any(|name| name.starts_with("baboon_draw_")), "the interface leaves the header to the executor: {names:?}");
         assert!(indexed_stage(&program, 0, "no_such_pass", Stage::Vertex, &[]).is_err());
     }
 }

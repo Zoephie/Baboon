@@ -747,6 +747,15 @@ impl ObjectBloom {
 /// `RGBA8` sRGB, so it holds the same bytes and reads back the same light.
 pub const CAMO_BEHIND: TargetRef = TargetRef::Frame(12);
 
+/// A frame target's place in [`FrameDesc::targets`]: `Frame(i)` is the
+/// `i`th (where [`TargetRef::index`] counts the HDR, LDR and depth first).
+fn frame_slot(target: TargetRef) -> usize {
+    match target {
+        TargetRef::Frame(index) => index as usize,
+        other => panic!("{other:?} is not one of the frame's own targets"),
+    }
+}
+
 /// sRGB's decode of one channel.
 fn srgb_to_linear(channel: f32) -> f32 {
     if channel <= 0.040_45 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) }
@@ -784,7 +793,7 @@ pub fn object_frame_targets(base: &[TargetDesc], layout: &ObjectFrameLayout) -> 
         targets.extend(bloom.targets.iter().cloned());
     }
     if layout.camo {
-        while targets.len() < CAMO_BEHIND.index() as usize {
+        while targets.len() < frame_slot(CAMO_BEHIND) {
             targets.push(stand_in("unused"));
         }
         targets.push(TargetDesc { name: "reach object camo behind", format: wgpu::TextureFormat::Rgba8UnormSrgb, size: None });
@@ -1118,25 +1127,25 @@ mod tests {
         let composite = &frame.stages[at("composite")];
         assert_eq!(composite.targets.inputs, [TargetRef::Hdr, TargetRef::Depth, BLOOM_RESULT]);
         assert_eq!(frame.targets.len(), 13);
-        assert_eq!(frame.targets[CAMO_BEHIND.index() as usize].format, wgpu::TextureFormat::Rgba8UnormSrgb);
-        assert_eq!(frame.targets[SHADOW_MAP.index() as usize].format, MAP_FORMAT);
+        assert_eq!(frame.targets[frame_slot(CAMO_BEHIND)].format, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(frame.targets[frame_slot(SHADOW_MAP)].format, MAP_FORMAT);
         let level = super::super::level_frame::frame_targets();
         for index in 5..=10 {
             assert_eq!(frame.targets[index].name, level[index].name, "bloom level {index}");
             assert_eq!(frame.targets[index].size, level[index].size, "a high resolution frame's fixed levels");
         }
-        assert_eq!(frame.targets[BLOOM_TEMP.index() as usize].name, "accum_LDR_temp");
+        assert_eq!(frame.targets[frame_slot(BLOOM_TEMP)].name, "accum_LDR_temp");
         // Below 720 lines: the low path's levels, the frame divided, and its
         // downsample into the temp first.
         let small = reach_object_frame_with(ShaderId(9), [0.1, 0.2, 0.3], &ObjectFrameLayout { bloom: Some(ObjectBloom::at(&ReachBloomSettings::default(), [1000, 700])), ..ObjectFrameLayout::default() });
         assert_eq!(small.targets[5].size, Some([250, 175]));
-        assert_eq!(small.targets[BLOOM_TEMP.index() as usize].size, Some([500, 350]));
+        assert_eq!(small.targets[frame_slot(BLOOM_TEMP)].size, Some([500, 350]));
         let downsample = small.stages.iter().find(|stage| stage.name == "reach bloom downsample").expect("the low path halves the frame");
         assert_eq!(downsample.targets.color, [BLOOM_TEMP]);
         // Camo alone: stand-ins up to its target, the clear to the
         // background decoded (sRGB 0.5 is 0.214 light).
         let camo = reach_object_frame_with(ShaderId(9), [0.5, 0.0, 1.0], &ObjectFrameLayout { camo: true, ..ObjectFrameLayout::default() });
-        assert_eq!(camo.targets.len(), CAMO_BEHIND.index() as usize + 1);
+        assert_eq!(camo.targets.len(), frame_slot(CAMO_BEHIND) + 1);
         let clear = camo.stages[0].clear.as_ref().and_then(|clear| clear.color).expect("a colour clear");
         assert!((clear[0] - 0.214_041).abs() < 1e-5 && clear[1] == 0.0 && (clear[2] - 1.0).abs() < 1e-6, "{clear:?}");
         assert!(!frame.shaders.is_empty(), "the chain's shaders go with the frame");
@@ -1272,6 +1281,7 @@ mod tests {
 #[cfg(all(test, target_os = "macos"))]
 mod gate {
     use super::*;
+    use crate::app::model_preview::common::features::paths::{GEN3_CHEAP_EMITTERS, GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_SCREEN_EFFECTS, GEN3_STRIPS};
     use crate::app::model_preview::harness::kit::kit_source;
     use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
@@ -1287,6 +1297,11 @@ mod gate {
     const TOLERANCE: f32 = 1.5 / 255.0;
     const FEATURE_PIXELS: usize = 200;
     const OBJECTS: [(&str, &str); 2] = [("objects\\characters\\spartans\\spartans", "biped"), ("objects\\vehicles\\human\\warthog\\warthog", "vehicle")];
+    /// The `primary scale`s of the kit objects' attached `light`s (their
+    /// `object/attachments`): the warthog's brake lights (`brakelights`), its
+    /// dashboard lights and headlight beam (`driver_seat_power`), the
+    /// spartans' shield-down glow (`shield_down`, a 0.5 sphere at its marker).
+    const LIGHT_SCALES: [&str; 3] = ["brakelights", "driver_seat_power", "shield_down"];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Feature {
@@ -1316,10 +1331,19 @@ mod gate {
     }
 
     fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> f64 {
+        drawn_match_over(gl, wgpu, None, background)
+    }
+
+    /// [`drawn_match`] over the pixels `gl`, `wgpu` or `also` draws: with
+    /// `also` the GL picture without the feature, the object's own outline
+    /// joins the pixels compared (full camo on the preview's flat
+    /// background shows the background, so neither camo picture draws).
+    fn drawn_match_over(gl: &[u8], wgpu: &[u8], also: Option<&[u8]>, background: [u8; 3]) -> f64 {
         let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
         let (mut union, mut matched) = (0usize, 0usize);
-        for (a, b) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()) {
-            if drawn(a) || drawn(b) {
+        for (index, (a, b)) in gl.as_chunks::<4>().0.iter().zip(wgpu.as_chunks::<4>().0.iter()).enumerate() {
+            let outline = also.and_then(|also| also.get(index * 4..index * 4 + 4)).is_some_and(drawn);
+            if drawn(a) || drawn(b) || outline {
                 union += 1;
                 matched += usize::from(matches(a, b));
             }
@@ -1380,11 +1404,20 @@ mod gate {
             off.no_prt = true;
             off.dropped = lights.to_vec();
             off.dropped.push(PARTICLES.to_owned());
+            if feature == Feature::Lights {
+                // At rest every attached light's scale is 0, so neither
+                // preview lights anything: switched on, both sides read the
+                // same values. What else those scales start (the brake
+                // lights' lens flares, the beams' volumes, emitters) is left
+                // out of both GL pictures, so they differ by the lights alone.
+                off.forced = LIGHT_SCALES.iter().map(|name| ((*name).to_owned(), 1.0)).collect();
+                off.dropped.extend([GEN3_FLARES, GEN3_LIGHT_VOLUMES, GEN3_CHEAP_EMITTERS, GEN3_STRIPS, GEN3_SCREEN_EFFECTS].map(str::to_owned));
+            }
             let mut on = off.clone();
             match feature {
                 Feature::Shadow => on.shadow = true,
                 Feature::Bloom => on.bloom = true,
-                Feature::Lights => on.dropped.retain(|feature| feature == PARTICLES),
+                Feature::Lights => on.dropped.retain(|feature| !lights.contains(feature)),
                 Feature::Camo => on.camo = true,
             }
             let pictures = shoot(&source, &[(shot.clone(), on.clone()), (shot.clone(), off)]);
@@ -1400,10 +1433,26 @@ mod gate {
                 }
             };
             let Ok((without, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), false) else { continue };
-            let Ok((turned, _, _)) = ours(&source, gpu, frame, switches, true) else { continue };
             let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
-            let drawn = drawn_match(gl_on, &with, background);
-            let turned_drawn = drawn_match(gl_on, &turned, background);
+            // Full camo over the preview's flat background shows that
+            // background from any camera: its pictures are compared over the
+            // object's outline too (`gl_off`'s drawn pixels), and the camera
+            // is proven on the object without it (this frame's camo off
+            // against the GL camo off; turned, that must fail).
+            let camo = feature == Feature::Camo;
+            let drawn = drawn_match_over(gl_on, &with, camo.then_some(gl_off.as_slice()), background);
+            let turned_drawn = if camo {
+                let Ok((turned, _, _)) = ours(&source, gpu, frame, ObjectFeatureSwitches::default(), true) else { continue };
+                let off_drawn = drawn_match(gl_off, &without, background);
+                eprintln!("NOTE {name} {model}: without camo {:.2}% of drawn pixels match the GL picture without it", 100.0 * off_drawn);
+                if off_drawn < DRAWN_MATCH {
+                    failures.push(format!("{model}: without camo {:.2}% of drawn pixels match, under {:.0}%", 100.0 * off_drawn, 100.0 * DRAWN_MATCH));
+                }
+                drawn_match(gl_off, &turned, background)
+            } else {
+                let Ok((turned, _, _)) = ours(&source, gpu, frame, switches, true) else { continue };
+                drawn_match(gl_on, &turned, background)
+            };
             let (changed, off_matched) = feature_match(gl_on, gl_off, &without);
             let (_, on_matched) = feature_match(gl_on, gl_off, &with);
             eprintln!(
@@ -1454,7 +1503,10 @@ mod gate {
     }
 
     /// Full camo (`ShotOptions::camo`, `globals`' curves at 1): the camo
-    /// passes over the lit object, reading the background behind it.
+    /// passes over the lit object, reading the background behind it. On the
+    /// preview's flat background the camo shows only that background, from
+    /// any camera: the match runs over the object's outline as well, and the
+    /// camera control runs on the object without camo (see `gate`).
     #[test]
     fn reach_object_camo_matches_the_gl_preview() {
         gate(Feature::Camo);

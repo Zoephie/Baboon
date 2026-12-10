@@ -1679,7 +1679,7 @@ mod gate {
     use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
     use crate::app::model_preview::next::effects::layer::particle_stage;
     use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_quad};
-    use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings, h4_object_frame, h4_object_scene};
+    use crate::app::model_preview::next::games::halo4::object_frame::{H4Composite, H4CompositeSettings, H4ObjectFeatures, h4_object_frame, h4_object_scene_with};
     use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::shot::shoot_into;
@@ -1930,7 +1930,12 @@ mod gate {
         let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading);
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
         let mut notes = Vec::new();
-        let built = h4_object_scene(source, frame, &mut shaders, DepthConvention::GlFixup, &settings);
+        // The plain look: this gate draws the particles itself, into the
+        // plain frame's one particle stage. `h4_object_scene` now attaches
+        // the object's own particles (SW-H4b) as the GL preview's features
+        // decide them; with this gate's layer beside them every particle drew
+        // twice (8.55% at the switch round).
+        let built = h4_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, &settings, H4ObjectFeatures::PLAIN);
         let (mut scene, mut visible) = match &built {
             Ok(built) => {
                 built.register(&mut caches.shaders);

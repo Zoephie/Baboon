@@ -1019,14 +1019,25 @@ pub(in crate::app::model_preview) mod gate {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// Albedo decals: the large ammo crate's `military_decals`
-    /// (`shader_decal`) over its `military_equipment`.
+    /// Albedo decals (pre-lighting, alpha-blended `shader_decal`s), on the
+    /// two kit objects whose decals cover the most of them. The large ammo
+    /// crate (round 1's case) matched 100% with its decals, but they cover
+    /// only 5.4% of its surface and 1.48% of its drawn pixels from the shot's
+    /// camera, so the off control matched 98.52%: it could not tell the
+    /// stage was there. Picked by a sweep of the 128 object render models
+    /// that name a `shader_decal` (blam_tags bindings: each part's triangle
+    /// area by its material's group): `blitzcan` (`human_military_decals`,
+    /// 42.7% of its area) and `h_barrel_rusty` (`human_industrial_decals`,
+    /// 17.8%), both `pre_lighting`.
     #[test]
     fn halo3_object_decals_match_the_gl_preview() {
         run_cases(
             "halo3_object_decals_match_the_gl_preview",
             GameId::Halo3,
-            &[("objects\\gear\\human\\military\\h_ammo_crate_lg\\h_ammo_crate_lg", "crate", Proves::Decals)],
+            &[
+                ("objects\\gear\\human\\military\\blitzcan\\blitzcan", "crate", Proves::Decals),
+                ("objects\\gear\\human\\industrial\\h_barrel_rusty\\h_barrel_rusty", "crate", Proves::Decals),
+            ],
         );
     }
 

@@ -531,7 +531,7 @@ impl Halo3ObjectScene {
             let globals = material
                 .uniform_names()
                 .into_iter()
-                .filter_map(|name| plain_frame_values(frame, name, size, 0.0).map(|value| (name.to_owned(), value)))
+                .filter_map(|name| object_global(frame, name, size).map(|value| (name.to_owned(), value)))
                 .collect();
             let values = Halo3ObjectValues {
                 view_projection: view_projection(&frame.camera),
@@ -552,6 +552,18 @@ impl Halo3ObjectScene {
             material.set_object(values);
         }
     }
+}
+
+/// The engine's global `name` for an object view of `frame` at `size`: the
+/// GL preview's (`plain_frame_values`), but `k_ps_active_camo_factor` as the
+/// game sets it ([`super::materials::ACTIVE_CAMO_FACTOR`]: the GL preview
+/// turns its refraction's y over for a screen that runs up; wgpu's runs
+/// down, as the game's does).
+fn object_global(frame: &ModelGpuFrame, name: &str, size: [i32; 2]) -> Option<crate::app::model_preview::gen3::shaders::Gen3Value> {
+    if name == "k_ps_active_camo_factor" {
+        return Some(crate::app::model_preview::gen3::shaders::Gen3Value::Floats(super::materials::ACTIVE_CAMO_FACTOR));
+    }
+    plain_frame_values(frame, name, size, 0.0)
 }
 
 /// A placement's node frame when its meshes are object space: identity.

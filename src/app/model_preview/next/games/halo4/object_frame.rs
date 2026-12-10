@@ -1229,25 +1229,59 @@ mod gate {
         on: fn(&TagSource, &Shot, &mut ShotOptions),
         off: fn(H4ObjectFeatures) -> H4ObjectFeatures,
         holds: fn(&H4ObjectFeatures) -> bool,
+        /// The feature's own stages: a second control draws the feature-on
+        /// frame without them, and it too must disagree, or the matching
+        /// picture does not show the feature (a feature that only shows what
+        /// lies behind it, the camo, would match by drawing nothing).
+        /// Empty: no such control.
+        own_stages: &'static [&'static str],
     }
 
     /// One picture of this frame: its pixels, stats, and the scene's notes
-    /// with how many light slots drew.
+    /// with how many light slots drew; the stages named in `without` left
+    /// out. With the frame's grid shown, the GL preview's ground grid is
+    /// drawn first, as `begin_drawing` lays it in the scene target before
+    /// the game's passes, and the composite is laid over it rather than over
+    /// a fresh clear (`premultiplied_over`).
     fn feature_picture(
         source: &TagSource,
         gpu: &Gpu,
         caches: &mut ResourceCaches,
         frame: &ModelGpuFrame,
         features: H4ObjectFeatures,
+        without: &[&str],
     ) -> Result<(Vec<u8>, FrameStats, Vec<String>), String> {
+        use crate::app::model_preview::next::stages::plain_object::{PLAIN_GRID, clear_stage, grid_stage, plain_object_scene};
         let mut shaders = H4Shaders::new(source);
         let settings = composite_settings(frame);
         let built = h4_object_scene_with(source, frame, &mut shaders, DepthConvention::GlFixup, &settings, features)?;
         built.register(&mut caches.shaders);
         built.bake(frame, SHOT_SIZE);
-        let desc = built.frame_desc(frame.background);
+        let mut desc = built.frame_desc(frame.background);
+        let mut scene = Scene {
+            meshes: built.scene.meshes.clone(),
+            instances: built.scene.instances.clone(),
+            objects: Vec::new(),
+            materials: built.scene.materials.iter().map(|entry| MaterialEntry { passes: Arc::clone(&entry.passes) }).collect(),
+            constants: Default::default(),
+            bounds: built.scene.bounds,
+        };
+        let mut visible = built.visible();
+        if frame.show_grid {
+            let plain = plain_object_scene(frame);
+            plain.bake(frame);
+            let base = scene.instances.len() as u32;
+            plain.merge_into(&mut scene, &mut visible);
+            // The grid alone of the plain scene.
+            visible.instances.retain(|&(at, _)| at < base || scene.instances[at as usize].tags == PLAIN_GRID);
+            if let Some(composite) = desc.stages.iter_mut().find(|stage| stage.name == "composite") {
+                composite.clear = None;
+            }
+            desc.stages.splice(0..0, [clear_stage(frame.background), grid_stage()]);
+        }
+        desc.stages.retain(|stage| !without.contains(&stage.name));
         let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
-        let (pixels, stats) = draw_scene(gpu, caches, &desc, &built.scene, &built.visible(), &view);
+        let (pixels, stats) = draw_scene(gpu, caches, &desc, &scene, &visible, &view);
         let mut notes = built.notes.clone();
         if let Some(lights) = &built.lights {
             notes.push(format!("{} of {} light slots drew", lights.slots.iter().filter(|slot| slot.light().is_some()).count(), lights.slots.len()));
@@ -1285,7 +1319,7 @@ mod gate {
                 (union, matched as f64 / union.max(1) as f64)
             };
             let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
-            let (ours, stats, notes) = match feature_picture(&source, gpu, &mut caches, frame, features) {
+            let (ours, stats, notes) = match feature_picture(&source, gpu, &mut caches, frame, features, &[]) {
                 Ok(picture) => picture,
                 Err(why) => {
                     failures.push(format!("{model}: the scene did not build: {why}"));
@@ -1299,19 +1333,23 @@ mod gate {
                 "NOTE {} {model}: {} draws, {} waiting, {} failed, {} without pass, {} missing textures, errors {:?}",
                 gate.name, stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.missing_textures, stats.errors
             );
-            let off = feature_picture(&source, gpu, &mut caches, frame, (gate.off)(features)).map(|(pixels, ..)| pixels);
+            let off = feature_picture(&source, gpu, &mut caches, frame, (gate.off)(features), &[]).map(|(pixels, ..)| pixels);
             let mut turned = frame.clone();
             turned.camera.yaw += 0.3;
-            let turned = feature_picture(&source, gpu, &mut caches, &turned, features).map(|(pixels, ..)| pixels);
+            let turned = feature_picture(&source, gpu, &mut caches, &turned, features, &[]).map(|(pixels, ..)| pixels);
+            // The feature-on frame without the feature's own stages.
+            let bare = (!gate.own_stages.is_empty()).then(|| feature_picture(&source, gpu, &mut caches, frame, features, gate.own_stages).map(|(pixels, ..)| pixels));
             let (union, drawn) = share(&ours);
             let off_drawn = off.as_deref().map_or(1.0, |pixels| share(pixels).1);
             let turned_drawn = turned.as_deref().map_or(1.0, |pixels| share(pixels).1);
+            let bare_drawn = bare.as_ref().map(|bare| bare.as_deref().map_or(1.0, |pixels| share(pixels).1));
             eprintln!(
-                "NOTE {} {model}: drawn match {:.2}% of {union}; feature off {:.2}%; turned 0.3 rad {:.2}%",
+                "NOTE {} {model}: drawn match {:.2}% of {union}; feature off {:.2}%; turned 0.3 rad {:.2}%; without its own stages {}",
                 gate.name,
                 100.0 * drawn,
                 100.0 * off_drawn,
-                100.0 * turned_drawn
+                100.0 * turned_drawn,
+                bare_drawn.map_or_else(|| "(no such control)".to_owned(), |share| format!("{:.2}%", 100.0 * share))
             );
             if stats.draws == 0 {
                 failures.push(format!("{model}: the wgpu picture drew nothing"));
@@ -1329,8 +1367,17 @@ mod gate {
             if turned_drawn >= DRAWN_MATCH {
                 failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * turned_drawn));
             }
-            if off.is_err() || turned.is_err() {
+            if off.is_err() || turned.is_err() || bare.as_ref().is_some_and(Result::is_err) {
                 failures.push(format!("{model}: a control did not build"));
+            }
+            if let Some(share) = bare_drawn
+                && share >= DRAWN_MATCH
+            {
+                failures.push(format!(
+                    "{model}: without the feature's own stages {:?} the picture still matches {:.2}%: the gate cannot see the feature",
+                    gate.own_stages,
+                    100.0 * share
+                ));
             }
             if off_drawn < DRAWN_MATCH {
                 shown += 1;
@@ -1358,6 +1405,7 @@ mod gate {
             on: |_, _, options| options.shadow = true,
             off: |features| H4ObjectFeatures { self_shadow: false, ..features },
             holds: |features| features.self_shadow,
+            own_stages: &[],
         });
     }
 
@@ -1370,35 +1418,58 @@ mod gate {
             on: |_, _, options| options.bloom = true,
             off: |features| H4ObjectFeatures { bloom: false, ..features },
             holds: |features| features.bloom,
+            own_stages: &[],
         });
     }
 
-    /// The object's own lights: the forge lights (a physically correct
-    /// point each, lit from the first frame: `h4::lights`' kit test), with
-    /// the plain look's other drops.
+    /// The object's own lights, with the plain look's other drops: the
+    /// forge's white light (a physically correct point, lit from the first
+    /// frame: `h4::lights`' kit test) and red light, and two objects whose
+    /// lights sit off their surfaces. At the switch round both forge lights
+    /// changed no pixel in either picture (white: its one slot drew, the
+    /// feature-off picture matched GL 100%; red: its light is off at rest),
+    /// so no candidate showed the feature: the gun rack (its `cheaplight`
+    /// marker's `crate_h_gunrack_sidelight` light and its `interior_light`
+    /// marker's cheap light, attached by `crate_h_gun_rack_1.crate`) and the
+    /// large generator (`fx_core_light`'s `core_light`) are added.
     #[test]
     fn halo4_object_lights_match_the_gl_preview() {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_lights_match_the_gl_preview",
-            candidates: &[("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate"), ("objects\\levels\\forge\\ff_light_red\\ff_light_red", "crate")],
+            candidates: &[
+                ("objects\\levels\\forge\\ff_light_white\\ff_light_white", "crate"),
+                ("objects\\levels\\forge\\ff_light_red\\ff_light_red", "crate"),
+                ("objects\\gear\\human\\military\\crate_h_gun_rack_1\\crate_h_gun_rack_1", "crate"),
+                ("objects\\props\\human\\unsc\\generator_x_large\\generator_x_large", "machine"),
+            ],
             on: |_, _, options| options.dropped.retain(|name| name != "h4.lights" && name != "h4.cheap_lights"),
             off: |features| H4ObjectFeatures { lights: false, ..features },
             holds: |features| features.lights,
+            own_stages: &[],
         });
     }
 
     /// Full camo (`H2_SHOT_CAMO`): the kit's camo at full is fully
     /// transparent, so the object draws only as camo over the picture
-    /// behind it, the nearest part alone (the depth stage). The feature-off
-    /// control draws the object lit.
+    /// behind it, the nearest part alone (the depth stage). Over the flat
+    /// background that picture is the background (switch round: 0 pixels
+    /// drawn in GL and here), so the ground grid is drawn behind it in both
+    /// (`H2_SHOT_GRID`): the camo bends the grid's lines. The feature-off
+    /// control draws the object lit; the second control leaves the camo's
+    /// stages out (the object hidden, the grid straight) and must disagree
+    /// too.
     #[test]
     fn halo4_object_camo_matches_the_gl_preview() {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_camo_matches_the_gl_preview",
             candidates: &[("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\characters\\storm_elite_ai\\storm_elite_ai", "biped")],
-            on: |_, _, options| options.camo = true,
+            on: |_, _, options| {
+                options.camo = true;
+                options.grid = true;
+            },
             off: |features| H4ObjectFeatures { camo: false, ..features },
             holds: |features| features.camo,
+            own_stages: &["halo4 camo copy", "halo4 camo depth", "halo4 camo"],
         });
     }
 
@@ -1412,21 +1483,21 @@ mod gate {
             on: |_, _, options| options.forced.push((crate::app::model_preview::gen3::pipeline::SHIELD_DAMAGE.to_owned(), 0.5)),
             off: |features| H4ObjectFeatures { shield: false, ..features },
             holds: |features| features.shield,
+            own_stages: &[],
         });
     }
 
-    /// The object's particles: FX-4's gated smoke and its reported sparks
-    /// (`effects::halo4_material`'s object gate), at 2 s, framed as that
-    /// gate frames them (8 units out from a focus two units up), with the
-    /// plain look's other drops.
+    /// The object's particles: FX-4's gated smoke (`effects::halo4_material`'s
+    /// object gate), at 2 s, framed as that gate frames it (8 units out from
+    /// a focus two units up), with the plain look's other drops. FX-4's
+    /// reported sparks are not a candidate: at 2 s neither picture draws a
+    /// particle of them (switch round: 3 systems, 0 slots, 0 particles, 0
+    /// pixels in GL and here), which FX-4's gate reports and does not gate.
     #[test]
     fn halo4_object_particles_match_the_gl_preview() {
         run_feature_gate(&FeatureGate {
             name: "halo4_object_particles_match_the_gl_preview",
-            candidates: &[
-                ("fx\\reach\\fx_library\\ambient\\smoke\\smoke_light_large\\smoke_light_large", "effect_scenery"),
-                ("fx\\reach\\fx_library\\ambient\\sparks\\sparks_small_frequent\\sparks_small_frequent", "effect_scenery"),
-            ],
+            candidates: &[("fx\\reach\\fx_library\\ambient\\smoke\\smoke_light_large\\smoke_light_large", "effect_scenery")],
             on: |source, shot, options| {
                 use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
                 options.dropped.retain(|name| name != "particles");
@@ -1439,6 +1510,7 @@ mod gate {
             },
             off: |features| H4ObjectFeatures { particles: false, ..features },
             holds: |features| features.particles,
+            own_stages: &[],
         });
     }
 }

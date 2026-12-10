@@ -28,6 +28,10 @@
 //!    `current_shield_damage` is above nothing, then its `overshield shader`
 //!    while `object_overshield_amount` is, each over every material of the
 //!    object (`share_object_layers`), far to near as the transparents.
+//! 6. **sprites** (SW-SP, `draw_dx9_sprites` with `H2Game`'s hooks, before
+//!    the bloom): the object's light volumes, liquids, contrails and lens
+//!    flares, in that order, the depth read for the flares' occlusion
+//!    ([`object_sprites`](super::object_sprites)).
 //! 7. **bloom** (`draw_h2_bloom`, with Bloom on and the kit's DXBC library):
 //!    alpha cleared to 0, the bloom layer (`selfibloomination`) and, while
 //!    its control is up, the hologram bloom layer, far to near; then the
@@ -85,8 +89,8 @@
 //!
 //! Not ported (each noted where it applies): sphere lights past
 //! [`MAX_POINT_LIGHTS`] and gel lights past [`MAX_GEL_LIGHTS`], decorators,
-//! the sprites (flares, light volumes, contrails, liquids), and the slots'
-//! own drawing of a material whose passes do not replace them.
+//! the object's particle systems and antennas, and the slots' own drawing
+//! of a material whose passes do not replace them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -96,6 +100,7 @@ use super::materials::{
     h2_vertices, object_pass_stages, stencil_equal, stencil_mark,
 };
 use super::object_screen::{ALPHA_CLEAR, ALPHA_FILL, H2AlphaFill, H2ObjectBloom, bloom_chain_stages, bloom_targets, kit_library, screen_pass};
+use super::object_sprites::{H2SpriteSlots, add_h2_sprite_slots, h2_sprite_stage, has_object_sprites};
 use super::screen::{screen_instance, screen_quad};
 use crate::app::model_preview::common::features::paths;
 use crate::app::model_preview::common::image::Image;
@@ -285,6 +290,8 @@ pub struct H2FrameFeatures {
     pub screen: Option<H2ScreenOn>,
     /// The bloom, when on.
     pub bloom: Option<H2BloomOn>,
+    /// The sprites' stage draws (the scene has their slots, SW-SP).
+    pub sprites: bool,
 }
 
 /// What the frame draws beyond its fixed layers.
@@ -461,6 +468,11 @@ pub fn h2_object_frame_with(background: [f32; 3], options: H2FrameOptions, featu
             stages.push(object_stage(*entry, TargetRef::Ldr, PassFilter::Transparent));
         }
     }
+    if features.sprites {
+        // `Dx9Pipeline::finish`: the sprites after everything the passes
+        // draw, before the bloom.
+        stages.push(h2_sprite_stage());
+    }
     let bloom = features.bloom.zip(features.screen);
     if let Some((bloom, screen)) = bloom {
         // `draw_h2_bloom`: alpha to 0, the bloom layers write the mask, then
@@ -503,6 +515,9 @@ pub struct H2ObjectScene {
     /// When each light's function last came on (`attachments_update`), as
     /// the GL preview's slot keeps them.
     onsets: Mutex<EffectOnsets>,
+    /// The sprites' slots and simulations, when the object has sprites
+    /// (SW-SP).
+    pub sprites: Option<H2SpriteSlots>,
 }
 
 /// One object sphere light's place in the scene: the light (its index in
@@ -859,7 +874,9 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
         instances.push(screen_instance(MeshId(1)));
         screen = Some(1);
     }
-    let scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds };
+    let mut scene = Scene { meshes, instances, objects: Vec::new(), materials: scene_materials, constants: Default::default(), bounds };
+    // The sprites' slots after the model and the screen quad.
+    let sprites = has_object_sprites(frame).then(|| add_h2_sprite_slots(&mut scene));
     Ok(H2ObjectScene {
         scene,
         materials,
@@ -874,12 +891,16 @@ pub(in crate::app::model_preview) fn h2_object_scene_with(frame: &ModelGpuFrame,
         bloom_parts,
         bloom_error: Mutex::new(None),
         onsets: Mutex::new(EffectOnsets::default()),
+        sprites,
     })
 }
 
 impl H2ObjectScene {
+    /// The model, and the sprites' slots when the scene has them (the
+    /// screen quad's stages name their own instance).
     pub fn visible(&self) -> VisibleSet {
-        VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() }
+        let sprites = self.sprites.iter().map(|sprites| (sprites.slots.instance, 1.0));
+        VisibleSet { instances: std::iter::once((0, 1.0)).chain(sprites).collect(), objects: Vec::new() }
     }
 
     /// Whether this scene draws `frame` (else build it again): the same
@@ -968,12 +989,17 @@ impl H2ObjectScene {
         let view = View::from_model_camera(&frame.camera, size.unwrap_or([1, 1]));
         let screen = self.screen.map(|instance| H2ScreenOn { instance, view });
         let bloom = size.filter(|_| self.bloom.is_some()).map(|size| H2BloomOn { size, hologram: Self::hologram_on(frame) });
-        H2FrameFeatures { camouflaged: self.camouflaged, shields: SHIELD_LAYERS.map(|(_, _, name)| value(name) > 0.0), point_lights, gel_lights, screen, bloom }
+        let shields = SHIELD_LAYERS.map(|(_, _, name)| value(name) > 0.0);
+        H2FrameFeatures { camouflaged: self.camouflaged, shields, point_lights, gel_lights, screen, bloom, sprites: self.sprites.is_some() }
     }
 
     /// Every pass's block for `frame` drawn at `size`, each object light's
-    /// materials first moved to where it shines; the bloom's values.
+    /// materials first moved to where it shines; the bloom's values; the
+    /// sprites' quads for the frame.
     pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        if let Some(sprites) = &self.sprites {
+            sprites.feed.bake(frame);
+        }
         for (slot, lit) in self.point_lights.iter().zip(self.lit_point_lights(frame)) {
             let Some((light, _)) = lit else { continue };
             // `draw_h2_point_lights`: the specular layer under the light's
@@ -1272,6 +1298,25 @@ pub(super) mod tests {
         assert!(!h2_object_frame([0.0; 3], options).stages.iter().any(|stage| stage.name == "resolve"));
     }
 
+    /// The sprites (SW-SP) draw after the shields and before the bloom's
+    /// alpha clear, the depth read-only; the control: a frame without them
+    /// has no sprite stage.
+    #[test]
+    fn the_sprites_draw_between_the_shields_and_the_bloom() {
+        use super::super::object_sprites::H2_OBJECT_SPRITES;
+        let options = H2FrameOptions { default_lights: false, prt: false, self_shadow: false };
+        let screen = Some(H2ScreenOn { instance: 1, view: View { size: [640, 480], ..View::default() } });
+        let bloom = Some(H2BloomOn { size: [640, 480], hologram: false });
+        let features = H2FrameFeatures { shields: [true, false], screen, bloom, sprites: true, ..H2FrameFeatures::default() };
+        let frame = h2_object_frame_with([0.0; 3], options, &features);
+        let names: Vec<&str> = frame.stages.iter().map(|stage| stage.name).collect();
+        let at = frame.stages.iter().position(|stage| stage.entry == H2_OBJECT_SPRITES).expect("a sprite stage");
+        assert_eq!((names[at - 1], names[at + 1]), ("h2 shield damaged", "h2 bloom alpha clear"));
+        assert!(frame.stages[at].depth_read_only);
+        let without = h2_object_frame_with([0.0; 3], options, &H2FrameFeatures { sprites: false, ..features });
+        assert!(!without.stages.iter().any(|stage| stage.entry == H2_OBJECT_SPRITES));
+    }
+
     /// The scene's extra layers (SW-H2b): the self shadow's (the mask
     /// marking, the lightmap and PRT again testing, under the shadowed
     /// light), light 0 testing under the default lights, each gel light's
@@ -1348,6 +1393,7 @@ pub(super) mod tests {
                 gel_lights,
                 screen,
                 bloom,
+                sprites: built.sprites.is_some(),
             };
             let desc = h2_object_frame_with(frame.background, built.options, &every);
             for part in parts {
@@ -1400,21 +1446,22 @@ pub(super) mod tests {
             use crate::app::model_preview::next::harness::device;
             use crate::app::model_preview::next::harness::gates::compare;
             use crate::app::model_preview::next::harness::shot::shoot_into;
+            use crate::app::model_preview::next::games::halo2::level_frame::{H2Bloom, bloom_size, blur_kernels};
+            use crate::app::model_preview::next::stages::plain_object::{grid_stage, plain_object_scene};
             use crate::app::model_preview::next::stages::{FrameStats, run_frame};
 
             const DRAWN_MATCH: f64 = 0.98;
             const TOLERANCE: f32 = 1.5 / 255.0;
 
             fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, built: &H2ObjectScene, view: &View) -> (Vec<u8>, FrameStats) {
-                draw_in(gpu, caches, desc, &built.scene, view)
+                draw_in(gpu, caches, desc, &built.scene, &built.visible(), view)
             }
 
-            fn draw_in(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, view: &View) -> (Vec<u8>, FrameStats) {
+            fn draw_in(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
                 let targets = SceneTargets::new(gpu, SHOT_SIZE);
-                let visible = VisibleSet { instances: vec![(0, 1.0)], objects: Vec::new() };
                 let mut last = None;
                 for _ in 0..8 {
-                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, &visible, caches, view, encoder, &targets));
+                    let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, visible, caches, view, encoder, &targets));
                     let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
                     last = Some((shot.ldr, shot.stats));
                     if settled {
@@ -1489,7 +1536,7 @@ pub(super) mod tests {
                         constants: Default::default(),
                         bounds: built.scene.bounds,
                     };
-                    let (retied, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let (retied, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let (union, matched) = drawn_match(gl, &retied, background);
                     eprintln!(
                         "NOTE {model}: mip ties {rule:?}: {:.2}% match, mean ours−GL over drawn {:.3?} steps",
@@ -1542,7 +1589,7 @@ pub(super) mod tests {
                         constants: Default::default(),
                         bounds: built.scene.bounds,
                     };
-                    let (missing, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let (missing, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let mut owned = 0;
                     for (at, seen) in counted.iter_mut().enumerate() {
                         if !*seen && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
@@ -1577,7 +1624,7 @@ pub(super) mod tests {
                         constants: Default::default(),
                         bounds: built.scene.bounds,
                     };
-                    let (missing, _) = draw_in(gpu, caches, desc, &scene, view);
+                    let (missing, _) = draw_in(gpu, caches, desc, &scene, &built.visible(), view);
                     let (mut touched, mut wrong, mut sum) = (0usize, 0usize, [0i64; 3]);
                     for at in 0..ours.len() / 4 {
                         if ours[at * 4..at * 4 + 4] == missing[at * 4..at * 4 + 4] {
@@ -1713,6 +1760,40 @@ pub(super) mod tests {
             /// judge it: fewer, and the gate would agree with anything.
             const MIN_FEATURE_PIXELS: usize = 200;
 
+            /// What a gate says when it has nothing to judge (too few
+            /// pixels changed, or nothing drawn): the callers that sweep
+            /// candidates skip such a one, said.
+            const CANNOT_SEE: &str = "the gate cannot see it";
+
+            /// `desc` drawn over the ground grid when `frame` shows it (SF-H2CE):
+            /// the GL preview lays the grid first, depth tested and written
+            /// (`renderer/core.rs`), so the frame copy the camo refracts holds
+            /// it. Here the plain scene's grid (SW-2's `grid_stage`, gated
+            /// against the GL grid by the plain object gate) is merged into
+            /// the scene and drawn right after the clear; without the grid,
+            /// [`draw_scene`].
+            fn draw_feature(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, built: &H2ObjectScene, frame: &ModelGpuFrame, view: &View) -> (Vec<u8>, FrameStats) {
+                if !frame.show_grid {
+                    return draw_scene(gpu, caches, desc, built, view);
+                }
+                let plain = plain_object_scene(frame);
+                plain.bake(frame);
+                let mut scene = Scene {
+                    meshes: built.scene.meshes.iter().map(|mesh| MeshEntry { desc: mesh.desc.clone() }).collect(),
+                    instances: built.scene.instances.clone(),
+                    objects: Vec::new(),
+                    materials: built.scene.materials.iter().map(|entry| MaterialEntry { passes: Arc::clone(&entry.passes) }).collect(),
+                    constants: Default::default(),
+                    bounds: built.scene.bounds,
+                };
+                let mut visible = built.visible();
+                plain.merge_into(&mut scene, &mut visible);
+                let mut gridded = desc.clone();
+                let at = gridded.stages.iter().position(|stage| stage.name == "clear").map_or(0, |at| at + 1);
+                gridded.stages.insert(at, grid_stage());
+                draw_in(gpu, caches, &gridded, &scene, &visible, view)
+            }
+
             /// The share of `pixels` where `ours` is within the tolerance
             /// of `gl`.
             fn match_over(gl: &[u8], ours: &[u8], pixels: &[usize]) -> f64 {
@@ -1737,7 +1818,7 @@ pub(super) mod tests {
                 if let Some(why) = built.bloom_error() {
                     failures.push(format!("{name}: the bloom's values: {why}"));
                 }
-                let (ours, stats) = draw_scene(gpu, &mut caches, &desc, built, &view);
+                let (ours, stats) = draw_feature(gpu, &mut caches, &desc, built, frame, &view);
                 eprintln!(
                     "NOTE {name}: {} pass materials, {} parts, {} stages; {} draws, {} waiting, {} failed, {} layout mismatches, {} missing textures, errors {:?}",
                     built.materials.len(),
@@ -1754,9 +1835,9 @@ pub(super) mod tests {
                     Off::Scene(scene, off_frame) => {
                         scene.bake(&off_frame, SHOT_SIZE);
                         let off_desc = scene.frame_desc_sized(&off_frame, SHOT_SIZE);
-                        draw_scene(gpu, &mut caches, &off_desc, &scene, &View::from_model_camera(&off_frame.camera, SHOT_SIZE))
+                        draw_feature(gpu, &mut caches, &off_desc, &scene, &off_frame, &View::from_model_camera(&off_frame.camera, SHOT_SIZE))
                     }
-                    Off::Desc(off_desc) => draw_scene(gpu, &mut caches, &off_desc, built, &view),
+                    Off::Desc(off_desc) => draw_feature(gpu, &mut caches, &off_desc, built, frame, &view),
                 };
                 let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
                 let (union, matched) = drawn_match(gl, &ours, background);
@@ -1769,7 +1850,8 @@ pub(super) mod tests {
                 let mut turned = frame.clone();
                 turned.camera.yaw += 0.3;
                 built.bake(&turned, SHOT_SIZE);
-                let (control, _) = draw_scene(gpu, &mut caches, &built.frame_desc_sized(&turned, SHOT_SIZE), built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                let (control, _) = draw_feature(gpu, &mut caches, &built.frame_desc_sized(&turned, SHOT_SIZE), built, &turned, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                built.bake(frame, SHOT_SIZE);
                 let (control_union, control_matched) = drawn_match(gl, &control, background);
                 let control_drawn = control_matched as f64 / control_union.max(1) as f64;
                 eprintln!(
@@ -1784,14 +1866,27 @@ pub(super) mod tests {
                     failures.push(format!("{name}: the wgpu picture drew nothing"));
                     return failures;
                 }
+                if union == 0 {
+                    // Both pictures are the bare background: a share of
+                    // nothing judges nothing (SF-H2CE: camo over a plain
+                    // clear refracts the clear, and reads 0 of 0).
+                    failures.push(format!("{name}: neither picture draws anything: {CANNOT_SEE}"));
+                    return failures;
+                }
                 if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
                     failures.push(format!("{name}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
                 }
                 if drawn < DRAWN_MATCH {
                     failures.push(format!("{name}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+                    if !frame.show_grid {
+                        // Where the misses are, for the next round (the
+                        // object gate's own breakdown).
+                        ties(name, built, gpu, &mut caches, &desc, &view, gl, &ours, background);
+                        breakdown(name, built, frame, gpu, &mut caches, &desc, &view, gl, &ours, background);
+                    }
                 }
                 if feature.len() < MIN_FEATURE_PIXELS {
-                    failures.push(format!("{name}: the feature changes only {} pixels, under {MIN_FEATURE_PIXELS}: the gate cannot see it", feature.len()));
+                    failures.push(format!("{name}: the feature changes only {} pixels, under {MIN_FEATURE_PIXELS}: {CANNOT_SEE}", feature.len()));
                 } else {
                     if on_match < DRAWN_MATCH {
                         failures.push(format!("{name}: {:.2}% of the pixels the feature changes match, under {:.0}%", 100.0 * on_match, 100.0 * DRAWN_MATCH));
@@ -1807,8 +1902,12 @@ pub(super) mod tests {
             }
 
             /// Active Camo (SW-H2) on the masterchief against the GL
-            /// preview's camo branch. The feature's control: the same frame
-            /// with camo off, built again.
+            /// preview's camo branch, over the ground grid (SF-H2CE): Halo 2's
+            /// camo only refracts the frame copy, so over the plain clear
+            /// both pictures are the bare background (0 of 0 drawn, a gate
+            /// that sees nothing); the grid gives the copy lines to bend.
+            /// The feature's control: the same frame with camo off, built
+            /// again; the turned camera turns the grid too.
             #[test]
             fn halo2_active_camo_matches_the_gl_preview() {
                 let Some(source) = kit_source(GameId::Halo2) else {
@@ -1819,7 +1918,12 @@ pub(super) mod tests {
                     return;
                 };
                 let (model, kind) = GATE_OBJECTS[0];
-                let shot = feature_shot(&source, model, kind, &|options| options.camo = true).unwrap();
+                let shot = feature_shot(&source, model, kind, &|options| {
+                    options.camo = true;
+                    options.grid = true;
+                })
+                .unwrap();
+                assert!(shot.frame.show_grid, "{model}: the shot's frame shows no grid: the camo would refract a plain clear");
                 assert!(shot.built.camouflaged, "{model}: no material is ready for camo: the gate would see nothing");
                 let mut plain = shot.frame.clone();
                 plain.active_camo = false;
@@ -1872,9 +1976,14 @@ pub(super) mod tests {
 
             /// The object's own sphere lights (SW-H2) against the GL
             /// preview's `draw_h2_point_lights`, on every [`LIGHT_OBJECTS`]
-            /// object with one on (none on is a failure: the gate would see
-            /// nothing). The feature's control: the same scene without the
-            /// light stages.
+            /// object with one on (none gated is a failure: the gate would
+            /// see nothing). The feature's control: the same scene without
+            /// the light stages. A candidate whose light changes too few
+            /// pixels to judge (SF-H2CE: cortana's materials take no object
+            /// light layer; the elevator's emergency light is a marker with
+            /// no model, so nothing draws) is said and not gated, its other
+            /// failures (the whole picture against the GL preview's, lit)
+            /// kept.
             #[test]
             fn halo2_object_sphere_lights_match_the_gl_preview() {
                 let Some(source) = kit_source(GameId::Halo2) else {
@@ -1898,9 +2007,15 @@ pub(super) mod tests {
                     if features.point_lights.is_empty() {
                         continue;
                     }
-                    gated += 1;
                     let off = h2_object_frame_with(shot.frame.background, shot.built.options, &H2FrameFeatures { point_lights: Vec::new(), ..features });
-                    failures.extend(gate_feature(gpu, &format!("{model} sphere lights"), &shot, Off::Desc(Box::new(off))));
+                    let found = gate_feature(gpu, &format!("{model} sphere lights"), &shot, Off::Desc(Box::new(off)));
+                    if found.iter().any(|why| why.contains(CANNOT_SEE)) {
+                        eprintln!("NOTE {model}: its lit light changes too few pixels to judge: not gated");
+                        failures.extend(found.into_iter().filter(|why| !why.contains(CANNOT_SEE)));
+                        continue;
+                    }
+                    gated += 1;
+                    failures.extend(found);
                 }
                 eprintln!("NOTE sphere lights: {gated} of {} objects gated", LIGHT_OBJECTS.len());
                 if gated == 0 {
@@ -1910,16 +2025,19 @@ pub(super) mod tests {
             }
 
             /// Kit objects the PRT gate looks through for a model with PRT
-            /// info, gating the first two.
-            const PRT_OBJECTS: [(&str, &str); 8] = [
-                ("objects\\characters\\masterchief\\masterchief", "biped"),
-                ("objects\\vehicles\\warthog\\warthog", "vehicle"),
-                ("objects\\characters\\elite\\elite", "biped"),
-                ("objects\\characters\\marine\\marine", "biped"),
-                ("objects\\vehicles\\banshee\\banshee", "vehicle"),
-                ("objects\\vehicles\\scorpion\\scorpion", "vehicle"),
-                ("objects\\vehicles\\wraith\\wraith", "vehicle"),
-                ("objects\\vehicles\\pelican\\pelican", "vehicle"),
+            /// info, gating the first two. SF-H2CE: none of the kit's
+            /// `objects\` render models has a `PRT info` element (the last
+            /// round's eight read "no PRT"); these are render models under
+            /// `scenarios\objects\` that do (`blam-tag-shell find` of
+            /// `PRT info[0]/SH Order` over the kit's tags), with their object
+            /// tags beside them.
+            const PRT_OBJECTS: [(&str, &str); 6] = [
+                ("scenarios\\objects\\multi\\zanzibar\\big_wheel\\big_wheel", "machine"),
+                ("scenarios\\objects\\multi\\containment\\base_gate\\base_gate", "machine"),
+                ("scenarios\\objects\\covenant\\military\\scarab\\scarab_rear_gun\\scarab_rear_gun", "vehicle"),
+                ("scenarios\\objects\\multi\\zanzibar\\flywheel\\flywheel", "machine"),
+                ("scenarios\\objects\\solo\\deltatemple\\bridge\\bridge", "machine"),
+                ("scenarios\\objects\\multi\\triplicate\\ze_train\\ze_train", "machine"),
             ];
 
             /// PRT (SW-H2) against the GL preview's `sh prt` layer, on the
@@ -2034,7 +2152,12 @@ pub(super) mod tests {
             /// The object's gel lights (SW-H2b) against the GL preview's
             /// `draw_h2_gel_lights`, on every [`GEL_OBJECTS`] object with one
             /// on (none on is a failure: the gate would see nothing). The
-            /// feature's control: the same scene without the gel stages.
+            /// headlights are out at rest (SF-H2CE: the last round read
+            /// `on []` on all three: each light's `primary scale` reads 0
+            /// with no input), so each shot forces its gel lights' scale
+            /// functions to 1 (`ShotOptions::forced`, over what the
+            /// functions make, in both pictures). The feature's control: the
+            /// same scene without the gel stages.
             #[test]
             fn halo2_gel_lights_match_the_gl_preview() {
                 let Some(source) = kit_source(GameId::Halo2) else {
@@ -2046,7 +2169,18 @@ pub(super) mod tests {
                 };
                 let (mut failures, mut gated) = (Vec::new(), 0);
                 for (model, kind) in GEL_OBJECTS {
-                    let shot = match feature_shot(&source, model, kind, &|options| options.dropped.retain(|path| *path != "h2.gel_lights")) {
+                    // Look first: the functions that scale its gel lights.
+                    let (look, mut looking) = shot(model, kind);
+                    looking.dropped.retain(|path| *path != "h2.gel_lights");
+                    let probe = shot_frame(&source, &look, &looking).frame;
+                    let mut scales: Vec<String> = probe.preview.h2.gel_lights.iter().map(|gel| gel.scale_name().to_owned()).filter(|name| !name.is_empty()).collect();
+                    scales.dedup();
+                    eprintln!("NOTE {model}: gel lights scaled by {scales:?}");
+                    let set = |options: &mut ShotOptions| {
+                        options.dropped.retain(|path| *path != "h2.gel_lights");
+                        options.forced = scales.iter().map(|name| (name.clone(), 1.0)).collect();
+                    };
+                    let shot = match feature_shot(&source, model, kind, &set) {
                         Ok(shot) => shot,
                         Err(why) => {
                             failures.push(why);
@@ -2069,69 +2203,443 @@ pub(super) mod tests {
                 assert!(failures.is_empty(), "{}", failures.join("\n"));
             }
 
-            /// Bloom (SW-H2b) on the masterchief against the GL preview's
-            /// `draw_h2_bloom`, then on cortana with her hologram's control
-            /// up (the hologram bloom layer). Each feature's control: the
-            /// same scene without the bloom stages (cortana's: without the
-            /// hologram bloom layer). Skipped, and said, without the kit's
-            /// `halo2_tag_test.exe`.
+            /// One RGBA8 target of the CPU reference of the game's bloom
+            /// chain (SF-H2CE), its texels in [0, 1].
+            struct BloomPlane {
+                size: [usize; 2],
+                texels: Vec<[f32; 4]>,
+            }
+
+            /// `value` as an RGBA8 target stores it: clamped, rounded to a
+            /// step.
+            fn stored(value: f32) -> f32 {
+                (value.clamp(0.0, 1.0) * 255.0).round() / 255.0
+            }
+
+            impl BloomPlane {
+                fn from_rgba8(bytes: &[u8], size: [u32; 2]) -> Self {
+                    let texels = bytes.as_chunks::<4>().0.iter().map(|pixel| pixel.map(|channel| f32::from(channel) / 255.0)).collect();
+                    Self { size: [size[0] as usize, size[1] as usize], texels }
+                }
+
+                /// Bilinear and clamped to the edge (the chain's
+                /// `LINEAR_CLAMP`) at `(u, v)`, texel centres at
+                /// `(i + ½) / size`.
+                fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+                    let [width, height] = self.size;
+                    let (x, y) = (u * width as f32 - 0.5, v * height as f32 - 0.5);
+                    let (x0, y0) = (x.floor(), y.floor());
+                    let (fx, fy) = (x - x0, y - y0);
+                    let at = |column: f32, row: f32| {
+                        let column = (column as i64).clamp(0, width as i64 - 1) as usize;
+                        let row = (row as i64).clamp(0, height as i64 - 1) as usize;
+                        self.texels[row * width + column]
+                    };
+                    let (a, b, c, d) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
+                    std::array::from_fn(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
+                }
+
+                /// A full-screen pass into an RGBA8 target of `size`:
+                /// `pixel` at each texel's screen UV (the corner itself,
+                /// `ScreenCoord::screen`), stored.
+                fn pass(size: [u32; 2], pixel: impl Fn(f32, f32) -> [f32; 4]) -> Self {
+                    let [width, height] = [size[0] as usize, size[1] as usize];
+                    let mut texels = Vec::with_capacity(width * height);
+                    for row in 0..height {
+                        for column in 0..width {
+                            texels.push(pixel((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32).map(stored));
+                        }
+                    }
+                    Self { size: [width, height], texels }
+                }
+            }
+
+            /// The game's bloom chain on the CPU (SF-H2CE), over `input` (the
+            /// picture as the resolve copies it, `scene` pixels, RGBA8),
+            /// from 3-h2-carryover §3.2 and `core::dxbc::formulas` (each
+            /// pass's formula checked there against the kit's DXBC), with
+            /// the object frame's values (`H2Bloom`'s defaults, `F` =
+            /// `selfibloomination`): the threshold's four diagonal taps into
+            /// `bloom_downsampled` (480 lines), two plain copies down to
+            /// `bloom_primary` (240, 120 lines), `blurs` of the four-tap
+            /// blurs (`blur_kernels`: colour the mean, alpha 0.5 × 0.7 a
+            /// tap), every target RGBA8 bilinear and clamped; then the
+            /// composite `2·(blur.rgb·b + blur.a·F)` blended `dst + src·(1 −
+            /// dst)`, colour only. The game runs four blurs; fewer is the
+            /// gate's wrong chain.
+            fn bloom_reference(input: &[u8], scene: [u32; 2], selfibloomination: bool, blurs: usize) -> Vec<u8> {
+                let bloom = H2Bloom { selfibloomination, ..H2Bloom::default() };
+                let resolved = BloomPlane::from_rgba8(input, scene);
+                let (c0, offset) = bloom.threshold_constants(scene);
+                let downsampled = BloomPlane::pass(bloom_size(scene, 480), |u, v| {
+                    let mut mean = [0.0f32; 4];
+                    for (dx, dy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                        let tap = resolved.sample(u + dx * offset[0], v + dy * offset[1]);
+                        for (sum, value) in mean.iter_mut().zip(tap) {
+                            *sum += value / 4.0;
+                        }
+                    }
+                    let rgb = |k: usize| ((mean[k] - c0[3]) * 4.0).clamp(0.0, 1.0) + mean[k] * mean[3] * c0[0] * c0[1];
+                    [rgb(0), rgb(1), rgb(2), 2.0 * mean[3] * c0[2] * c0[0]]
+                });
+                let downsampled2 = BloomPlane::pass(bloom_size(scene, 240), |u, v| downsampled.sample(u, v));
+                let primary_size = bloom_size(scene, 120);
+                let mut primary = BloomPlane::pass(primary_size, |u, v| downsampled2.sample(u, v));
+                for kernel in blur_kernels(primary_size).iter().take(blurs) {
+                    let source = primary;
+                    primary = BloomPlane::pass(primary_size, |u, v| {
+                        let mut out = [0.0f32; 4];
+                        for row in kernel {
+                            let tap = source.sample(u + row[0], v + row[1]);
+                            for (channel, value) in out.iter_mut().zip(tap).take(3) {
+                                *channel += value * row[2];
+                            }
+                            out[3] += tap[3] * row[3] * 0.5;
+                        }
+                        out
+                    });
+                }
+                let (brightness, flag) = bloom.composite_constants();
+                let [width, height] = [scene[0] as usize, scene[1] as usize];
+                let mut out = input.to_vec();
+                for row in 0..height {
+                    for column in 0..width {
+                        let blurred = primary.sample((column as f32 + 0.5) / width as f32, (row as f32 + 0.5) / height as f32);
+                        let at = (row * width + column) * 4;
+                        for (k, byte) in out[at..at + 3].iter_mut().enumerate() {
+                            let source = (2.0 * (blurred[k] * brightness[k] + blurred[3] * brightness[3] * flag)).clamp(0.0, 1.0);
+                            let destination = f32::from(input[at + k]) / 255.0;
+                            *byte = (stored(destination + source * (1.0 - destination)) * 255.0).round() as u8;
+                        }
+                    }
+                }
+                out
+            }
+
+            /// Whether `a` and `b` agree in colour at pixel `at`, within the
+            /// tolerance (the bloom writes no alpha).
+            fn rgb_within(a: &[u8], b: &[u8], at: usize) -> bool {
+                a[at * 4..at * 4 + 3].iter().zip(&b[at * 4..at * 4 + 3]).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE)
+            }
+
+            /// The share of `pixels` where `a` and `b` agree in colour.
+            fn rgb_match_over(a: &[u8], b: &[u8], pixels: &[usize]) -> f64 {
+                pixels.iter().filter(|&&at| rgb_within(a, b, at)).count() as f64 / pixels.len().max(1) as f64
+            }
+
+            /// `desc` up to the bloom chain's resolve: the picture the chain
+            /// reads (the bloom layers' alpha written).
+            fn before_the_chain(desc: &FrameDesc) -> FrameDesc {
+                let mut cut = desc.clone();
+                let at = cut.stages.iter().position(|stage| stage.name == "resolve").unwrap_or(cut.stages.len());
+                cut.stages.truncate(at);
+                cut
+            }
+
+            /// One object's bloom gate (SF-H2CE; the lead's decision: the GL
+            /// preview's Halo 2 bloom is its own GLSL, known not to be the
+            /// game's, research 3-h2-carryover §3.2, so the object bloom is
+            /// not gated against it). Ours with the bloom against
+            /// [`bloom_reference`] run on ours cut before the chain: over the
+            /// pixels either changes from that input (at least
+            /// [`MIN_FEATURE_PIXELS`]) at least [`DRAWN_MATCH`] agree, and the
+            /// reference with one blur in place of four (a wrong chain) must
+            /// not; for the hologram, the reference without the hologram
+            /// bloom layer must not either. The frame with the bloom OFF is
+            /// still gated against the GL preview's shot with Bloom off (at
+            /// least [`DRAWN_MATCH`] of the drawn pixels; the camera turned
+            /// 0.3 rad must fail). `Ok(false)` when the bloom changes too few
+            /// pixels to judge (said; the GL comparison still gated).
+            fn bloom_gate(source: &TagSource, gpu: &Gpu, model: &str, kind: &str, hologram: bool) -> Result<bool, Vec<String>> {
+                let (look, mut options) = shot(model, kind);
+                if hologram {
+                    let probe = shot_frame(source, &look, &options).frame;
+                    let Some(control) = probe.preview.h2.hologram_control.clone() else {
+                        return Err(vec![format!("{model}: no hologram control: the hologram bloom cannot be gated")]);
+                    };
+                    eprintln!("NOTE {model}: hologram control {control}, forced to 1");
+                    options.forced = vec![(control, 1.0)];
+                }
+                let mut off_options = options.clone();
+                off_options.bloom = false;
+                options.bloom = true;
+                let frame = shot_frame(source, &look, &options).frame;
+                let built = h2_object_scene_with(&frame, Some(source)).map_err(|why| vec![format!("{model}: the scene did not build: {why}")])?;
+                for note in &built.notes {
+                    eprintln!("NOTE {model}: {note}");
+                }
+                let features = built.features_sized(&frame, SHOT_SIZE);
+                let selfibloomination = built.bloom_parts.0 || (built.bloom_parts.1 && H2ObjectScene::hologram_on(&frame));
+                eprintln!("NOTE {model}: bloom {:?}, bloom layer parts {:?}, F {selfibloomination}", features.bloom, built.bloom_parts);
+                let Some(bloom) = features.bloom else {
+                    return Err(vec![format!("{model}: the scene has no bloom chain: {:?}", built.notes)]);
+                };
+                let mut failures = Vec::new();
+                if hologram && !(bloom.hologram && built.bloom_parts.1) {
+                    failures.push(format!("{model}: the hologram bloom does not draw (control up, parts {:?})", built.bloom_parts));
+                }
+                let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+                let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+                built.bake(&frame, SHOT_SIZE);
+                if let Some(why) = built.bloom_error() {
+                    failures.push(format!("{model}: the bloom's values: {why}"));
+                }
+                let desc = built.frame_desc_sized(&frame, SHOT_SIZE);
+                let input_desc = before_the_chain(&desc);
+                let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built, &view);
+                let (input, _) = draw_scene(gpu, &mut caches, &input_desc, &built, &view);
+                if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                    failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+                }
+                let reference = bloom_reference(&input, SHOT_SIZE, selfibloomination, 4);
+                let wrong = bloom_reference(&input, SHOT_SIZE, selfibloomination, 1);
+                let pixels = ours.len() / 4;
+                let changed: Vec<usize> = (0..pixels).filter(|&at| !rgb_within(&ours, &input, at) || !rgb_within(&reference, &input, at)).collect();
+                let everywhere: Vec<usize> = (0..pixels).collect();
+                let (on, control) = (rgb_match_over(&reference, &ours, &changed), rgb_match_over(&wrong, &ours, &changed));
+                eprintln!(
+                    "NOTE {model}: {} stages, {} draws; the bloom changes {} pixels: ours against the game's chain {:.2}%, against one blur {:.2}%; whole picture {:.2}%",
+                    desc.stages.len(),
+                    stats.draws,
+                    changed.len(),
+                    100.0 * on,
+                    100.0 * control,
+                    100.0 * rgb_match_over(&reference, &ours, &everywhere)
+                );
+                // The frame with the bloom off against the GL preview's.
+                let gl_off = shoot(source, &[(look.clone(), off_options)]).remove(0).pixels;
+                let off_desc = h2_object_frame_with(frame.background, built.options, &H2FrameFeatures { bloom: None, ..features });
+                let (ours_off, _) = draw_scene(gpu, &mut caches, &off_desc, &built, &view);
+                let background = frame.background.map(|channel| (channel * 255.0).round() as u8);
+                let (union, matched) = drawn_match(&gl_off, &ours_off, background);
+                let off_drawn = matched as f64 / union.max(1) as f64;
+                let mut turned = frame.clone();
+                turned.camera.yaw += 0.3;
+                built.bake(&turned, SHOT_SIZE);
+                let turned_desc = h2_object_frame_with(turned.background, built.options, &H2FrameFeatures { bloom: None, ..built.features_sized(&turned, SHOT_SIZE) });
+                let (turned_off, _) = draw_scene(gpu, &mut caches, &turned_desc, &built, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+                built.bake(&frame, SHOT_SIZE);
+                let (turned_union, turned_matched) = drawn_match(&gl_off, &turned_off, background);
+                let turned_drawn = turned_matched as f64 / turned_union.max(1) as f64;
+                eprintln!("NOTE {model}: bloom off against the GL preview's: drawn {matched} of {union} ({:.2}%); turned control {:.2}%", 100.0 * off_drawn, 100.0 * turned_drawn);
+                if union < 1000 {
+                    failures.push(format!("{model}: bloom off, only {union} pixels drawn"));
+                }
+                if off_drawn < DRAWN_MATCH {
+                    failures.push(format!("{model}: bloom off, {:.2}% of drawn pixels match the GL preview's, under {:.0}%", 100.0 * off_drawn, 100.0 * DRAWN_MATCH));
+                }
+                if turned_drawn >= DRAWN_MATCH {
+                    failures.push(format!("{model}: bloom off, the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * turned_drawn));
+                }
+                if changed.len() < MIN_FEATURE_PIXELS {
+                    eprintln!("NOTE {model}: the bloom changes only {} pixels, under {MIN_FEATURE_PIXELS}: not gated against the chain", changed.len());
+                    return if failures.is_empty() { Ok(false) } else { Err(failures) };
+                }
+                if on < DRAWN_MATCH {
+                    failures.push(format!("{model}: {:.2}% of the pixels the bloom changes match the game's chain, under {:.0}%", 100.0 * on, 100.0 * DRAWN_MATCH));
+                }
+                if control >= DRAWN_MATCH {
+                    failures.push(format!("{model}: the chain with one blur matches {:.2}%: the gate cannot tell a wrong chain", 100.0 * control));
+                }
+                if hologram {
+                    // The hologram bloom layer's alpha must matter: the
+                    // chain over the input drawn without it must not match.
+                    let mut held = input_desc.clone();
+                    held.stages.retain(|stage| stage.entry != HOLOGRAM_BLOOM);
+                    let (without, _) = draw_scene(gpu, &mut caches, &held, &built, &view);
+                    let held_reference = bloom_reference(&without, SHOT_SIZE, built.bloom_parts.0, 4);
+                    let held_match = rgb_match_over(&held_reference, &ours, &changed);
+                    eprintln!("NOTE {model}: without the hologram bloom layer the chain matches {:.2}%", 100.0 * held_match);
+                    if held_match >= DRAWN_MATCH {
+                        failures.push(format!("{model}: without the hologram bloom layer the chain matches {:.2}%: the gate cannot tell the layer", 100.0 * held_match));
+                    }
+                }
+                if failures.is_empty() { Ok(true) } else { Err(failures) }
+            }
+
+            /// The bloom gate's objects: the masterchief (no bloom layer:
+            /// only the threshold of its highlights, `F` 0), objects whose
+            /// shaders have a `bloom` layer (`illum_bloom` and
+            /// `tex_bump_illum_bloom` templates: the monitor, the flak
+            /// cannon, the news drone; `F` 1), and Tartarus, whose model's
+            /// hologram shader (`tartarus_overshield`, a `bloom` layer)
+            /// draws while its `hologram control function` is up (the last
+            /// round's cortana has none in the kit). Each with whether its
+            /// hologram is gated.
+            const BLOOM_OBJECTS: [(&str, &str, bool); 5] = [
+                ("objects\\characters\\masterchief\\masterchief", "biped", false),
+                ("objects\\characters\\monitor\\monitor", "biped", false),
+                ("objects\\weapons\\support_high\\flak_cannon\\flak_cannon", "weapon", false),
+                ("objects\\cinematics\\news_drone\\news_drone", "scenery", false),
+                ("objects\\characters\\brute\\tartarus\\brute_tartarus", "biped", true),
+            ];
+
+            /// The object bloom (SW-H2b's port of the game's DXBC chain)
+            /// against the game's chain worked on the CPU, on every
+            /// [`BLOOM_OBJECTS`] object ([`bloom_gate`]); at least one must
+            /// be gated, and the hologram's must be. Skipped, and said,
+            /// without the kit's `halo2_tag_test.exe`.
             #[test]
-            fn halo2_bloom_matches_the_gl_preview() {
+            fn halo2_bloom_matches_the_games_chain() {
                 let Some(source) = kit_source(GameId::Halo2) else {
-                    eprintln!("halo2_bloom_matches_the_gl_preview: kit skipped (no Halo 2 kit)");
+                    eprintln!("halo2_bloom_matches_the_games_chain: kit skipped (no Halo 2 kit)");
                     return;
                 };
                 if kit_library(&source).is_none() {
-                    eprintln!("halo2_bloom_matches_the_gl_preview: skipped (no halo2_tag_test.exe beside the kit's tags: no bloom chain)");
+                    eprintln!("halo2_bloom_matches_the_games_chain: skipped (no halo2_tag_test.exe beside the kit's tags: no bloom chain)");
                     return;
                 }
-                let Some(gpu) = device::gpu_for("halo2_bloom_matches_the_gl_preview") else {
+                let Some(gpu) = device::gpu_for("halo2_bloom_matches_the_games_chain") else {
                     return;
                 };
-                let mut failures = Vec::new();
-                let (model, kind) = GATE_OBJECTS[0];
-                match feature_shot(&source, model, kind, &|options| options.bloom = true) {
-                    Ok(shot) => {
-                        let features = shot.built.features_sized(&shot.frame, SHOT_SIZE);
-                        eprintln!("NOTE {model}: bloom {:?}, bloom layer parts {:?}", features.bloom, shot.built.bloom_parts);
-                        if features.bloom.is_none() {
-                            failures.push(format!("{model}: the scene has no bloom chain: {:?}", shot.built.notes));
-                        } else {
-                            let off = h2_object_frame_with(shot.frame.background, shot.built.options, &H2FrameFeatures { bloom: None, ..features });
-                            failures.extend(gate_feature(gpu, &format!("{model} bloom"), &shot, Off::Desc(Box::new(off))));
-                        }
-                    }
-                    Err(why) => failures.push(why),
-                }
-                // Cortana's hologram: its control's name from her frame,
-                // set up for the shot.
-                let (model, kind) = ("objects\\characters\\cortana\\cortana", "biped");
-                let (look, options) = shot(model, kind);
-                let control = shot_frame(&source, &look, &options).frame.preview.h2.hologram_control.clone();
-                match control {
-                    None => failures.push(format!("{model}: no hologram control: the hologram bloom is not gated")),
-                    Some(control) => {
-                        let set = |options: &mut ShotOptions| {
-                            options.bloom = true;
-                            options.functions = vec![(control.clone(), 1.0)];
-                        };
-                        match feature_shot(&source, model, kind, &set) {
-                            Ok(shot) => {
-                                let features = shot.built.features_sized(&shot.frame, SHOT_SIZE);
-                                eprintln!("NOTE {model}: control {control}, bloom {:?}, bloom layer parts {:?}", features.bloom, shot.built.bloom_parts);
-                                match features.bloom {
-                                    Some(bloom) if bloom.hologram && shot.built.bloom_parts.1 => {
-                                        let held = H2BloomOn { hologram: false, ..bloom };
-                                        let off = h2_object_frame_with(shot.frame.background, shot.built.options, &H2FrameFeatures { bloom: Some(held), ..features });
-                                        failures.extend(gate_feature(gpu, &format!("{model} hologram bloom"), &shot, Off::Desc(Box::new(off))));
-                                    }
-                                    _ => failures.push(format!("{model}: the hologram bloom does not draw (control up, parts {:?}): the gate would see nothing", shot.built.bloom_parts)),
-                                }
-                            }
-                            Err(why) => failures.push(why),
+                let (mut failures, mut gated) = (Vec::new(), 0);
+                for (model, kind, hologram) in BLOOM_OBJECTS {
+                    match bloom_gate(&source, gpu, model, kind, hologram) {
+                        Ok(true) => gated += 1,
+                        Ok(false) if hologram => failures.push(format!("{model}: the hologram bloom changes too few pixels: the gate would see nothing")),
+                        Ok(false) => {}
+                        Err(why) => {
+                            gated += 1;
+                            failures.extend(why);
                         }
                     }
                 }
+                eprintln!("NOTE bloom: {gated} of {} objects gated", BLOOM_OBJECTS.len());
+                if gated == 0 {
+                    failures.push("no candidate object's bloom changes enough pixels: the gate saw nothing".to_owned());
+                }
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
+            }
+
+            /// One sprite kind's gate over `candidates` (SW-SP): each shot
+            /// with `kind` (an `h2.*` feature path) kept and every other
+            /// sprite kind dropped, gated by [`gate_feature`] against the
+            /// same scene without the sprite stage, where its quads draw.
+            /// Returns the failures and how many objects were gated; an
+            /// object whose sprites draw nothing, or change fewer pixels
+            /// than the gate can judge (off at rest, hidden), is said and
+            /// not gated.
+            fn gate_sprites(source: &crate::core::source::TagSource, gpu: &Gpu, kind: &str, candidates: &[(&str, &str, f32)]) -> (Vec<String>, usize) {
+                let (mut failures, mut gated) = (Vec::new(), 0);
+                for &(model, group, time) in candidates {
+                    let set = |options: &mut ShotOptions| {
+                        options.dropped.retain(|path| path != kind);
+                        options.time = time;
+                    };
+                    let shot = match feature_shot(source, model, group, &set) {
+                        Ok(shot) => shot,
+                        Err(why) => {
+                            failures.push(why);
+                            continue;
+                        }
+                    };
+                    let Some(sprites) = &shot.built.sprites else {
+                        eprintln!("NOTE {model}: no sprites of any kind: not gated");
+                        continue;
+                    };
+                    shot.built.bake(&shot.frame, SHOT_SIZE);
+                    let (runs, quads, left_out) = sprites.feed.counts();
+                    eprintln!("NOTE {model} {kind}: {runs} runs, {quads} quads, {left_out} runs past the slots at t={time}");
+                    if quads == 0 {
+                        eprintln!("NOTE {model} {kind}: nothing drawn: not gated");
+                        continue;
+                    }
+                    let features = shot.built.features_sized(&shot.frame, SHOT_SIZE);
+                    let off = h2_object_frame_with(shot.frame.background, shot.built.options, &H2FrameFeatures { sprites: false, ..features });
+                    let found = gate_feature(gpu, &format!("{model} {kind}"), &shot, Off::Desc(Box::new(off)));
+                    if found.iter().any(|why| why.contains("the gate cannot see it")) {
+                        eprintln!("NOTE {model} {kind}: too few pixels to judge (hidden or faint): not gated");
+                        continue;
+                    }
+                    gated += 1;
+                    failures.extend(found);
+                }
+                (failures, gated)
+            }
+
+            /// Kit objects with a light volume: the underwater caustic
+            /// light's, the manacles' emitter and restrictor, the armed flak
+            /// bolt's effect, the masterchief's flashlight.
+            const LIGHT_VOLUME_OBJECTS: [(&str, &str, f32); 4] = [
+                ("objects\\cinematics\\nature\\underwater_caustic_light\\underwater_caustic_light", "scenery", 0.0),
+                ("objects\\cinematics\\covenant\\manacles\\manacles", "scenery", 0.0),
+                ("objects\\weapons\\support_high\\flak_cannon\\projectiles\\flak_bolt\\flak_bolt", "projectile", 0.5),
+                ("objects\\characters\\masterchief\\masterchief", "biped", 0.0),
+            ];
+
+            /// The light volumes (SW-SP, `draw_before_antennas`) against the
+            /// GL preview on every [`LIGHT_VOLUME_OBJECTS`] object that
+            /// draws one (none is a failure: the gate would see nothing).
+            #[test]
+            fn halo2_light_volumes_match_the_gl_preview() {
+                let Some(source) = kit_source(GameId::Halo2) else {
+                    eprintln!("halo2_light_volumes_match_the_gl_preview: kit skipped (no Halo 2 kit)");
+                    return;
+                };
+                let Some(gpu) = device::gpu_for("halo2_light_volumes_match_the_gl_preview") else {
+                    return;
+                };
+                let (mut failures, gated) = gate_sprites(&source, gpu, "h2.light_volumes", &LIGHT_VOLUME_OBJECTS);
+                eprintln!("NOTE light volumes: {gated} of {} objects gated", LIGHT_VOLUME_OBJECTS.len());
+                if gated == 0 {
+                    failures.push("no candidate object draws a light volume: the gate saw nothing".to_owned());
+                }
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
+            }
+
+            /// Kit objects with a lens flare: the caustic light's, cortana's,
+            /// the warthog's head and tail lights, the pelican's jets, the
+            /// assault bomb's, the energy blade's effects'.
+            const FLARE_OBJECTS: [(&str, &str, f32); 6] = [
+                ("objects\\cinematics\\nature\\underwater_caustic_light\\underwater_caustic_light", "scenery", 0.0),
+                ("objects\\characters\\cortana\\cortana", "biped", 0.0),
+                ("objects\\vehicles\\warthog\\warthog", "vehicle", 0.0),
+                ("objects\\vehicles\\pelican\\pelican", "vehicle", 0.0),
+                ("objects\\weapons\\multiplayer\\assault_bomb\\assault_bomb", "weapon", 0.0),
+                ("objects\\weapons\\melee\\energy_blade\\energy_blade", "weapon", 0.5),
+            ];
+
+            /// The lens flares (SW-SP, `draw_flares`: the sprites, their
+            /// highlight, their two occlusion shares counted against the
+            /// frame's depth) against the GL preview on every
+            /// [`FLARE_OBJECTS`] object that draws one (none is a failure).
+            #[test]
+            fn halo2_object_flares_match_the_gl_preview() {
+                let Some(source) = kit_source(GameId::Halo2) else {
+                    eprintln!("halo2_object_flares_match_the_gl_preview: kit skipped (no Halo 2 kit)");
+                    return;
+                };
+                let Some(gpu) = device::gpu_for("halo2_object_flares_match_the_gl_preview") else {
+                    return;
+                };
+                let (mut failures, gated) = gate_sprites(&source, gpu, "h2.flares", &FLARE_OBJECTS);
+                eprintln!("NOTE flares: {gated} of {} objects gated", FLARE_OBJECTS.len());
+                if gated == 0 {
+                    failures.push("no candidate object draws a lens flare: the gate saw nothing".to_owned());
+                }
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
+            }
+
+            /// Liquids and contrails (SW-SP): no kit object found to show
+            /// either at rest (the kit's liquids are fired beams; a contrail
+            /// trails motion, and a still shot has none). Each candidate
+            /// that does draw one is gated; none drawing is said, not failed
+            /// (the gate cannot judge what the kit does not show).
+            #[test]
+            fn halo2_liquids_and_contrails_match_the_gl_preview_where_shown() {
+                let Some(source) = kit_source(GameId::Halo2) else {
+                    eprintln!("halo2_liquids_and_contrails_match_the_gl_preview_where_shown: kit skipped (no Halo 2 kit)");
+                    return;
+                };
+                let Some(gpu) = device::gpu_for("halo2_liquids_and_contrails_match_the_gl_preview_where_shown") else {
+                    return;
+                };
+                let liquids = [("objects\\characters\\sentinel_aggressor\\weapons\\beam\\sentinel_aggressor_beam", "weapon", 1.0)];
+                let contrails = [("objects\\characters\\sentinel_aggressor\\weapons\\welder\\sentinel_aggressor_welder", "weapon", 2.0), ("objects\\vehicles\\banshee\\banshee", "vehicle", 2.0)];
+                let (mut failures, liquid_gated) = gate_sprites(&source, gpu, "h2.liquids", &liquids);
+                let (contrail_failures, contrail_gated) = gate_sprites(&source, gpu, "h2.contrails", &contrails);
+                failures.extend(contrail_failures);
+                eprintln!("NOTE liquids: {liquid_gated} of {} gated; contrails: {contrail_gated} of {} gated (none shown is not a failure here)", liquids.len(), contrails.len());
                 assert!(failures.is_empty(), "{}", failures.join("\n"));
             }
         }

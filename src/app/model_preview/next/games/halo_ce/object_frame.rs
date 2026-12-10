@@ -483,6 +483,7 @@ mod gate {
     use crate::app::model_preview::next::harness::device;
     use crate::app::model_preview::next::harness::gates::compare;
     use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::common::camera::{PERSPECTIVE_FOV_Y, preview_center_radius};
     use crate::app::model_preview::next::stages::{FrameStats, run_frame};
     use crate::core::game::GameId;
 
@@ -622,7 +623,10 @@ mod gate {
     /// `bake_at`) and, the control, `control`'s scene with the feature off.
     /// Passes when at least [`DRAWN_MATCH`] of the drawn pixels match and
     /// the control mismatches at least 50 pixels and twice as many as the
-    /// feature picture does. Returns the failures.
+    /// feature picture does. Returns the failures, and whether there was
+    /// anything to judge (SF-H2CE): the control or ours at least 50 pixels
+    /// off the GL picture; with neither, both pictures show the same
+    /// featureless frame.
     fn feature_gate(
         source: &crate::core::source::TagSource,
         gpu: &Gpu,
@@ -630,7 +634,7 @@ mod gate {
         keep: &[&str],
         tweak: impl Fn(&mut ShotOptions),
         control: impl Fn(&ModelGpuFrame) -> Result<CeObjectScene, String>,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, bool) {
         let mut failures = Vec::new();
         let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
         let mut options = ShotOptions::new(GameId::HaloCe);
@@ -642,7 +646,7 @@ mod gate {
         let label = format!("{model} {keep:?}");
         let built = match ce_object_scene_with_features(frame) {
             Ok(built) => built,
-            Err(why) => return vec![format!("{label}: the scene did not build: {why}")],
+            Err(why) => return (vec![format!("{label}: the scene did not build: {why}")], true),
         };
         for note in &built.notes {
             eprintln!("NOTE {label}: {note}");
@@ -661,7 +665,7 @@ mod gate {
         );
         let off = match control(frame) {
             Ok(off) => off,
-            Err(why) => return vec![format!("{label}: the control scene did not build: {why}")],
+            Err(why) => return (vec![format!("{label}: the control scene did not build: {why}")], true),
         };
         off.register(&mut caches.shaders);
         off.bake(frame);
@@ -676,19 +680,67 @@ mod gate {
         }
         if drawn < DRAWN_MATCH {
             failures.push(format!("{label}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            misses(&label, &gl, &ours, background_bytes);
         }
         if control_off < 50 || control_off < 2 * ours_off {
             failures.push(format!("{label}: the feature off is {control_off} pixels off against {ours_off}: the gate cannot see the feature"));
         }
-        failures
+        (failures, control_off >= 50 || ours_off >= 50)
     }
+
+    /// Where the misses are, for the next round (SF-H2CE): the pixels only
+    /// the GL picture draws, only ours draws, and both draw but differ,
+    /// with the mean ours − GL in steps over those last, and how far the
+    /// worst is.
+    fn misses(label: &str, gl: &[u8], ours: &[u8], background: [u8; 3]) {
+        let drawn = |pixel: &[u8; 4]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let (mut gl_only, mut ours_only, mut both, mut worst) = (0usize, 0usize, 0usize, 0u8);
+        let mut sum = [0i64; 4];
+        for (a, b) in gl.as_chunks::<4>().0.iter().zip(ours.as_chunks::<4>().0.iter()) {
+            let steps = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            if f32::from(steps) / 255.0 <= TOLERANCE {
+                continue;
+            }
+            worst = worst.max(steps);
+            match (drawn(a), drawn(b)) {
+                (true, false) => gl_only += 1,
+                (false, true) => ours_only += 1,
+                _ => {
+                    both += 1;
+                    for (total, (x, y)) in sum.iter_mut().zip(a.iter().zip(b)) {
+                        *total += i64::from(*y) - i64::from(*x);
+                    }
+                }
+            }
+        }
+        let mean = sum.map(|total| total as f64 / both.max(1) as f64);
+        eprintln!("NOTE {label}: misses: {gl_only} only the GL preview draws, {ours_only} only ours, {both} both (mean ours−GL {mean:.2?} steps), worst {worst} steps");
+    }
+
+    /// The eye's least distance from the focus for the particle systems'
+    /// candidates, in world units (SF-H2CE).
+    const PARTICLE_EYE: f32 = 4.0;
+
+    /// Kit objects that attach a particle system (`blam-tag-shell find` of
+    /// `attachments[*]/type` naming a `.particle_system` over the kit's
+    /// tags), each at the time it is shot: the steam jets (a null model),
+    /// the tube wire's constant steam, the plasma flame's and the
+    /// non-dynamic burning flame's smoke.
+    const PARTICLE_OBJECTS: [((&str, &str), f32); 4] = [
+        (("scenery\\emitters\\steam jets\\steam jets", "scenery"), 3.0),
+        (("scenery\\tubewire\\tubewire", "scenery"), 3.0),
+        (("scenery\\emitters\\plasma_flame\\plasma_flame", "scenery"), 3.0),
+        (("scenery\\emitters\\burning_flame_nondynamic\\burning_flame_nondynamic", "scenery"), 3.0),
+    ];
 
     /// Kit objects that each show one feature, against the GL preview: an
     /// antenna (the scorpion's), a glow (the energy sword's), a light volume
     /// (the baton's), lightning and an effect (the monitor's tendril and
-    /// glow rings), attached particle systems (the steam jets), a flag (the
-    /// flag's cloth, settled and stepped); and Active Camo (the cyborg). The
-    /// control of each is the same frame with the feature off.
+    /// glow rings), attached particle systems (every [`PARTICLE_OBJECTS`]
+    /// object that shows them); and Active Camo (the cyborg). The control of
+    /// each is the same frame with the feature off. The flag's cloth is not
+    /// here: still air folds the kit's only flag flat (SF-H2CE; see
+    /// [`ce_flag_cloth_steps_into_the_mesh`]).
     #[test]
     fn ce_object_features_match_the_gl_preview() {
         let Some(source) = kit_source(GameId::HaloCe) else {
@@ -700,17 +752,49 @@ mod gate {
         };
         let at = |time: f32| move |options: &mut ShotOptions| options.time = time;
         let mut failures = Vec::new();
-        let features: [((&str, &str), &str, f32); 7] = [
+        let features: [((&str, &str), &str, f32); 5] = [
             (("vehicles\\scorpion\\scorpion", "vehicle"), "ce.antennas", 0.0),
             (("weapons\\energy sword\\energy sword", "weapon"), "ce.glows", 2.0),
             (("scenery\\baton\\baton", "scenery"), "ce.light_volumes", 0.0),
             (("characters\\monitor\\monitor", "biped"), "ce.lightning", 0.5),
             (("characters\\monitor\\monitor", "biped"), "ce.effects", 2.0),
-            (("scenery\\emitters\\steam jets\\steam jets", "scenery"), "ce.particle_systems", 3.0),
-            (("weapons\\flag\\flag", "weapon"), "ce.flags", 1.0),
         ];
         for (object, feature, time) in features {
-            failures.extend(feature_gate(&source, gpu, object, &[feature], at(time), ce_object_scene));
+            failures.extend(feature_gate(&source, gpu, object, &[feature], at(time), ce_object_scene).0);
+        }
+        // Attached particle systems (SF-H2CE): the steam jets' null model
+        // (radius 0.014) put the fitted eye 0.03 from its emitter, the jet
+        // out of view: 0 of 0 drawn in both pictures. Each candidate is
+        // framed from at least `PARTICLE_EYE` (the effects gate's way with
+        // a null model), and those whose particles show are gated; none
+        // shown is a failure.
+        let mut particles_gated = 0;
+        for ((model, kind), time) in PARTICLE_OBJECTS {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let probe = shot_frame(&source, &shot, &ShotOptions::new(GameId::HaloCe));
+            let (_, radius) = preview_center_radius(&probe.frame.preview);
+            let fit = 1.1 * radius / (PERSPECTIVE_FOV_Y * 0.5).tan();
+            let scale = fit / fit.max(PARTICLE_EYE);
+            let framed = move |options: &mut ShotOptions| {
+                options.time = time;
+                options.scale = Some(scale);
+            };
+            let (found, seen) = feature_gate(&source, gpu, (model, kind), &["ce.particle_systems"], framed, ce_object_scene);
+            if !seen {
+                // Neither ours nor the control is 50 pixels off the GL
+                // picture: nothing to judge (a share of a near-empty
+                // picture would only judge noise); a failed pipeline still
+                // counts.
+                eprintln!("NOTE {model}: no particle shows at t={time} from {:.2} wu (fit {fit:.3}): not gated", fit / scale);
+                failures.extend(found.into_iter().filter(|why| why.contains("pipelines failed")));
+                continue;
+            }
+            particles_gated += 1;
+            failures.extend(found);
+        }
+        eprintln!("NOTE particle systems: {particles_gated} of {} objects gated", PARTICLE_OBJECTS.len());
+        if particles_gated == 0 {
+            failures.push("no candidate object shows its particle systems: the gate saw nothing".to_owned());
         }
         // Active Camo: the camo layer in place of the opaque one; the control
         // draws the frame uncamouflaged.
@@ -720,8 +804,75 @@ mod gate {
             plain.active_camo = false;
             ce_object_scene(&plain)
         };
-        failures.extend(feature_gate(&source, gpu, ("characters\\cyborg\\cyborg", "biped"), &[], camo, uncamouflaged));
+        failures.extend(feature_gate(&source, gpu, ("characters\\cyborg\\cyborg", "biped"), &[], camo, uncamouflaged).0);
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Halo CE's flag cloth (SW-CE's `move_ce_flags` port), checked where
+    /// it goes rather than in pixels (SF-H2CE). The kit's only flag
+    /// (`weapons\flag\flag`, its one `.flag` tag) hangs in still air folded
+    /// flat against its pole: the last round's pixel gate read the GL
+    /// picture, ours and the model with the loaded sheet all alike (0 pixels
+    /// off each), as `gates/pixels.rs` says of the GL preview ("still air
+    /// hangs it out of sight"). So the scene built with the object's
+    /// features must hold, at the flag's vertices, the cloth a fresh
+    /// `CeFlagField` steps to the frame (the GL preview's own simulation,
+    /// with `particle_ground` as its ground); the model alone (the control)
+    /// holds the loaded sheet, which must differ. The sheet's area as it
+    /// hangs is printed: the method behind "out of sight".
+    #[test]
+    fn ce_flag_cloth_steps_into_the_mesh() {
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            eprintln!("ce_flag_cloth_steps_into_the_mesh: kit skipped (no Halo CE kit)");
+            return;
+        };
+        let shot = Shot { model: "weapons\\flag\\flag".to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some("weapon".to_owned()) };
+        let mut options = ShotOptions::new(GameId::HaloCe);
+        options.dropped = DROPPED.iter().filter(|feature| **feature != "ce.flags").map(|feature| (*feature).to_owned()).collect();
+        options.time = 1.0;
+        let frame = shot_frame(&source, &shot, &options).frame;
+        let flags = &frame.preview.ce.flags;
+        eprintln!("NOTE flag: {} flags", flags.len());
+        assert!(!flags.is_empty(), "the flag weapon's flag");
+        let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
+        let ground = crate::app::model_preview::renderer::particle_ground(&frame.preview);
+        let moved = crate::app::model_preview::ce::flags::CeFlagField::default().advance(flags, bones, ground, frame.time, frame.geometry_id);
+        let mut expected = frame.preview.vertices.clone();
+        for (first, cloth) in &moved {
+            for (vertex, (position, normal)) in expected[*first..].iter_mut().zip(cloth) {
+                vertex.position = *position;
+                vertex.normal = *normal;
+            }
+        }
+        let built = ce_object_scene_with_features(&frame).unwrap_or_else(|why| panic!("{why}"));
+        let plain = ce_object_scene(&frame).unwrap_or_else(|why| panic!("{why}"));
+        let expected = object_vertices(&expected).unwrap();
+        assert!(*built.scene.meshes[0].desc.vertices == *expected.as_slice(), "the featured scene's mesh holds the stepped cloth");
+        assert!(*plain.scene.meshes[0].desc.vertices != *expected.as_slice(), "the control (the model alone) holds the loaded sheet, not the cloth");
+        // The sheet's area as it hangs: its batch's triangles over the
+        // stepped places.
+        let place = |index: u32| expected_place(&moved, &frame.preview.vertices, index as usize);
+        let mut area = 0.0f32;
+        for batch in frame.preview.batches.iter().filter(|batch| batch.permutation_name == "flag") {
+            let indices = &frame.preview.indices[batch.index_start as usize..(batch.index_start + batch.index_count) as usize];
+            for triangle in indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(place);
+                let (ab, ac): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+                let cross = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+                area += 0.5 * cross.iter().map(|k| k * k).sum::<f32>().sqrt();
+            }
+        }
+        eprintln!("NOTE flag: the hanging sheet's area {area:.6} wu² (flat it would be about 0.1)");
+    }
+
+    /// Vertex `index`'s place with the stepped cloth over the loaded ones.
+    fn expected_place(moved: &[(usize, Vec<([f32; 3], [f32; 3])>)], vertices: &[RenderModelPreviewVertex], index: usize) -> [f32; 3] {
+        for (first, cloth) in moved {
+            if (*first..*first + cloth.len()).contains(&index) {
+                return cloth[index - first].0;
+            }
+        }
+        vertices.get(index).map_or([0.0; 3], |vertex| vertex.position)
     }
 
     /// Kit objects whose `light` attachments name a lens flare (SW-SP): the

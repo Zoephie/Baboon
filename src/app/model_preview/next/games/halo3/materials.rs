@@ -441,6 +441,33 @@ pub fn clamp_prt_ravi(stage: &str) -> String {
     stage.replace(PRT_RAVI, "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n    v_TEXCOORD7.x = min(v_TEXCOORD7.x, 1.0);")
 }
 
+/// The camo pixel stage's read of what it hides, as the emitter writes
+/// `active_camo_fx`'s `float3 true_scene_color= ldr_color;` (both back ends
+/// alike: `Emitter::convert` truncates the same way).
+const TRUE_SCENE_COLOR: &str = "vec3 l_true_scene_color = l_ldr_color.xyz;";
+
+/// The camo pixel stage as the GL preview draws it (`gen3::shaders::pass`'s
+/// `pass_of`, its `TRUE_SCENE_COLOR` patch): the game's camo reads the frame
+/// ahead of its tone curve, the preview's copy of what lies behind has been
+/// through it, so the read is the curve undone, the root of `1.5x - 0.5x³`.
+/// A stage without the read is refused (a miss would draw the camo a curve
+/// brighter than the oracle, silently).
+pub fn undo_camo_tone_curve(stage: &str) -> Result<String, String> {
+    if !stage.contains(TRUE_SCENE_COLOR) {
+        return Err(format!("the camo stage has no `{TRUE_SCENE_COLOR}` to undo the tone curve on"));
+    }
+    Ok(stage.replace(TRUE_SCENE_COLOR, "vec3 l_true_scene_color = 2.0 * sin(asin(clamp(l_ldr_color.xyz, 0.0, 1.0)) / 3.0);"))
+}
+
+/// `k_ps_active_camo_factor` as `render_object_context` sets it (Ares
+/// `render/render_objects.cpp` 1481-1486: the camo's strength, then
+/// `g_screenspace_scale_x` and `_y`), fully on at unit scale. The GL
+/// preview turns the third over (`[1, 1, -1, 0]`) because its screen runs
+/// up; a wgpu pixel stage's screen runs down, as the game's does (the
+/// emitter reads `gl_FragCoord`, top-left in wgpu, and `behind` is stored
+/// top row first), so the game's own value stands.
+pub const ACTIVE_CAMO_FACTOR: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+
 /// The pass `entry` keeps its translation under, and the frame light it
 /// draws (a [`DYNAMIC_LIGHTS`] entry), if any.
 fn kept_entry(entry: EntryName) -> (EntryName, Option<usize>) {
@@ -991,7 +1018,7 @@ pub fn level_global(name: &str, view: &View, light: Option<&Halo3ObjectLight>) -
         "ps_global_viewport_res" | "ps_global_render_resolution" | "texture_size" => floats([width, height, 0.0, 0.0]),
         "ps_global_render_pixel_size" => floats([1.0 / width, 1.0 / height, 0.0, 0.0]),
         "ps_global_viewport_bounds_uv" => floats([0.0, 0.0, 1.0, 1.0]),
-        "k_ps_active_camo_factor" => floats([1.0, 1.0, -1.0, 0.0]),
+        "k_ps_active_camo_factor" => floats(ACTIVE_CAMO_FACTOR),
         _ => None,
     }
 }
@@ -1140,6 +1167,9 @@ impl Halo3Material {
                     let mut text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
                     if prt && kind == Stage::Vertex {
                         text = clamp_prt_ravi(&text);
+                    }
+                    if entry == ACTIVE_CAMO && kind == Stage::Pixel {
+                        text = undo_camo_tone_curve(&text).map_err(|why| format!("{} {name}: {why}", definition.path))?;
                     }
                     let stage = ShaderStage {
                         label: "halo3 object",
@@ -1832,6 +1862,27 @@ mod tests {
         assert!(layout.attributes.iter().all(|a| a.offset + a.format.size() <= layout.stride));
         assert_ne!(prt_layout_id(), skinned_layout().id());
         assert_eq!(prt_layout_id(), layout_id_with(&skinned_layout(), [&prt_stream(Some(Arc::from(vec![0u8; 36])))]));
+    }
+
+    /// The camo stage undoes the tone curve on what it hides, as the GL
+    /// preview's `pass_of` does: the root of `1.5x - 0.5x³` (0.5 reads back
+    /// from 0.6875), and a stage without the read is refused. The control:
+    /// the unpatched read would take 0.6875 as is. The level's globals hand
+    /// the camo the game's factor ([`ACTIVE_CAMO_FACTOR`]).
+    #[test]
+    fn camo_reads_behind_ahead_of_the_tone_curve() {
+        let stage = "#version 450 core\nvoid main() {\n    vec3 l_true_scene_color = l_ldr_color.xyz;\n}\n";
+        let patched = undo_camo_tone_curve(stage).unwrap();
+        assert!(patched.contains("2.0 * sin(asin(clamp(l_ldr_color.xyz, 0.0, 1.0)) / 3.0)"), "{patched}");
+        assert!(!patched.contains(TRUE_SCENE_COLOR));
+        for light in [0.25f64, 0.5, 0.9] {
+            let curved = 1.5 * light - 0.5 * light.powi(3);
+            let undone = 2.0 * (curved.asin() / 3.0).sin();
+            assert!((undone - light).abs() < 1e-9, "{light}: {undone}");
+            assert!((curved - light).abs() > 0.05, "the control: the curve moves {light}");
+        }
+        assert!(undo_camo_tone_curve("#version 450 core\nvoid main() {}\n").is_err());
+        assert_eq!(level_global("k_ps_active_camo_factor", &View::default(), None), Some(Gen3Value::Floats(ACTIVE_CAMO_FACTOR)));
     }
 
     /// The camo pass blends `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` on colour and

@@ -312,8 +312,8 @@ struct Record {{
 }};
 @group(2) @binding(0) var<storage, read> records: array<Record>;
 
-const NEAR: f32 = {near:?};
-const MOST_TAPS: i32 = {taps};
+const NEAR: f32 = {PERSPECTIVE_NEAR_FRACTION:?};
+const MOST_TAPS: i32 = {MOST_TAPS};
 
 struct VsOut {{
     @builtin(position) position: vec4<f32>,
@@ -439,9 +439,7 @@ fn fs_quad(i: VsOut) -> @location(0) vec4<f32> {{
     let sixth = square * square * square;
     return vec4<f32>((vec3<f32>(1.0) - c.rgb) * i.highlight * sixth + t.rgb * c.rgb, c.a);
 }}
-"#,
-        near = PERSPECTIVE_NEAR_FRACTION,
-        taps = MOST_TAPS,
+"#
     )
 }
 

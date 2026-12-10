@@ -433,14 +433,53 @@ fn image_key(rgba: &Arc<Vec<u8>>) -> TextureKey {
     TextureKey::new(IMAGE_TAG, id)
 }
 
-/// A slot's image with the levels `glGenerateMipmap` would make for it,
-/// built by the rule both Halo 2 paths build missing levels by
-/// ([`mip_below`]), down to 1×1.
-struct SlotImage(TextureImage);
+/// The tag of a slot image's texture whose generated levels break exact
+/// halves down ([`SlotTies::Down`]): another texture than the same image's
+/// drawn one.
+const IMAGE_DOWN_TAG: &str = "<plain object image, ties down>";
+
+/// How a slot image's generated levels break a box sum that falls exactly
+/// on a half. The look draws [`SlotTies::Up`] (`mip_below`, the CPU chain
+/// `gl::texture::generated_mips` builds); `Down` is the gate's measure of
+/// how much of a difference the chain carries (the GL slot upload's
+/// `glGenerateMipmap` breaks ties by the driver's own rule, which no rule
+/// reproduces: notes-lv-2-halo2.md, "mip hypothesis measured").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotTies {
+    Up,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Down,
+}
+
+/// `level` box-filtered to the next level by `ties`: [`mip_below`], or its
+/// rule with halves rounded down (`(sum + 1) / 4`).
+fn slot_level_below(level: &[u8], width: usize, height: usize, ties: SlotTies) -> (Vec<u8>, usize, usize) {
+    if ties == SlotTies::Up {
+        return mip_below(level, width, height);
+    }
+    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let ys = [(2 * y).min(height - 1), (2 * y + 1).min(height - 1)];
+        for x in 0..w {
+            let xs = [(2 * x).min(width - 1), (2 * x + 1).min(width - 1)];
+            for channel in 0..4 {
+                let sum: u32 = ys.iter().flat_map(|&sy| xs.iter().map(move |&sx| u32::from(level[(sy * width + sx) * 4 + channel]))).sum();
+                out[(y * w + x) * 4 + channel] = ((sum + 1) / 4) as u8;
+            }
+        }
+    }
+    (out, w, h)
+}
+
+/// A slot's image with a generated chain down to 1×1 by [`SlotTies`]
+/// (drawn: [`mip_below`], the rule `gl::texture::generated_mips` builds
+/// by).
+struct SlotImage(TextureImage, SlotTies);
 
 impl TextureSource for SlotImage {
     fn load(&self) -> Result<OwnedTexture, String> {
-        let image = &self.0;
+        let (image, ties) = (&self.0, self.1);
         let (width, height) = (image.width, image.height);
         if width == 0 || height == 0 || !image.whole() {
             return Err(format!("a {width} × {height} slot image holds {} bytes", image.rgba.len()));
@@ -450,7 +489,7 @@ impl TextureSource for SlotImage {
         bytes.extend_from_slice(&level);
         let (mut w, mut h, mut mips) = (width, height, 1u32);
         while w > 1 || h > 1 {
-            let (next, next_w, next_h) = mip_below(&level, w, h);
+            let (next, next_w, next_h) = slot_level_below(&level, w, h, ties);
             bytes.extend_from_slice(&next);
             (level, w, h) = (next, next_w, next_h);
             mips += 1;
@@ -547,6 +586,7 @@ enum Role {
 struct Slots {
     images: [Option<TextureImage>; SLOT_COUNT],
     detail: DetailComposition,
+    ties: SlotTies,
 }
 
 impl Slots {
@@ -741,7 +781,14 @@ impl MaterialPasses for PlainObjectMaterial {
         }
         (0..SLOT_COUNT)
             .map(|i| match self.slots.as_ref().and_then(|slots| slots.bound(i)) {
-                Some(image) => MaterialTexture { key: image_key(&image.rgba), sampler: slot_sampler(image), source: Arc::new(SlotImage(image.clone())) },
+                Some(image) => {
+                    let ties = self.slots.as_ref().map_or(SlotTies::Up, |slots| slots.ties);
+                    let key = match ties {
+                        SlotTies::Up => image_key(&image.rgba),
+                        SlotTies::Down => TextureKey::new(IMAGE_DOWN_TAG, image_key(&image.rgba).image),
+                    };
+                    MaterialTexture { key, sampler: slot_sampler(image), source: Arc::new(SlotImage(image.clone(), ties)) }
+                }
                 None => MaterialTexture { key: TextureKey::new(WHITE_TAG, 0), sampler: SamplerState::wrap(), source: Arc::new(White) },
             })
             .collect()
@@ -799,6 +846,7 @@ pub struct PlainObjectScene {
 /// What [`plain_object_scene`] builds as it goes.
 struct Builder<'a> {
     frame: &'a ModelGpuFrame,
+    ties: SlotTies,
     live: Arc<RwLock<Live>>,
     keys: HashMap<MaterialKey, MaterialId>,
     materials: Vec<MaterialEntry>,
@@ -838,7 +886,7 @@ impl Builder<'_> {
             .as_ref()
             .filter(|_| role == Role::Model)
             .and_then(|textures| textures.get(usize::from(batch.material_index)))
-            .map(|material| Slots { images: material.slots.clone(), detail: material.detail });
+            .map(|material| Slots { images: material.slots.clone(), detail: material.detail, ties: self.ties });
         let (live, outline) = (Arc::clone(&self.live), batch.outline);
         self.intern(key, || PlainObjectMaterial { role, outline, overlay, colour, wire, slots, live })
     }
@@ -923,8 +971,14 @@ fn bounds_of(points: impl Iterator<Item = [f32; 3]>) -> Aabb {
 /// change; [`PlainObjectScene::bake`] every frame for the pose, Render
 /// Backfaces and the background's colours.
 pub(in crate::app::model_preview) fn plain_object_scene(frame: &ModelGpuFrame) -> PlainObjectScene {
+    plain_object_scene_tied(frame, SlotTies::Up)
+}
+
+/// [`plain_object_scene`] with the slots' generated levels breaking halves
+/// by `ties`.
+fn plain_object_scene_tied(frame: &ModelGpuFrame, ties: SlotTies) -> PlainObjectScene {
     let live = Arc::new(RwLock::new(Live::of(frame)));
-    let mut builder = Builder { frame, live: Arc::clone(&live), keys: HashMap::new(), materials: Vec::new() };
+    let mut builder = Builder { frame, ties, live: Arc::clone(&live), keys: HashMap::new(), materials: Vec::new() };
     let preview = &frame.preview;
     let mut notes = Vec::new();
     let vertices: Arc<[u8]> = Arc::from(object_vertices(&preview.vertices));
@@ -1279,13 +1333,27 @@ mod tests {
             repeat_y: false,
             scale: [1.0; 2],
         };
-        let Ok(OwnedTexture::Raw { mips, bytes, width, height, .. }) = SlotImage(image(4, 2, 32)).load() else { panic!("a raw texture") };
+        let Ok(OwnedTexture::Raw { mips, bytes, width, height, .. }) = SlotImage(image(4, 2, 32), SlotTies::Up).load() else { panic!("a raw texture") };
         assert_eq!((width, height, mips), (4, 2, 3));
         assert_eq!(bytes.len(), (8 + 2 + 1) * 4);
         assert!(bytes.iter().all(|&b| b == 200), "a flat image's levels are flat");
-        assert!(SlotImage(image(4, 4, 32)).load().is_err());
+        assert!(SlotImage(image(4, 4, 32), SlotTies::Up).load().is_err());
         let sampler = slot_sampler(&image(1, 1, 4));
         assert_eq!(sampler.address[..2], [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge]);
+    }
+
+    /// The two tie rules part only on a box sum that falls exactly on a
+    /// half: 1+2+2+1 = 6 is 1.5 (up 2, down 1); 1+1+1+2 = 5 rounds to 1
+    /// either way. `Up` is `mip_below`.
+    #[test]
+    fn slot_ties_part_only_on_exact_halves() {
+        let texels = |values: [u8; 4]| values.iter().flat_map(|&value| [value; 4]).collect::<Vec<u8>>();
+        let half = texels([1, 2, 2, 1]);
+        assert_eq!(slot_level_below(&half, 2, 2, SlotTies::Up).0, [2; 4]);
+        assert_eq!(slot_level_below(&half, 2, 2, SlotTies::Down).0, [1; 4]);
+        assert_eq!(slot_level_below(&half, 2, 2, SlotTies::Up), mip_below(&half, 2, 2));
+        let quarter = texels([1, 1, 1, 2]);
+        assert_eq!(slot_level_below(&quarter, 2, 2, SlotTies::Up).0, slot_level_below(&quarter, 2, 2, SlotTies::Down).0);
     }
 
     /// One image keeps one key; another image another, also after the first
@@ -1504,6 +1572,20 @@ mod plain_object_gate {
             }
             if share < DRAWN_MATCH {
                 failures.push(format!("{label}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * share, 100.0 * DRAWN_MATCH));
+                // How much of the difference the slots' generated chain
+                // carries: GL's slot upload builds it with the driver's
+                // `glGenerateMipmap` (its own tie rule); ours rounds halves
+                // up. If the match moves with the rule, the chain is the
+                // cause (and GL must upload the CPU chain, as its dx9 maps
+                // do); if not, look elsewhere.
+                let retied = plain_object_scene_tied(frame, SlotTies::Down);
+                let (down, _) = draw(gpu, &mut caches, frame, &retied);
+                let (down_union, down_matched) = drawn_match(&gl, &down, background);
+                let changed = ours.as_chunks::<4>().0.iter().zip(down.as_chunks::<4>().0.iter()).filter(|(a, b)| a != b).count();
+                eprintln!(
+                    "NOTE {label}: slot mip ties down: {:.2}% match ({changed} pixels differ from ties up)",
+                    100.0 * down_matched as f64 / down_union.max(1) as f64
+                );
             }
             if control_share >= DRAWN_MATCH {
                 failures.push(format!("{label}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_share));
