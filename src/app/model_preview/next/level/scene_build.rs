@@ -107,6 +107,14 @@ pub struct LevelScene {
     /// it, [`Self::scene`] holds the Halo 3 meshes and materials (which
     /// answer the debug colourings too), in the same instance order.
     pub halo3: Option<Halo3Part>,
+    /// A Reach level's game frame (LV-R).
+    pub reach: Option<super::reach_compose::ReachPart>,
+    /// A Halo 4 level's game frame (H4-B).
+    pub halo4: Option<super::halo4_compose::Halo4Part>,
+    /// A Halo 2 level's game frame (LV-2).
+    pub halo2: Option<super::halo2_compose::Halo2Part>,
+    /// A Halo CE level's game frame (LV-C).
+    pub ce: Option<super::ce_compose::CePart>,
 }
 
 /// What the Halo 3 frame adds to a level's scene.
@@ -140,6 +148,18 @@ impl LevelScene {
     /// [`DebugColour::Game`], else the debug frame in that colouring (a
     /// level without a game frame shows flat colours for `Game`).
     pub fn frame(&self, colour: DebugColour) -> FrameDesc {
+        if let (Some(reach), DebugColour::Game) = (&self.reach, colour) {
+            return reach.frame();
+        }
+        if let (Some(halo4), DebugColour::Game) = (&self.halo4, colour) {
+            return halo4.frame.clone();
+        }
+        if let (Some(halo2), DebugColour::Game) = (&self.halo2, colour) {
+            return halo2.frame();
+        }
+        if let (Some(ce), DebugColour::Game) = (&self.ce, colour) {
+            return ce.frame();
+        }
         match (&self.halo3, colour) {
             (Some(halo3), DebugColour::Game) => {
                 let post = halo3.state.view().camera_fx.post_chain();
@@ -395,7 +415,7 @@ pub fn build_level_scene(level: &Level) -> LevelScene {
         }
     }
     scene.bounds = bounds;
-    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None }
+    LevelScene { scene, meshes, origins, material_base, cluster_counts, bucket_instances, halo3: None, reach: None, halo4: None, halo2: None, ce: None }
 }
 
 /// The scene of `level`, with Halo 3's game frame when it is a Halo 3 level

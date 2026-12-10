@@ -286,11 +286,16 @@ pub struct H2LevelOptions {
     /// The sky fog pass runs (mode 2 or 3, sky fog alpha above 0).
     pub sky_fog: bool,
     pub bloom: bool,
+    /// The sky's instance (`structure_get_sky`'s choice, LV-2): the sky
+    /// stage draws it alone, whatever the frame's cull kept (the sky model
+    /// is placed per draw around the camera, so its own bounds mean
+    /// nothing to the cull). `None` draws the frame's `SKY` instances.
+    pub sky_instance: Option<u32>,
 }
 
 impl Default for H2LevelOptions {
     fn default() -> Self {
-        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true }
+        Self { world: true, sky: true, atmospheric_fog: false, sky_fog: false, bloom: true, sky_instance: None }
     }
 }
 
@@ -349,8 +354,12 @@ pub fn h2_level_frame(view: &View, screen: u32, clear: [f32; 3], options: H2Leve
         stages.push(StageDesc { select: Select { tags: DrawableTags::DECAL, pass: PassFilter::All }, ..opaque("h2 decals 2-6", entries::DECALS_LATE) });
     }
     if options.sky {
+        let own = options.sky_instance.map(|sky| {
+            Arc::new(StageView { view: *view, visible: Some(VisibleSet { instances: vec![(sky, 1.0)], objects: Vec::new() }), viewport: None })
+        });
         stages.push(StageDesc {
             select: Select { tags: DrawableTags::SKY, pass: PassFilter::All },
+            view: own,
             ..world("h2 sky", entries::SKY, TargetRef::Ldr, PassFilter::All, DrawOrder::StateSorted)
         });
     }
@@ -576,6 +585,18 @@ mod tests {
         assert_eq!(blur, [BLOOM_SECONDARY, BLOOM_PRIMARY, BLOOM_SECONDARY, BLOOM_PRIMARY]);
     }
 
+    /// With the sky's instance named, the sky stage draws it alone from the
+    /// frame's view; without, it draws the frame's culled set (the control).
+    #[test]
+    fn the_sky_stage_draws_the_chosen_sky() {
+        let desc = frame(H2LevelOptions { sky_instance: Some(42), ..H2LevelOptions::default() });
+        let sky = desc.stages.iter().find(|stage| stage.name == "h2 sky").expect("a sky stage");
+        let own = sky.view.as_ref().and_then(|own| own.visible.as_ref()).expect("the sky's own set");
+        assert_eq!(own.instances, [(42, 1.0)]);
+        let plain = frame(H2LevelOptions::default());
+        assert!(plain.stages.iter().find(|stage| stage.name == "h2 sky").is_some_and(|stage| stage.view.is_none()));
+    }
+
     /// Outside every cluster the world stages go (the control: inside, or
     /// with the toggle, they draw); the clear, sky and post passes stay.
     #[test]
@@ -694,7 +715,7 @@ mod tests {
             ..Scene::default()
         };
         let view = FreeCamera::default().view(size);
-        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false };
+        let options = H2LevelOptions { world: false, sky: false, atmospheric_fog: false, sky_fog: false, bloom: false, sky_instance: None };
         let grey = 0.5f32;
         let desc = h2_level_frame(&view, 0, [grey; 3], options, z_target_stage(0.01, 1024.0, 0.01));
         let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });

@@ -159,6 +159,12 @@ pub fn visible_level(
     state: &mut CameraClusterState,
 ) -> VisibleLevel {
     let visible = walk_level(level, scene, camera, size, all_clusters, state);
+    if let Some(halo2) = &scene.halo2 {
+        halo2.set_frame_view(camera.view(size), visible.start, all_clusters);
+    }
+    if let Some(ce) = &scene.ce {
+        ce.update(level, &camera.view(size));
+    }
     // The game frame's per-view values follow the camera's cluster and the
     // sky its clusters see.
     if let Some(halo3) = &scene.halo3 {

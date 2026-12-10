@@ -88,6 +88,13 @@ pub fn per_vertex_lighting_offset(first_vertex: u32, hdr_scale: f32) -> [f32; 4]
     [first_vertex as f32, hdr_scale, 0.0, 0.0]
 }
 
+/// [`per_vertex_lighting_offset`] with the first probe's offset as a signed
+/// value: `SV_VertexID − x` names the probe, and a draw whose vertices start
+/// at 0 while its probes start at `k` sets `x = −k`.
+pub fn per_vertex_lighting_offset_signed(x: f32, hdr_scale: f32) -> [f32; 4] {
+    [x, hdr_scale, 0.0, 0.0]
+}
+
 /// `converted lightprobe[]` as `per_vertex_lightprobe_buffer` holds it: 6
 /// bytes a probe, packed tight, `ceil(1.5 · N)` dwords (1-reach-level.md
 /// section 3.4; probe `i` at bytes `6i..6i + 6`, as [`fetch_probe`] reads it).

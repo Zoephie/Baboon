@@ -15,6 +15,12 @@
 //!   Alpha is 1 wherever the object laid depth, else the accumulation's
 //!   (Reach's lit target keeps its anti-aliasing blur in alpha). Laid
 //!   premultiplied over the background.
+//! - **albedo decals** (`render_albedo_decals`, between albedo and static
+//!   lighting): a decal family's `default` into the albedo target with the
+//!   decal bias, its RGB alone unless its specular modulates
+//!   ([`albedo_decals_stage`], `materials::decal_state`). The spartans'
+//!   paint and emblem decals draw here; while they were left out, the gate's
+//!   misses sat on the helmet and knee materials they lie on.
 //!
 //! Not ported here (the GL steps the gate's plain look does not run): the
 //! self shadow and its mask, inline and screen-space lights (dropped from the
@@ -25,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::materials::{LIT, NodeMaps, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
+use super::materials::{DECAL, LIT, NodeMaps, REACH_SKINNED_STRIDE, ReachMaterial, ReachObjectValues, handedness_w, reach_skinned_layout};
 use super::shaders::ReachShaders;
 use crate::app::model_preview::common::camera::{eye_position, unrotate_view_vector};
 use crate::app::model_preview::data::{RenderModelPreviewMaterial, RenderModelPreviewVertex};
@@ -44,7 +50,7 @@ use crate::app::model_preview::next::scene::{
     VisibleSet,
 };
 use crate::app::model_preview::next::stages::desc::TargetRef;
-use crate::app::model_preview::next::stages::FrameDesc;
+use crate::app::model_preview::next::stages::{DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
 use crate::app::model_preview::reach::composite::{REACH_DARK_MULTIPLIER, reach_composite_gamma};
 use crate::app::model_preview::reach::lighting::reach_frame_values;
 use crate::core::source::TagSource;
@@ -126,8 +132,9 @@ fn fs_reach_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f
 }
 
 /// Reach's object frame: Halo 3's albedo, static lighting and transparents
-/// stages (which select by our entries), Reach's composite reading the
-/// accumulation and the depth.
+/// stages (which select by our entries), the albedo decals between albedo
+/// and static lighting ([`albedo_decals_stage`]), Reach's composite reading
+/// the accumulation and the depth.
 pub fn reach_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDesc {
     let mut frame = halo3_object_frame(composite, background);
     for stage in &mut frame.stages {
@@ -138,7 +145,25 @@ pub fn reach_object_frame(composite: ShaderId, background: [f32; 3]) -> FrameDes
             _ => {}
         }
     }
+    let after_albedo = frame.stages.iter().position(|stage| stage.name == "albedo").map_or(0, |at| at + 1);
+    frame.stages.insert(after_albedo, albedo_decals_stage(DrawableTags::OBJECT));
     frame
+}
+
+/// `render_albedo_decals` (`gen3::pipeline::stages::albedo_decals`): the
+/// decals of drawables tagged `tags` ([`DECAL`] entries) into the albedo
+/// and normal targets (the normal masked off by [`super::materials::decal_state`]),
+/// depth tested against what the albedo pass laid, in the parts' order.
+pub fn albedo_decals_stage(tags: DrawableTags) -> StageDesc {
+    StageDesc {
+        name: "albedo decals",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Frame(0), TargetRef::Frame(1)], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags, pass: PassFilter::All },
+        entry: DECAL,
+        order: DrawOrder::StateSorted,
+        ..StageDesc::default()
+    }
 }
 
 /// `View`: forward, left, up and the eye in its columns (the GL preview's
@@ -406,18 +431,22 @@ impl ReachObjectScene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::next::stages::StageKind;
 
-    /// Halo 3's stage order with Reach's entries, and the composite reads
-    /// the accumulation and the depth onto the LDR target.
+    /// Halo 3's stage order with Reach's entries and the albedo decals after
+    /// albedo, and the composite reads the accumulation and the depth onto
+    /// the LDR target.
     #[test]
     fn the_reach_object_frame_reads_depth_in_its_composite() {
         let frame = reach_object_frame(ShaderId(9), [0.1, 0.2, 0.3]);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
-        assert_eq!(names, ["albedo", "static lighting", "transparents", "composite"]);
+        assert_eq!(names, ["albedo", "albedo decals", "static lighting", "transparents", "composite"]);
         assert_eq!(frame.stages[0].entry, crate::app::model_preview::next::games::halo3::materials::ALBEDO);
-        assert_eq!((frame.stages[1].entry, frame.stages[2].entry), (LIT, LIT));
-        let composite = &frame.stages[3];
+        let decals = &frame.stages[1];
+        assert_eq!(decals.entry, DECAL);
+        assert_eq!(decals.targets.color, [TargetRef::Frame(0), TargetRef::Frame(1)]);
+        assert!(decals.clear.is_none(), "the decals land on what the albedo pass laid");
+        assert_eq!((frame.stages[2].entry, frame.stages[3].entry), (LIT, LIT));
+        let composite = &frame.stages[4];
         assert!(matches!(composite.kind, StageKind::FullScreen(ShaderId(9))));
         assert_eq!(composite.targets.inputs, [TargetRef::Hdr, TargetRef::Depth]);
         assert_eq!(composite.targets.color, [TargetRef::Ldr]);

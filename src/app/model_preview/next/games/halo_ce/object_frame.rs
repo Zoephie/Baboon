@@ -241,6 +241,8 @@ impl CeObjectScene {
                 active_camo: frame.active_camo,
                 light_direct: frame.light_follows_camera.then(|| frame.dx9_object_light().map(|value| -value)),
                 points: frame.ce.points.get(usize::from(object)).copied().unwrap_or_default(),
+                lighting: None,
+                sky: false,
             });
         }
     }

@@ -48,36 +48,41 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blam_sim::geometry::geometry_definitions::{LevelGeometry, LevelVertex, MeshOwner};
+use blam_sim::render::render_fog_halo1::Halo1ViewFog;
+use blam_sim::scenario::scenario_level_assembly_halo1::{Halo1Material, Halo1ShaderFacts, Halo1ShaderType};
 use blam_sim::scenario::scenario_lightmap::{LightmapBsp, LightmapKind};
 use blam_sim::scenario::scenario_zone_state::Level;
 use blam_sim::structures::structures::StructureBspModel;
 
-use super::materials::{CePassMaterial, TRANSPARENT, clamp_bilinear, image_texture, put, put_register, solid};
+use super::decals::{DECAL_EARLY, DECAL_LATE, DECAL_WATER};
+use super::level_view::CeLevelView;
+use super::materials::{CeLighting, CeObjectValues, CePassMaterial, TRANSPARENT, clamp_bilinear, image_texture, put, put_register, solid};
 use super::object_frame::object_vertices;
 use super::stages::{LinkedStages, kit_vertex_stage, link, read_source};
 use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use crate::app::model_preview::ce::shaders::ShaderFlags;
 use crate::app::model_preview::ce::shaders::periodic_evaluate;
 use crate::app::model_preview::ce::shaders::resolve::resolve_ce_shader;
-use crate::app::model_preview::common::fields::{ref_path, rgb, scale_or_one};
+use crate::app::model_preview::common::fields::{elements, ref_path, rgb, scale_or_one};
 use crate::app::model_preview::common::image::Image;
 use crate::app::model_preview::data::RenderModelPreviewVertex;
 use crate::app::model_preview::dx9::passes::Dx9Layer;
 use crate::app::model_preview::load::TagReader;
 use crate::app::model_preview::materials::{ResolveCaches, decode_image};
 use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
 use crate::app::model_preview::next::camera::projection::mat_row;
 use crate::app::model_preview::next::games::halo3::materials::skinned_layout;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey};
 use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, Filter, PassState, SamplerState, ShaderId};
 use crate::app::model_preview::next::scene::bounds::{Aabb, IDENTITY_TRANSFORM};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{
     DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
-    MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind,
+    MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VisibleSet,
 };
-use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, TargetDesc, TargetRef, TargetSet};
+use crate::app::model_preview::next::stages::desc::{ClearValues, DrawOrder, PassFilter, Select, StageKind, StageView, TargetDesc, TargetRef, TargetSet};
 use crate::app::model_preview::next::stages::{FrameDesc, StageDesc};
 use crate::core::hlsl::wgpu::attribute_location;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, WgpuInterface};
@@ -90,9 +95,25 @@ use crate::core::source::TagSource;
 pub const LIGHTMAP: EntryName = EntryName("ce structure lightmap");
 /// Opaque structure's diffuse-texture pass (pass 10).
 pub const DIFFUSE: EntryName = EntryName("ce structure diffuse");
+/// Opaque structure's fog pass (pass 15).
+pub const FOG: EntryName = EntryName("ce structure fog");
+/// Transparent structure drawn at submission (pass 14): `decal`-flagged
+/// shaders, and water with `draw before fog` (1-ce §8.1, 3-ce §B.1.2).
+pub const IMMEDIATE: EntryName = EntryName("ce structure immediate");
+/// The sorted groups `rasterizer_transparent_geometry_draw(1)` draws (pass
+/// 18): `draw before water` shaders, then water.
+pub const TRANSPARENT_WATER: EntryName = EntryName("ce transparent water");
+
+/// Sort layers of the transparent sort's first two rules
+/// (`rasterizer_transparent_geometry_draw`'s comparator MCC `0x83D720`):
+/// `draw before water` first, water next, then the rest far to near.
+pub const DRAW_BEFORE_WATER_LAYER: SortLayer = SortLayer(0);
+pub const WATER_LAYER: SortLayer = SortLayer(1);
 
 const LIGHTMAP_VERTEX: &str = "environment_lightmap.vsh";
 const DIFFUSE_VERTEX: &str = "environment_texture.vsh";
+const FOG_VERTEX: &str = "environment_fog.vsh";
+const FOG_PIXEL: &str = "env_fog.psh";
 
 /// `c_alpha_ref` of an `alpha-tested` environment: 127/255 + 0.001
 /// (`_rasterizer_environment_lightmap_draw`, 1-ce §2.5).
@@ -102,6 +123,9 @@ const ALPHA_REFERENCE: f32 = 127.0 / 255.0 + 0.001;
 const VIEWPROJ: u32 = 0;
 const EYE_POSITION: u32 = 4;
 const EYE_FORWARD: u32 = 5;
+/// `FOG_OFFSET`: c6 atmospheric gradient, c7/c8 planar gradients, c9 the
+/// densities.
+const FOG_REGISTERS: u32 = 6;
 const TEXSCALE: u32 = 10;
 
 /// Bytes of a structure vertex: the rendered vertex (56) and the lightmap
@@ -282,21 +306,46 @@ struct StructurePass {
     block: Vec<u8>,
     animation: [UvAnimation; 2],
     glow: Option<SelfIllumination>,
+    /// The fog pass's source of the view's fog.
+    fog: Option<Arc<CeLevelView>>,
+}
+
+/// The register array's view rows: c0–c3 the view-projection, c4 the eye,
+/// c5 its forward (`rasterizer_dx9_vsh_constants.h`).
+pub(super) fn put_view(bytes: &mut [u8], block: &UniformBlock, view: &View) {
+    let vp = view.view_projection();
+    for row in 0..4 {
+        put(bytes, block, "c", VIEWPROJ + row as u32, &mat_row(&vp, row));
+    }
+    let [x, y, z] = view.position;
+    put(bytes, block, "c", EYE_POSITION, &[x, y, z, 1.0]);
+    let [x, y, z] = view.forward;
+    put(bytes, block, "c", EYE_FORWARD, &[x, y, z, 0.0]);
+}
+
+/// c6–c9 of `fog` (`_rasterizer_window_set_fog` MCC `0x83F4D0`).
+pub(super) fn put_fog(bytes: &mut [u8], block: &UniformBlock, fog: &Halo1ViewFog) {
+    let constants = fog.vertex_constants();
+    for (k, row) in [constants.c6, constants.c7, constants.c8, constants.c9].iter().enumerate() {
+        put(bytes, block, "c", FOG_REGISTERS + k as u32, row);
+    }
 }
 
 impl StructurePass {
     fn block_for(&self, draw: &DrawContext<'_>) -> Vec<u8> {
         let mut bytes = self.block.clone();
         let block = &self.linked.block;
-        let view = draw.view;
-        let vp = view.view_projection();
-        for row in 0..4 {
-            put(&mut bytes, block, "c", VIEWPROJ + row as u32, &mat_row(&vp, row));
+        put_view(&mut bytes, block, draw.view);
+        if let Some(source) = &self.fog {
+            // `_rasterizer_environment_fog_draw` (MCC `0x849330`): c6–c9 for
+            // the vertex stage, pixel c0–c3 (1-ce §5.4).
+            let fog = source.fog(draw.view);
+            put_fog(&mut bytes, block, &fog);
+            for (register, value) in fog.structure_fog_pass_constants().into_iter().enumerate() {
+                put_register(&mut bytes, block, register as u32, value);
+            }
+            return bytes;
         }
-        let [x, y, z] = view.position;
-        put(&mut bytes, block, "c", EYE_POSITION, &[x, y, z, 1.0]);
-        let [x, y, z] = view.forward;
-        put(&mut bytes, block, "c", EYE_FORWARD, &[x, y, z, 0.0]);
         let time = draw.scene.constants.view.time;
         let [u, v] = self.animation.map(|animation| animation.offset(time));
         // c11.w and c12.w: the base map rows' offsets.
@@ -422,12 +471,64 @@ fn neutral(function: &str) -> [u8; 4] {
     if function == "mul" { [255; 4] } else { [128, 128, 128, 255] }
 }
 
+/// The fog pass's state (1-ce §5.4): blend ONE, INVSRCALPHA, RGB written,
+/// depth EQUAL and not written, back faces culled (CCW in D3D's winding).
+pub fn fog_pass_state() -> PassState {
+    let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    let rgb = (wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE).bits() as u8;
+    PassState {
+        blend: [BlendKey::new(Some(wgpu::BlendState { color: over, alpha: over })); 4],
+        depth_write: false,
+        depth_compare: CompareKey::new(wgpu::CompareFunction::Equal),
+        write_mask: [rgb; 4],
+        ..PassState::opaque()
+    }
+}
+
+/// `globals\\globals`' `rasterizer data` `atmospheric fog density` and
+/// `planar fog density` maps.
+fn read_fog_maps(reader: &TagReader) -> Result<[Arc<Image>; 2], String> {
+    let globals = reader.load("globals\\globals", "globals", *b"matg").map_err(|error| error.to_string())?;
+    let data = elements(globals.root(), "rasterizer data");
+    let first = data.first().ok_or("globals has no rasterizer data")?;
+    let map = |name: &str| -> Result<Arc<Image>, String> {
+        let path = first.read_tag_ref_path(name).filter(|path| !path.is_empty()).ok_or_else(|| format!("rasterizer data has no {name}"))?;
+        decode_image(reader, &path, SamplerKind::Texture2D, 0).map(Arc::new).ok_or_else(|| format!("{path} did not decode"))
+    };
+    Ok([map("atmospheric fog density")?, map("planar fog density")?])
+}
+
+/// Where a transparent structure material draws, from its shader's facts
+/// (1-ce §8.1–§8.2): `decal`-flagged shaders and water with `draw before
+/// fog` at submission (pass 14), `draw before water` and water in pass 18
+/// (in that order), the rest in pass 21. Without the assembly's facts
+/// everything sorts in pass 21.
+pub fn transparent_slot(facts: Option<&Halo1ShaderFacts>) -> (EntryName, SortLayer) {
+    let Some(facts) = facts else { return (TRANSPARENT, SortLayer::NORMAL) };
+    let water = facts.shader_type == Halo1ShaderType::TransparentWater;
+    if facts.decal || (water && facts.water_draw_before_fog) {
+        (IMMEDIATE, SortLayer::NORMAL)
+    } else if facts.draw_before_water {
+        (TRANSPARENT_WATER, DRAW_BEFORE_WATER_LAYER)
+    } else if water {
+        (TRANSPARENT_WATER, WATER_LAYER)
+    } else {
+        (TRANSPARENT, SortLayer::NORMAL)
+    }
+}
+
 /// Every structure material of one BSP, built.
 pub struct CeStructureBuilder {
-    reader: TagReader,
-    shaders: CeStructureShaders,
+    pub(super) reader: TagReader,
+    pub(super) shaders: CeStructureShaders,
     images: HashMap<(String, SamplerKind, usize), Option<Arc<Image>>>,
     resolve: ResolveCaches,
+    /// With it, every environment gets the fog pass, which reads the view's
+    /// fog from it.
+    pub(super) fog: Option<Arc<CeLevelView>>,
+    /// `rasterizer data`'s `atmospheric fog density` and `planar fog
+    /// density`, read once.
+    fog_maps: Option<Result<[Arc<Image>; 2], String>>,
     pub notes: Vec<String>,
 }
 
@@ -437,10 +538,36 @@ impl CeStructureBuilder {
     pub(in crate::app::model_preview) fn new(source: &TagSource) -> Option<Self> {
         let reader = TagReader::new(source);
         let root = reader.kit_root()?;
-        Some(Self { reader, shaders: CeStructureShaders::new(&root), images: HashMap::new(), resolve: ResolveCaches::default(), notes: Vec::new() })
+        Some(Self {
+            reader,
+            shaders: CeStructureShaders::new(&root),
+            images: HashMap::new(),
+            resolve: ResolveCaches::default(),
+            fog: None,
+            fog_maps: None,
+            notes: Vec::new(),
+        })
     }
 
-    fn image(&mut self, path: &str, kind: SamplerKind, index: usize) -> Option<Arc<Image>> {
+    /// The same builder giving every environment the fog pass, its fog
+    /// read per view from `view`.
+    pub fn with_fog(mut self, view: Arc<CeLevelView>) -> Self {
+        self.fog = Some(view);
+        self
+    }
+
+    /// `globals\\globals`' `rasterizer data` fog density maps (1-ce §5.4:
+    /// 16×16 `ay8` and `a8y8`, clamped and linear).
+    fn fog_maps(&mut self) -> Result<[Arc<Image>; 2], String> {
+        if let Some(known) = &self.fog_maps {
+            return known.clone();
+        }
+        let read = read_fog_maps(&self.reader);
+        self.fog_maps = Some(read.clone());
+        read
+    }
+
+    pub(super) fn image(&mut self, path: &str, kind: SamplerKind, index: usize) -> Option<Arc<Image>> {
         let reader = &self.reader;
         self.images.entry((path.to_owned(), kind, index)).or_insert_with(|| decode_image(reader, path, kind, index).map(Arc::new)).clone()
     }
@@ -526,6 +653,7 @@ impl CeStructureBuilder {
             block,
             animation,
             glow: (variant == "env_lm_normal.psh").then_some(glows),
+            fog: None,
         };
 
         // The diffuse-texture pass.
@@ -586,13 +714,57 @@ impl CeStructureBuilder {
             block,
             animation,
             glow: None,
+            fog: None,
         };
-        Ok(CeStructureMaterial { passes: vec![lightmap_pass, diffuse_pass], shader: shader.to_owned() })
+        let mut passes = vec![lightmap_pass, diffuse_pass];
+        if let Some(view) = self.fog.clone() {
+            passes.push(self.fog_pass(view, animation)?);
+        }
+        Ok(CeStructureMaterial { passes, shader: shader.to_owned() })
+    }
+
+    /// The fog pass over an opaque environment (pass 15,
+    /// `_rasterizer_environment_fog_begin` MCC `0x849030`, 1-ce §5.4):
+    /// `environment_fog.vsh` + `env_fog.psh`, the two fog density maps
+    /// clamped and linear, blend ONE, INVSRCALPHA on RGB only, depth EQUAL
+    /// and not written, back faces culled.
+    fn fog_pass(&mut self, view: Arc<CeLevelView>, animation: [UvAnimation; 2]) -> Result<StructurePass, String> {
+        let [atmospheric, planar] = self.fog_maps()?;
+        let linked = self.shaders.pass(FOG_VERTEX, FOG_PIXEL)?;
+        let units = vec![
+            MaterialTexture { sampler: clamp_bilinear(), ..image_texture(&atmospheric) },
+            MaterialTexture { sampler: clamp_bilinear(), ..image_texture(&planar) },
+        ];
+        let textures = by_slot(&linked.interface, &units);
+        Ok(StructurePass {
+            entry: FOG,
+            pass: PassRef {
+                vertex: linked.vertex.id(),
+                fragment: Some(linked.pixel.id()),
+                layout: structure_layout().id(),
+                interface: Some(linked.interface.clone()),
+                state: fog_pass_state(),
+            },
+            block: vec![0u8; linked.block.size as usize],
+            linked,
+            textures,
+            animation,
+            glow: None,
+            fog: Some(view),
+        })
     }
 
     /// A transparent structure shader (`group` its group name) as the GL
     /// preview's CE resolve draws it: each pass of its transparent layer.
     pub fn transparent(&mut self, group: &str, shader: &str) -> Result<Vec<CePassMaterial>, String> {
+        self.transparent_as(group, shader, None)
+    }
+
+    /// [`Self::transparent`] for structure material `material` (CE-E's
+    /// assembly): its `shader permutation`, its slot in the frame
+    /// ([`transparent_slot`]), and its baked lighting for the lit stages
+    /// (`render_lighting` copied for transparent surfaces, 1-ce §8.1).
+    pub fn transparent_as(&mut self, group: &str, shader: &str, material: Option<&Halo1Material>) -> Result<Vec<CePassMaterial>, String> {
         let tag_group: [u8; 4] = match group {
             "shader_transparent_generic" => *b"sotr",
             "shader_transparent_chicago" => *b"schi",
@@ -604,13 +776,25 @@ impl CeStructureBuilder {
             other => return Err(format!("a structure shader of group {other}")),
         };
         let tag = self.reader.load(shader, group, tag_group).map_err(|error| error.to_string())?;
-        let resolved = resolve_ce_shader(&self.reader, &tag, tag_group, 0, &mut self.resolve);
+        let permutation = material.map_or(0, |m| usize::try_from(m.shader_permutation).unwrap_or(0));
+        let resolved = resolve_ce_shader(&self.reader, &tag, tag_group, permutation, &mut self.resolve);
         let passes = &resolved.dx9_layers[Dx9Layer::Transparent as usize];
         if passes.is_empty() {
             return Err(resolved.game_shaders_error.clone().unwrap_or_else(|| "no transparent passes".to_owned()));
         }
         let layout = skinned_layout().id();
-        passes.iter().map(|pass| CePassMaterial::new(pass.clone(), TRANSPARENT, layout, false)).collect()
+        let (entry, layer) = transparent_slot(material.map(|m| &m.shader_facts));
+        let lighting = material.map(|m| CeLighting::of(&m.lighting));
+        passes
+            .iter()
+            .map(|pass| {
+                let made = CePassMaterial::new(pass.clone(), entry, layout, false)?.with_sort_layer(layer);
+                if lighting.is_some() {
+                    made.set_object(CeObjectValues { lighting, ..CeObjectValues::default() });
+                }
+                Ok(made)
+            })
+            .collect()
     }
 }
 
@@ -628,12 +812,28 @@ pub struct CeLevelPart {
     pub frame: FrameDesc,
     /// Per scene instance: its BSP and cluster.
     pub clusters: Vec<(u8, u16)>,
+    /// Per scene mesh: its BSP and its index in the BSP's
+    /// `LevelGeometry::meshes`.
+    pub meshes: Vec<(u8, u16)>,
     pub structure: Vec<Arc<CeStructureMaterial>>,
     pub transparent: Vec<Arc<CePassMaterial>>,
     pub notes: Vec<String>,
 }
 
 impl CeLevelPart {
+    /// An empty part whose frame clears to black.
+    pub fn new() -> Self {
+        Self {
+            scene: Scene { bounds: Aabb::EMPTY, ..Scene::default() },
+            frame: ce_level_frame([0.0; 3]),
+            clusters: Vec::new(),
+            meshes: Vec::new(),
+            structure: Vec::new(),
+            transparent: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
     pub fn register(&self, cache: &mut ShaderCache) {
         for material in &self.structure {
             material.register(cache);
@@ -644,14 +844,26 @@ impl CeLevelPart {
     }
 }
 
-/// The level frame: cleared to `fog` (the atmospheric fog colour, the
-/// game's clear), opaque objects, the structure's lightmap then diffuse
-/// passes, the objects' decal passes, the frame copied for what reads it,
-/// then every transparent (structure and objects) far to near. In the
-/// game's order (1-ce §1.2: passes 0, 3, 5, 10, 14/18/21); the passes not
-/// ported are left out of the order, not stubbed.
-pub fn ce_level_frame(fog: [f32; 3]) -> FrameDesc {
-    let [r, g, b] = fog.map(f64::from);
+impl Default for CeLevelPart {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The level frame of `render_window` (MCC `0x827110`, 1-ce §1.2), cleared
+/// to `clear` (the atmospheric fog colour): opaque objects and their
+/// blended passes (pass 3), the structure's lightmaps (5), decal layers
+/// light and alpha-tested (9), the diffuse texture (10), decal layers
+/// primary and secondary (11), transparent structure drawn at submission
+/// (14), the fog pass (15), the frame copied for what reads it, the
+/// `draw before water` and water groups (18), decal layer water (19), then
+/// every other transparent, structure and objects, far to near (21). The
+/// sky (1) is the view's own stage ([`ce_sky_stage`], inserted after the
+/// clear); the passes not ported (shadows 7, dynamic lights 8 and 12,
+/// reflections 13, weather 17, detail objects 20, fog screen 22, lens
+/// flares 23) are left out of the order, not stubbed.
+pub fn ce_level_frame(clear: [f32; 3]) -> FrameDesc {
+    let [r, g, b] = clear.map(f64::from);
     let scene = TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() };
     let draw = |name, tags, pass, entry, order| StageDesc {
         name,
@@ -662,6 +874,7 @@ pub fn ce_level_frame(fog: [f32; 3]) -> FrameDesc {
         order,
         ..StageDesc::default()
     };
+    let transparent_tags = DrawableTags::STRUCTURE.union(DrawableTags::OBJECT);
     FrameDesc {
         targets: vec![TargetDesc { name: "frame copy", format: wgpu::TextureFormat::Rgba8Unorm, size: None }],
         stages: vec![
@@ -673,23 +886,45 @@ pub fn ce_level_frame(fog: [f32; 3]) -> FrameDesc {
                 ..StageDesc::default()
             },
             draw("objects", DrawableTags::OBJECT, PassFilter::Opaque, super::materials::OPAQUE, DrawOrder::StateSorted),
-            draw("structure lightmaps", DrawableTags::STRUCTURE, PassFilter::Opaque, LIGHTMAP, DrawOrder::StateSorted),
-            draw("structure diffuse texture", DrawableTags::STRUCTURE, PassFilter::Opaque, DIFFUSE, DrawOrder::StateSorted),
             draw("object decals", DrawableTags::OBJECT, PassFilter::Opaque, super::materials::DECAL, DrawOrder::StateSorted),
+            draw("structure lightmaps", DrawableTags::STRUCTURE, PassFilter::Opaque, LIGHTMAP, DrawOrder::StateSorted),
+            draw("decals light, alpha-tested", DrawableTags::DECAL, PassFilter::All, DECAL_EARLY, DrawOrder::StateSorted),
+            draw("structure diffuse texture", DrawableTags::STRUCTURE, PassFilter::Opaque, DIFFUSE, DrawOrder::StateSorted),
+            draw("decals primary, secondary", DrawableTags::DECAL, PassFilter::All, DECAL_LATE, DrawOrder::StateSorted),
+            draw("transparent structure", DrawableTags::STRUCTURE, PassFilter::Transparent, IMMEDIATE, DrawOrder::StateSorted),
+            draw("fog", DrawableTags::STRUCTURE, PassFilter::Opaque, FOG, DrawOrder::StateSorted),
             StageDesc {
                 name: "frame copy",
                 kind: StageKind::Copy { from: TargetRef::Ldr.index(), to: super::materials::FRAME_COPY.index() },
                 ..StageDesc::default()
             },
-            draw(
-                "transparents",
-                DrawableTags::STRUCTURE.union(DrawableTags::OBJECT),
-                PassFilter::Transparent,
-                TRANSPARENT,
-                DrawOrder::BackToFront,
-            ),
+            draw("transparent water", transparent_tags, PassFilter::Transparent, TRANSPARENT_WATER, DrawOrder::BackToFront),
+            draw("decals water", DrawableTags::DECAL, PassFilter::All, DECAL_WATER, DrawOrder::StateSorted),
+            draw("transparents", transparent_tags, PassFilter::Transparent, TRANSPARENT, DrawOrder::BackToFront),
         ],
         shaders: Vec::new(),
+    }
+}
+
+/// The sky stage of a view (pass 1, `render_sky` MCC `0x831FC0`, 1-ce
+/// §4.3): the sky's instances (`instances`, tagged [`DrawableTags::SKY`])
+/// drawn first, from `view`, in part order (all its parts share one sort
+/// point, and ties keep part order), with the passes' own blends; the sky
+/// materials carry the depth test turned off.
+pub fn ce_sky_stage(view: View, instances: &[u32]) -> StageDesc {
+    StageDesc {
+        name: "sky",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: Some(TargetRef::Depth), inputs: Vec::new() },
+        select: Select { tags: DrawableTags::SKY, pass: PassFilter::All },
+        entry: TRANSPARENT,
+        order: DrawOrder::BackToFront,
+        view: Some(Arc::new(StageView {
+            view,
+            visible: Some(VisibleSet { instances: instances.iter().map(|&i| (i, 1.0)).collect(), objects: Vec::new() }),
+            viewport: None,
+        })),
+        ..StageDesc::default()
     }
 }
 
@@ -712,8 +947,8 @@ fn transparent_vertices(vertices: &[LevelVertex]) -> Result<Vec<u8>, String> {
 }
 
 /// The mean of the vertices a part's triangles name: where a transparent
-/// structure part sorts from. The game sorts by the material's `centroid`
-/// (1-ce §8.2), which the reader does not carry.
+/// structure part sorts from when the material's `centroid` (1-ce §8.2) is
+/// not at hand.
 fn part_centroid(vertices: &[LevelVertex], indices: &[u32]) -> [f32; 3] {
     let mut sum = [0.0f64; 3];
     for &index in indices {
@@ -731,13 +966,19 @@ fn part_centroid(vertices: &[LevelVertex], indices: &[u32]) -> [f32; 3] {
 /// environments as [`CeStructureMaterial`], transparent shaders as their
 /// passes), each cluster's mesh as an opaque mesh (structure records) and a
 /// transparent one (object records, a part per pass in pass order), each
-/// placed once as a structure instance of its cluster.
+/// placed once as a structure instance of its cluster. With `materials`
+/// (CE-E's assembly of the BSP, in the same order as the structure's), a
+/// transparent part sorts from its material's stored `centroid`, as the
+/// game's `z_sort` does (the game sorts with whatever is stored, zero
+/// included: 1-ce §8.1), and draws in its shader's slot
+/// ([`transparent_slot`]).
 pub(in crate::app::model_preview) fn ce_bsp_structure(
     builder: &mut CeStructureBuilder,
     bsp: u8,
     structure: &StructureBspModel,
     geometry: &LevelGeometry,
     lightmap: Option<&LightmapBsp>,
+    materials: Option<&[Halo1Material]>,
     part: &mut CeLevelPart,
 ) {
     let lightmap_bitmap = lightmap.and_then(|lightmap| match &lightmap.kind {
@@ -768,7 +1009,8 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
             }
             continue;
         }
-        match builder.transparent(&shader.group, &shader.path) {
+        let assembled = materials.and_then(|materials| materials.get(index));
+        match builder.transparent_as(&shader.group, &shader.path, assembled) {
             Ok(passes) => {
                 let ids = passes
                     .into_iter()
@@ -788,7 +1030,7 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
             }
         }
     }
-    for mesh in &geometry.meshes {
+    for (mesh_index, mesh) in geometry.meshes.iter().enumerate() {
         let MeshOwner::Cluster(cluster) = mesh.owner else { continue };
         let mut opaque = Vec::new();
         let mut transparent = Vec::new();
@@ -802,10 +1044,14 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
                     kind: PartKind::Opaque,
                     sort: None,
                 }),
-                Some(Built::Transparent(materials)) => {
-                    let indices = mesh.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
-                    let sort = Some(SortPoint { position: part_centroid(&mesh.vertices, indices) });
-                    transparent.extend(materials.iter().map(|&material| MeshPart {
+                Some(Built::Transparent(materials_built)) => {
+                    let stored = materials.and_then(|materials| materials.get(usize::from(level_part.material))).map(|m| m.centroid);
+                    let position = stored.unwrap_or_else(|| {
+                        let indices = mesh.indices.get(range.start as usize..range.end as usize).unwrap_or(&[]);
+                        part_centroid(&mesh.vertices, indices)
+                    });
+                    let sort = Some(SortPoint { position });
+                    transparent.extend(materials_built.iter().map(|&material| MeshPart {
                         index_start: range.start,
                         index_count: level_part.index_count,
                         material,
@@ -820,6 +1066,7 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
         let place = |part: &mut CeLevelPart, desc: MeshDesc| {
             let mesh_id = MeshId(part.scene.meshes.len() as u32);
             part.scene.meshes.push(MeshEntry { desc });
+            part.meshes.push((bsp, mesh_index as u16));
             let pick = PickId::instance(part.scene.instances.len() as u32);
             part.scene.instances.push(Instance {
                 mesh: mesh_id,
@@ -866,22 +1113,16 @@ pub(in crate::app::model_preview) fn ce_bsp_structure(
 
 /// A CE level's structure as the wgpu renderer draws it: every active BSP
 /// (Halo CE has one at a time) through [`ce_bsp_structure`], the frame
-/// cleared to black (the fog colour is CE-E's assembly's, not read yet).
+/// cleared to black (the level compose, `level::ce_compose`, adds the fog,
+/// the sky, objects and decals from CE-E's assembly).
 pub(in crate::app::model_preview) fn ce_level_part(level: &Level, source: &TagSource) -> CeLevelPart {
-    let mut part = CeLevelPart {
-        scene: Scene { bounds: Aabb::EMPTY, ..Scene::default() },
-        frame: ce_level_frame([0.0; 3]),
-        clusters: Vec::new(),
-        structure: Vec::new(),
-        transparent: Vec::new(),
-        notes: Vec::new(),
-    };
+    let mut part = CeLevelPart::new();
     let Some(mut builder) = CeStructureBuilder::new(source) else {
         part.notes.push("the structure's passes read the kit's shader source, and this source has no kit".to_owned());
         return part;
     };
     for bsp in &level.bsps {
-        ce_bsp_structure(&mut builder, bsp.index, &bsp.structure, &bsp.geometry, bsp.lightmap.as_ref(), &mut part);
+        ce_bsp_structure(&mut builder, bsp.index, &bsp.structure, &bsp.geometry, bsp.lightmap.as_ref(), None, &mut part);
     }
     part.notes.append(&mut builder.notes);
     part
@@ -914,15 +1155,81 @@ mod tests {
         assert_ne!(layout.id(), skinned_layout().id());
     }
 
-    /// The level frame's stages in the game's order.
+    /// The level frame's stages in `render_window`'s order: the decal
+    /// layers around the diffuse multiply, the submitted transparents
+    /// before the fog pass, the water groups and layer 4 before the rest.
     #[test]
     fn the_level_frame_follows_render_window() {
         let frame = ce_level_frame([0.0; 3]);
         let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
-        assert_eq!(names, ["clear", "objects", "structure lightmaps", "structure diffuse texture", "object decals", "frame copy", "transparents"]);
-        assert_eq!(frame.stages[2].entry, LIGHTMAP);
-        assert_eq!(frame.stages[3].entry, DIFFUSE);
-        assert_eq!(frame.stages[6].order, DrawOrder::BackToFront);
+        assert_eq!(
+            names,
+            [
+                "clear",
+                "objects",
+                "object decals",
+                "structure lightmaps",
+                "decals light, alpha-tested",
+                "structure diffuse texture",
+                "decals primary, secondary",
+                "transparent structure",
+                "fog",
+                "frame copy",
+                "transparent water",
+                "decals water",
+                "transparents"
+            ]
+        );
+        let entry = |name: &str| frame.stages.iter().find(|stage| stage.name == name).map(|stage| stage.entry);
+        assert_eq!(entry("structure lightmaps"), Some(LIGHTMAP));
+        assert_eq!(entry("structure diffuse texture"), Some(DIFFUSE));
+        assert_eq!(entry("fog"), Some(FOG));
+        assert_eq!(entry("transparent structure"), Some(IMMEDIATE));
+        let order = |name: &str| frame.stages.iter().position(|stage| stage.name == name).unwrap();
+        assert!(order("decals light, alpha-tested") < order("structure diffuse texture"));
+        assert!(order("structure diffuse texture") < order("decals primary, secondary"));
+        assert!(order("transparent structure") < order("fog") && order("fog") < order("transparent water"));
+        assert_eq!(frame.stages[order("transparents")].order, DrawOrder::BackToFront);
+        // The fog pass blends over what is drawn, on the depth the lightmap
+        // pass laid, and leaves alpha alone.
+        let fog = fog_pass_state();
+        assert_eq!(fog.depth_compare.function(), wgpu::CompareFunction::Equal);
+        assert!(!fog.depth_write);
+        assert_eq!(fog.write_mask[0] & wgpu::ColorWrites::ALPHA.bits() as u8, 0);
+    }
+
+    /// The sky stage draws only the instances it is given, from its own
+    /// view, before nothing culls it.
+    #[test]
+    fn the_sky_stage_draws_its_own_instances() {
+        let view = View { position: [1.0, 2.0, 3.0], ..View::default() };
+        let stage = ce_sky_stage(view, &[4, 9]);
+        let own = stage.view.as_ref().expect("its own view");
+        assert_eq!(own.view.position, [1.0, 2.0, 3.0]);
+        assert_eq!(own.visible.as_ref().unwrap().instances, vec![(4, 1.0), (9, 1.0)]);
+        assert_eq!(stage.select.tags, DrawableTags::SKY);
+    }
+
+    /// The transparent slots follow the comparator: decal-flagged shaders
+    /// and water drawn before fog at submission, then `draw before water`,
+    /// then water, then the rest; without facts everything sorts last.
+    #[test]
+    fn transparent_slots_follow_the_comparator() {
+        let facts = |shader_type, decal, before_water, before_fog| Halo1ShaderFacts {
+            shader_type,
+            decal,
+            draw_before_water: before_water,
+            water_draw_before_fog: before_fog,
+            ..Halo1ShaderFacts::default()
+        };
+        use Halo1ShaderType::{TransparentGeneric as Generic, TransparentWater as Water};
+        assert_eq!(transparent_slot(Some(&facts(Generic, true, true, false))), (IMMEDIATE, SortLayer::NORMAL));
+        assert_eq!(transparent_slot(Some(&facts(Water, false, false, true))), (IMMEDIATE, SortLayer::NORMAL));
+        assert_eq!(transparent_slot(Some(&facts(Generic, false, true, false))), (TRANSPARENT_WATER, DRAW_BEFORE_WATER_LAYER));
+        assert_eq!(transparent_slot(Some(&facts(Water, false, false, false))), (TRANSPARENT_WATER, WATER_LAYER));
+        assert_eq!(transparent_slot(Some(&facts(Generic, false, false, false))), (TRANSPARENT, SortLayer::NORMAL));
+        assert_eq!(transparent_slot(None), (TRANSPARENT, SortLayer::NORMAL));
+        assert!(DRAW_BEFORE_WATER_LAYER < WATER_LAYER && WATER_LAYER < SortLayer::NORMAL);
     }
 
     #[test]
@@ -956,17 +1263,16 @@ mod tests {
             eprintln!("a10a_structure_passes_validate_in_naga: kit skipped (no Halo CE kit)");
             return;
         };
-        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
-        let mut part = CeLevelPart {
-            scene: Scene { bounds: Aabb::EMPTY, ..Scene::default() },
-            frame: ce_level_frame([0.0; 3]),
-            clusters: Vec::new(),
-            structure: Vec::new(),
-            transparent: Vec::new(),
-            notes: Vec::new(),
-        };
-        ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), &mut part);
+        // With a fog source every environment also gets the fog pass, whose
+        // stages are checked with the rest.
+        let fog = Arc::new(CeLevelView::new(Arc::new(blam_sim::scenario::scenario_level_assembly_halo1::Halo1LevelAssembly::default())));
+        let mut builder = CeStructureBuilder::new(&source).expect("a loose kit").with_fog(fog);
+        let mut part = CeLevelPart::new();
+        ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let environments = structure.materials.iter().filter(|m| m.group == "shader_environment").count();
+        let fogged = part.structure.iter().filter(|material| material.passes.iter().any(|pass| pass.entry == FOG)).count();
+        eprintln!("NOTE a10a: {fogged} of {} built environments carry the fog pass", part.structure.len());
+        assert_eq!(fogged, part.structure.len(), "every environment gets the fog pass when the builder has a fog source");
         eprintln!(
             "NOTE a10a: {} materials ({environments} environment): {} built opaque, {} transparent passes, {} meshes, {} instances",
             structure.materials.len(),
@@ -1019,7 +1325,6 @@ mod tests {
         use crate::app::model_preview::next::gpu::SceneTargets;
         use crate::app::model_preview::next::harness::device;
         use crate::app::model_preview::next::harness::shot::shoot_into;
-        use crate::app::model_preview::next::scene::VisibleSet;
         use crate::app::model_preview::next::stages::run_frame;
         let Some((source, structure, geometry, lightmap)) = a10a() else {
             eprintln!("a10a_diffuse_lands_on_the_lightmap_depth: kit skipped (no Halo CE kit)");
@@ -1029,15 +1334,8 @@ mod tests {
             return;
         };
         let mut builder = CeStructureBuilder::new(&source).expect("a loose kit");
-        let mut part = CeLevelPart {
-            scene: Scene { bounds: Aabb::EMPTY, ..Scene::default() },
-            frame: ce_level_frame([0.0; 3]),
-            clusters: Vec::new(),
-            structure: Vec::new(),
-            transparent: Vec::new(),
-            notes: Vec::new(),
-        };
-        ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), &mut part);
+        let mut part = CeLevelPart::new();
+        ce_bsp_structure(&mut builder, 0, &structure, &geometry, Some(&lightmap), None, &mut part);
         let size = [640, 480];
         let view = crate::app::model_preview::next::level::scene_build::aim_at_bounds(&part.scene.bounds).view(size);
         let visible = VisibleSet { instances: (0..part.scene.instances.len() as u32).map(|i| (i, 1.0)).collect(), objects: Vec::new() };

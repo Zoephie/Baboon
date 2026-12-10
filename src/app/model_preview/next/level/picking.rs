@@ -181,6 +181,10 @@ mod tests {
             cluster_counts: Vec::new(),
             bucket_instances: Default::default(),
             halo3: None,
+            reach: None,
+            halo4: None,
+            halo2: None,
+            ce: None,
         }
     }
 

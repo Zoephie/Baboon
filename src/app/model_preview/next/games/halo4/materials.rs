@@ -1,0 +1,694 @@
+//! Halo 4's materials on the wgpu renderer: a `material`'s techniques
+//! translated through [`H4Shaders`] with the wgpu back end, and everything
+//! they read resolved as the GL preview resolves it (`h4::materials::resolve`,
+//! `h4::pass_hooks::H4PassHooks`, `h4::lighting::h4_frame_values`), so the GL
+//! preview stays the pixel oracle.
+//!
+//! - **Entries** (`resolve_h4_material`): an opaque material with `albedo`
+//!   and `static_probe` draws `albedo` into the G-buffer, then `static_probe`
+//!   into the light (`select_mesh_entry_point_for_pass`, MCC 0x1408CE100);
+//!   an opaque one without draws `single_pass_single_probe`; a blended one
+//!   `single_pass_single_probe`, else `albedo`. `opaque_alpha_blend` adds its
+//!   fringe: `single_pass_single_probe` again, under `alpha_blend`
+//!   (`material_submit_volatile_per_shader`, X360 0x83B08008). A level part
+//!   takes the entry its lightmap gives it (`level_frame::structure_entry`).
+//!   Decals and holograms are refused here (they draw into the albedo target
+//!   and through `RenderHolograms`, which these frames do not run).
+//! - **Values** (`draw_pass`'s order for a Halo 4 material): the matrices
+//!   `H4PassHooks::set_matrix` sets (`vs_view_view_projection_matrix`,
+//!   `vs_view_camera_to_world_matrix`, `ps_camera_to_world_matrix`,
+//!   `ps_worldspace_normal_axis`), the nodes (`vs_model_skinning_matrices`),
+//!   then the engine's globals (`h4_frame_values`), the draw's values
+//!   (`H4Submit::draw_values` with `ps_material_object_parameters`), and the
+//!   bake's.
+//! - **The vertex.** Halo 4's DX11 vertices carry the binormal's handedness
+//!   in the tangent's w (`generate_binormal(normal, tangent, tangent.w)`).
+//!   The GL preview's three-component tangent leaves w at 1, so it patches
+//!   the text to take the sign from the authored binormal
+//!   (`gen3/shaders/pass.rs`, `TANGENT_WITHOUT_HANDEDNESS`). Here the tangent
+//!   stream is four floats and w is that sign, so the text is not touched.
+//!   `BLENDINDICES` (`uint4` under DX11) arrives as floats, as the emitter
+//!   feeds every input not named an integer. `TEXCOORD5` (the second UV,
+//!   which the GL preview leaves unbound: GL's default attribute, 0) is fed
+//!   as zero. A weightless vertex rides the spare node (the GL preview's
+//!   `NODE_WEIGHTS` patch), done in the vertex data.
+//! - **The shadow mask.** The lit passes `Load` `ps_view_shadow_mask` at
+//!   their pixel; with no level it is the white stand-in, which the GL
+//!   preview's `SHADOW_MASK_FETCH` patch keeps the read inside of. The same
+//!   patch is applied to the wgpu text.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::shaders::{H4Shaders, H4Vertex};
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::functions::FunctionValues;
+use crate::app::model_preview::gen3::shaders::{Gen3Blend, Gen3Material, Gen3Value, Gen3Values};
+use crate::app::model_preview::h4::materials::submit::{DrawnObject, H4Draw, object_parameters};
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo3::materials::{BoundTexture, MemberValue, camera_matrices, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member};
+use crate::app::model_preview::next::gpu::ShaderId;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, Instance, InstanceLighting, MaterialPasses, PassRef, VertexKind};
+use crate::core::hlsl::emit::Stage;
+use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock, UniformMember, ValueType, WgpuInterface};
+
+pub use crate::app::model_preview::next::games::halo3::materials::{ALBEDO, ALBEDO_TARGET, NORMAL_TARGET};
+
+/// The material's lit pass: opaque parts into the light after the albedo
+/// pass, blended parts among the transparents.
+pub const LIT: EntryName = EntryName("halo4_lit");
+/// `opaque_alpha_blend`'s fringe: its opaque parts again among the
+/// transparents, under `alpha_blend`.
+pub const FRINGE: EntryName = EntryName("halo4_fringe");
+
+/// Bytes of one [`h4_skinned_layout`] vertex.
+pub const H4_SKINNED_STRIDE: u32 = 96;
+/// Bytes of one [`h4_level_layout`] vertex.
+pub const H4_LEVEL_STRIDE: u32 = 72;
+
+fn location(semantic: &str) -> u32 {
+    crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table")
+}
+
+fn attribute(semantic: &str, format: VertexFormat, offset: u32) -> VertexAttribute {
+    VertexAttribute { location: location(semantic), format, offset }
+}
+
+/// The skinned vertex every Halo 4 object part is drawn from:
+/// `s_skinned_vertex` (`core_vertex_types.fxh`: `float4 position`,
+/// `float2 texcoord`, `float2 texcoord1` at `TEXCOORD5`, `float4 normal`,
+/// `float4 tangent`, `uint4 node_indices`, `float4 node_weights`), all
+/// floats, the position's and normal's w 1 (as GL fills a three-component
+/// stream), the tangent's w the handedness. 96 bytes.
+pub fn h4_skinned_layout() -> VertexLayout {
+    VertexLayout {
+        stride: H4_SKINNED_STRIDE,
+        attributes: vec![
+            attribute("POSITION0", VertexFormat::Float32x4, 0),
+            attribute("NORMAL0", VertexFormat::Float32x4, 16),
+            attribute("TEXCOORD0", VertexFormat::Float32x2, 32),
+            attribute("TEXCOORD5", VertexFormat::Float32x2, 40),
+            attribute("TANGENT0", VertexFormat::Float32x4, 48),
+            attribute("BLENDINDICES0", VertexFormat::Float32x4, 64),
+            attribute("BLENDWEIGHT0", VertexFormat::Float32x4, 80),
+        ],
+    }
+}
+
+/// The vertex structure parts and instances are drawn from: `s_world_vertex`
+/// and `s_rigid_vertex` (position, texcoord, `TEXCOORD5`, normal, tangent;
+/// world reads the normal's three floats, rigid its four) and
+/// `s_lightmap_per_pixel`'s `TEXCOORD1` beside them. 72 bytes.
+pub fn h4_level_layout() -> VertexLayout {
+    VertexLayout {
+        stride: H4_LEVEL_STRIDE,
+        attributes: vec![
+            attribute("POSITION0", VertexFormat::Float32x4, 0),
+            attribute("NORMAL0", VertexFormat::Float32x4, 16),
+            attribute("TEXCOORD0", VertexFormat::Float32x2, 32),
+            attribute("TEXCOORD5", VertexFormat::Float32x2, 40),
+            attribute("TANGENT0", VertexFormat::Float32x4, 48),
+            attribute("TEXCOORD1", VertexFormat::Float32x2, 64),
+        ],
+    }
+}
+
+/// The semantics a layout feeds, with the types a stage may read them as.
+type Fed = &'static [(&'static str, &'static [ValueType])];
+
+const SKINNED_SEMANTICS: Fed = &[
+    ("POSITION0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("NORMAL0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD0", &[ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD5", &[ValueType::Vec2]),
+    ("TANGENT0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("BLENDINDICES0", &[ValueType::Vec4]),
+    ("BLENDWEIGHT0", &[ValueType::Vec4]),
+];
+
+const LEVEL_SEMANTICS: Fed = &[
+    ("POSITION0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("NORMAL0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD0", &[ValueType::Vec2, ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD5", &[ValueType::Vec2]),
+    ("TANGENT0", &[ValueType::Vec3, ValueType::Vec4]),
+    ("TEXCOORD1", &[ValueType::Vec2]),
+];
+
+/// Why a pass's attributes cannot be fed from a layout feeding `fed`.
+fn attributes_fed(interface: &WgpuInterface, fed: Fed) -> Result<(), String> {
+    for attribute in &interface.attributes {
+        let Some((_, types)) = fed.iter().find(|(semantic, _)| *semantic == attribute.semantic) else {
+            return Err(format!("it reads {}, which the vertex has not", attribute.semantic));
+        };
+        if !types.contains(&attribute.ty) {
+            return Err(format!("it reads {} as {:?}", attribute.semantic, attribute.ty));
+        }
+    }
+    Ok(())
+}
+
+/// The tangent's w for a vertex of `normal`, `tangent` and authored
+/// `binormal`: the GL preview's patch, `(dot(cross(N, T), B) < 0) ? -1 : 1`.
+pub fn tangent_sign(normal: [f32; 3], tangent: [f32; 3], binormal: [f32; 3]) -> f32 {
+    let [n, t] = [normal, tangent];
+    let cross = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
+    let side = cross[0] * binormal[0] + cross[1] * binormal[1] + cross[2] * binormal[2];
+    if side < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// The GL preview's read of the shadow mask (`gen3/shaders/pass.rs`,
+/// `SHADOW_MASK_FETCH`) and the read it is patched to.
+const SHADOW_MASK_FETCH: &str = "texelFetch(l_shadowMask, l_screen_texcoord.xy, l_screen_texcoord.z)";
+const SHADOW_MASK_CLAMPED: &str = "texelFetch(l_shadowMask, min(l_screen_texcoord.xy, textureSize(l_shadowMask, 0) - 1), 0)";
+
+/// The engine's textures a pass may read, by the sampler state they are
+/// bound with: the G-buffer and shadow mask, the point-sampled lightmap
+/// textures and every map a material lacks (point, clamped: `Load`s,
+/// `ps_bsp_point_sampler`, the per-vertex fetch, B-5's fallbacks), and the
+/// filtered lightmap textures (`ps_bsp_bilinear_sampler`).
+const ENGINE_POINT: [&str; 7] = [
+    "ps_view_albedo",
+    "ps_view_normal",
+    "ps_view_shadow_mask",
+    "ps_bsp_lightprobe_hybrid_overlay_micro",
+    "ps_bsp_lightprobe_hybrid_overlay_macro",
+    "vs_bsp_lightprobe_data",
+    "vs_bsp_lightprobe_ao_data",
+];
+const ENGINE_BILINEAR: [&str; 5] = [
+    "ps_bsp_lightprobe_hdr_color",
+    "ps_bsp_lightprobe_dir_and_bandwidth",
+    "ps_bsp_lightprobe_analytic",
+    "ps_bsp_lightprobe_hybrid_refinement",
+    "ps_lightmap_sharpen_falloff",
+];
+
+/// Sampler-state ids for the engine's textures (see [`ENGINE_POINT`]), past
+/// the material's own (`base`): textures of one state share a sampler slot,
+/// as the game binds the lightmaps through two shared samplers, so a lit
+/// pass stays within Metal's 16 samplers a stage.
+pub fn engine_sampler_groups(base: u32) -> Vec<(String, u32)> {
+    let point = ENGINE_POINT.iter().map(|name| ((*name).to_owned(), base));
+    let bilinear = ENGINE_BILINEAR.iter().map(|name| ((*name).to_owned(), base + 1));
+    point.chain(bilinear).collect()
+}
+
+/// A Halo 4 material's entries, from what the GL preview's resolve made of it
+/// (see the module doc): `(entry, technique)` in drawing order, or why the
+/// material is not drawn here.
+pub fn h4_entries(gen3: &Gen3Material, has: &mut dyn FnMut(&str) -> bool) -> Result<Vec<(EntryName, &'static str)>, String> {
+    let submit = gen3.h4().ok_or("not a Halo 4 material")?;
+    if submit.is_hologram() {
+        return Err("a hologram draws through `RenderHolograms`, which this frame does not".to_owned());
+    }
+    if gen3.decal {
+        return Err("a decal draws into the albedo target, which this frame does not yet".to_owned());
+    }
+    let opaque = gen3.blend == Gen3Blend::Opaque;
+    let mut entries = Vec::new();
+    if gen3.albedo.is_some() && opaque {
+        entries.push((ALBEDO, "albedo"));
+        entries.push((LIT, "static_probe"));
+    } else if opaque || has("single_pass_single_probe") {
+        entries.push((LIT, "single_pass_single_probe"));
+    } else {
+        entries.push((LIT, "albedo"));
+    }
+    if gen3.fringe.is_some() {
+        entries.push((FRINGE, "single_pass_single_probe"));
+    }
+    Ok(entries)
+}
+
+/// What one Halo 4 object's passes read this frame (the object view's).
+#[derive(Debug, Clone, Default)]
+pub struct H4ObjectValues {
+    /// `vs_view_view_projection_matrix`: the GL preview's `view_projection`.
+    pub view_projection: [f32; 16],
+    /// `camera_to_world` (right, up, backward, eye in its columns).
+    pub camera_to_world: [f32; 16],
+    /// The pose, three rows a node; empty for the bind pose.
+    pub pose: Vec<[f32; 4]>,
+    /// The object's placement (4×3, column major); `None` at the origin.
+    pub transform: Option<[f32; 12]>,
+    /// The engine's globals by uniform name (`h4_frame_values`).
+    pub globals: HashMap<String, Gen3Value>,
+    pub change_colors: [[f32; 3]; 4],
+    /// How many change colours the object has (`H4Features::change_color_count`).
+    pub change_color_count: u8,
+    pub time: f32,
+    pub owner: u8,
+    pub functions: Option<FunctionValues>,
+    /// The hologram rig's node (`h4_hologram_node`).
+    pub hologram_node: [[f32; 4]; 3],
+}
+
+/// A level's answers to what a Halo 4 material draw reads beyond the
+/// material: the engine's globals for the draw's instance (its lightmap
+/// constants, its probe, the sun, the exposure) and the textures that are
+/// the level's (lightmaps, the shadow mask), by uniform name.
+pub trait H4LevelGlobals: Send + Sync {
+    fn global(&self, name: &str, view: &View, instance: Option<&Instance>) -> Option<Gen3Value>;
+
+    fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        let _ = (name, instance);
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EntryPass {
+    entry: EntryName,
+    vertex: VertexKind,
+    /// The submit draw whose functions and blend constant it reads.
+    draw: H4Draw,
+    pass: PassRef,
+    interface: Arc<WgpuInterface>,
+}
+
+/// A Halo 4 material drawn by the wgpu renderer, with the GL preview's
+/// resolved material (bake, maps, per-draw functions).
+pub struct H4Material {
+    gen3: Arc<Gen3Material>,
+    passes: Vec<EntryPass>,
+    stages: Vec<ShaderStage>,
+    object: Mutex<Option<Arc<H4ObjectValues>>>,
+    level: Mutex<Option<Arc<dyn H4LevelGlobals>>>,
+    /// Each part's node map, by (mesh, part) (R-B's `NodeMaps`).
+    node_maps: Mutex<Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>>,
+    entries: Vec<(EntryName, String)>,
+}
+
+impl std::fmt::Debug for H4Material {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("H4Material").field("entries", &self.entries).field("blend", &self.gen3.blend).finish()
+    }
+}
+
+/// The submit draw an entry reads (`H4PassHooks::draw_values`).
+fn submit_draw(entry: EntryName) -> H4Draw {
+    if entry == ALBEDO {
+        H4Draw::Albedo
+    } else if entry == FRINGE {
+        H4Draw::Fringe
+    } else {
+        H4Draw::Lit
+    }
+}
+
+/// The scene's vertex kind a Halo 4 vertex type answers.
+fn vertex_kind(vertex: H4Vertex) -> VertexKind {
+    match vertex {
+        H4Vertex::World => VertexKind::World,
+        H4Vertex::Rigid => VertexKind::Rigid,
+        H4Vertex::Skinned => VertexKind::Skinned,
+    }
+}
+
+impl H4Material {
+    /// The object view's material: `shader` (the `material_shader` path the
+    /// material names) with `gen3`, the GL preview's resolve of it, its
+    /// entries ([`h4_entries`]) on the skinned vertex, patched for `depth`.
+    pub fn object(shaders: &mut H4Shaders, shader: &str, gen3: Arc<Gen3Material>, depth: DepthConvention, two_sided: bool) -> Result<Self, String> {
+        let wanted = h4_entries(&gen3, &mut |technique| shaders.has_technique(shader, technique))?;
+        Self::with_entries(shaders, shader, gen3, &wanted, &[H4Vertex::Skinned], depth, two_sided)
+    }
+
+    /// A level's material: `wanted` entries (the structure entry choice) on
+    /// each of `vertices` (world for clusters, rigid for instances), on
+    /// [`h4_level_layout`].
+    pub fn with_entries(
+        shaders: &mut H4Shaders,
+        shader: &str,
+        gen3: Arc<Gen3Material>,
+        wanted: &[(EntryName, &'static str)],
+        vertices: &[H4Vertex],
+        depth: DepthConvention,
+        two_sided: bool,
+    ) -> Result<Self, String> {
+        let mut groups = sampler_groups(&gen3);
+        let base = groups.iter().map(|(_, id)| id + 1).max().unwrap_or(0);
+        groups.extend(engine_sampler_groups(base));
+        let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        let (mut passes, mut stages, mut entries) = (Vec::new(), Vec::new(), Vec::new());
+        for &vertex in vertices {
+            let (layout, fed) = if vertex == H4Vertex::Skinned { (h4_skinned_layout(), SKINNED_SEMANTICS) } else { (h4_level_layout(), LEVEL_SEMANTICS) };
+            for &(entry, technique) in wanted {
+                let translated = shaders.technique_pass(shader, technique, vertex, layout.id(), &states)?;
+                let interface = translated.interface.clone().ok_or_else(|| format!("{technique}: a pass without an interface"))?;
+                attributes_fed(&interface, fed).map_err(|why| format!("{shader} {technique}: {why}"))?;
+                let mut stage_of = |id, kind: Stage| -> Result<ShaderId, String> {
+                    let kept = shaders.stage(id).ok_or_else(|| format!("{technique}: a stage the translator did not keep"))?;
+                    let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{shader} {technique}: {why}"))?;
+                    let text = if kind == Stage::Pixel { text.replace(SHADOW_MASK_FETCH, SHADOW_MASK_CLAMPED) } else { text };
+                    let stage = ShaderStage { label: "halo4 material", source: StageSource::Glsl { source: Arc::from(text), fragment: kind == Stage::Pixel }, entry: "main".to_owned() };
+                    let id = stage.id();
+                    if !stages.iter().any(|known: &ShaderStage| known.id() == id) {
+                        stages.push(stage);
+                    }
+                    Ok(id)
+                };
+                let vertex_id = stage_of(translated.vertex, Stage::Vertex)?;
+                let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
+                let blend = if entry == FRINGE { Gen3Blend::AlphaBlend } else { gen3.blend };
+                let state = pass_state(if entry == ALBEDO { ALBEDO } else { LIT }, blend, two_sided);
+                let pass = PassRef { vertex: vertex_id, fragment, layout: layout.id(), interface: Some(interface.clone()), state };
+                passes.push(EntryPass { entry, vertex: vertex_kind(vertex), draw: submit_draw(entry), pass, interface });
+                if !entries.iter().any(|(known, _): &(EntryName, String)| *known == entry) {
+                    entries.push((entry, technique.to_owned()));
+                }
+            }
+        }
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), level: Mutex::new(None), node_maps: Mutex::new(None), entries })
+    }
+
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for stage in &self.stages {
+            cache.register(stage.clone());
+        }
+    }
+
+    /// Whether its lit parts draw among the transparents.
+    pub fn blended(&self) -> bool {
+        self.gen3.blend != Gen3Blend::Opaque
+    }
+
+    pub fn entries(&self) -> &[(EntryName, String)] {
+        &self.entries
+    }
+
+    /// Every uniform its passes read, by name.
+    pub fn uniform_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .passes
+            .iter()
+            .filter_map(|pass| pass.interface.block.as_ref())
+            .flat_map(|block| block.members.iter().map(|member| member.name.as_str()))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The node slots its passes' `vs_model_skinning_matrices` hold, if any
+    /// reads them (`float4 [70][3]`: the last is the spare).
+    pub fn node_slots(&self) -> Option<usize> {
+        self.passes
+            .iter()
+            .filter_map(|pass| pass.interface.block.as_ref())
+            .flat_map(|block| block.members.iter())
+            .find(|member| member.name == "vs_model_skinning_matrices")
+            .map(|member| member.count as usize / 3)
+    }
+
+    /// The object view's values for this frame: every draw takes them.
+    pub fn set_object(&self, values: H4ObjectValues) {
+        *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
+    }
+
+    /// A level's globals and textures, which its draws read with no object
+    /// values set.
+    pub fn set_level(&self, level: Arc<dyn H4LevelGlobals>) {
+        *self.level.lock().unwrap_or_else(PoisonError::into_inner) = Some(level);
+    }
+
+    /// The parts' node maps (R-B's `split_by_node_maps`); `None` where every
+    /// part names the model's nodes directly.
+    pub fn set_node_maps(&self, maps: Option<Arc<crate::app::model_preview::next::games::reach::materials::NodeMaps>>) {
+        *self.node_maps.lock().unwrap_or_else(PoisonError::into_inner) = maps;
+    }
+
+    /// What one draw reads: the object view's values if set, else the
+    /// level's from the draw's view and instance (white change colours, no
+    /// functions, the bind pose: a level object's own are not yet carried).
+    fn draw_values(&self, draw: &DrawContext<'_>) -> Arc<H4ObjectValues> {
+        if let Some(object) = self.object.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return object;
+        }
+        let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        let view = draw.view;
+        let vp = view.view_projection();
+        let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
+        let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
+        let (_, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
+        let globals = match &level {
+            Some(level) => self.uniform_names().into_iter().filter_map(|name| level.global(name, view, instance).map(|value| (name.to_owned(), value))).collect(),
+            None => HashMap::new(),
+        };
+        Arc::new(H4ObjectValues {
+            view_projection,
+            camera_to_world,
+            pose: Vec::new(),
+            transform: instance.map(|instance| instance.transform),
+            globals,
+            change_colors: [[1.0; 3]; 4],
+            change_color_count: 0,
+            time: draw.scene.constants.view.time,
+            owner: 0,
+            functions: None,
+            hologram_node: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        })
+    }
+
+    /// The draw's own values (`H4PassHooks::draw_values`): the submit's
+    /// functions and blend constant for `draw`, and the object's change
+    /// colours as `ps_material_object_parameters`.
+    fn submit_values(&self, draw: H4Draw, values: &H4ObjectValues) -> Gen3Values {
+        let Some(submit) = self.gen3.h4() else { return Gen3Values::new() };
+        let object = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
+        let mut drawn = submit.draw_values(draw, &object, values.hologram_node);
+        let count = if values.owner == 0 { values.change_color_count } else { 0 };
+        drawn.insert("ps_material_object_parameters".to_owned(), Gen3Value::FloatArray(object_parameters(values.change_colors, count)));
+        drawn
+    }
+
+    /// `block` as this material fills it for `values` (see the module doc).
+    fn block_bytes(&self, block: &UniformBlock, draw: H4Draw, values: &H4ObjectValues, map: Option<&[usize]>) -> Vec<u8> {
+        let mut bytes = vec![0u8; block.size as usize];
+        let drawn = self.submit_values(draw, values);
+        for member in &block.members {
+            match member.name.as_str() {
+                "vs_view_view_projection_matrix" => write_member(&mut bytes, member, &MemberValue::Matrix(values.view_projection)),
+                "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => write_member(&mut bytes, member, &MemberValue::Matrix(values.camera_to_world)),
+                "ps_worldspace_normal_axis" => write_mat3(&mut bytes, member, &normal_axis(&values.camera_to_world)),
+                "vs_model_skinning_matrices" => {
+                    let local;
+                    let pose = match map {
+                        Some(map) => {
+                            local = crate::app::model_preview::next::games::reach::materials::mapped_pose(&values.pose, map);
+                            &local
+                        }
+                        None => &values.pose,
+                    };
+                    let rows = node_rows(member.count as usize, pose, values.transform.as_ref());
+                    write_member(&mut bytes, member, &MemberValue::Value(Gen3Value::FloatArray(rows)));
+                }
+                name => {
+                    let value = values.globals.get(name).or_else(|| drawn.get(name)).or_else(|| self.gen3.values.get(name));
+                    if let Some(value) = value {
+                        write_member(&mut bytes, member, &MemberValue::Value(value.clone()));
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
+    /// `interface`'s textures in binding order, each with the sampler of the
+    /// slot its position names (B-5's rule); the level's own maps first.
+    fn pass_textures(&self, interface: &WgpuInterface, values: &H4ObjectValues, level: Option<&dyn H4LevelGlobals>, instance: Option<&Instance>) -> Vec<MaterialTexture> {
+        let mut bindings: Vec<_> = interface.textures.iter().collect();
+        bindings.sort_by_key(|binding| binding.binding);
+        let object = DrawnObject { values: values.functions.as_ref(), time: values.time, owner: values.owner };
+        let resolved: Vec<(BoundTexture, u32)> = bindings
+            .iter()
+            .map(|binding| {
+                let bound = match level.and_then(|level| level.texture(&binding.name, instance)) {
+                    Some(texture) => (texture.key, texture.source, texture.sampler),
+                    None => {
+                        let frame = self.gen3.h4().and_then(|submit| submit.frame(&binding.name, &object));
+                        bound_texture(&self.gen3, &binding.name, binding.kind, frame)
+                    }
+                };
+                (bound, binding.sampler_slot)
+            })
+            .collect();
+        resolved
+            .iter()
+            .enumerate()
+            .map(|(position, ((key, source, own), _))| {
+                let slot_state = resolved.iter().find(|(_, slot)| *slot as usize == position).map_or(*own, |((_, _, state), _)| *state);
+                MaterialTexture { key: key.clone(), sampler: slot_state, source: source.clone() }
+            })
+            .collect()
+    }
+
+    fn entry_pass(&self, entry: EntryName, vertex: Option<VertexKind>) -> Option<&EntryPass> {
+        let exact = vertex.and_then(|vertex| self.passes.iter().find(|pass| pass.entry == entry && pass.vertex == vertex));
+        exact.or_else(|| self.passes.iter().find(|pass| pass.entry == entry))
+    }
+
+    /// The pass a draw drew with: by its vertex stage, the entry's first
+    /// otherwise.
+    fn drawn_pass(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<&EntryPass> {
+        self.passes.iter().find(|pass| pass.entry == entry && pass.pass.vertex == draw.pass.vertex).or_else(|| self.entry_pass(entry, None))
+    }
+}
+
+/// `ps_worldspace_normal_axis` (`h4_normal_axis`): `camera_to_world`'s three
+/// axes, column after column as GL takes a `mat3`.
+pub fn normal_axis(camera_to_world: &[f32; 16]) -> [f32; 9] {
+    let c = camera_to_world;
+    [c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10]]
+}
+
+/// A `mat3` member, columns 16 bytes apart (std140), from GL's nine floats.
+pub fn write_mat3(bytes: &mut [u8], member: &UniformMember, columns: &[f32; 9]) {
+    if member.ty != ValueType::Mat3 {
+        return;
+    }
+    for column in 0..3 {
+        for row in 0..3 {
+            let at = member.offset as usize + column * 16 + row * 4;
+            if let Some(slot) = bytes.get_mut(at..at + 4) {
+                slot.copy_from_slice(&columns[column * 3 + row].to_le_bytes());
+            }
+        }
+    }
+}
+
+/// The texture binding `name` of `kind` reads, the GL preview's way
+/// (`draw_pass`'s texture loop): a 2D-array binding the material has no map
+/// for reads the black array (`TextureKind::FlatArray => black_array`), a map
+/// whose image is of another kind than the binding reads that kind's
+/// fallback, and anything else is B-5's `material_texture`.
+fn bound_texture(gen3: &Gen3Material, name: &str, kind: InterfaceTextureKind, frame: Option<usize>) -> BoundTexture {
+    let image_kind = gen3.textures.iter().find(|texture| texture.uniform == name).map(|texture| match &*texture.image {
+        Image::Flat(_) => InterfaceTextureKind::D2,
+        Image::Cube { .. } => InterfaceTextureKind::Cube,
+        Image::Volume { .. } => InterfaceTextureKind::D3,
+    });
+    let fallback = kind == InterfaceTextureKind::D2Array || image_kind.is_some_and(|image| image != kind);
+    material_texture(gen3, if fallback { "" } else { name }, kind, frame)
+}
+
+impl MaterialPasses for H4Material {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        self.entry_pass(entry, Some(vertex)).map(|pass| pass.pass.clone())
+    }
+
+    /// Never: every draw's block holds its own instance's nodes and light.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        let Some(pass) = self.drawn_pass(entry, draw) else { return Vec::new() };
+        let level = self.level.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let instance = draw.scene.instances.get(draw.instance as usize);
+        self.pass_textures(&pass.interface, &self.draw_values(draw), level.as_deref(), instance)
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        let Some(pass) = self.drawn_pass(entry, draw) else { return Vec::new() };
+        let Some(block) = pass.interface.block.as_ref() else { return Vec::new() };
+        let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
+        self.block_bytes(block, pass.draw, &self.draw_values(draw), map.map(|map| &map[..]))
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        self.stages.iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        SortLayer(self.gen3.sort_layer as u8)
+    }
+}
+
+/// What a level draw's instance is lit by, for [`H4LevelGlobals`]
+/// implementations: the BSP of a lightmapped instance.
+pub fn lit_bsp(instance: Option<&Instance>) -> Option<u8> {
+    match instance.map(|instance| instance.lighting) {
+        Some(InstanceLighting::PerPixel { bsp } | InstanceLighting::PerVertex { bsp, .. }) => Some(bsp),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A binormal on `N × T`'s side keeps +1, a mirrored one −1: the GL
+    /// patch's sign.
+    #[test]
+    fn the_tangent_w_is_the_gl_patch_sign() {
+        let (n, t) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        assert_eq!(tangent_sign(n, t, [0.0, 1.0, 0.0]), 1.0);
+        assert_eq!(tangent_sign(n, t, [0.0, -1.0, 0.0]), -1.0);
+    }
+
+    /// The layouts' attributes fill their strides exactly, and a pass reading
+    /// what a layout lacks (the skinned one's indices from the level one, an
+    /// integer stream) is refused.
+    #[test]
+    fn the_halo4_layouts_feed_what_their_vertices_read() {
+        for layout in [h4_skinned_layout(), h4_level_layout()] {
+            let sum: u32 = layout.attributes.iter().map(|a| a.format.size()).sum();
+            assert_eq!(sum, layout.stride);
+        }
+        assert_ne!(h4_skinned_layout().id(), h4_level_layout().id());
+        let attribute = |semantic: &str, ty| crate::core::shader_interface::Attribute { semantic: semantic.to_owned(), location: 0, ty };
+        let skinned = WgpuInterface { attributes: vec![attribute("POSITION0", ValueType::Vec4), attribute("BLENDINDICES0", ValueType::Vec4)], ..Default::default() };
+        assert!(attributes_fed(&skinned, SKINNED_SEMANTICS).is_ok());
+        assert!(attributes_fed(&skinned, LEVEL_SEMANTICS).is_err(), "the level vertex has no node indices");
+        let lightmapped = WgpuInterface { attributes: vec![attribute("TEXCOORD1", ValueType::Vec2)], ..Default::default() };
+        assert!(attributes_fed(&lightmapped, LEVEL_SEMANTICS).is_ok());
+        assert!(attributes_fed(&lightmapped, SKINNED_SEMANTICS).is_err());
+        let integer = WgpuInterface { attributes: vec![attribute("BLENDINDICES0", ValueType::UVec4)], ..Default::default() };
+        assert!(attributes_fed(&integer, SKINNED_SEMANTICS).is_err());
+    }
+
+    /// The normal axis is `camera_to_world`'s first three columns' first
+    /// three rows, written column by column 16 bytes apart; a member of
+    /// another type is left alone.
+    #[test]
+    fn the_normal_axis_writes_as_a_std140_mat3() {
+        let c2w: [f32; 16] = std::array::from_fn(|i| i as f32 + 1.0);
+        let axis = normal_axis(&c2w);
+        assert_eq!(axis, [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 9.0, 10.0, 11.0]);
+        let member = UniformMember { name: "ps_worldspace_normal_axis".to_owned(), ty: ValueType::Mat3, offset: 16, stride: 0, count: 1 };
+        let mut bytes = vec![0u8; 64];
+        write_mat3(&mut bytes, &member, &axis);
+        let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((float(16), float(24), float(28)), (1.0, 3.0, 0.0), "column 0, its pad untouched");
+        assert_eq!((float(32), float(48), float(56)), (5.0, 9.0, 11.0));
+        let mut other = vec![0u8; 64];
+        write_mat3(&mut other, &UniformMember { ty: ValueType::Mat4, ..member }, &axis);
+        assert!(other.iter().all(|byte| *byte == 0));
+    }
+
+    /// The shadow mask's read is patched as the GL preview patches it.
+    #[test]
+    fn the_shadow_mask_read_stays_inside_its_texture() {
+        let text = format!("x = {SHADOW_MASK_FETCH};");
+        let patched = text.replace(SHADOW_MASK_FETCH, SHADOW_MASK_CLAMPED);
+        assert!(patched.contains("textureSize(l_shadowMask, 0) - 1"));
+        assert_ne!(patched, text);
+    }
+
+    /// Entries per kind: the albedo's by draw, the fringe's under its own.
+    #[test]
+    fn each_entry_reads_its_own_submit_draw() {
+        assert_eq!(submit_draw(ALBEDO), H4Draw::Albedo);
+        assert_eq!(submit_draw(LIT), H4Draw::Lit);
+        assert_eq!(submit_draw(FRINGE), H4Draw::Fringe);
+    }
+}

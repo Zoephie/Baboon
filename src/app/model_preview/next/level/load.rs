@@ -148,6 +148,28 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
         timings.step("scene build and dressing");
         let OdstLevelAssembly { assembly, vision_mode, visr_classes } = odst;
         (Some(assembly), scene, Some(OdstLoaded { vision_mode, visr_classes, script_placed, warnings }))
+    } else if level.scenario.game == GameId::HaloReach {
+        let assembly = blam_sim::scenario::scenario_level_assembly_reach::reach_level_assembly(&level, &mut provider);
+        timings.step("reach level assembly (engine)");
+        let scene = super::reach_compose::build_reach_level_scene(&level, &source, &assembly);
+        timings.step("scene build and dressing");
+        (None, scene, None)
+    } else if level.scenario.game == GameId::Halo4 {
+        let scene = super::halo4_compose::build_halo4_level_scene(&level, &source);
+        timings.step("scene build and dressing");
+        (None, scene, None)
+    } else if level.scenario.game == GameId::Halo2 {
+        let assembly = blam_sim::scenario::scenario_level_assembly_halo2::halo2_level_assembly(&level, &mut provider);
+        timings.step("halo2 level assembly (engine)");
+        let scene = super::halo2_compose::build_halo2_level_scene(&level, &source, &assembly);
+        timings.step("scene build and dressing");
+        (None, scene, None)
+    } else if level.scenario.game == GameId::HaloCe {
+        let assembly = blam_sim::scenario::scenario_level_assembly_halo1::halo1_level_assembly(&level, &mut provider);
+        timings.step("halo1 level assembly (engine)");
+        let scene = super::ce_compose::build_halo1_level_scene(&level, &source, assembly);
+        timings.step("scene build and dressing");
+        (None, scene, None)
     } else {
         let assembly = (level.scenario.game == GameId::Halo3)
             .then(|| halo3_level_assembly_with(&level, &mut provider, &AssemblyOptions::default()));
@@ -161,6 +183,18 @@ pub fn load_level_with(request: LevelRequest, options: LevelOptions) -> LevelLoa
     // The dressing's own steps, inside "scene build and dressing".
     if let Some(halo3) = &scene.halo3 {
         steps.extend_from_slice(&halo3.timings);
+    }
+    if let Some(reach) = &scene.reach {
+        steps.extend_from_slice(&reach.timings);
+    }
+    if let Some(halo4) = &scene.halo4 {
+        steps.extend_from_slice(&halo4.timings);
+    }
+    if let Some(halo2) = &scene.halo2 {
+        steps.extend_from_slice(&halo2.timings);
+    }
+    if let Some(ce) = &scene.ce {
+        steps.extend_from_slice(&ce.timings);
     }
     Ok(Arc::new(LoadedLevel {
         id: NEXT_LEVEL_ID.fetch_add(1, Ordering::Relaxed),

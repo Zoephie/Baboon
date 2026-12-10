@@ -1,0 +1,612 @@
+//! Halo 2's level drawables on the wgpu renderer (package LV-2): the
+//! structure's and the level models' vertices, and one material per
+//! resolved level pass (`h2::shader::level_resolve`) whose values come from
+//! the level view, not from a GL preview frame.
+//!
+//! - **Vertices** ([`h2_level_layout`], [`H2_LEVEL_STRIDE`] bytes): the object
+//!   preview's skinned vertex (so every written-out dx9 stage reads it as the
+//!   object frame's passes do), then the world lightmap stages' three:
+//!   `secondary texcoord` (the lightmap UV, TEXCOORD1), the `incident
+//!   radiosity` direction (TEXCOORD2; its length is the "accuracy", 1-h2-level
+//!   §3.5) and a per-vertex bucket's colour (COLOR0). Every vertex is bound to
+//!   node 0 with weight 1: node 0 is the draw's placement.
+//! - **Placement**: the GL stages place a vertex through `skinned_pose`, so
+//!   each draw writes its placement as bone 0 (`u_animated` 1, `u_bones[0..3]`
+//!   the rows of the instance's `real_matrix4x3`, as the HLSL's
+//!   classification 1 reads its node matrix `c[50..52]`); a cluster's is the
+//!   identity (classification 0 reads world positions). A sky's is
+//!   `render_sky_build_matrices`' (M `0x6BC990`, 1-h2-level §4.3): scale
+//!   `render model scale`, yaw `global sky rotation`, translation the camera
+//!   × `movement scale`; it is pinned to the far plane (`*_sky` vertex
+//!   shaders) with culling off and no depth write.
+//! - **Values**, per draw: the view's eye and axes, the pass's texture rows,
+//!   tints and constants at the scene's clock, the decal bias, and the
+//!   lighting record. Structure draws with the NULL record
+//!   (`visibility_collection_submit_clusters` submits clusters with none,
+//!   2-h2-placed §2.7): every `LIGHTMAP object …` colour and vector black,
+//!   `env brightness` 1. An object draws with its own record
+//!   ([`object_extern_value`], 2-h2-placed §2.1).
+//! - **Textures**: what the object frame binds ([`pass_textures`]), and the
+//!   `LIGHTMAP` extern bound per draw to the instance's lightmap page
+//!   (`cluster/instance render info[i].bitmap index` of the lightmap tag's
+//!   `bitmap group`, stored values, no palette: 1-h2-level §3.3–3.4), or
+//!   `rasterizer\default_2d` where it has none.
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use blam_sim::geometry::geometry_definitions::LevelMesh;
+use blam_sim::objects::object_lights_halo2::Halo2RenderLighting;
+use blam_sim::scenario::scenario_lightmap::PerVertexBlock;
+use blam_tags::bitmap::BitmapType;
+
+use super::materials::{h2_pass_state, pass_textures, write_member};
+use super::shaders::{DEPTH_BIAS_MEMBER, H2Stages, PIN_FAR_MEMBER, level_pass_stages};
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::dx9::passes::{DX9_REFLECTION_SCALE, Dx9Clock, Dx9DrawPass};
+use crate::app::model_preview::h2::shader::level_resolve::H2LevelPass;
+use crate::app::model_preview::next::cache::shaders::ShaderStage;
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::pipeline::CullKey;
+use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
+use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
+use crate::app::model_preview::next::stages::executor::HEADER_BYTES;
+use crate::core::source::TagSource;
+
+/// Bytes of one [`h2_level_layout`] vertex: the skinned 88, then the
+/// lightmap UV (8), the incident radiosity (12) and the bucket colour (12).
+pub const H2_LEVEL_STRIDE: u32 = 120;
+
+/// The bitmap the `LIGHTMAP` extern binds where a part has no lightmap
+/// page (globals `rasterizer data` `default 2D`, 1-h2-level §3.3).
+pub const DEFAULT_LIGHTMAP: &str = "rasterizer\\default_2d";
+
+/// The level's vertex (see the module doc).
+pub fn h2_level_layout() -> VertexLayout {
+    let at = |semantic: &str| crate::core::hlsl::wgpu::attribute_location(semantic).expect("a semantic of the fixed table");
+    let attribute = |semantic: &str, format, offset| VertexAttribute { location: at(semantic), format, offset };
+    VertexLayout {
+        stride: H2_LEVEL_STRIDE,
+        attributes: vec![
+            attribute("POSITION0", VertexFormat::Float32x3, 0),
+            attribute("NORMAL0", VertexFormat::Float32x3, 12),
+            attribute("TEXCOORD0", VertexFormat::Float32x2, 24),
+            attribute("TANGENT0", VertexFormat::Float32x3, 32),
+            attribute("BINORMAL0", VertexFormat::Float32x3, 44),
+            attribute("BLENDINDICES0", VertexFormat::Float32x4, 56),
+            attribute("BLENDWEIGHT0", VertexFormat::Float32x4, 72),
+            attribute("TEXCOORD1", VertexFormat::Float32x2, 88),
+            attribute("TEXCOORD2", VertexFormat::Float32x3, 96),
+            attribute("COLOR0", VertexFormat::Float32x3, 108),
+        ],
+    }
+}
+
+/// One vertex's floats in [`h2_level_layout`] order.
+struct LevelVertexRecord {
+    position: [f32; 3],
+    normal: [f32; 3],
+    texcoord: [f32; 2],
+    tangent: [f32; 3],
+    binormal: [f32; 3],
+    lightmap: [f32; 2],
+    incident: [f32; 3],
+    color: [f32; 3],
+}
+
+impl LevelVertexRecord {
+    fn write(&self, bytes: &mut Vec<u8>) {
+        // Node 0, weight 1: placed by the draw's bone 0.
+        const NODES: [f32; 4] = [0.0; 4];
+        const WEIGHTS: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+        let floats = self
+            .position
+            .iter()
+            .chain(&self.normal)
+            .chain(&self.texcoord)
+            .chain(&self.tangent)
+            .chain(&self.binormal)
+            .chain(&NODES)
+            .chain(&WEIGHTS)
+            .chain(&self.lightmap)
+            .chain(&self.incident)
+            .chain(&self.color);
+        for value in floats {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+}
+
+/// Vertex `k` of a Halo 2 geometry bucket: its colour and its incident
+/// direction (six floats, each its `f32` bits split low word first:
+/// `structures_halo2`'s `PerVertexEncoding::Halo2Bucket`).
+pub fn bucket_vertex(block: &PerVertexBlock, k: usize) -> Option<([f32; 3], [f32; 3])> {
+    let stride = usize::from(block.stride);
+    let words = block.halves.get(k * stride..k * stride + 12)?;
+    let float = |i: usize| f32::from_bits(u32::from(words[2 * i]) | (u32::from(words[2 * i + 1]) << 16));
+    Some(([float(0), float(1), float(2)], [float(3), float(4), float(5)]))
+}
+
+/// `mesh`'s vertices as [`h2_level_layout`] records. With `bucket` (a
+/// per-vertex instance's geometry bucket and its first vertex, `instance
+/// bucket refs[i].section offsets[0]`) each vertex's colour, and its
+/// incident direction where the bucket has one, come from the bucket
+/// (1-h2-level §3.3); else the section's own incident direction.
+pub fn structure_vertex_bytes(mesh: &LevelMesh, bucket: Option<(&PerVertexBlock, usize)>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(mesh.vertices.len() * H2_LEVEL_STRIDE as usize);
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        let own = [v.color.i, v.color.j, v.color.k];
+        let (color, incident) = match bucket.and_then(|(block, first)| Some((block, bucket_vertex(block, first + i)?))) {
+            Some((block, (color, incident))) => (if block.has_color { color } else { [0.0; 3] }, if block.has_incident_direction { incident } else { own }),
+            None => ([0.0; 3], own),
+        };
+        LevelVertexRecord {
+            position: [v.position.x, v.position.y, v.position.z],
+            normal: [v.normal.i, v.normal.j, v.normal.k],
+            texcoord: [v.texcoord.x, v.texcoord.y],
+            tangent: [v.tangent.i, v.tangent.j, v.tangent.k],
+            binormal: [v.binormal.i, v.binormal.j, v.binormal.k],
+            lightmap: [v.lightmap_texcoord.x, v.lightmap_texcoord.y],
+            incident,
+            color,
+        }
+        .write(&mut bytes);
+    }
+    bytes
+}
+
+/// A level model's vertices (a sky's): the preview's vertex in its default
+/// pose, bound to node 0 (the draw's placement), no lightmap data.
+pub(crate) fn model_vertex_bytes(vertices: &[RenderModelPreviewVertex]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vertices.len() * H2_LEVEL_STRIDE as usize);
+    for v in vertices {
+        LevelVertexRecord {
+            position: v.position,
+            normal: v.normal,
+            texcoord: v.texcoord,
+            tangent: v.tangent,
+            binormal: v.binormal,
+            lightmap: [0.0; 2],
+            incident: [0.0; 3],
+            color: [0.0; 3],
+        }
+        .write(&mut bytes);
+    }
+    bytes
+}
+
+/// A scene transform (three scaled axes, then the position) as the three
+/// rows of its affine matrix: bone 0's `u_bones` rows.
+pub fn bone_rows(transform: &[f32; 12]) -> [[f32; 4]; 3] {
+    std::array::from_fn(|r| [transform[r], transform[3 + r], transform[6 + r], transform[9 + r]])
+}
+
+/// `render_sky_build_matrices` (see the module doc): scale, yaw about world
+/// up `[inferred: the up axis]`, translation the camera × `movement`.
+pub fn sky_transform(scale: f32, rotation: f32, movement: f32, camera: [f32; 3]) -> [f32; 12] {
+    let (sin, cos) = rotation.sin_cos();
+    [
+        cos * scale,
+        sin * scale,
+        0.0,
+        -sin * scale,
+        cos * scale,
+        0.0,
+        0.0,
+        0.0,
+        scale,
+        camera[0] * movement,
+        camera[1] * movement,
+        camera[2] * movement,
+    ]
+}
+
+/// The view's right, up and back (toward the viewer) axes in the world.
+pub fn view_axes(view: &View) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let f = view.forward;
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let normalize = |v: [f32; 3]| {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if length > 1e-6 { v.map(|c| c / length) } else { [0.0, -1.0, 0.0] }
+    };
+    let right = normalize(cross(f, [0.0, 0.0, 1.0]));
+    let up = cross(right, f);
+    (right, up, f.map(|c| -c))
+}
+
+/// An object lighting extern's value (2-h2-placed §2.1, `rasterizer_get_
+/// value_extern`) for `record`; `None` is the NULL record structure draws
+/// with: black colours and vectors, `env brightness` 1. The direct,
+/// indirect, specular and ambient scales are 1 and the shader's ambient bias
+/// 0 `[inferred: their globals were not read]`; `GLOBAL lightmap shadow
+/// darkening` is `M 0xEB9CAC` = 1. `None` for any other extern.
+pub fn object_extern_value(name: &str, record: Option<&Halo2RenderLighting>, specular_brightness: f32) -> Option<[f32; 4]> {
+    let clamp = |c: [f32; 3]| c.map(|v| v.clamp(0.0, 1.0));
+    let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+    let luminance = |c: [f32; 3]| (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]).clamp(0.0, 1.0);
+    if name == "GLOBAL lightmap shadow darkening" {
+        return Some([1.0; 4]);
+    }
+    let Some(r) = record else {
+        return match name {
+            "LIGHTMAP object env brightness" => Some([1.0; 4]),
+            _ if name.starts_with("LIGHTMAP object") => Some([0.0, 0.0, 0.0, 1.0]),
+            _ => None,
+        };
+    };
+    Some(match name {
+        "LIGHTMAP object direct vector" => rgb(r.primary_direction),
+        "LIGHTMAP object direct color" => rgb(r.primary_color),
+        "LIGHTMAP object indirect vector" => rgb(r.secondary_direction),
+        "LIGHTMAP object indirect color" => rgb(r.secondary_color),
+        "LIGHTMAP object specular color" => rgb(clamp(r.primary_color.map(|c| c * specular_brightness))),
+        "LIGHTMAP object specular color times one half" => rgb(clamp(r.primary_color.map(|c| c * specular_brightness * 0.5))),
+        "LIGHTMAP object ambient color" | "LIGHTMAP object ambient factor" => rgb(clamp(r.ambient)),
+        "LIGHTMAP object env brightness" => [luminance(std::array::from_fn(|i| r.ambient[i] + r.primary_color[i])); 4],
+        _ => return None,
+    })
+}
+
+/// A lightmap page: one image of the lightmap tag's bitmap group, as
+/// stored (no sRGB decode, as every Halo 2 combine reads stored values).
+pub struct H2LightmapSource {
+    pub source: TagSource,
+    pub path: String,
+    pub image: usize,
+}
+
+impl TextureSource for H2LightmapSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let tag = crate::app::export::load_referenced_tag_from_source(&self.source, &self.path, "bitmap", *b"bitm")
+            .map_err(|e| format!("{}: {e:#}", self.path))?;
+        let stored = blam_sim::bitmaps::bitmap_stored::stored_bitmap(&tag, self.image).map_err(|e| format!("{} image {}: {e}", self.path, self.image))?;
+        if !matches!(stored.kind, BitmapType::TwoDimensional) {
+            return Err(format!("{} image {}: not a 2D image", self.path, self.image));
+        }
+        Ok(OwnedTexture::Bitmap {
+            format: stored.format,
+            kind: TextureKind::D2,
+            width: stored.width,
+            height: stored.height,
+            mips: stored.mips.max(1),
+            srgb: false,
+            order: stored.order,
+            bytes: stored.bytes,
+        })
+    }
+}
+
+/// Image `image` of the bitmap `path` as the `LIGHTMAP` extern's texture:
+/// bilinear and clamped `[inferred: the address mode was not read]`.
+pub fn lightmap_texture(source: &TagSource, path: &str, image: usize) -> MaterialTexture {
+    let sampler = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+    MaterialTexture {
+        key: TextureKey::new(&format!("<halo2 lightmap {path}>"), image as u32),
+        sampler,
+        source: Arc::new(H2LightmapSource { source: source.clone(), path: path.to_owned(), image }),
+    }
+}
+
+/// Where a level material's draws are placed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum H2Placement {
+    /// By its instance's transform (structure, objects).
+    Instance,
+    /// A sky (module doc).
+    Sky { scale: f32, rotation: f32, movement: f32 },
+}
+
+/// What one scene instance's draws read beyond their material.
+#[derive(Clone, Default)]
+pub struct H2InstanceData {
+    /// The `LIGHTMAP` extern's page.
+    pub lightmap: Option<MaterialTexture>,
+    /// An object's lighting record; `None` is structure's NULL record.
+    pub lighting: Option<Halo2RenderLighting>,
+}
+
+/// Every instance's data, set once the scene is built.
+pub type H2Instances = Arc<OnceLock<HashMap<u32, H2InstanceData>>>;
+
+/// One resolved level pass as a material (module doc).
+pub struct H2LevelPassMaterial {
+    entry: EntryName,
+    pass: Dx9DrawPass,
+    stages: H2Stages,
+    pass_ref: PassRef,
+    textures: Vec<MaterialTexture>,
+    /// Where in [`Self::textures`] the `LIGHTMAP` extern binds.
+    lightmap_place: Option<usize>,
+    blend_constant: Option<[f64; 4]>,
+    object_externs: Vec<(u32, usize, String)>,
+    specular_brightness: f32,
+    placement: H2Placement,
+    /// The object function outputs the pass's animations read: a sky's
+    /// shader functions are forced to 1 at draw (1-h2-level §4.1); none
+    /// elsewhere.
+    outputs: [f32; 4],
+    instances: H2Instances,
+    default_lightmap: MaterialTexture,
+}
+
+impl H2LevelPassMaterial {
+    /// `level_pass` drawn for `entry` at `placement`, or why it cannot draw.
+    pub(in crate::app::model_preview) fn new(
+        level_pass: &H2LevelPass,
+        entry: EntryName,
+        specular_brightness: f32,
+        placement: H2Placement,
+        instances: H2Instances,
+        default_lightmap: MaterialTexture,
+    ) -> Result<Self, String> {
+        let pass = &level_pass.pass;
+        let stages = level_pass_stages(pass)?;
+        let (mut state, blend_constant) = h2_pass_state(pass, false);
+        let sky = matches!(placement, H2Placement::Sky { .. });
+        if sky {
+            // `render_sky`: cull none, depth write off.
+            state.cull = CullKey::NONE;
+            state.depth_write = false;
+        }
+        let pass_ref = PassRef {
+            vertex: stages.vertex.id(),
+            fragment: Some(stages.fragment.id()),
+            layout: h2_level_layout().id(),
+            interface: Some(stages.interface.clone()),
+            state,
+        };
+        let textures = pass_textures(pass, &stages.interface);
+        let lightmap_place = level_pass.lightmap_slot.and_then(|slot| {
+            let name = format!("s{slot}");
+            stages.interface.textures.iter().position(|binding| binding.name == name)
+        });
+        Ok(Self {
+            entry,
+            pass: pass.clone(),
+            stages,
+            pass_ref,
+            textures,
+            lightmap_place,
+            blend_constant,
+            object_externs: level_pass.object_externs.clone(),
+            specular_brightness,
+            placement,
+            outputs: if sky { [1.0; 4] } else { [0.0; 4] },
+            instances,
+            default_lightmap,
+        })
+    }
+
+    pub fn entry(&self) -> EntryName {
+        self.entry
+    }
+
+    /// Whether its pass binds the `LIGHTMAP` extern.
+    pub fn binds_lightmap(&self) -> bool {
+        self.lightmap_place.is_some()
+    }
+
+    fn data(&self, instance: u32) -> Option<&H2InstanceData> {
+        self.instances.get().and_then(|all| all.get(&instance))
+    }
+
+    /// The draw's placement (module doc).
+    pub fn placement_of(&self, draw: &DrawContext<'_>) -> [f32; 12] {
+        match self.placement {
+            H2Placement::Instance => draw.scene.instances.get(draw.instance as usize).map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |i| i.transform),
+            H2Placement::Sky { scale, rotation, movement } => sky_transform(scale, rotation, movement, draw.view.position),
+        }
+    }
+
+    /// The block past the header for one draw (module doc).
+    pub fn block_for(&self, view: &View, transform: &[f32; 12], time: f32, data: Option<&H2InstanceData>) -> Vec<u8> {
+        let Some(block) = self.stages.interface.block.as_ref() else { return Vec::new() };
+        let clock = Dx9Clock { time, values: None };
+        let lighting = data.and_then(|d| d.lighting.as_ref());
+        let rows = self.pass.texture_rows_at(clock, &self.outputs);
+        let (facing, glancing) = self.pass.tints_at(clock);
+        let (right, up, back) = view_axes(view);
+        let bones = bone_rows(transform);
+        // An object's lightmap stage lights by its record's vectors; the
+        // NULL record keeps the pass's own (its colours are black).
+        let (direct, indirect) = match lighting {
+            Some(record) if self.pass.stage.is_lightmap() => (record.primary_direction, record.secondary_direction),
+            _ => (self.pass.light_direct, self.pass.light_indirect),
+        };
+        let mut constants: HashMap<u32, [f32; 4]> = HashMap::with_capacity(self.pass.constants.len());
+        for (register, value) in &self.pass.constants {
+            let mut value = *value;
+            self.pass.animate_constant(*register, &mut value, clock);
+            for (changed, component, name) in &self.object_externs {
+                if changed == register
+                    && let Some(filled) = object_extern_value(name, lighting, self.specular_brightness)
+                {
+                    value[*component] = filled[*component];
+                }
+            }
+            constants.insert(*register, value);
+        }
+        let pin = if matches!(self.placement, H2Placement::Sky { .. }) { 1.0 } else { 0.0 };
+        let value = |name: &str| -> Option<Vec<f32>> {
+            Some(match name {
+                "u_animated" => vec![1.0],
+                "u_bones" => bones.as_flattened().to_vec(),
+                "u_eye" => view.position.to_vec(),
+                "u_view_size" => vec![view.size[0] as f32, view.size[1] as f32],
+                "u_view_right" => right.to_vec(),
+                "u_view_up" => up.to_vec(),
+                "u_view_back" => back.to_vec(),
+                "u_texture_rows" => rows.as_flattened().to_vec(),
+                "u_tint_facing" => facing.to_vec(),
+                "u_tint_glancing" => glancing.to_vec(),
+                "u_reflection_scale" => vec![DX9_REFLECTION_SCALE],
+                "u_light_direct" => direct.to_vec(),
+                "u_light_indirect" => indirect.to_vec(),
+                "zwriteout" => vec![1.0; 4],
+                _ if name == DEPTH_BIAS_MEMBER => vec![self.pass.depth_bias],
+                _ if name == PIN_FAR_MEMBER => vec![pin],
+                _ => {
+                    let register = name.strip_prefix('c')?.parse::<u32>().ok()?;
+                    constants.get(&register)?.to_vec()
+                }
+            })
+        };
+        let mut bytes = vec![0u8; (block.size as usize).saturating_sub(HEADER_BYTES)];
+        for member in &block.members {
+            if let Some(found) = value(&member.name) {
+                write_member(&mut bytes, member, &found);
+            }
+        }
+        bytes
+    }
+}
+
+impl MaterialPasses for H2LevelPassMaterial {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == self.entry).then(|| self.pass_ref.clone())
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == self.entry { self.textures.clone() } else { Vec::new() }
+    }
+
+    /// Every draw carries its own placement and lightmap.
+    fn merges_instances(&self, entry: EntryName) -> bool {
+        let _ = entry;
+        false
+    }
+
+    fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
+        if entry != self.entry {
+            return Vec::new();
+        }
+        let mut textures = self.textures.clone();
+        if let Some(slot) = self.lightmap_place.and_then(|at| textures.get_mut(at)) {
+            *slot = self.data(draw.instance).and_then(|d| d.lightmap.clone()).unwrap_or_else(|| self.default_lightmap.clone());
+        }
+        textures
+    }
+
+    fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
+        if entry != self.entry {
+            return Vec::new();
+        }
+        let transform = self.placement_of(draw);
+        self.block_for(draw.view, &transform, draw.scene.constants.view.time, self.data(draw.instance))
+    }
+
+    fn uniforms(&self, entry: EntryName) -> Vec<u8> {
+        let _ = entry;
+        Vec::new()
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.stages.vertex, &self.stages.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+
+    fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
+        if entry == self.entry { self.blend_constant } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blam_sim::geometry::geometry_definitions::LevelVertex;
+    use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
+
+    fn float(bytes: &[u8], at: usize) -> f32 {
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// The layout's offsets are the records' and the stride is what the
+    /// records take; every location is its semantic's and below 16 (WebGPU's
+    /// default attribute limit).
+    #[test]
+    fn records_follow_the_level_layout() {
+        let layout = h2_level_layout();
+        assert_eq!(layout.attributes.last().map(|a| a.offset + 12), Some(H2_LEVEL_STRIDE));
+        assert!(layout.attributes.iter().all(|a| a.location < 16));
+        let mesh = LevelMesh {
+            vertices: vec![LevelVertex {
+                position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 },
+                lightmap_texcoord: RealPoint2d { x: 0.25, y: 0.75 },
+                color: RealVector3d { i: 0.0, j: 0.6, k: 0.8 },
+                ..LevelVertex::default()
+            }],
+            ..LevelMesh::default()
+        };
+        let bytes = structure_vertex_bytes(&mesh, None);
+        assert_eq!(bytes.len(), H2_LEVEL_STRIDE as usize);
+        assert_eq!((float(&bytes, 0), float(&bytes, 8)), (1.0, 3.0));
+        assert_eq!((float(&bytes, 56), float(&bytes, 72), float(&bytes, 76)), (0.0, 1.0, 0.0), "node 0, weight 1");
+        assert_eq!((float(&bytes, 88), float(&bytes, 92)), (0.25, 0.75), "the lightmap UV at TEXCOORD1");
+        assert_eq!((float(&bytes, 100), float(&bytes, 104)), (0.6, 0.8), "the incident direction at TEXCOORD2");
+        assert_eq!(float(&bytes, 108), 0.0, "no bucket, no colour");
+    }
+
+    /// A bucket's words decode low word first, its colour and direction
+    /// replace the section's; past its end the section's stand (the
+    /// control).
+    #[test]
+    fn bucket_vertices_decode_and_replace_the_sections() {
+        let floats = [0.5f32, 0.25, 0.125, 0.0, 0.0, 1.0];
+        let halves: Vec<u16> = floats.iter().flat_map(|f| [f.to_bits() as u16, (f.to_bits() >> 16) as u16]).collect();
+        let block = PerVertexBlock { halves, stride: 12, has_color: true, has_incident_direction: true, ..PerVertexBlock::default() };
+        assert_eq!(bucket_vertex(&block, 0), Some(([0.5, 0.25, 0.125], [0.0, 0.0, 1.0])));
+        assert_eq!(bucket_vertex(&block, 1), None);
+        let mesh = LevelMesh { vertices: vec![LevelVertex { color: RealVector3d { i: 1.0, j: 0.0, k: 0.0 }, ..LevelVertex::default() }], ..LevelMesh::default() };
+        let bytes = structure_vertex_bytes(&mesh, Some((&block, 0)));
+        assert_eq!((float(&bytes, 96), float(&bytes, 104), float(&bytes, 108)), (0.0, 1.0, 0.5));
+        let past = structure_vertex_bytes(&mesh, Some((&block, 1)));
+        assert_eq!((float(&past, 96), float(&past, 108)), (1.0, 0.0));
+    }
+
+    /// Bone 0's rows place a point as the instance's transform does; the
+    /// sky follows the camera at movement 1 and stays put at 0.
+    #[test]
+    fn placements_are_bone_rows() {
+        use crate::app::model_preview::next::scene::bounds::transform_point;
+        let t = [0.0, 2.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 10.0, 0.0, 3.0];
+        let rows = bone_rows(&t);
+        let p = [1.0, 1.0, 1.0];
+        let by_rows: [f32; 3] = std::array::from_fn(|r| rows[r][0] * p[0] + rows[r][1] * p[1] + rows[r][2] * p[2] + rows[r][3]);
+        assert_eq!(by_rows, transform_point(&t, p));
+        let camera = [100.0, -50.0, 7.0];
+        assert_eq!(&sky_transform(1.0, 0.0, 1.0, camera)[9..], &camera[..]);
+        assert_eq!(&sky_transform(1.0, 0.0, 0.0, camera)[9..], &[0.0; 3][..]);
+        let turned = sky_transform(2.0, std::f32::consts::FRAC_PI_2, 0.0, camera);
+        assert!((turned[1] - 2.0).abs() < 1e-6 && turned[0].abs() < 1e-6, "a quarter turn sends forward to +y");
+    }
+
+    /// The NULL record: black colours and vectors, `env brightness` 1. An
+    /// object's record fills them (the control: they differ); unknown
+    /// externs are not filled.
+    #[test]
+    fn object_externs_follow_the_record() {
+        assert_eq!(object_extern_value("LIGHTMAP object direct color", None, 1.0), Some([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(object_extern_value("LIGHTMAP object env brightness", None, 1.0), Some([1.0; 4]));
+        let record = Halo2RenderLighting::render_default();
+        assert_eq!(object_extern_value("LIGHTMAP object direct color", Some(&record), 1.0), Some([0.12, 0.12, 0.12, 1.0]));
+        let half = object_extern_value("LIGHTMAP object specular color times one half", Some(&record), 2.0).unwrap();
+        assert!((half[0] - 0.12).abs() < 1e-6);
+        let env = object_extern_value("LIGHTMAP object env brightness", Some(&record), 1.0).unwrap();
+        assert!((env[0] - 0.21).abs() < 1e-5, "{env:?}");
+        assert_eq!(object_extern_value("OBJECT change color primary", Some(&record), 1.0), None);
+    }
+
+    /// The back axis faces the viewer; right is forward × up.
+    #[test]
+    fn view_axes_face_the_viewer() {
+        use crate::app::model_preview::next::camera::FreeCamera;
+        let view = FreeCamera { yaw: 0.0, pitch: 0.0, ..FreeCamera::default() }.view([64, 64]);
+        let (right, up, back) = view_axes(&view);
+        let f = view.forward;
+        assert!((back[0] + f[0]).abs() < 1e-6);
+        assert!(right[1] < -0.99 && up[2] > 0.99, "{right:?} {up:?} for forward {f:?}");
+    }
+}

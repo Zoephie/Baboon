@@ -4,9 +4,13 @@
 //! picking, and a Halo 3 level's composed layers (`halo3_compose`). Owned by
 //! B-4 (stage 2), then B-6 and B-10.
 
+pub mod ce_compose;
 pub mod debug_frame;
+pub mod halo2_compose;
 pub mod halo3_compose;
+pub mod halo4_compose;
 pub mod load;
 pub mod picking;
 pub mod provider;
+pub mod reach_compose;
 pub mod scene_build;

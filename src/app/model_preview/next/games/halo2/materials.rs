@@ -329,7 +329,7 @@ pub fn pass_textures(pass: &Dx9DrawPass, interface: &WgpuInterface) -> Vec<Mater
 
 /// `values` written at `member`'s place in `bytes` (the block past the
 /// header): a value's components, or an array's elements on its stride.
-fn write_member(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
+pub(super) fn write_member(bytes: &mut [u8], member: &UniformMember, values: &[f32]) {
     let Some(base) = (member.offset as usize).checked_sub(HEADER_BYTES) else { return };
     let width = match member.ty {
         ValueType::Float => 1,

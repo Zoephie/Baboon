@@ -1,0 +1,463 @@
+//! Halo 4's level frame as data, and what a level draw reads.
+//!
+//! The stage table is 4-h4-digest.md section 2 (`c_player_view::render`,
+//! X 0x82A3A9E0, M 0x1408B63C0; 1-h4-level.md section 1):
+//!
+//! | # | Stage | Here |
+//! |---|---|---|
+//! | 3 | clear depth, albedo, normal | [`h4_level_frame`]'s first stage |
+//! | 5 | single-pass lighting: decorators, imposters (packed RGBk into albedo) | [`H4Slot::Decorators`] |
+//! | 6 | albedo: structure, objects, sky pass 0, decals | `albedo` ([`ALBEDO`]) into albedo + normal, laying depth; decals at [`H4Slot::Albedo`] |
+//! | 9 | shadow mask | cleared to (0, 1, 1, 1): MCC's clear when nothing wrote it (ARGB 0xFF00FFFF, M 0x1408B8210); casters at [`H4Slot::ShadowMask`] |
+//! | 10 | fog volumes | [`H4Slot::FogVolumes`] |
+//! | 11 | static lighting: objects, structure, sky pass 1 | `static lighting` ([`STATIC_LIGHTING`]), depth read-only, cleared to the lit clear colour |
+//! | 12 | single-pass composite (explicit 144) | [`H4Slot::SinglePassComposite`] |
+//! | 13 | screen-space lights | [`H4Slot::Lights`] |
+//! | 14 | post-lighting decals, water | [`H4Slot::PostLighting`] |
+//! | 15 | screen fog (explicit 128) | [`H4Slot::Fog`] |
+//! | 16 | transparents: sky's, then the sorted list | [`H4Slot::Transparents`], then `transparents` ([`TRANSPARENT`]) far to near |
+//! | 17 | distortion, lens flares | [`H4Slot::Flares`] |
+//! | 18 | post: bloom, composite | Halo 4's composite on the screen quad ([`super::object_frame::H4Composite`]) |
+//!
+//! Formats (1-h4 §1.2): albedo `R8G8B8A8` with the sRGB flag, normal and
+//! shadow mask `R10G10B10A2`, the fog table `RGBA16F` at 256². The
+//! accumulation is the executor's HDR target (`RGBA16F`), where the game's
+//! is `R11G11B10F`: wider.
+//!
+//! What a draw reads beyond its material ([`H4LevelLighting`], the
+//! [`H4LevelGlobals`] of a level): per BSP the lightmap's constants and
+//! textures (`SetLightmapCompressionConstants`, `SetPerBspLightmapConstants`,
+//! `MaterialSubmitSetLightmapBSP`: 1-h4 §3.3–3.4, H4-A's
+//! `halo4_bsp_lighting`), per instance its probe, its per-vertex offset and
+//! its sun flag (`SetAnalyticLightConstants`), the exposure
+//! (`setup_render_target_globals_with_exposure`: `(E/8, 8, E, 1)`), and the
+//! default lighting where a BSP has no lightmap.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use blam_sim::scenario::scenario_lightmap_halo4::{Halo4BspLighting, Halo4Entry, Halo4InstanceLighting};
+use blam_sim::geometry::geometry_definitions::LevelMesh;
+
+use super::materials::{H4_LEVEL_STRIDE, H4LevelGlobals, lit_bsp, tangent_sign};
+use super::object_frame::COMPOSITE;
+use crate::app::model_preview::gen3::shaders::Gen3Value;
+use crate::app::model_preview::h4::lighting::{H4_DEFAULT_VMF, h4_frame_value};
+use crate::app::model_preview::next::camera::View;
+use crate::app::model_preview::next::gpu::{DEPTH_CLEAR, SamplerState};
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{DrawableTags, EntryName, Instance, VisibleSet};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, StageView, TargetDesc, TargetSet};
+
+pub use super::materials::{ALBEDO, ALBEDO_TARGET, NORMAL_TARGET};
+
+/// Stage 11: the part's lit entry ([`structure_technique`]).
+pub const STATIC_LIGHTING: EntryName = EntryName("halo4_static_lighting");
+/// Stage 16: blended parts' lit entry.
+pub const TRANSPARENT: EntryName = EntryName("halo4_transparent");
+
+/// The screen shadow mask (frame target 2).
+pub const SHADOW_MASK_TARGET: TargetRef = TargetRef::Frame(2);
+/// The fog table (3).
+pub const FOG_TABLE_TARGET: TargetRef = TargetRef::Frame(3);
+/// The fog table's side (`atmosphere_fog_table_buffer`, 1-h4 §1.2).
+pub const FOG_TABLE_SIDE: u32 = 256;
+
+/// The lit clear (`render_static_lighting`, M 0x1408B8930): ARGB 0x00010408
+/// with no zone-set override.
+pub const DEFAULT_LIT_CLEAR: [f64; 4] = [1.0 / 255.0, 4.0 / 255.0, 8.0 / 255.0, 0.0];
+
+/// The frame's own targets, in [`TargetRef::Frame`] order.
+pub fn frame_targets() -> Vec<TargetDesc> {
+    vec![
+        TargetDesc { name: "albedo", format: wgpu::TextureFormat::Rgba8UnormSrgb, size: None },
+        TargetDesc { name: "normal", format: wgpu::TextureFormat::Rgb10a2Unorm, size: None },
+        TargetDesc { name: "shadow_mask", format: wgpu::TextureFormat::Rgb10a2Unorm, size: None },
+        TargetDesc { name: "fog_table", format: wgpu::TextureFormat::Rgba16Float, size: Some([FOG_TABLE_SIDE; 2]) },
+    ]
+}
+
+/// Where a layer's own stages go in the table (see the module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum H4Slot {
+    Decorators,
+    Albedo,
+    ShadowMask,
+    FogVolumes,
+    SinglePassComposite,
+    Lights,
+    PostLighting,
+    Fog,
+    Transparents,
+    Flares,
+}
+
+/// What the frame's own draw stages select.
+pub const LEVEL_TAGS: DrawableTags = DrawableTags::STRUCTURE.union(DrawableTags::INSTANCE).union(DrawableTags::OBJECT).union(DrawableTags::SKY);
+
+fn draw(name: &'static str, targets: TargetSet, pass: PassFilter, entry: EntryName) -> StageDesc {
+    StageDesc { name, kind: StageKind::Draw, targets, select: Select { tags: LEVEL_TAGS, pass }, entry, ..StageDesc::default() }
+}
+
+/// Halo 4's level frame (see the module doc): the lit target cleared to
+/// `lit_clear`, the composite drawn on scene instance `screen` (the screen
+/// quad, given its own visible set so culling never drops it), `layers`
+/// at their slots in the order given.
+pub fn h4_level_frame(screen: u32, lit_clear: [f64; 4], mut layers: Vec<(H4Slot, StageDesc)>) -> FrameDesc {
+    let depth = Some(TargetRef::Depth);
+    let set = |color: Vec<TargetRef>| TargetSet { color, depth, inputs: Vec::new() };
+    let mut take = |slot: H4Slot| -> Vec<StageDesc> {
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut layers).into_iter().partition(|(at, _)| *at == slot);
+        layers = rest;
+        here.into_iter().map(|(_, stage)| stage).collect()
+    };
+    let mut stages = vec![StageDesc {
+        name: "clear",
+        kind: StageKind::Clear,
+        targets: set(vec![ALBEDO_TARGET, NORMAL_TARGET]),
+        clear: Some(ClearValues { color: Some([0.0; 4]), depth: Some(DEPTH_CLEAR), stencil: Some(0) }),
+        ..StageDesc::default()
+    }];
+    stages.extend(take(H4Slot::Decorators));
+    stages.push(draw("albedo", set(vec![ALBEDO_TARGET, NORMAL_TARGET]), PassFilter::Opaque, ALBEDO));
+    stages.extend(take(H4Slot::Albedo));
+    stages.push(StageDesc {
+        name: "shadow mask",
+        kind: StageKind::Clear,
+        targets: TargetSet { color: vec![SHADOW_MASK_TARGET], depth: None, inputs: Vec::new() },
+        clear: Some(ClearValues { color: Some([0.0, 1.0, 1.0, 1.0]), depth: None, stencil: None }),
+        ..StageDesc::default()
+    });
+    stages.extend(take(H4Slot::ShadowMask));
+    stages.extend(take(H4Slot::FogVolumes));
+    stages.push(StageDesc {
+        clear: Some(ClearValues { color: Some(lit_clear), depth: None, stencil: None }),
+        depth_read_only: true,
+        ..draw("static lighting", set(vec![TargetRef::Hdr]), PassFilter::Opaque, STATIC_LIGHTING)
+    });
+    stages.extend(take(H4Slot::SinglePassComposite));
+    stages.extend(take(H4Slot::Lights));
+    stages.extend(take(H4Slot::PostLighting));
+    stages.extend(take(H4Slot::Fog));
+    stages.extend(take(H4Slot::Transparents));
+    stages.push(StageDesc { depth_read_only: true, order: DrawOrder::BackToFront, ..draw("transparents", set(vec![TargetRef::Hdr]), PassFilter::Transparent, TRANSPARENT) });
+    stages.extend(take(H4Slot::Flares));
+    // The composite's block holds no view (`H4Composite::draw_block`), so the
+    // stage's own view is only there to carry the quad's visible set.
+    let screen_view = Arc::new(StageView { view: View::default(), visible: Some(VisibleSet { instances: vec![(screen, 1.0)], objects: Vec::new() }), viewport: None });
+    stages.push(StageDesc {
+        name: "composite",
+        kind: StageKind::Draw,
+        targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: Vec::new() },
+        clear: Some(ClearValues { color: Some([0.0, 0.0, 0.0, 1.0]), depth: None, stencil: None }),
+        select: Select { tags: DrawableTags::SCREEN, pass: PassFilter::All },
+        entry: COMPOSITE,
+        view: Some(screen_view),
+        ..StageDesc::default()
+    });
+    FrameDesc { targets: frame_targets(), stages, shaders: Vec::new() }
+}
+
+/// The technique a lit entry compiles as (`entry_point_enum` names, the
+/// kit's `MAKE_TECHNIQUE` names); `None` for `vertex_color_lighting`, which
+/// no kit material shader compiles (1-h4 §2.4).
+pub fn entry_technique(entry: Halo4Entry) -> Option<&'static str> {
+    Some(match entry {
+        Halo4Entry::VertexColorLighting => return None,
+        Halo4Entry::StaticPerPixel => "static_per_pixel",
+        Halo4Entry::StaticPerPixelHybridRefinement => "static_per_pixel_hybrid_refinement",
+        Halo4Entry::StaticPerPixelAnalytic => "static_per_pixel_analytic",
+        Halo4Entry::StaticPerPixelAnalyticHybridRefinement => "static_per_pixel_analytic_hybrid_refinement",
+        Halo4Entry::StaticPerPixelFloatingShadow => "static_per_pixel_floating_shadow",
+        Halo4Entry::StaticPerVertex => "static_per_vertex",
+        Halo4Entry::StaticProbe => "static_probe",
+        Halo4Entry::StaticPerPixelFloatingShadowSimple => "static_per_pixel_floating_shadow_simple",
+        Halo4Entry::StaticPerPixelSimple => "static_per_pixel_simple",
+        Halo4Entry::StaticPerPixelAo => "static_per_pixel_ao",
+        Halo4Entry::StaticPerVertexAo => "static_per_vertex_ao",
+    })
+}
+
+/// What a level part's lit pass draws: the entry's technique, or for
+/// `vertex_color_lighting` (no kit shader compiles it: by the code the part
+/// keeps the clear colour) the chosen deviation, `static_probe` under the
+/// default lighting (4-h4-digest.md section 4, "the un-lightmapped case").
+/// A technique the material's shader lacks falls back the same way, and
+/// the flag says so.
+pub fn structure_technique(entry: Halo4Entry, has: &mut dyn FnMut(&str) -> bool) -> (&'static str, bool) {
+    match entry_technique(entry) {
+        Some(technique) if has(technique) => (technique, false),
+        _ => ("static_probe", true),
+    }
+}
+
+/// A cluster part's entry (`render_cluster_mesh_part`, M 0x14088C6F0): with
+/// a valid lightmap and a material not `rmfl`, per vertex where the part
+/// says so, else per pixel; without one, the mesh's lighting policy (which
+/// for every sampled sbsp mesh is `vertex color`).
+pub fn cluster_entry(lightmapped: bool, per_vertex_part: bool) -> Halo4Entry {
+    match (lightmapped, per_vertex_part) {
+        (false, _) => Halo4Entry::VertexColorLighting,
+        (true, true) => Halo4Entry::StaticPerVertex,
+        (true, false) => Halo4Entry::StaticPerPixel,
+    }
+}
+
+/// `mesh`'s vertices as [`h4_level_layout`](super::materials::h4_level_layout)
+/// records: position and normal with w 1, the texcoord, the second UV zero,
+/// the tangent with the handedness in w, and the lightmap UV (`uvs` when an
+/// instance has its own, `per_instance_lightmap_texcoords[i]`, else the
+/// mesh's).
+pub fn level_vertices(mesh: &LevelMesh, uvs: Option<&[blam_tags::math::RealPoint2d]>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(mesh.vertices.len() * H4_LEVEL_STRIDE as usize);
+    for (index, v) in mesh.vertices.iter().enumerate() {
+        let normal = [v.normal.i, v.normal.j, v.normal.k];
+        let tangent = [v.tangent.i, v.tangent.j, v.tangent.k];
+        let binormal = [v.binormal.i, v.binormal.j, v.binormal.k];
+        let lightmap = uvs.and_then(|uvs| uvs.get(index)).map_or([v.lightmap_texcoord.x, v.lightmap_texcoord.y], |uv| [uv.x, uv.y]);
+        let values = [
+            v.position.x,
+            v.position.y,
+            v.position.z,
+            1.0,
+            normal[0],
+            normal[1],
+            normal[2],
+            1.0,
+            v.texcoord.x,
+            v.texcoord.y,
+            0.0,
+            0.0,
+            tangent[0],
+            tangent[1],
+            tangent[2],
+            tangent_sign(normal, tangent, binormal),
+            lightmap[0],
+            lightmap[1],
+        ];
+        for value in values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// One BSP's lightmap as draws bind it: H4-A's constants and its textures by
+/// the shader's names.
+pub struct H4BspBindings {
+    pub lighting: Halo4BspLighting,
+    pub textures: HashMap<&'static str, MaterialTexture>,
+}
+
+/// The shader names of `HALO4_TEXTURES`' slots (1-h4 §3.3), each with the
+/// sampler it reads through (`ps_bsp_bilinear_sampler`,
+/// `ps_bsp_point_sampler`, the vertex fetch's point).
+pub const LIGHTMAP_TEXTURE_NAMES: [(&str, bool); 8] = [
+    ("ps_bsp_lightprobe_hdr_color", true),
+    ("ps_bsp_lightprobe_dir_and_bandwidth", true),
+    ("ps_bsp_lightprobe_analytic", true),
+    ("ps_bsp_lightprobe_hybrid_overlay_micro", false),
+    ("ps_bsp_lightprobe_hybrid_overlay_macro", false),
+    ("ps_bsp_lightprobe_hybrid_refinement", true),
+    ("vs_bsp_lightprobe_data", false),
+    ("vs_bsp_lightprobe_ao_data", false),
+];
+
+/// A linear, clamped sampler (`ps_bsp_bilinear_sampler`).
+pub const BILINEAR_CLAMP: SamplerState =
+    SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: crate::app::model_preview::next::gpu::Filter::Bilinear, anisotropy: 1, border: None };
+
+/// A level's [`H4LevelGlobals`]: per BSP its lightmap bindings, per scene
+/// instance its lightmap record, the textures every draw shares.
+pub struct H4LevelLighting {
+    pub bsps: HashMap<u8, H4BspBindings>,
+    /// By scene instance: the BSP and the instance's record (`None` for
+    /// cluster parts, whose BSP the instance's cluster names, and layers).
+    pub instances: Vec<Option<(u8, Halo4InstanceLighting)>>,
+    /// `ps_lightmap_sharpen_falloff` (`rasterizer_globals.material
+    /// textures[0]`).
+    pub sharpen_falloff: Option<MaterialTexture>,
+}
+
+impl H4LevelLighting {
+    fn bsp_of(&self, instance: Option<&Instance>, index: Option<usize>) -> Option<&H4BspBindings> {
+        let bsp = index.and_then(|i| self.instances.get(i).copied().flatten()).map(|(bsp, _)| bsp).or_else(|| lit_bsp(instance)).or_else(|| instance.and_then(|i| i.cluster).map(|(bsp, _)| bsp))?;
+        self.bsps.get(&bsp)
+    }
+
+    /// The scene index of `instance` (a reference into the scene's own
+    /// instances, by its pick) is not known here, so records are found by
+    /// the instance's pick id, which the compose sets to its scene index.
+    fn record(&self, instance: Option<&Instance>) -> Option<&Halo4InstanceLighting> {
+        let index = instance.map(|i| i.pick.0 as usize)?;
+        self.instances.get(index).and_then(|record| record.as_ref()).map(|(_, record)| record)
+    }
+}
+
+impl H4LevelGlobals for H4LevelLighting {
+    fn global(&self, name: &str, view: &View, instance: Option<&Instance>) -> Option<Gen3Value> {
+        let _ = view;
+        let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
+        let record = self.record(instance);
+        let bsp = self.bsp_of(instance, instance.map(|i| i.pick.0 as usize));
+        let lighting = bsp.map(|bsp| &bsp.lighting);
+        match name {
+            // A single-probe instance's vMF (`set_lightmap_vmf_constants`);
+            // the default lighting otherwise (`SetDefaultLighting`).
+            "ps_lighting_constants" => {
+                let vmf = record.and_then(|r| r.probe.as_ref()).map_or(H4_DEFAULT_VMF, |(vmf, _)| *vmf);
+                Some(Gen3Value::FloatArray(vmf.to_vec()))
+            }
+            "ps_bsp_lightmap_compress_constant_1" => lighting.and_then(|l| floats(l.compress_1)),
+            "ps_bsp_lightmap_compress_constant_2" => lighting.and_then(|l| floats(l.compress_2)),
+            "vs_bsp_lightmap_compress_constant" => lighting.and_then(|l| floats(l.vs_compress)),
+            "ps_bsp_lightmap_scale_constants" => lighting.and_then(|l| floats(l.scale_constants)),
+            "ps_static_floating_shadow_sharpening" => lighting.and_then(|l| floats(l.floating_shadow_sharpening)),
+            // The cascade extents (`.w`) are 0: the engine's own state when
+            // floating shadows do not run, which leaves the baked sun.
+            "ps_floating_shadow_light_direction" => lighting.and_then(|l| l.sun).and_then(|(direction, _)| floats([direction[0], direction[1], direction[2], 0.0])),
+            "ps_floating_shadow_light_intensity" => lighting.and_then(|l| {
+                let (_, intensity) = l.sun?;
+                let scale = l.scale_constants[0];
+                floats([intensity[0] * scale, intensity[1] * scale, intensity[2] * scale, 0.0])
+            }),
+            "ps_boolean_using_floating_sun" => {
+                let sun = record.is_some_and(|r| r.analytical_light_index == blam_sim::scenario::scenario_lightmap_halo4::SUN_ANALYTICAL_LIGHT);
+                Some(Gen3Value::Integer(i32::from(sun)))
+            }
+            // `stli` analytic lights are not read yet: no analytic light.
+            "ps_boolean_using_analytic_light" | "ps_boolean_using_analytic_light_gobo" | "ps_boolean_using_static_lightmap_only" => Some(Gen3Value::Integer(0)),
+            "vs_mesh_lightmap_compress_constant" => floats([0.0, 0.0, record.map_or(0.0, |r| r.pervertex_offset as f32), 0.0]),
+            "ps_debug_ambient_intensity" => {
+                let ambient = lighting.map_or(blam_sim::scenario::scenario_lightmap_halo4::DEBUG_AMBIENT_WITHOUT_LIGHTMAP, |l| l.debug_ambient);
+                floats([ambient[0], ambient[1], ambient[2], 0.0])
+            }
+            _ => h4_frame_value(name),
+        }
+    }
+
+    fn texture(&self, name: &str, instance: Option<&Instance>) -> Option<MaterialTexture> {
+        match name {
+            "ps_view_shadow_mask" => return Some(MaterialTexture::frame(SHADOW_MASK_TARGET, SamplerState::point_clamp())),
+            "ps_lightmap_sharpen_falloff" => return self.sharpen_falloff.clone(),
+            _ => {}
+        }
+        let bsp = self.bsp_of(instance, instance.map(|i| i.pick.0 as usize))?;
+        bsp.textures.get(name).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::next::stages::desc::TargetFormats;
+
+    fn names(frame: &FrameDesc) -> Vec<&'static str> {
+        frame.stages.iter().map(|stage| stage.name).collect()
+    }
+
+    /// The game's order: clear, albedo, the mask cleared before static
+    /// lighting, transparents far to near, the composite last on the quad
+    /// with its own visible set.
+    #[test]
+    fn the_table_follows_the_games_order() {
+        let frame = h4_level_frame(7, DEFAULT_LIT_CLEAR, Vec::new());
+        assert_eq!(names(&frame), ["clear", "albedo", "shadow mask", "static lighting", "transparents", "composite"]);
+        let stage = |name: &str| frame.stages.iter().find(|stage| stage.name == name).unwrap();
+        assert_eq!(stage("albedo").targets.color, [ALBEDO_TARGET, NORMAL_TARGET]);
+        assert!(stage("albedo").clear.is_none() && !stage("albedo").depth_read_only);
+        assert!(stage("static lighting").depth_read_only && stage("transparents").depth_read_only);
+        assert_eq!(stage("static lighting").clear.and_then(|c| c.color), Some(DEFAULT_LIT_CLEAR));
+        assert_eq!(stage("shadow mask").clear.and_then(|c| c.color), Some([0.0, 1.0, 1.0, 1.0]), "r 0, g 1, b 1: the baked sun stands");
+        assert_eq!(stage("transparents").order, DrawOrder::BackToFront);
+        let composite = stage("composite");
+        assert_eq!((composite.entry, composite.select.tags), (COMPOSITE, DrawableTags::SCREEN));
+        assert_eq!(composite.view.as_ref().and_then(|v| v.visible.as_ref()).map(|v| v.instances.clone()), Some(vec![(7, 1.0)]));
+    }
+
+    /// Layers land after their stage and before the next.
+    #[test]
+    fn layers_land_at_their_slots() {
+        let layer = |name| StageDesc { name, ..StageDesc::default() };
+        let frame = h4_level_frame(0, DEFAULT_LIT_CLEAR, vec![(H4Slot::PostLighting, layer("water")), (H4Slot::Decorators, layer("decorators")), (H4Slot::Lights, layer("lights"))]);
+        let at = |name| names(&frame).iter().position(|known| *known == name).unwrap();
+        assert!(at("clear") < at("decorators") && at("decorators") < at("albedo"), "stage 5 writes the albedo before stage 6");
+        assert!(at("static lighting") < at("lights") && at("lights") < at("water") && at("water") < at("transparents"));
+    }
+
+    /// The game's formats, each target its own texture.
+    #[test]
+    fn targets_are_the_games_formats() {
+        let frame = h4_level_frame(0, DEFAULT_LIT_CLEAR, Vec::new());
+        let formats = TargetFormats::scene(&frame);
+        assert_eq!(formats.of(ALBEDO_TARGET), Some(wgpu::TextureFormat::Rgba8UnormSrgb));
+        assert_eq!(formats.of(NORMAL_TARGET), Some(wgpu::TextureFormat::Rgb10a2Unorm));
+        assert_eq!(formats.of(SHADOW_MASK_TARGET), Some(wgpu::TextureFormat::Rgb10a2Unorm));
+        assert_eq!(frame.target_size(3, [800, 600]), Some([FOG_TABLE_SIDE; 2]));
+    }
+
+    /// Every lit entry names a kit technique but vertex colour lighting,
+    /// which takes the deviation; a technique the shader lacks does too (the
+    /// control: one it has is kept).
+    #[test]
+    fn entries_name_techniques_or_take_the_deviation() {
+        assert_eq!(entry_technique(Halo4Entry::StaticPerPixelFloatingShadow), Some("static_per_pixel_floating_shadow"));
+        assert_eq!(entry_technique(Halo4Entry::VertexColorLighting), None);
+        assert_eq!(structure_technique(Halo4Entry::VertexColorLighting, &mut |_| true), ("static_probe", true));
+        assert_eq!(structure_technique(Halo4Entry::StaticPerVertex, &mut |t| t == "static_per_vertex"), ("static_per_vertex", false));
+        assert_eq!(structure_technique(Halo4Entry::StaticPerVertex, &mut |_| false), ("static_probe", true));
+        assert_eq!(cluster_entry(true, false), Halo4Entry::StaticPerPixel);
+        assert_eq!(cluster_entry(true, true), Halo4Entry::StaticPerVertex);
+        assert_eq!(cluster_entry(false, false), Halo4Entry::VertexColorLighting);
+    }
+
+    /// A level draw's globals: the BSP's compress constants and sun, the
+    /// probe's vMF, the per-vertex offset, the sun flag; the default
+    /// lighting and debug ambient without a lightmap.
+    #[test]
+    fn level_globals_follow_the_bsp_and_instance() {
+        let mut lighting = Halo4BspLighting { compress_1: [1.0, 2.0, 3.0, 4.0], scale_constants: [2.0, 0.3, 0.0, 0.0], sun: Some(([0.0, 0.0, -1.0], [1.0, 2.0, 3.0])), ..Halo4BspLighting::default() };
+        lighting.debug_ambient = [0.0; 3];
+        let probe = [[9.0; 4]; 4];
+        let record = Halo4InstanceLighting {
+            entry: Halo4Entry::StaticProbe,
+            analytical_light_index: blam_sim::scenario::scenario_lightmap_halo4::SUN_ANALYTICAL_LIGHT,
+            pervertex_offset: 17,
+            pervertex_block: None,
+            probe: Some((probe, [[0.0; 9]; 3])),
+            has_uvs: false,
+        };
+        let level = H4LevelLighting {
+            bsps: HashMap::from([(0, H4BspBindings { lighting, textures: HashMap::new() })]),
+            instances: vec![Some((0, record)), None],
+            sharpen_falloff: None,
+        };
+        let instance = |pick: u32, cluster| Instance {
+            mesh: crate::app::model_preview::next::scene::MeshId(0),
+            transform: crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM,
+            lighting: crate::app::model_preview::next::scene::InstanceLighting::None,
+            cubemap: None,
+            fade: Default::default(),
+            cluster,
+            tags: DrawableTags::INSTANCE,
+            pick: crate::app::model_preview::next::scene::PickId(pick),
+        };
+        let view = View::default();
+        let lit = instance(0, Some((0, 0)));
+        assert_eq!(level.global("ps_bsp_lightmap_compress_constant_1", &view, Some(&lit)), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 4.0])));
+        assert_eq!(level.global("ps_floating_shadow_light_intensity", &view, Some(&lit)), Some(Gen3Value::Floats([2.0, 4.0, 6.0, 0.0])));
+        assert_eq!(level.global("ps_lighting_constants", &view, Some(&lit)), Some(Gen3Value::FloatArray(probe.to_vec())));
+        assert_eq!(level.global("vs_mesh_lightmap_compress_constant", &view, Some(&lit)), Some(Gen3Value::Floats([0.0, 0.0, 17.0, 0.0])));
+        assert_eq!(level.global("ps_boolean_using_floating_sun", &view, Some(&lit)), Some(Gen3Value::Integer(1)));
+        assert_eq!(level.global("ps_debug_ambient_intensity", &view, Some(&lit)), Some(Gen3Value::Floats([0.0; 4])));
+        // A cluster part of a BSP with no bindings: default lighting, the
+        // debug ambient, no sun.
+        let unlit = instance(1, Some((5, 0)));
+        assert_eq!(level.global("ps_lighting_constants", &view, Some(&unlit)), Some(Gen3Value::FloatArray(H4_DEFAULT_VMF.to_vec())));
+        assert_eq!(level.global("ps_debug_ambient_intensity", &view, Some(&unlit)), Some(Gen3Value::Floats([0.2, 0.2, 0.3, 0.0])));
+        assert_eq!(level.global("ps_boolean_using_floating_sun", &view, Some(&unlit)), Some(Gen3Value::Integer(0)));
+        assert_eq!(level.global("ps_bsp_lightmap_compress_constant_1", &view, Some(&unlit)), None);
+        assert!(level.texture("ps_view_shadow_mask", Some(&unlit)).is_some_and(|t| t.frame_target() == Some(SHADOW_MASK_TARGET)));
+    }
+}

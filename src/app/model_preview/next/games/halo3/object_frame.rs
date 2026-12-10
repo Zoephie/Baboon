@@ -469,6 +469,11 @@ pub struct Halo3ObjectMeshes<'a> {
     pub notes: Vec<String>,
     /// Where the builds' time went.
     pub stats: Halo3ObjectMeshStats,
+    /// One reader and one set of resolve caches for every model of the
+    /// level: each bitmap decoded, each GL pass translated and the kit's
+    /// names read once (`resolve_model_textures_with`).
+    resolve_reader: TagReader,
+    resolve_caches: crate::app::model_preview::materials::ResolveCaches,
 }
 
 /// A render model as the object preview loads it, and its vertices and
@@ -489,8 +494,10 @@ pub struct Halo3ObjectMeshStats {
     pub models_loaded: u32,
     /// Reading each model's tag, the object preview's load, packing its vertices.
     pub load: std::time::Duration,
-    /// Materials resolved (the GL preview's resolve: maps decoded, values read),
-    /// each render method once.
+    /// Materials resolved (the GL preview's resolve: maps decoded, its GL
+    /// passes translated, values read), each render method once, through
+    /// caches shared by the level, so a bitmap or pass two methods share is
+    /// made once.
     pub materials_resolved: u32,
     pub resolve: std::time::Duration,
     /// Materials built (passes translated and patched).
@@ -515,7 +522,20 @@ impl<'a> Halo3ObjectMeshes<'a> {
     /// `shaders` for `depth` (a level view: `Direct`), its materials lit by
     /// `lights` (B-7's `Halo3LevelObjects::lights`, by probe index).
     pub fn new(source: &'a TagSource, shaders: &'a mut Halo3Shaders, depth: DepthConvention, lights: Option<Arc<[Halo3ObjectLight]>>) -> Self {
-        Self { source, shaders, depth, lights, objects: None, names: None, models: HashMap::new(), materials: HashMap::new(), notes: Vec::new(), stats: Halo3ObjectMeshStats::default() }
+        Self {
+            source,
+            shaders,
+            depth,
+            lights,
+            objects: None,
+            names: None,
+            models: HashMap::new(),
+            materials: HashMap::new(),
+            notes: Vec::new(),
+            stats: Halo3ObjectMeshStats::default(),
+            resolve_reader: TagReader::with_game_shaders(source, true),
+            resolve_caches: crate::app::model_preview::materials::resolve_caches(source),
+        }
     }
 
     /// Every material built reads each level object's change colours,
@@ -597,7 +617,7 @@ impl<'a> Halo3ObjectMeshes<'a> {
         }
         let subset: Vec<_> = fresh.iter().map(|&index| preview.materials[index].clone()).collect();
         let started = std::time::Instant::now();
-        let textures = crate::app::model_preview::materials::resolve_model_textures(self.source, None, &subset, true);
+        let textures = crate::app::model_preview::materials::resolve_model_textures_with(&self.resolve_reader, &mut self.resolve_caches, &subset);
         self.stats.resolve += started.elapsed();
         self.stats.materials_resolved += subset.len() as u32;
         let started = std::time::Instant::now();

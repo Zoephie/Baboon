@@ -1,0 +1,784 @@
+//! Halo 4's object frame on the wgpu renderer: the GL preview's gen3 pipeline
+//! with Halo 4's hooks (`h4::render::H4Game`) as a [`FrameDesc`], and the
+//! object preview's model built into a [`Scene`] of [`H4Material`]s, so the
+//! GL preview is its pixel oracle (as B-5's Halo 3 and R-B's Reach object
+//! frames).
+//!
+//! The stages are Halo 3's object frame (albedo, static lighting,
+//! transparents) with Halo 4's entries, `opaque_alpha_blend`'s fringe after
+//! the transparents [inferred order: the GL preview sorts the fringe among
+//! the blended parts; a model whose fringe and blended parts overlap would
+//! differ], and Halo 4's composite in place of Halo 3's:
+//!
+//! - **composite** (`H4Game::draw_composite`, `h4/shaders/composite.frag`,
+//!   `final_composite_shared.fxh`): the accumulation × 8
+//!   (`H4_DARK_MULTIPLIER`) plus the bloom (black: the gate's look has no
+//!   bloom), the filmic curve at the preview's camera fx
+//!   (`h4_filmic_params(H4_FILMIC_CURVE)`), `sqrt`, then the colour grading
+//!   lookup (`globals\defaults\default`'s 16-cube, level 0, its texel centres
+//!   by `h4_grading_scale_offset`; white where there is none, as the GL
+//!   preview's `white_volume`). Alpha is 1 wherever the object laid depth,
+//!   else the accumulation's. Laid premultiplied over the background. A
+//!   full-screen stage binds only targets, and the lookup is a texture, so
+//!   the composite is a material on the screen quad (H2-B's `screen_quad`),
+//!   drawn by a stage selecting [`DrawableTags::SCREEN`].
+//!
+//! Not ported here (the GL steps the gate's plain look does not run): the
+//! self shadow and its mask, inline and screen-space lights, flares,
+//! tracers and particles (dropped from the gate's frame), holograms, camo,
+//! the shield, bloom.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use blam_tags::bitmap::SubresourceOrder;
+
+use super::materials::{FRINGE, H4_SKINNED_STRIDE, H4Material, H4ObjectValues, LIT, h4_skinned_layout, tangent_sign};
+use super::shaders::H4Shaders;
+use crate::app::model_preview::common::image::Image;
+use crate::app::model_preview::data::RenderModelPreviewVertex;
+use crate::app::model_preview::frame::ModelGpuFrame;
+use crate::app::model_preview::gen3::effects::screen::Gen3ScreenSettings;
+use crate::app::model_preview::gen3::pipeline::{HALF_LENS, camera_to_world, view_projection};
+use crate::app::model_preview::h4::composite::h4_grading_scale_offset;
+use crate::app::model_preview::h4::lighting::{H4_DARK_MULTIPLIER, H4_FILMIC_CURVE, h4_filmic_params, h4_frame_values};
+use crate::app::model_preview::h4::pass_hooks::h4_hologram_node;
+use crate::app::model_preview::load::TagReader;
+use crate::app::model_preview::next::cache::shaders::{ShaderCache, ShaderStage, StageSource};
+use crate::app::model_preview::next::cache::textures::{OwnedTexture, TextureKey, TextureSource};
+use crate::app::model_preview::next::camera::projection::DepthConvention;
+use crate::app::model_preview::next::games::halo2::screen::{screen_instance, screen_layout, screen_quad};
+use crate::app::model_preview::next::games::halo3::object_frame::{composite_state, halo3_object_frame};
+use crate::app::model_preview::next::games::reach::materials::NodeMaps;
+use crate::app::model_preview::next::games::reach::object_frame::split_by_node_maps;
+use crate::app::model_preview::next::gpu::{Filter, SamplerState, ShaderId, TextureKind};
+use crate::app::model_preview::next::scene::bounds::Aabb;
+use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::{
+    DrawContext, DrawableTags, EntryName, FadeRange, Instance, InstanceLighting, MaterialEntry, MaterialId, MaterialPasses, MeshDesc, MeshEntry, MeshId,
+    MeshPart, PartKind, PassRef, PickId, Scene, SortPoint, VertexKind, VisibleSet,
+};
+use crate::app::model_preview::next::stages::desc::TargetRef;
+use crate::app::model_preview::next::stages::{ClearValues, DrawOrder, FrameDesc, PassFilter, Select, StageDesc, StageKind, TargetSet};
+use crate::core::shader_interface::{
+    Attribute, SamplerBinding, TextureBinding, TextureKind as InterfaceTextureKind, UniformBlock, ValueType, WgpuInterface, sampler_binding,
+    texture_binding,
+};
+use crate::core::source::TagSource;
+
+/// The node slots `vs_model_skinning_matrices` holds when no pass reads it:
+/// `float4 [70][3]`.
+const DEFAULT_NODE_SLOTS: usize = 70;
+
+/// The composite's entry, drawn by the frame's last stage on the screen quad.
+pub const COMPOSITE: EntryName = EntryName("halo4_composite");
+
+/// The block the composite's vertex stage reads: one row (its depth).
+const COMPOSITE_BLOCK: usize = 16;
+
+/// What Halo 4's composite reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct H4CompositeSettings {
+    /// `SetFilmicToneCurveParameters`' five constants.
+    pub filmic: [f32; 5],
+    pub dark_multiplier: f32,
+    pub view_scale: f32,
+    /// Where the lookup's texel centres lie (`h4_grading_scale_offset`).
+    pub grading_scale: [f32; 3],
+    pub grading_offset: [f32; 3],
+}
+
+impl H4CompositeSettings {
+    /// At the preview's camera fx, `screen`'s lens, and a lookup of
+    /// `grading` texels a side (`None`: no lookup, scale 1, offset 0).
+    pub fn new(screen: &Gen3ScreenSettings, grading: Option<[usize; 3]>) -> Self {
+        let (grading_scale, grading_offset) = grading.map_or(([1.0; 3], [0.0; 3]), h4_grading_scale_offset);
+        Self {
+            filmic: h4_filmic_params(H4_FILMIC_CURVE, false),
+            dark_multiplier: H4_DARK_MULTIPLIER,
+            view_scale: screen.view_scale(HALF_LENS),
+            grading_scale,
+            grading_offset,
+        }
+    }
+}
+
+/// `value` as a WGSL float literal that reads back the same `f32`.
+fn literal(value: f32) -> String {
+    if value.is_finite() { format!("{value:?}") } else { "0.0".to_owned() }
+}
+
+fn vec3(values: [f32; 3]) -> String {
+    format!("vec3<f32>({}, {}, {})", literal(values[0]), literal(values[1]), literal(values[2]))
+}
+
+/// The composite's vertex stage: the screen quad's corner `c` at
+/// `(2c.x − 1, 1 − 2c.y)`, at the depth the block's first lane holds.
+pub fn composite_vertex_stage() -> ShaderStage {
+    let source = r#"
+struct CompositeBlock {
+    misc: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> block: CompositeBlock;
+
+@vertex
+fn vs_h4_composite(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(2.0 * corner.x - 1.0, 1.0 - 2.0 * corner.y, block.misc.x, 1.0);
+}
+"#;
+    ShaderStage { label: "halo4 composite vertex", source: StageSource::Wgsl(Arc::from(source)), entry: "vs_h4_composite".to_owned() }
+}
+
+/// Halo 4's composite fragment stage for `settings` (see the module doc),
+/// its constants written in, reading the accumulation and depth at the
+/// texel the GL preview samples at its centre. Depth is reversed here
+/// (cleared to 0), so "drawn" is depth above 0 where GL's is below 1.
+pub fn composite_fragment_stage(settings: &H4CompositeSettings) -> ShaderStage {
+    let [f0, f1, f2, f3, f4] = settings.filmic.map(literal);
+    let source = format!(
+        r#"
+@group(1) @binding({accumulation}) var accumulation: texture_2d<f32>;
+@group(1) @binding({accumulation_sampler}) var accumulation_sampler: sampler;
+@group(1) @binding({depth}) var scene_depth: texture_2d<f32>;
+@group(1) @binding({depth_sampler}) var depth_sampler: sampler;
+@group(1) @binding({grading}) var grading: texture_3d<f32>;
+@group(1) @binding({grading_sampler}) var grading_sampler: sampler;
+
+@fragment
+fn fs_h4_composite(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+    let size = vec2<f32>(textureDimensions(accumulation));
+    var place = frag.xy / size;
+    place = (place - vec2<f32>(0.5)) * {view_scale} + vec2<f32>(0.5);
+    let texel = clamp(vec2<i32>(floor(place * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+    var accumulated = textureLoad(accumulation, texel, 0);
+    if (place.x < 0.0 || place.x > 1.0 || place.y < 0.0 || place.y > 1.0) {{
+        accumulated = vec4<f32>(0.0);
+    }}
+    // No bloom: the GL preview binds black.
+    var combined = max(accumulated.rgb, vec3<f32>(0.0)) * {dark};
+    combined = combined * (combined * {f0} + {f1}) / (combined * (combined * {f2} + {f3}) + {f4});
+    let encoded = sqrt(max(combined, vec3<f32>(0.0)));
+    let graded = textureSampleLevel(grading, grading_sampler, encoded * {scale} + {offset}, 0.0).rgb;
+    let drawn = textureLoad(scene_depth, texel, 0).r > 0.0;
+    return vec4<f32>(graded, select(accumulated.a, 1.0, drawn));
+}}
+"#,
+        accumulation = texture_binding(0),
+        accumulation_sampler = sampler_binding(0),
+        depth = texture_binding(1),
+        depth_sampler = sampler_binding(1),
+        grading = texture_binding(2),
+        grading_sampler = sampler_binding(2),
+        view_scale = literal(settings.view_scale),
+        dark = literal(settings.dark_multiplier),
+        scale = vec3(settings.grading_scale),
+        offset = vec3(settings.grading_offset),
+    );
+    ShaderStage { label: "halo4 composite", source: StageSource::Wgsl(Arc::from(source)), entry: "fs_h4_composite".to_owned() }
+}
+
+/// The composite pass's interface: the block, the three textures (the
+/// accumulation, the depth, the lookup) each with its own sampler, the
+/// corner at location 0.
+fn composite_interface() -> WgpuInterface {
+    let kinds = [InterfaceTextureKind::D2, InterfaceTextureKind::D2, InterfaceTextureKind::D3];
+    let names = ["accumulation", "scene_depth", "grading"];
+    WgpuInterface {
+        block: Some(UniformBlock { size: COMPOSITE_BLOCK as u32, members: Vec::new() }),
+        textures: (0..3u32)
+            .map(|k| TextureBinding { name: names[k as usize].to_owned(), kind: kinds[k as usize], binding: texture_binding(k), sampler_slot: k })
+            .collect(),
+        samplers: (0..3u32).map(|k| SamplerBinding { slot: k, binding: sampler_binding(k) }).collect(),
+        buffers: Vec::new(),
+        attributes: vec![Attribute { semantic: "POSITION0".to_owned(), location: 0, ty: ValueType::Vec2 }],
+        varyings: Vec::new(),
+    }
+}
+
+/// The lookup as the GL preview uploads it (`upload_image_linear`, linear
+/// texels, one level read): its RGBA8 texels, or one white texel where
+/// there is none (`white_volume`).
+struct GradingSource {
+    image: Option<Arc<Image>>,
+}
+
+impl TextureSource for GradingSource {
+    fn load(&self) -> Result<OwnedTexture, String> {
+        let (width, height, depth, bytes) = match self.image.as_deref() {
+            Some(Image::Volume { width, height, depth, rgba }) => (*width as u32, *height as u32, *depth as u32, rgba.clone()),
+            Some(_) => return Err("the colour grading lookup is not a volume".to_owned()),
+            None => (1, 1, 1, vec![255; 4]),
+        };
+        Ok(OwnedTexture::Raw { format: wgpu::TextureFormat::Rgba8Unorm, kind: TextureKind::D3(depth), width, height, mips: 1, order: SubresourceOrder::ChainMajor, bytes })
+    }
+}
+
+/// The lookup's sampler: `SetColorGradingParameters`' sampler 8, bilinear,
+/// clamped.
+const GRADING_SAMPLER: SamplerState = SamplerState { address: [wgpu::AddressMode::ClampToEdge; 3], filter: Filter::Bilinear, anisotropy: 1, border: None };
+
+/// Halo 4's composite as a material on the screen quad.
+pub struct H4Composite {
+    vertex: ShaderStage,
+    fragment: ShaderStage,
+    pass: PassRef,
+    textures: Vec<MaterialTexture>,
+}
+
+impl H4Composite {
+    /// The composite for `settings`, its lookup `grading` (the preview's
+    /// `H4Features::color_grading` image).
+    pub fn new(settings: &H4CompositeSettings, grading: Option<Arc<Image>>) -> Self {
+        let vertex = composite_vertex_stage();
+        let fragment = composite_fragment_stage(settings);
+        let pass = PassRef {
+            vertex: vertex.id(),
+            fragment: Some(fragment.id()),
+            layout: screen_layout().id(),
+            interface: Some(Arc::new(composite_interface())),
+            state: composite_state(),
+        };
+        let key = TextureKey::new(&format!("<halo4 grading {:x}>", grading.as_ref().map_or(0, |image| Arc::as_ptr(image) as usize)), 0);
+        let textures = vec![
+            MaterialTexture::frame(TargetRef::Hdr, SamplerState::point_clamp()),
+            MaterialTexture::frame(TargetRef::Depth, SamplerState::point_clamp()),
+            MaterialTexture { key, sampler: GRADING_SAMPLER, source: Arc::new(GradingSource { image: grading }) },
+        ];
+        Self { vertex, fragment, pass, textures }
+    }
+
+    pub fn register(&self, cache: &mut ShaderCache) {
+        cache.register(self.vertex.clone());
+        cache.register(self.fragment.clone());
+    }
+}
+
+impl MaterialPasses for H4Composite {
+    fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
+        let _ = vertex;
+        (entry == COMPOSITE).then(|| self.pass.clone())
+    }
+
+    fn textures(&self, entry: EntryName) -> Vec<MaterialTexture> {
+        if entry == COMPOSITE { self.textures.clone() } else { Vec::new() }
+    }
+
+    /// The whole block: the quad at the far plane (reversed depth's 0).
+    fn draw_block(&self, entry: EntryName, draw: &DrawContext<'_>) -> Option<Vec<u8>> {
+        let _ = draw;
+        (entry == COMPOSITE).then(|| vec![0; COMPOSITE_BLOCK])
+    }
+
+    fn stage(&self, id: ShaderId) -> Option<ShaderStage> {
+        [&self.vertex, &self.fragment].into_iter().find(|stage| stage.id() == id).cloned()
+    }
+}
+
+/// Halo 4's object frame: Halo 3's albedo, static lighting and transparents
+/// stages with Halo 4's entries, the fringe, and the composite drawn on the
+/// screen quad onto the LDR target over `background`.
+pub fn h4_object_frame(background: [f32; 3]) -> FrameDesc {
+    // Halo 3's composite stage is replaced below; its shader id is unused.
+    let mut frame = halo3_object_frame(ShaderId(0), background);
+    let mut fringe = None;
+    for stage in &mut frame.stages {
+        match stage.name {
+            "static lighting" | "transparents" => stage.entry = LIT,
+            "composite" => {
+                let [r, g, b] = background.map(f64::from);
+                *stage = StageDesc {
+                    name: "composite",
+                    kind: StageKind::Draw,
+                    targets: TargetSet { color: vec![TargetRef::Ldr], depth: None, inputs: Vec::new() },
+                    clear: Some(ClearValues { color: Some([r, g, b, 1.0]), depth: None, stencil: None }),
+                    select: Select { tags: DrawableTags::SCREEN, pass: PassFilter::All },
+                    entry: COMPOSITE,
+                    order: DrawOrder::StateSorted,
+                    ..StageDesc::default()
+                };
+            }
+            _ => {}
+        }
+        if stage.name == "transparents" {
+            fringe = Some(StageDesc { name: "fringe", entry: FRINGE, select: Select { tags: DrawableTags::OBJECT, pass: PassFilter::Opaque }, ..stage.clone() });
+        }
+    }
+    if let (Some(fringe), Some(at)) = (fringe, frame.stages.iter().position(|stage| stage.name == "transparents")) {
+        frame.stages.insert(at + 1, fringe);
+    }
+    frame
+}
+
+/// The preview's vertices as [`h4_skinned_layout`] records: the tangent's w
+/// the handedness ([`tangent_sign`]); a vertex with no weight rides the spare
+/// node `spare`; a weighted index past it is refused.
+pub(in crate::app::model_preview) fn h4_skinned_vertices(vertices: &[RenderModelPreviewVertex], spare: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(vertices.len() * H4_SKINNED_STRIDE as usize);
+    let put = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
+    for vertex in vertices {
+        for value in vertex.position.into_iter().chain([1.0]).chain(vertex.normal).chain([1.0]).chain(vertex.texcoord).chain([0.0, 0.0]).chain(vertex.tangent) {
+            put(&mut bytes, value);
+        }
+        put(&mut bytes, tangent_sign(vertex.normal, vertex.tangent, vertex.binormal));
+        let weights = vertex.node_weights;
+        if weights.iter().sum::<f32>() <= 0.0 {
+            for value in [spare as f32; 4].into_iter().chain([1.0, 0.0, 0.0, 0.0]) {
+                put(&mut bytes, value);
+            }
+            continue;
+        }
+        for (index, weight) in vertex.node_indices.iter().zip(weights) {
+            let node = index.max(0.0) as usize;
+            if weight > 0.0 && node >= spare {
+                return Err(format!("node {node} is past the {spare} nodes Halo 4's skinning matrices hold before their spare"));
+            }
+            put(&mut bytes, node.min(spare) as f32);
+        }
+        for value in weights {
+            put(&mut bytes, value);
+        }
+    }
+    Ok(bytes)
+}
+
+/// Whether any vertex weights a node at or past `spare`.
+fn names_past(vertices: &[RenderModelPreviewVertex], spare: usize) -> bool {
+    vertices.iter().any(|vertex| vertex.node_indices.iter().zip(vertex.node_weights).any(|(index, weight)| weight > 0.0 && index.max(0.0) as usize >= spare))
+}
+
+/// The `material_shader` a Halo 4 `material` names.
+fn material_shader(reader: &TagReader, path: &str) -> Result<String, String> {
+    let tag = reader.load(path, "material", *b"mat ").map_err(|error| error.to_string())?;
+    let material = blam_tags::material::Material::from_tag(&tag);
+    if material.shader.is_empty() { Err("the material names no material shader".to_owned()) } else { Ok(material.shader) }
+}
+
+/// An object preview's model as a scene of Halo 4 materials, the screen
+/// quad and its composite last.
+pub struct H4ObjectScene {
+    pub scene: Scene,
+    /// Each object material, with the preview material it draws.
+    pub materials: Vec<(usize, Arc<H4Material>)>,
+    pub composite: Arc<H4Composite>,
+    pub notes: Vec<String>,
+}
+
+/// The model `frame` shows as one skinned mesh placed once, tagged `OBJECT`,
+/// each material an [`H4Material`] built for `depth`; a batch whose material
+/// does not build is left out and noted. The screen quad (instance 1) draws
+/// the composite for `settings`.
+pub(in crate::app::model_preview) fn h4_object_scene(
+    source: &TagSource,
+    frame: &ModelGpuFrame,
+    shaders: &mut H4Shaders,
+    depth: DepthConvention,
+    settings: &H4CompositeSettings,
+) -> Result<H4ObjectScene, String> {
+    let textures = frame.textures.as_ref().ok_or("the preview's materials are not resolved")?;
+    let reader = TagReader::new(source);
+    let mut notes = Vec::new();
+    let mut materials: Vec<(usize, Arc<H4Material>)> = Vec::new();
+    let mut by_preview: HashMap<usize, MaterialId> = HashMap::new();
+    for (index, resolved) in textures.iter().enumerate() {
+        let (Some(gen3), Some(preview)) = (resolved.gen3.clone(), frame.preview.materials.get(index)) else {
+            continue;
+        };
+        match material_shader(&reader, &preview.shader_path).and_then(|shader| H4Material::object(shaders, &shader, gen3, depth, frame.show_backfaces)) {
+            Ok(material) => {
+                by_preview.insert(index, MaterialId(materials.len() as u32));
+                materials.push((index, Arc::new(material)));
+            }
+            Err(why) => notes.push(format!("{}: {why}", preview.shader_path)),
+        }
+    }
+    let mut parts = Vec::new();
+    let mut left_out = 0;
+    for &batch in &frame.visible_batches {
+        let Some(batch) = frame.preview.batches.get(batch) else { continue };
+        let Some(&material) = by_preview.get(&usize::from(batch.material_index)) else {
+            left_out += 1;
+            continue;
+        };
+        let blended = materials[material.0 as usize].1.blended();
+        parts.push(MeshPart {
+            index_start: batch.index_start,
+            index_count: batch.index_count,
+            material,
+            kind: if blended { PartKind::Transparent } else { PartKind::Opaque },
+            sort: batch.sort_position.map(|place| SortPoint { position: place.point }),
+        });
+    }
+    if left_out > 0 {
+        notes.push(format!("{left_out} visible batches have no Halo 4 material and are left out"));
+    }
+    let slots = materials.iter().find_map(|(_, material)| material.node_slots()).unwrap_or(DEFAULT_NODE_SLOTS);
+    let spare = slots.saturating_sub(1);
+    let (vertices, indices, parts) = if names_past(&frame.preview.vertices, spare) {
+        // The preview names the skeleton's nodes; the skinning matrices
+        // hold one mesh's map at a time, so each part gets its own map.
+        let split = split_by_node_maps(&frame.preview.vertices, &frame.preview.indices, parts, spare)?;
+        let maps: NodeMaps = split.maps.into_iter().enumerate().map(|(part, map)| ((0, part as u32), map)).collect();
+        let maps = Arc::new(maps);
+        for (_, material) in &materials {
+            material.set_node_maps(Some(Arc::clone(&maps)));
+        }
+        notes.push(format!("{} nodes: each part skinned through its own node map", frame.preview.nodes.len()));
+        (h4_skinned_vertices(&split.vertices, spare)?, split.indices, split.parts)
+    } else {
+        (h4_skinned_vertices(&frame.preview.vertices, spare)?, frame.preview.indices.clone(), parts)
+    };
+    let bounds = Aabb { min: frame.preview.bounds_min, max: frame.preview.bounds_max };
+    let mesh = MeshDesc { layout: h4_skinned_layout(), vertices: Arc::from(vertices), indices: Arc::from(indices), parts, streams: Vec::new(), bounds };
+    let grading = frame.preview.h4.color_grading.as_ref().map(|(image, ..)| Arc::clone(image));
+    let composite = Arc::new(H4Composite::new(settings, grading));
+    let composite_id = MaterialId(materials.len() as u32);
+    let mut scene_materials: Vec<MaterialEntry> = materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect();
+    scene_materials.push(MaterialEntry { passes: composite.clone() });
+    let scene = Scene {
+        meshes: vec![MeshEntry { desc: mesh }, MeshEntry { desc: screen_quad(&[composite_id]) }],
+        instances: vec![
+            Instance {
+                mesh: MeshId(0),
+                transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                lighting: InstanceLighting::None,
+                cubemap: None,
+                fade: FadeRange::default(),
+                cluster: None,
+                tags: DrawableTags::OBJECT,
+                pick: PickId::object(0),
+            },
+            screen_instance(MeshId(1)),
+        ],
+        objects: Vec::new(),
+        materials: scene_materials,
+        constants: Default::default(),
+        bounds,
+    };
+    Ok(H4ObjectScene { scene, materials, composite, notes })
+}
+
+impl H4ObjectScene {
+    pub fn register(&self, cache: &mut ShaderCache) {
+        for (_, material) in &self.materials {
+            material.register(cache);
+        }
+        self.composite.register(cache);
+    }
+
+    /// The object and the screen quad.
+    pub fn visible(&self) -> VisibleSet {
+        VisibleSet { instances: vec![(0, 1.0), (1, 1.0)], objects: Vec::new() }
+    }
+
+    /// Every material's values for `frame` drawn at `size`, as `draw_pass`
+    /// resolves them for Halo 4: the engine's globals (`h4_frame_values`),
+    /// the camera's matrices, the pose, the owner's change colours and
+    /// functions, the hologram rig's node.
+    pub(in crate::app::model_preview) fn bake(&self, frame: &ModelGpuFrame, size: [u32; 2]) {
+        let size = size.map(|side| side as i32);
+        let pose = frame.bones.as_deref().cloned().unwrap_or_default();
+        let node = h4_hologram_node(frame);
+        for (index, material) in &self.materials {
+            let globals =
+                material.uniform_names().into_iter().filter_map(|name| h4_frame_values(frame, name, size, 0.0).map(|value| (name.to_owned(), value))).collect();
+            material.set_object(H4ObjectValues {
+                view_projection: view_projection(&frame.camera),
+                camera_to_world: camera_to_world(frame),
+                pose: pose.clone(),
+                transform: None,
+                globals,
+                change_colors: frame.change_colors_of(*index),
+                change_color_count: frame.preview.h4.change_color_count,
+                time: frame.time,
+                owner: frame.preview.materials.get(*index).map_or(0, |material| material.object),
+                functions: frame.function_values_of(*index).cloned(),
+                hologram_node: node,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Halo 3's order with Halo 4's entries, the fringe after the
+    /// transparents, and the composite a draw of the screen quad onto the
+    /// LDR target (the control: Halo 3's composite is a full-screen stage).
+    #[test]
+    fn the_h4_object_frame_composites_on_the_screen_quad() {
+        let frame = h4_object_frame([0.1, 0.2, 0.3]);
+        let names: Vec<_> = frame.stages.iter().map(|stage| stage.name).collect();
+        assert_eq!(names, ["albedo", "static lighting", "transparents", "fringe", "composite"]);
+        assert_eq!((frame.stages[1].entry, frame.stages[2].entry, frame.stages[3].entry), (LIT, LIT, FRINGE));
+        assert_eq!(frame.stages[3].select.pass, PassFilter::Opaque);
+        let composite = &frame.stages[4];
+        assert!(matches!(composite.kind, StageKind::Draw));
+        assert_eq!((composite.entry, composite.select.tags), (COMPOSITE, DrawableTags::SCREEN));
+        assert_eq!(composite.targets.color, [TargetRef::Ldr]);
+        let halo3 = halo3_object_frame(ShaderId(9), [0.1, 0.2, 0.3]);
+        assert!(matches!(halo3.stages[3].kind, StageKind::FullScreen(_)));
+    }
+
+    /// The composite's text holds the dark multiplier, the curve and the
+    /// lookup's centres; a lookup of another size is another stage; there is
+    /// no sRGB encode (the lookup's output is what displays).
+    #[test]
+    fn the_h4_composite_grades_after_the_curve() {
+        let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), Some([16, 16, 16]));
+        assert_eq!(settings.view_scale, 1.0);
+        assert_eq!(settings.grading_scale, [15.0 / 16.0; 3]);
+        let stage = composite_fragment_stage(&settings);
+        let StageSource::Wgsl(text) = &stage.source else { panic!("a WGSL stage") };
+        assert!(text.contains("* 8.0") && text.contains("sqrt(") && text.contains("textureSampleLevel(grading"), "{text}");
+        assert!(text.contains("0.03125"), "the lookup's half-texel offset: {text}");
+        assert!(!text.contains("12.92"));
+        let none = H4CompositeSettings::new(&Gen3ScreenSettings::default(), None);
+        assert_ne!(composite_fragment_stage(&none).id(), stage.id());
+        let interface = composite_interface();
+        assert_eq!(interface.textures.iter().map(|t| t.kind).collect::<Vec<_>>(), [InterfaceTextureKind::D2, InterfaceTextureKind::D2, InterfaceTextureKind::D3]);
+    }
+
+    /// No lookup uploads one white texel (the GL preview's `white_volume`);
+    /// a volume uploads as it is; an image of another kind is refused.
+    #[test]
+    fn a_missing_lookup_is_white() {
+        let Ok(OwnedTexture::Raw { kind, bytes, .. }) = (GradingSource { image: None }).load() else { panic!("a raw volume") };
+        assert_eq!((kind, bytes), (TextureKind::D3(1), vec![255; 4]));
+        let volume = Image::Volume { width: 2, height: 2, depth: 2, rgba: vec![7; 32] };
+        let Ok(OwnedTexture::Raw { kind, width, bytes, .. }) = (GradingSource { image: Some(Arc::new(volume)) }).load() else { panic!("a raw volume") };
+        assert_eq!((kind, width, bytes.len()), (TextureKind::D3(2), 2, 32));
+        let cube = Image::Cube { size: 1, faces: Default::default() };
+        assert!((GradingSource { image: Some(Arc::new(cube)) }).load().is_err());
+    }
+
+    fn vertex(binormal: [f32; 3], indices: [f32; 4], weights: [f32; 4]) -> RenderModelPreviewVertex {
+        RenderModelPreviewVertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            texcoord: [0.5, 0.25],
+            tangent: [1.0, 0.0, 0.0],
+            binormal,
+            node_indices: indices,
+            node_weights: weights,
+        }
+    }
+
+    /// 96-byte records: w 1 on the position and normal, the second UV zero,
+    /// the tangent's w the handedness (−1 mirrored); a weightless vertex rides
+    /// the spare; a weighted index past it is refused.
+    #[test]
+    fn h4_vertices_carry_handedness_in_the_tangent() {
+        let bytes = h4_skinned_vertices(&[vertex([0.0, 1.0, 0.0], [3.0, 1.0, 0.0, 0.0], [0.75, 0.25, 0.0, 0.0]), vertex([0.0, -1.0, 0.0], [0.0; 4], [0.0; 4])], 69).unwrap();
+        let stride = H4_SKINNED_STRIDE as usize;
+        assert_eq!(bytes.len(), 2 * stride);
+        let float = |bytes: &[u8], at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((float(&bytes, 8), float(&bytes, 12)), (3.0, 1.0), "z, then w = 1");
+        assert_eq!((float(&bytes, 24), float(&bytes, 28)), (1.0, 1.0), "normal z, then w = 1");
+        assert_eq!((float(&bytes, 32), float(&bytes, 40)), (0.5, 0.0), "texcoord, then the second UV zero");
+        assert_eq!(float(&bytes, 60), 1.0, "the tangent's w");
+        assert_eq!((float(&bytes, 64), float(&bytes, 80)), (3.0, 0.75));
+        let second = &bytes[stride..];
+        assert_eq!(float(second, 60), -1.0, "mirrored");
+        assert_eq!((float(second, 64), float(second, 80)), (69.0, 1.0));
+        assert!(h4_skinned_vertices(&[vertex([0.0, 1.0, 0.0], [69.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0])], 69).is_err());
+    }
+}
+
+/// The gate: Halo 4 objects drawn by the GL preview and by this frame from
+/// the same loaded frame and camera, in the plain look (the object's Halo 4
+/// lights, cheap lights, flares, tracers, particles, gen3 effects and screen
+/// effects dropped from both; no
+/// bloom, shadow or camo), compared pixel by pixel as B-5's and R-B's gates
+/// compare: a pixel matches when every channel is within one 8-bit step;
+/// over the pixels either picture draws at least [`DRAWN_MATCH`] must match.
+/// The control, which must fail it, is the frame from a camera turned 0.3
+/// radians.
+#[cfg(all(test, target_os = "macos"))]
+mod gate {
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::app::model_preview::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot, shot_frame};
+    use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
+    use crate::app::model_preview::next::camera::View;
+    use crate::app::model_preview::next::gpu::{Gpu, SceneTargets};
+    use crate::app::model_preview::next::harness::device;
+    use crate::app::model_preview::next::harness::gates::compare;
+    use crate::app::model_preview::next::harness::shot::shoot_into;
+    use crate::app::model_preview::next::stages::{FrameStats, run_frame};
+    use crate::core::game::GameId;
+
+    const DRAWN_MATCH: f64 = 0.98;
+    const TOLERANCE: f32 = 1.5 / 255.0;
+
+    const OBJECTS: [(&str, &str); 2] =
+        [("objects\\characters\\storm_masterchief\\storm_masterchief", "biped"), ("objects\\vehicles\\human\\storm_warthog\\storm_warthog", "vehicle")];
+
+    fn draw_scene(gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, scene: &Scene, visible: &VisibleSet, view: &View) -> (Vec<u8>, FrameStats) {
+        let targets = SceneTargets::new(gpu, SHOT_SIZE);
+        let mut last = None;
+        for _ in 0..8 {
+            let shot = shoot_into(gpu, &targets, |encoder| run_frame(gpu, desc, scene, visible, caches, view, encoder, &targets));
+            let settled = shot.stats.draws_waiting == 0 && caches.pipelines.pending() == 0;
+            last = Some((shot.ldr, shot.stats));
+            if settled {
+                break;
+            }
+            caches.pipelines.wait_idle();
+        }
+        last.expect("at least one round")
+    }
+
+    fn drawn_match(gl: &[u8], wgpu: &[u8], background: [u8; 3]) -> (usize, usize) {
+        let drawn = |pixel: &[u8]| pixel[..3].iter().zip(background).any(|(channel, clear)| channel.abs_diff(clear) > 1);
+        let (mut union, mut matched) = (0, 0);
+        for (a, b) in gl.chunks_exact(4).zip(wgpu.chunks_exact(4)) {
+            if drawn(a) || drawn(b) {
+                union += 1;
+                if a.iter().zip(b).all(|(x, y)| f32::from(x.abs_diff(*y)) / 255.0 <= TOLERANCE) {
+                    matched += 1;
+                }
+            }
+        }
+        (union, matched)
+    }
+
+    /// Per object material, how many drawn pixels differ where removing that
+    /// material changes the wgpu picture (what to look at first).
+    #[allow(clippy::too_many_arguments)]
+    fn breakdown(model: &str, built: &H4ObjectScene, frame: &ModelGpuFrame, gpu: &Gpu, caches: &mut ResourceCaches, desc: &FrameDesc, view: &View, gl: &[u8], ours: &[u8]) {
+        let tolerance = (TOLERANCE * 255.0).floor() as u8;
+        let differs = |at: usize| gl[at * 4..at * 4 + 4].iter().zip(&ours[at * 4..at * 4 + 4]).any(|(x, y)| x.abs_diff(*y) > tolerance);
+        let mut counted = vec![false; ours.len() / 4];
+        for material in 0..built.materials.len() as u32 {
+            let desc_mesh = &built.scene.meshes[0].desc;
+            let parts = desc_mesh.parts.iter().filter(|part| part.material.0 != material).cloned().collect();
+            let mut materials: Vec<MaterialEntry> = built.materials.iter().map(|(_, material)| MaterialEntry { passes: material.clone() }).collect();
+            materials.push(MaterialEntry { passes: built.composite.clone() });
+            let scene = Scene {
+                meshes: vec![MeshEntry { desc: MeshDesc { parts, ..desc_mesh.clone() } }, MeshEntry { desc: built.scene.meshes[1].desc.clone() }],
+                instances: built.scene.instances.clone(),
+                objects: Vec::new(),
+                materials,
+                constants: Default::default(),
+                bounds: built.scene.bounds,
+            };
+            let (missing, _) = draw_scene(gpu, caches, desc, &scene, &built.visible(), view);
+            let mut owned_differing = 0;
+            for (at, seen) in counted.iter_mut().enumerate() {
+                if !*seen && ours[at * 4..at * 4 + 4] != missing[at * 4..at * 4 + 4] {
+                    *seen = true;
+                    if differs(at) {
+                        owned_differing += 1;
+                    }
+                }
+            }
+            if owned_differing > 0 {
+                let (index, material) = &built.materials[material as usize];
+                let path = frame.preview.materials.get(*index).map_or("?", |known| known.shader_path.as_str());
+                eprintln!("NOTE {model}:   {owned_differing} differing pixels: {path} {:?}", material.entries());
+            }
+        }
+    }
+
+    #[test]
+    fn halo4_objects_match_the_gl_preview() {
+        let Some(source) = kit_source(GameId::Halo4) else {
+            eprintln!("halo4_objects_match_the_gl_preview: kit skipped (no Halo 4 kit)");
+            return;
+        };
+        let Some(gpu) = device::gpu_for("halo4_objects_match_the_gl_preview") else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for (model, kind) in OBJECTS {
+            let shot = Shot { model: model.to_owned(), shaders: true, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) };
+            let mut options = ShotOptions::new(GameId::Halo4);
+            options.dropped = [
+                "h4.lights",
+                "h4.cheap_lights",
+                "h4.flares",
+                "h4.tracers",
+                "particles",
+                "gen3.cheap_emitters",
+                "gen3.flares",
+                "gen3.light_volumes",
+                "gen3.strips",
+                "gen3.screen_effects",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            let gl = shoot(&source, &[(shot.clone(), options.clone())]).remove(0).pixels;
+            let loaded = shot_frame(&source, &shot, &options);
+            let frame = &loaded.frame;
+            let mut shaders = H4Shaders::new(&source);
+            let grading = frame.preview.h4.color_grading.as_ref().and_then(|(image, ..)| match &**image {
+                Image::Volume { width, height, depth, .. } => Some([*width, *height, *depth]),
+                _ => None,
+            });
+            let settings = H4CompositeSettings::new(&Gen3ScreenSettings::default(), grading);
+            let built = match h4_object_scene(&source, frame, &mut shaders, DepthConvention::GlFixup, &settings) {
+                Ok(built) => built,
+                Err(why) => {
+                    failures.push(format!("{model}: the scene did not build: {why}"));
+                    continue;
+                }
+            };
+            for note in &built.notes {
+                eprintln!("NOTE {model}: {note}");
+            }
+            eprintln!("NOTE {model}: {} materials, {} parts, grading {grading:?}", built.materials.len(), built.scene.meshes[0].desc.parts.len());
+            built.bake(frame, SHOT_SIZE);
+            let background = frame.background;
+            let view = View::from_model_camera(&frame.camera, SHOT_SIZE);
+            let mut caches = ResourceCaches::new(gpu, Budget { limit_bytes: u64::MAX });
+            built.register(&mut caches.shaders);
+            let desc = h4_object_frame(background);
+            let visible = built.visible();
+            let (ours, stats) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &view);
+            eprintln!(
+                "NOTE {model}: {} draws, {} waiting, {} failed, {} without pass, {} layout mismatches, {} missing textures, errors {:?}",
+                stats.draws, stats.draws_waiting, stats.pipelines_failed, stats.parts_without_pass, stats.layout_mismatches, stats.missing_textures, stats.errors
+            );
+            let background_bytes = background.map(|channel| (channel * 255.0).round() as u8);
+            let whole = compare(&gl, &ours, TOLERANCE);
+            let (union, matched) = drawn_match(&gl, &ours, background_bytes);
+            let drawn = matched as f64 / union.max(1) as f64;
+            eprintln!(
+                "NOTE {model}: {} of {} pixels within {TOLERANCE}, largest {:.4}; drawn: {matched} of {union} ({:.2}%)",
+                whole.pixels - whole.differing,
+                whole.pixels,
+                whole.max,
+                100.0 * drawn
+            );
+            let mut turned = frame.clone();
+            turned.camera.yaw += 0.3;
+            built.bake(&turned, SHOT_SIZE);
+            let (control, _) = draw_scene(gpu, &mut caches, &desc, &built.scene, &visible, &View::from_model_camera(&turned.camera, SHOT_SIZE));
+            built.bake(frame, SHOT_SIZE);
+            let (control_union, control_matched) = drawn_match(&gl, &control, background_bytes);
+            let control_drawn = control_matched as f64 / control_union.max(1) as f64;
+            eprintln!("NOTE {model}: control (turned 0.3 rad) drawn match {:.2}%", 100.0 * control_drawn);
+            if stats.draws > 0 && drawn < DRAWN_MATCH {
+                breakdown(model, &built, frame, gpu, &mut caches, &desc, &view, &gl, &ours);
+            }
+            if stats.draws == 0 {
+                failures.push(format!("{model}: the wgpu picture drew nothing"));
+                continue;
+            }
+            if stats.pipelines_failed > 0 || !stats.errors.is_empty() {
+                failures.push(format!("{model}: {} pipelines failed: {:?}", stats.pipelines_failed, stats.errors));
+            }
+            if union < 1000 {
+                failures.push(format!("{model}: only {union} pixels drawn"));
+            }
+            if drawn < DRAWN_MATCH {
+                failures.push(format!("{model}: {:.2}% of drawn pixels match, under {:.0}%", 100.0 * drawn, 100.0 * DRAWN_MATCH));
+            }
+            if control_drawn >= DRAWN_MATCH {
+                failures.push(format!("{model}: the turned control matched {:.2}%: the gate cannot tell a wrong picture", 100.0 * control_drawn));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}

@@ -61,7 +61,10 @@ pub const H2_VARYINGS: [(&str, &str); 11] = [
 
 /// The GL prelude's attributes (`renderer/shaders/model.vert`) by semantic:
 /// the preview's own vertex, which [`h2_skinned_layout`](super::materials::h2_skinned_layout) lays out.
-pub const H2_ATTRIBUTES: [(&str, &str); 7] = [
+/// The last three are the level's world lightmap stages' (LV-2,
+/// `h2::shader::level_resolve`): the lightmap UV, the incident radiosity and
+/// the bucket colour, which `structure::h2_level_layout` lays out.
+pub const H2_ATTRIBUTES: [(&str, &str); 10] = [
     ("a_position", "POSITION0"),
     ("a_normal", "NORMAL0"),
     ("a_texcoord", "TEXCOORD0"),
@@ -69,6 +72,9 @@ pub const H2_ATTRIBUTES: [(&str, &str); 7] = [
     ("a_binormal", "BINORMAL0"),
     ("a_node_indices", "BLENDINDICES0"),
     ("a_node_weights", "BLENDWEIGHT0"),
+    ("a_lightmap_texcoord", "TEXCOORD1"),
+    ("a_incident_radiosity", "TEXCOORD2"),
+    ("a_lightmap_color", "COLOR0"),
 ];
 
 /// The header the executor writes first in every block
@@ -79,6 +85,11 @@ const _: () = assert!(HEADER_BYTES == 64 + 16 + 16, "HEADER_MEMBERS must cover t
 
 /// The member carrying the pass's decal bias (window depth, GL's sign).
 pub const DEPTH_BIAS_MEMBER: &str = "baboon_depth_bias";
+
+/// The member that, above 0.5, puts the vertex on the far plane (reversed
+/// depth 0): what the `*_sky` vertex shaders do for a sky (LV-2). Objects
+/// leave it 0.
+pub const PIN_FAR_MEMBER: &str = "baboon_pin_far";
 
 /// The line that opens the linked block.
 const BLOCK_OPENING: &str = "layout(std140, set = 0, binding = 0) uniform hlsl_Params {";
@@ -95,6 +106,9 @@ vec4 baboon_clip(vec3 p) {
         clip = baboon_draw_view_projection * vec4(p, 1.0);
     }
     clip.z -= baboon_depth_bias * clip.w;
+    if (baboon_pin_far > 0.5) {
+        clip.z = 0.0;
+    }
     clip.y = -clip.y;
     return clip;
 }
@@ -148,6 +162,23 @@ pub fn pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
         return Err(format!("{:?}: a vertex stage translated from its tag (not ported)", pass.stage));
     }
     link(&pass.stage.source(PASS_GLSL_VERSION), pass.fragment.glsl())
+}
+
+/// A level pass (LV-2) as linked wgpu stages: [`pass_stages`], and a world
+/// lightmap pass through the GL stage its pass carries (written by
+/// `h2::shader::level_resolve` from its dynamic twin's, so it goes through
+/// `clip_position` like every written-out stage). A translated stage (a
+/// decorator's) is still refused.
+pub fn level_pass_stages(pass: &Dx9DrawPass) -> Result<H2Stages, String> {
+    match pass.vertex_source.as_deref() {
+        Some(source) if source.starts_with("#version") && source.contains("gl_Position = clip_position(") => {
+            if let Some(why) = refused_stage(pass.stage) {
+                return Err(format!("{:?}: {why}", pass.stage));
+            }
+            link(source, pass.fragment.glsl())
+        }
+        _ => pass_stages(pass),
+    }
 }
 
 /// A GL vertex stage, its uniforms taken out.
@@ -318,6 +349,7 @@ pub fn link(gl_vertex: &str, gl_pixel: &str) -> Result<H2Stages, String> {
     let (pixel, pixel_interface) = wgpu_pixel_stage(gl_pixel, &H2_VARYINGS)?;
     let mut members: Vec<(String, Layout)> = HEADER_MEMBERS.iter().map(|(name, ty)| ((*name).to_owned(), Layout::Value(*ty))).collect();
     members.push((DEPTH_BIAS_MEMBER.to_owned(), Layout::Value(ValueType::Float)));
+    members.push((PIN_FAR_MEMBER.to_owned(), Layout::Value(ValueType::Float)));
     for (name, layout) in vertex.members.into_iter().chain(pixel_members(&pixel_interface)) {
         match members.iter().find(|(known, _)| *known == name) {
             Some((_, known)) if *known == layout => {}
@@ -370,10 +402,10 @@ mod tests {
         let names: Vec<&str> = block.members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(
             names,
-            ["baboon_draw_view_projection", "baboon_draw_eye", "baboon_draw_params", DEPTH_BIAS_MEMBER, "u_center", "u_bones", "u_texture_rows", "c1"]
+            ["baboon_draw_view_projection", "baboon_draw_eye", "baboon_draw_params", DEPTH_BIAS_MEMBER, PIN_FAR_MEMBER, "u_center", "u_bones", "u_texture_rows", "c1"]
         );
         assert_eq!(block.members[3].offset as usize, HEADER_BYTES, "the bias right after the header");
-        let bones = &block.members[5];
+        let bones = &block.members[6];
         assert_eq!((bones.count, bones.stride), (6, 16));
         assert!(vertex.contains("layout(location = 0) in vec3 a_position;"), "{vertex}");
         assert!(vertex.contains("layout(location = 2) in vec2 a_texcoord;"));
@@ -397,6 +429,36 @@ mod tests {
         assert!(link(&VERTEX.replace("gl_Position = clip_position(position);", "gl_Position = vec4(position, 1.0);"), PIXEL).is_err());
         assert!(link(&VERTEX.replace("uniform vec3 u_center;", "uniform vec3 u_center;\nuniform vec3 c1;"), PIXEL).is_err());
         assert!(refused_stage(Dx9VertexStage::Prt).is_some() && refused_stage(Dx9VertexStage::Lightmap).is_none());
+    }
+
+    /// A world lightmap stage (LV-2) links with its three extra attributes
+    /// at their semantics' locations and validates in naga; a level pass
+    /// carrying such a stage links through it, one carrying a translated
+    /// stage is refused; the control, an attribute no stream feeds, is
+    /// refused.
+    #[test]
+    fn world_lightmap_stages_link_and_validate() {
+        use crate::app::model_preview::h2::shader::level_resolve::world_stage_source;
+        use crate::core::hlsl::emit::Stage;
+        use crate::core::hlsl::wgpu_tests::naga_check;
+        for per_vertex in [false, true] {
+            let source = world_stage_source(Dx9VertexStage::Lightmap, per_vertex);
+            let linked = link(&source, PIXEL).unwrap();
+            let StageSource::Glsl { source: vertex, .. } = &linked.vertex.source else { panic!("GLSL") };
+            assert!(vertex.contains("layout(location = 8) in vec2 a_lightmap_texcoord;"), "{vertex}");
+            assert!(vertex.contains("layout(location = 9) in vec3 a_incident_radiosity;"));
+            assert!(vertex.contains("layout(location = 7) in vec3 a_lightmap_color;"));
+            assert_eq!(linked.interface.attributes.len(), 10);
+            naga_check(vertex, Stage::Vertex).unwrap_or_else(|why| panic!("per vertex {per_vertex}: {why}"));
+        }
+        let mut pass = Dx9DrawPass::new(Dx9VertexStage::Lightmap, String::from(PIXEL), crate::app::model_preview::dx9::passes::Dx9Depth::default());
+        pass.vertex_source = Some(Arc::from(world_stage_source(Dx9VertexStage::Lightmap, false)));
+        assert!(level_pass_stages(&pass).is_ok());
+        assert!(pass_stages(&pass).is_err(), "the object path refuses a carried stage");
+        pass.vertex_source = Some(Arc::from("#version 410 core\nvoid main() {}\n"));
+        assert!(level_pass_stages(&pass).is_err(), "a translated stage is refused");
+        let renamed = world_stage_source(Dx9VertexStage::Lightmap, false).replace("a_lightmap_color", "a_bucket_colour");
+        assert!(link(&renamed, PIXEL).is_err());
     }
 
     /// The fix-up: under `GlFixup` near (z = -w) lands on 1 and far on 0; a

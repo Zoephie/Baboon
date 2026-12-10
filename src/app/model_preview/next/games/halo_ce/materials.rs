@@ -12,7 +12,7 @@
 //! passes by state, the blended passes of the opaque layer after them, the
 //! transparents back to front with ties in part order).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use blam_tags::bitmap::SubresourceOrder;
 
@@ -31,7 +31,8 @@ use crate::app::model_preview::next::games::halo3::materials::next_level;
 use crate::app::model_preview::next::gpu::pipeline::{BlendKey, CompareKey, CullKey, DepthBiasKey, PolygonKey, StencilKey};
 use crate::app::model_preview::next::gpu::{Filter, PassState, SamplerState, ShaderId, TextureKind, VertexLayoutId};
 use crate::app::model_preview::next::scene::bounds::{cross, normalize};
-use crate::app::model_preview::next::scene::material::MaterialTexture;
+use crate::app::model_preview::next::scene::instance::Picked;
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::next::stages::desc::TargetRef;
 use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, UniformBlock};
@@ -80,6 +81,63 @@ pub(in crate::app::model_preview) struct CeObjectValues {
     pub light_direct: Option<[f32; 3]>,
     /// The owner's two point lights (`CeFrame::points`).
     pub points: [[f32; 4]; CE_POINT_LIGHT_ROWS],
+    /// The owner's `render_lighting` for the lit model stages (rows 4–7
+    /// and the direct light); `None` keeps the pass's own rig (the GL
+    /// preview's defaults, which are `default_object_lighting`).
+    pub lighting: Option<CeLighting>,
+    /// A sky: placed each view at the camera, scaled by 1/1024
+    /// (`render_sky` MCC `0x831FC0`, 1-ce §4.3), instead of by its
+    /// instance's transform.
+    pub sky: bool,
+}
+
+/// What `render_lighting` hands the lit model stages (`model.vsh`'s
+/// c21–c25 as the GL preview's rows hold them, `ce::shaders::model`):
+/// row 4 the ambient colour, row 5 the first distant light's colour (its
+/// direction is the direct light), row 6 the second's direction, row 7 its
+/// colour. A light past `distant light count` is black.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CeLighting {
+    pub ambient: [f32; 3],
+    pub first_direction: [f32; 3],
+    pub first_color: [f32; 3],
+    pub second_direction: [f32; 3],
+    pub second_color: [f32; 3],
+}
+
+impl CeLighting {
+    /// An object's lighting as the engine computed it
+    /// (`lights_prepare_for_object_static`, CE-E's assembly).
+    pub fn of(lighting: &blam_sim::render::render_objects_static_lighting_halo1::RenderLighting) -> Self {
+        let count = usize::from(lighting.distant_light_count);
+        let color = |k: usize| if k < count { lighting.distant[k].color } else { [0.0; 3] };
+        Self {
+            ambient: lighting.ambient,
+            first_direction: lighting.distant[0].direction,
+            first_color: color(0),
+            second_direction: lighting.distant[1].direction,
+            second_color: color(1),
+        }
+    }
+
+    /// `rows` with rows 4–7 replaced (the GL preview's `vector`: w 0).
+    pub fn apply(&self, rows: &mut [[f32; 4]]) {
+        let vector = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
+        for (row, value) in [(4, self.ambient), (5, self.first_color), (6, self.second_direction), (7, self.second_color)] {
+            if let Some(slot) = rows.get_mut(row) {
+                *slot = vector(value);
+            }
+        }
+    }
+}
+
+/// The sky's placement for an eye at `eye`: `p' = eye + (p − eye) / 1024`,
+/// a uniform scale of 1/1024 and a translation of `eye × 0.99902344`
+/// (`render_sky`, 1-ce §4.3).
+pub fn sky_transform(eye: [f32; 3]) -> [f32; 12] {
+    let s = 1.0 / 1024.0;
+    let k = 1.0 - s;
+    [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s, eye[0] * k, eye[1] * k, eye[2] * k]
 }
 
 impl Default for CeObjectValues {
@@ -93,6 +151,8 @@ impl Default for CeObjectValues {
             active_camo: false,
             light_direct: None,
             points: [[0.0; 4]; CE_POINT_LIGHT_ROWS],
+            lighting: None,
+            sky: false,
         }
     }
 }
@@ -413,6 +473,11 @@ pub struct CePassMaterial {
     textures: Vec<MaterialTexture>,
     draw: Dx9DrawPass,
     values: Mutex<Arc<CeObjectValues>>,
+    /// Per level object (`PickId::object(i)` → entry `i`): one material
+    /// serves every object that shares the pass; an instance with no entry
+    /// draws with [`Self::set_object`]'s values.
+    objects: OnceLock<Arc<Vec<Arc<CeObjectValues>>>>,
+    layer: SortLayer,
 }
 
 impl std::fmt::Debug for CePassMaterial {
@@ -452,7 +517,41 @@ impl CePassMaterial {
             interface: Some(Arc::new(interface)),
             state: pass_state(&draw, show_backfaces),
         };
-        Ok(Self { entry, pass, vertex, fragment, block, textures, draw, values: Mutex::new(Arc::new(CeObjectValues::default())) })
+        Ok(Self {
+            entry,
+            pass,
+            vertex,
+            fragment,
+            block,
+            textures,
+            draw,
+            values: Mutex::new(Arc::new(CeObjectValues::default())),
+            objects: OnceLock::new(),
+            layer: SortLayer::NORMAL,
+        })
+    }
+
+    /// The same pass with its state changed by `change` (a sky part's
+    /// depth test turned off).
+    pub fn with_state(mut self, change: impl FnOnce(&mut PassState)) -> Self {
+        change(&mut self.pass.state);
+        self
+    }
+
+    /// The same pass sorting its transparent parts in `layer` (Halo CE's
+    /// `draw before water` and water groups sort ahead of the rest).
+    pub fn with_sort_layer(mut self, layer: SortLayer) -> Self {
+        self.layer = layer;
+        self
+    }
+
+    /// The level objects' values, by object index; set once.
+    pub(in crate::app::model_preview) fn set_objects(&self, objects: Arc<Vec<Arc<CeObjectValues>>>) {
+        let _ = self.objects.set(objects);
+    }
+
+    pub fn state(&self) -> &PassState {
+        &self.pass.state
     }
 
     pub fn entry(&self) -> EntryName {
@@ -478,22 +577,37 @@ impl CePassMaterial {
         self.values.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// The values `draw` reads: its level object's, else the material's own.
+    fn values_for(&self, draw: &DrawContext<'_>) -> Arc<CeObjectValues> {
+        if let Some(table) = self.objects.get()
+            && let Some(instance) = draw.scene.instances.get(draw.instance as usize)
+            && let Picked::Object(index) = instance.pick.decode()
+            && let Some(values) = table.get(index as usize)
+        {
+            return values.clone();
+        }
+        self.values()
+    }
+
     /// The block one draw writes (see the module doc): the view, the
     /// instance's placement, the pose, the pass's rows, tints and
     /// constants as `bind_dx9_uniforms` animates them.
     pub fn block_for(&self, draw: &DrawContext<'_>) -> Vec<u8> {
-        let values = self.values();
+        let values = self.values_for(draw);
         let block = &self.block;
         let mut bytes = vec![0u8; block.size as usize];
         let view = draw.view;
         let vp = view.view_projection();
         put(&mut bytes, block, "u_view_projection", 0, vp.as_flattened());
         put(&mut bytes, block, "u_depth_fixup", 0, &[if view.depth == DepthConvention::GlFixup { 1.0 } else { 0.0 }]);
-        let transform = draw
-            .scene
-            .instances
-            .get(draw.instance as usize)
-            .map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |instance| instance.transform);
+        let transform = if values.sky {
+            sky_transform(view.position)
+        } else {
+            draw.scene
+                .instances
+                .get(draw.instance as usize)
+                .map_or(crate::app::model_preview::next::scene::bounds::IDENTITY_TRANSFORM, |instance| instance.transform)
+        };
         for (row, values) in object_rows(&transform).iter().enumerate() {
             put(&mut bytes, block, "u_object", row as u32, values);
         }
@@ -511,7 +625,11 @@ impl CePassMaterial {
         put(&mut bytes, block, "u_view_back", 0, &back);
         put(&mut bytes, block, "u_reflection_scale", 0, &[DX9_REFLECTION_SCALE]);
         let lit = is_ce_lit(self.draw.stage);
-        let direct = values.light_direct.filter(|_| lit).unwrap_or(self.draw.light_direct);
+        let lighting = values.lighting.filter(|_| lit);
+        let direct = match lighting {
+            Some(lighting) => lighting.first_direction,
+            None => values.light_direct.filter(|_| lit).unwrap_or(self.draw.light_direct),
+        };
         put(&mut bytes, block, "u_light_direct", 0, &direct);
         put(&mut bytes, block, "u_light_indirect", 0, &self.draw.light_indirect);
         if lit {
@@ -521,7 +639,10 @@ impl CePassMaterial {
         }
         let time = values.time.unwrap_or(draw.scene.constants.view.time);
         let clock = Dx9Clock { time, values: values.functions.as_ref() };
-        let rows = self.draw.texture_rows_at(clock, &values.outputs);
+        let mut rows = self.draw.texture_rows_at(clock, &values.outputs);
+        if let Some(lighting) = &lighting {
+            lighting.apply(&mut rows);
+        }
         for (row, value) in rows.iter().enumerate() {
             put(&mut bytes, block, "u_texture_rows", row as u32, value);
         }
@@ -578,6 +699,10 @@ impl MaterialPasses for CePassMaterial {
 
     fn blend_constant(&self, entry: EntryName) -> Option<[f64; 4]> {
         (entry == self.entry).then_some(self.draw.blend).flatten().map(blend_constant)
+    }
+
+    fn sort_layer(&self) -> SortLayer {
+        self.layer
     }
 }
 

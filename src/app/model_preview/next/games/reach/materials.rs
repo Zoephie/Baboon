@@ -30,6 +30,7 @@
 //!   [`ReachObjectLighting`] through [`reach_level_global`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blam_tags::render_method::RenderMethod;
@@ -45,8 +46,8 @@ use crate::app::model_preview::next::games::halo3::materials::{
     ALBEDO, BoundTexture, MemberValue, camera_matrices, level_global, material_texture, node_rows, pass_state, patch_stage, sampler_groups, write_member,
 };
 use crate::app::model_preview::next::games::halo3::shaders::Halo3Vertex;
-use crate::app::model_preview::next::gpu::ShaderId;
-use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer};
+use crate::app::model_preview::next::gpu::{DepthBiasKey, PassState, ShaderId};
+use crate::app::model_preview::next::scene::material::{MaterialTexture, SortLayer, StorageData};
 use crate::app::model_preview::next::scene::mesh::{VertexAttribute, VertexFormat, VertexLayout};
 use crate::app::model_preview::next::scene::{DrawContext, EntryName, InstanceLighting, MaterialPasses, PassRef, VertexKind};
 use crate::app::model_preview::reach::lighting::{ReachObjectLighting, reach_object_lighting};
@@ -57,6 +58,54 @@ use crate::core::shader_interface::{TextureKind as InterfaceTextureKind, Uniform
 /// The material's lit pass (see the module doc): opaque parts into the
 /// accumulation after the albedo pass, blended parts among the transparents.
 pub const LIT: EntryName = EntryName("reach_object_lit");
+
+/// A decal family drawn before the lights (`render_albedo_decals`): its
+/// `default` entry into the albedo target over what the albedo pass laid,
+/// to be lit with what is under it (`gen3::pipeline::stages::albedo_decals`).
+/// A decal whose `render_pass` is `post_lighting` answers [`LIT`] instead and
+/// sorts with the transparents.
+pub const DECAL: EntryName = EntryName("reach_albedo_decal");
+
+/// `_z_buffer_mode_decals`' bias as the GL preview sets it
+/// (`polygon_offset(DECAL_SLOPE_BIAS = -0.5, DECAL_DEPTH_BIAS (-0.000005) ×
+/// DEPTH_UNITS)`, `gen3/pipeline/blend.rs`), negated for reversed depth: one
+/// wgpu step is one float step at the fragment's depth, so the constant is
+/// GL's in steps (as `halo_ce::materials::pass_state` maps it).
+pub fn decal_bias() -> DepthBiasKey {
+    let units = 0.000_005 * crate::app::model_preview::common::camera::DEPTH_UNITS;
+    DepthBiasKey::new(units.round() as i32, 0.5)
+}
+
+/// The state a decal's `default` draws under (`albedo_decals`): its blend,
+/// depth tested and not written, the decal bias; into the albedo target
+/// only, its RGB alone where the decal leaves the specular mask in alpha
+/// (`render_mesh_part_default`, Reach X360 `0x826754D8`: only a `modulate`
+/// specular writes alpha), and never the normal target.
+pub fn decal_state(blend: Gen3Blend, two_sided: bool, modulates_specular: bool) -> PassState {
+    let mut state = pass_state(DECAL, blend, two_sided);
+    state.depth_write = false;
+    state.bias = decal_bias();
+    let mask = if modulates_specular { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR };
+    state.write_mask = [mask.bits() as u8, 0, 0, 0];
+    state
+}
+
+/// A post-lighting decal's state: blended among the transparents
+/// (`blended_material_state`) with the decal bias.
+pub fn post_lighting_decal_state(blend: Gen3Blend, two_sided: bool) -> PassState {
+    let mut state = pass_state(LIT, blend, two_sided);
+    state.depth_write = false;
+    state.bias = decal_bias();
+    state
+}
+
+/// The level frame's lit entries a Reach material answers with its own
+/// [`LIT`] pass: opaque parts in static lighting, blended parts in the
+/// transparents (the part's kind picks the stage).
+fn canonical(entry: EntryName) -> EntryName {
+    use super::level_frame::{STATIC_LIGHTING, TRANSPARENT};
+    if entry == STATIC_LIGHTING || entry == TRANSPARENT { LIT } else { entry }
+}
 
 /// The shader group `c_render_method::get_culling_mode` draws with no face
 /// culled: `shader_foliage`.
@@ -98,11 +147,21 @@ const SKINNED_SEMANTICS: [(&str, &[ValueType]); 6] = [
     ("BLENDWEIGHT0", &[ValueType::Vec4]),
 ];
 
+/// The semantics a vertex layout feeds, with the types a stage may read
+/// them as.
+pub type FedSemantics = &'static [(&'static str, &'static [ValueType])];
+
 /// Why a pass's attributes cannot be fed from [`reach_skinned_layout`].
+#[cfg(test)]
 fn attributes_fed(interface: &WgpuInterface) -> Result<(), String> {
+    attributes_fed_by(interface, &SKINNED_SEMANTICS)
+}
+
+/// Why a pass's attributes cannot be fed from a layout feeding `semantics`.
+fn attributes_fed_by(interface: &WgpuInterface, semantics: FedSemantics) -> Result<(), String> {
     for attribute in &interface.attributes {
-        let Some((_, types)) = SKINNED_SEMANTICS.iter().find(|(semantic, _)| *semantic == attribute.semantic) else {
-            return Err(format!("it reads {}, which Reach's skinned vertex has not", attribute.semantic));
+        let Some((_, types)) = semantics.iter().find(|(semantic, _)| *semantic == attribute.semantic) else {
+            return Err(format!("it reads {}, which the vertex has not", attribute.semantic));
         };
         if !types.contains(&attribute.ty) {
             return Err(format!("it reads {} as {:?}", attribute.semantic, attribute.ty));
@@ -206,6 +265,44 @@ pub fn mapped_pose(pose: &[[f32; 4]], map: &[usize]) -> Vec<[f32; 4]> {
     map.iter().flat_map(|&node| std::array::from_fn::<_, 3, _>(|row| pose.get(node * 3 + row).copied().unwrap_or(identity[row]))).collect()
 }
 
+/// `name` with `GlobalTexture_` (the translator's prefix for an engine
+/// texture) taken off.
+fn engine_name(name: &str) -> &str {
+    name.strip_prefix("GlobalTexture_").unwrap_or(name)
+}
+
+/// The lightmap texture a structure pass's binding `name` reads, if it is
+/// one of the lightmap's (`lightmap_sampling.fx`).
+pub fn level_texture(name: &str, level: &ReachLevelBindings) -> Option<MaterialTexture> {
+    match engine_name(name) {
+        "lightprobe_dir_and_bandwidth_ps" => level.direction.clone(),
+        "lightprobe_hdr_color_ps" => level.intensity.clone(),
+        "g_direction_lut" => level.direction_lut.clone(),
+        _ => None,
+    }
+}
+
+/// A structure pass's lightmap constants for a draw lit by `lighting`:
+/// `p_lightmap_compress_constant_0` (the BSP's per-pixel scalar) and
+/// `per_vertex_lighting_offset` (`static_per_vertex_vs`: probe =
+/// `SV_VertexID − x`; a cluster's draw starts its probes at the record's
+/// `pervertex block offset`, so x is that offset negated, an instance's 0,
+/// R-E's reading of `0x14080ABF0`; y the block's hdr scale).
+pub fn level_uniform(name: &str, level: &ReachLevelBindings, lighting: InstanceLighting) -> Option<Gen3Value> {
+    match name {
+        "p_lightmap_compress_constant_0" => Some(Gen3Value::Floats(level.compress)),
+        "per_vertex_lighting_offset" => {
+            let hdr = level.per_vertex.as_ref().map_or(0.0, |(_, hdr)| *hdr);
+            let first = match lighting {
+                InstanceLighting::PerVertex { offset, .. } => -(offset as i32 as f32),
+                _ => 0.0,
+            };
+            Some(Gen3Value::Floats(super::lightmaps::per_vertex_lighting_offset_signed(first, hdr)))
+        }
+        _ => None,
+    }
+}
+
 /// What one Reach object's passes read this frame (the object view's, or a
 /// level draw's).
 #[derive(Debug, Clone, Default)]
@@ -234,8 +331,51 @@ struct EntryPass {
     interface: Arc<WgpuInterface>,
 }
 
+/// What a level structure part's passes read beyond the material's own
+/// (4-reach-digest.md section 1a; kit `templated\lightmap_sampling.fx`):
+/// its BSP's per-pixel dual-vMF maps and compression scalar, the per-vertex
+/// probe buffer (bound as a storage buffer, `per_vertex_lightprobe_buffer`)
+/// with its hdr scale, the direction LUT, and the light a draw lit by no
+/// probe reads (the sky's: its `default dual vmf` and sun,
+/// `set_lightmap_analytical_light_constants`).
+#[derive(Debug, Clone, Default)]
+pub struct ReachLevelBindings {
+    /// `lightprobe_dir_and_bandwidth_ps`: the Lbsp's `light direction
+    /// texture reference`.
+    pub direction: Option<MaterialTexture>,
+    /// `lightprobe_hdr_color_ps`: its `light intensity texture reference`
+    /// (a 3-layer array).
+    pub intensity: Option<MaterialTexture>,
+    /// `g_direction_lut`: `rasterizer\direction_lut_1002`.
+    pub direction_lut: Option<MaterialTexture>,
+    /// `p_lightmap_compress_constant_0` (`lightmaps::per_pixel_compress_constant`).
+    pub compress: [f32; 4],
+    /// The per-vertex block's probes (`PerVertexBuffer::bytes`) and its hdr
+    /// scale (`per_vertex_lighting_offset.y`).
+    pub per_vertex: Option<(StorageData, f32)>,
+    /// The index (in the level's light table, [`ReachMaterial::set_lights`])
+    /// of the light a draw not lit by a probe reads.
+    pub sky_light: Option<u32>,
+}
+
+/// The vertex a material's passes are translated on and fed from.
+#[derive(Debug, Clone)]
+pub struct ReachVertexSpec {
+    pub vertex: Halo3Vertex,
+    pub layout: VertexLayout,
+    pub semantics: FedSemantics,
+}
+
+impl ReachVertexSpec {
+    /// An object's: the skinned vertex ([`reach_skinned_layout`]).
+    pub fn skinned() -> Self {
+        Self { vertex: Halo3Vertex::Skinned, layout: reach_skinned_layout(), semantics: &SKINNED_SEMANTICS }
+    }
+}
+
 /// A Reach render method drawn on an object, with the GL preview's resolved
-/// material (values, maps, change colours, animations).
+/// material (values, maps, change colours, animations); or on a level's
+/// structure, with its [`ReachLevelBindings`].
 pub struct ReachMaterial {
     gen3: Arc<Gen3Material>,
     passes: Vec<EntryPass>,
@@ -246,6 +386,13 @@ pub struct ReachMaterial {
     node_maps: Mutex<Option<Arc<NodeMaps>>>,
     lights: Mutex<Option<Arc<[ReachObjectLighting]>>>,
     entries: Vec<(EntryName, String)>,
+    /// A structure material's lightmap bindings; `None` for an object's.
+    level: Option<Arc<ReachLevelBindings>>,
+    /// A pre-lighting decal: drawn at [`DECAL`] only, never as a blended part.
+    albedo_decal: bool,
+    /// A level draw's exposure in stops (`f32` bits): the camera effects'
+    /// (`CameraFxValues::stops`), 0 until set.
+    stops: AtomicU32,
 }
 
 impl std::fmt::Debug for ReachMaterial {
@@ -254,30 +401,58 @@ impl std::fmt::Debug for ReachMaterial {
     }
 }
 
+/// The entries a decal family draws: its `default` at [`DECAL`] before the
+/// lights, or at [`LIT`] after them (`render_pass` `post_lighting`; the GL
+/// preview's `compile_passes` takes `default` for any decal).
+pub fn decal_entries(entry_points: &[String], after_lighting: bool) -> Option<Vec<(EntryName, &'static str)>> {
+    entry_points.iter().any(|known| known == "default").then(|| vec![(if after_lighting { LIT } else { DECAL }, "default")])
+}
+
 impl ReachMaterial {
     /// `method` with `gen3`, the GL preview's material for it: its passes
-    /// ([`reach_entries`]) translated on the skinned vertex, patched for
-    /// `depth`. `show_backfaces` (the preview's toggle) or a foliage method
-    /// draws both faces.
+    /// ([`reach_entries`], or [`decal_entries`] for a decal) translated on
+    /// the skinned vertex, patched for `depth`. `show_backfaces` (the
+    /// preview's toggle) or a foliage method draws both faces.
     pub fn new(shaders: &mut ReachShaders, method: &RenderMethod, gen3: Arc<Gen3Material>, depth: DepthConvention, show_backfaces: bool) -> Result<Self, String> {
         let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
-        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
         if definition.name == "screen" {
             return Err("a screen shader draws over the picture, which the object frame does not".to_owned());
         }
-        if definition.is_decal() {
-            return Err("a decal draws into the albedo target (`render_albedo_decals`), which the object frame does not yet".to_owned());
-        }
-        let wanted = reach_entries(&definition.entry_points, gen3.blend).ok_or_else(|| format!("{} has no lit entry", definition.path))?;
+        let wanted = if definition.is_decal() {
+            decal_entries(&definition.entry_points, gen3.after_lighting).ok_or_else(|| format!("{}: a decal without `default`", definition.path))?
+        } else {
+            reach_entries(&definition.entry_points, gen3.blend).ok_or_else(|| format!("{} has no lit entry", definition.path))?
+        };
         let two_sided = show_backfaces || method.group_tag == FOLIAGE_GROUP;
+        Self::with_entries(shaders, method, gen3, &wanted, &ReachVertexSpec::skinned(), depth, two_sided, None)
+    }
+
+    /// `method`'s `wanted` entries (each `(frame entry, rmdf entry)`)
+    /// translated on `spec`'s vertex for `depth`, with `level`'s bindings
+    /// for a structure part. A decal's passes take [`decal_state`] (or
+    /// [`post_lighting_decal_state`]); everything else `pass_state`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_entries(
+        shaders: &mut ReachShaders,
+        method: &RenderMethod,
+        gen3: Arc<Gen3Material>,
+        wanted: &[(EntryName, &'static str)],
+        spec: &ReachVertexSpec,
+        depth: DepthConvention,
+        two_sided: bool,
+        level: Option<Arc<ReachLevelBindings>>,
+    ) -> Result<Self, String> {
+        let definition = shaders.definition(&method.definition_path).ok_or_else(|| format!("{} did not read", method.definition_path))?;
+        let options: Vec<usize> = method.options.iter().map(|option| (*option).max(0) as usize).collect();
+        let decal = definition.is_decal();
         let groups = sampler_groups(&gen3);
         let states: Vec<(&str, u32)> = groups.iter().map(|(name, id)| (name.as_str(), *id)).collect();
-        let layout = reach_skinned_layout().id();
+        let layout = spec.layout.id();
         let (mut passes, mut stages, mut entries) = (Vec::new(), Vec::new(), Vec::new());
-        for (entry, name) in wanted {
-            let translated = shaders.method_pass(&definition, &options, name, Halo3Vertex::Skinned, &states)?;
+        for &(entry, name) in wanted {
+            let translated = shaders.method_pass(&definition, &options, name, spec.vertex, &states)?;
             let interface = translated.interface.clone().ok_or_else(|| format!("{name}: a pass without an interface"))?;
-            attributes_fed(&interface).map_err(|why| format!("{} {name}: {why}", definition.path))?;
+            attributes_fed_by(&interface, spec.semantics).map_err(|why| format!("{} {name}: {why}", definition.path))?;
             let mut stage_of = |id, kind: Stage| -> Result<_, String> {
                 let kept = shaders.stage(id).ok_or_else(|| format!("{name}: a stage the translator did not keep"))?;
                 let text = patch_stage(&kept.source, kind, depth).map_err(|why| format!("{} {name}: {why}", definition.path))?;
@@ -288,12 +463,18 @@ impl ReachMaterial {
             };
             let vertex = stage_of(translated.vertex, Stage::Vertex)?;
             let fragment = translated.fragment.map(|id| stage_of(id, Stage::Pixel)).transpose()?;
-            // `pass_state` keys the albedo pass by Halo 3's ALBEDO, which is ours too.
-            let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state: pass_state(entry, gen3.blend, two_sided) };
+            let state = match (decal, entry == DECAL) {
+                (true, true) => decal_state(gen3.blend, two_sided, gen3.decal_modulates_specular),
+                (true, false) => post_lighting_decal_state(gen3.blend, two_sided),
+                // `pass_state` keys the albedo pass by Halo 3's ALBEDO, which is ours too.
+                (false, _) => pass_state(entry, gen3.blend, two_sided),
+            };
+            let pass = PassRef { vertex, fragment, layout, interface: Some(interface.clone()), state };
             passes.push(EntryPass { entry, pass, interface });
             entries.push((entry, name.to_owned()));
         }
-        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries })
+        let albedo_decal = decal && !gen3.after_lighting;
+        Ok(Self { gen3, passes, stages, object: Mutex::new(None), node_maps: Mutex::new(None), lights: Mutex::new(None), entries, level, albedo_decal, stops: AtomicU32::new(0) })
     }
 
     pub fn register(&self, cache: &mut ShaderCache) {
@@ -302,8 +483,15 @@ impl ReachMaterial {
         }
     }
 
+    /// Whether its parts draw among the transparents: a blended method, but
+    /// never a pre-lighting decal (it draws at [`DECAL`] alone).
     pub fn blended(&self) -> bool {
-        self.gen3.blend != Gen3Blend::Opaque
+        self.gen3.blend != Gen3Blend::Opaque && !self.albedo_decal
+    }
+
+    /// Whether it is a decal drawn before the lights ([`DECAL`]).
+    pub fn albedo_decal(&self) -> bool {
+        self.albedo_decal
     }
 
     pub fn entries(&self) -> &[(EntryName, String)] {
@@ -394,6 +582,13 @@ impl ReachMaterial {
         *self.object.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(values));
     }
 
+    /// A level draw's exposure: `g_exposure` and `g_alt_exposure` at `stops`
+    /// (`setup_render_target_globals_with_exposure`, as the GL preview's
+    /// `stops_exposure`).
+    pub fn set_exposure_stops(&self, stops: f32) {
+        self.stops.store(stops.to_bits(), Ordering::Relaxed);
+    }
+
     /// A level's object lighting: a draw lit by `InstanceLighting::Probe(i)`
     /// reads light `i`.
     pub(in crate::app::model_preview) fn set_lights(&self, lights: Arc<[ReachObjectLighting]>) {
@@ -406,16 +601,31 @@ impl ReachMaterial {
         }
         let lights = self.lights.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let instance = draw.scene.instances.get(draw.instance as usize);
-        let light = match instance.map(|instance| instance.lighting) {
-            Some(InstanceLighting::Probe(index)) => lights.as_deref().and_then(|lights| lights.get(index as usize)),
-            _ => None,
+        let lighting = instance.map_or(InstanceLighting::None, |instance| instance.lighting);
+        let index = match lighting {
+            InstanceLighting::Probe(index) => Some(index),
+            _ => self.level.as_ref().and_then(|level| level.sky_light),
         };
+        let light = index.and_then(|index| lights.as_deref().and_then(|lights| lights.get(index as usize)));
         let view = draw.view;
         let vp = view.view_projection();
         let view_projection: [f32; 16] = std::array::from_fn(|i| vp[i / 4][i % 4]);
         let row = |r: usize| [view.view[0][r], view.view[1][r], view.view[2][r]];
         let (view_matrix, camera_to_world) = camera_matrices(view.forward, row(1), view.position);
-        let globals = self.uniform_names().into_iter().filter_map(|name| reach_level_global(name, view, light).map(|value| (name.to_owned(), value))).collect();
+        let level = self.level.as_deref();
+        let stops = f32::from_bits(self.stops.load(Ordering::Relaxed));
+        let globals = self
+            .uniform_names()
+            .into_iter()
+            .filter_map(|name| {
+                let value = match name {
+                    "g_exposure" => Some(Gen3Value::Floats(stops_exposure(stops))),
+                    "g_alt_exposure" => Some(Gen3Value::Floats(stops_alt_exposure(stops))),
+                    _ => level.and_then(|level| level_uniform(name, level, lighting)).or_else(|| reach_level_global(name, view, light)),
+                };
+                value.map(|value| (name.to_owned(), value))
+            })
+            .collect();
         Arc::new(ReachObjectValues {
             view_projection,
             view: view_matrix,
@@ -439,8 +649,12 @@ impl ReachMaterial {
         let resolved: Vec<_> = bindings
             .iter()
             .map(|binding| {
-                let frame = self.animated_frame(&binding.name, values);
-                (bound_texture(&self.gen3, &binding.name, binding.kind, frame), binding.sampler_slot)
+                let lightmap = self.level.as_deref().and_then(|level| level_texture(&binding.name, level));
+                let bound = match lightmap {
+                    Some(texture) => (texture.key, texture.source, texture.sampler),
+                    None => bound_texture(&self.gen3, &binding.name, binding.kind, self.animated_frame(&binding.name, values)),
+                };
+                (bound, binding.sampler_slot)
             })
             .collect();
         resolved
@@ -475,7 +689,7 @@ impl MaterialPasses for ReachMaterial {
     /// names: an object's mesh is the skinned vertex.
     fn pass(&self, entry: EntryName, vertex: VertexKind) -> Option<PassRef> {
         let _ = vertex;
-        self.entry_pass(entry).map(|pass| pass.pass.clone())
+        self.entry_pass(canonical(entry)).map(|pass| pass.pass.clone())
     }
 
     /// Never: every draw's block holds its own instance's nodes and light.
@@ -485,12 +699,23 @@ impl MaterialPasses for ReachMaterial {
     }
 
     fn draw_textures(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<MaterialTexture> {
-        let Some(pass) = self.entry_pass(entry) else { return Vec::new() };
+        let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
         self.pass_textures(&pass.interface, &self.draw_values(draw))
     }
 
+    /// A structure pass reading `per_vertex_lightprobe_buffer` binds its
+    /// BSP's per-vertex block; nothing else reads storage.
+    fn draw_storage(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<StorageData> {
+        let _ = draw;
+        let Some(pass) = self.entry_pass(canonical(entry)) else { return Vec::new() };
+        match (&self.level, pass.interface.buffers.is_empty()) {
+            (Some(level), false) => level.per_vertex.iter().map(|(data, _)| data.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn draw_uniforms(&self, entry: EntryName, draw: &DrawContext<'_>) -> Vec<u8> {
-        let Some(block) = self.entry_pass(entry).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
+        let Some(block) = self.entry_pass(canonical(entry)).and_then(|pass| pass.interface.block.as_ref()) else { return Vec::new() };
         let maps = self.node_maps.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let map = maps.as_deref().and_then(|maps| maps.get(&(draw.mesh.0, draw.part)));
         self.block_bytes(block, &self.draw_values(draw), map.map(|map| &map[..]))
@@ -596,5 +821,62 @@ mod tests {
         assert_eq!(reach_level_global("g_exposure", &view, None), Some(Gen3Value::Floats(stops_exposure(0.0))));
         assert_eq!(reach_level_global("Camera_Position_PS", &view, None), Some(Gen3Value::Floats([1.0, 2.0, 3.0, 0.0])));
         assert_eq!(reach_level_global("dynamic_environment_blend", &view, None), Some(Gen3Value::Floats([0.0, 0.0, 0.0, 1.0])), "Reach's, not Halo 3's");
+    }
+
+    /// A pre-lighting decal writes the albedo's RGB alone (alpha too only
+    /// when its specular modulates), never the normal, depth tested but not
+    /// written, pulled toward the eye; the control: the plain blended lit
+    /// pass has no bias and writes every target.
+    #[test]
+    fn decals_draw_into_the_albedo_as_the_gl_preview_does() {
+        let leave = decal_state(Gen3Blend::AlphaBlend, false, false);
+        assert!(!leave.depth_write);
+        assert_eq!(leave.write_mask, [wgpu::ColorWrites::COLOR.bits() as u8, 0, 0, 0]);
+        let bias = leave.bias.state();
+        assert_eq!((bias.constant, bias.slope_scale), (84, 0.5), "GL's -0.000005 × 2^24 and -0.5, reversed");
+        let modulate = decal_state(Gen3Blend::Multiply, false, true);
+        assert_eq!(modulate.write_mask[0], wgpu::ColorWrites::ALL.bits() as u8);
+        let lit = pass_state(LIT, Gen3Blend::AlphaBlend, false);
+        assert_eq!(lit.bias, DepthBiasKey::NONE);
+        assert_ne!(lit.write_mask, leave.write_mask);
+        let post = post_lighting_decal_state(Gen3Blend::AlphaBlend, false);
+        assert_eq!((post.bias, post.blend), (decal_bias(), lit.blend));
+    }
+
+    /// A decal draws its `default`: at [`DECAL`] before the lights, at
+    /// [`LIT`] after them; without `default`, nothing.
+    #[test]
+    fn decal_entries_follow_the_render_pass() {
+        let entries = definition(&["default", "albedo"]);
+        assert_eq!(decal_entries(&entries, false), Some(vec![(DECAL, "default")]));
+        assert_eq!(decal_entries(&entries, true), Some(vec![(LIT, "default")]));
+        assert_eq!(decal_entries(&definition(&["albedo"]), false), None);
+    }
+
+    /// The level frame's lit entries reach the material's own lit pass; its
+    /// albedo, single-pass and decal entries stay themselves.
+    #[test]
+    fn level_entries_map_to_the_lit_pass() {
+        use super::super::level_frame::{SINGLE_PASS, STATIC_LIGHTING, TRANSPARENT};
+        assert_eq!((canonical(STATIC_LIGHTING), canonical(TRANSPARENT)), (LIT, LIT));
+        for kept in [ALBEDO, SINGLE_PASS, DECAL, LIT] {
+            assert_eq!(canonical(kept), kept);
+        }
+    }
+
+    /// A cluster's draw reads its probes from the record's offset (x is it
+    /// negated), an instance's from 0, both at the block's hdr scale; the
+    /// compression scalar is the BSP's; other names are not the lightmap's.
+    #[test]
+    fn lightmap_constants_follow_the_draw() {
+        let level = ReachLevelBindings { compress: [3.5, 0.0, 0.0, 0.0], per_vertex: Some((StorageData::new(Arc::from(vec![0u8; 8])), 2.0)), ..Default::default() };
+        let cluster = InstanceLighting::PerVertex { bsp: 0, offset: 120 };
+        assert_eq!(level_uniform("per_vertex_lighting_offset", &level, cluster), Some(Gen3Value::Floats([-120.0, 2.0, 0.0, 0.0])));
+        let instance = InstanceLighting::PerVertex { bsp: 0, offset: 0 };
+        assert_eq!(level_uniform("per_vertex_lighting_offset", &level, instance), Some(Gen3Value::Floats([0.0, 2.0, 0.0, 0.0])));
+        assert_eq!(level_uniform("p_lightmap_compress_constant_0", &level, instance), Some(Gen3Value::Floats([3.5, 0.0, 0.0, 0.0])));
+        assert_eq!(level_uniform("g_exposure", &level, instance), None);
+        assert!(level_texture("GlobalTexture_lightprobe_hdr_color_ps", &level).is_none(), "no map given");
+        assert!(level_texture("base_map", &level).is_none());
     }
 }
