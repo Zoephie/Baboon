@@ -713,10 +713,11 @@ mod tests {
     /// shadow bit (2) translate for wgpu and validate in naga. 187's bind the
     /// map (`ps_shadow_depth_map…`) in the depth's point-clamp sampler slot
     /// and declare the Poisson taps and the light constants the block is
-    /// written with (by name: a renamed member would be left at 0). 204's
-    /// source ignores `useShadow`: each shadow technique binds its unshadowed
-    /// twin's textures (the disagreeing case: 187's bind a map their
-    /// twins do not).
+    /// written with (by name: a renamed member would be left at 0), and
+    /// differ from their unshadowed twins (`useShadow` passed true, not
+    /// false). 204's source ignores `useShadow`: each shadow technique binds
+    /// its unshadowed twin's textures and no map (the disagreeing case for
+    /// 187's map).
     #[test]
     fn halo4_shadow_light_techniques_bind_the_map() {
         use super::super::lights::{GOBO_SPECULAR, POINT_PHYSICALLY_CORRECT, light_pixel_stage};
@@ -751,9 +752,17 @@ mod tests {
                     assert_eq!(plain_names, names, "explicit {index}: technique {technique} binds other textures than its unshadowed twin");
                     continue;
                 }
-                // The disagreeing case: 187's unshadowed twin binds no map.
-                let (_, plain_interface) = light_pixel_stage(&mut shaders, &source, index, technique & !2).unwrap_or_else(|e| panic!("explicit {index} technique {}: {e}", technique & !2));
-                assert!(!plain_interface.textures.iter().any(|t| t.name.starts_with("ps_shadow_depth_map")), "explicit {index} technique {} binds a map without the shadow bit", technique & !2);
+                // The translator keeps a branch on a constant argument (as
+                // `halo4_gobo_light_techniques_validate_in_naga` says of the
+                // gobo), so 187's unshadowed twin declares the map too (its
+                // light binds white there: depth 1, lit, and never read with
+                // `useShadow` false). The twin is still another technique:
+                // its stage passes `useShadow` false where this one passes
+                // true, so the two texts differ. The disagreeing case for the
+                // map itself is 204 above, which binds none.
+                let (plain_stage, _) = light_pixel_stage(&mut shaders, &source, index, technique & !2).unwrap_or_else(|e| panic!("explicit {index} technique {}: {e}", technique & !2));
+                let StageSource::Glsl { source: plain_text, .. } = &plain_stage.source else { panic!("a GLSL stage") };
+                assert_ne!(plain_text, text, "explicit {index}: technique {technique} translates as its unshadowed twin {}", technique & !2);
                 let map = interface.textures.iter().find(|t| t.name.starts_with("ps_shadow_depth_map")).unwrap_or_else(|| panic!("explicit {index} technique {technique} binds no shadow map"));
                 if let Some(depth) = interface.textures.iter().find(|t| t.name == "depth_samplerTexture") {
                     assert_eq!(map.sampler_slot, depth.sampler_slot, "the map shares the depth's point-clamp slot");

@@ -69,6 +69,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use blam_sim::geometry::geometry_sampling::object_struct;
 use blam_sim::objects::object_lod_halo4::{EPSILON, Halo4ImposterPolicy, Halo4ModelLod, Halo4ModelLodFields, halo4_lod_distance, halo4_model_bounding_radius};
 use blam_tags::{TagFieldData, TagFile};
 
@@ -641,7 +642,15 @@ pub fn h4_object_imposters_layer(
         let Some(instances) = model_instances.get(&object.pick).filter(|i| !i.is_empty()) else { continue };
         let Some((group, path)) = &object.definition else { continue };
         let Some(group_tag) = object_group_tag(group) else { continue };
-        let Some(model_path) = reader.load(path, group, group_tag).ok().and_then(|tag| tag.root().read_tag_ref_with_group("model").map(|(_, p)| p.trim().to_owned())).filter(|p| !p.is_empty()) else {
+        // `model` is the embedded object struct's (`scenery` → `object`), not
+        // the root's: Halo 4's definitions nest it (`object_struct`, as
+        // `halo3_level_objects` reads it).
+        let Some(model_path) = reader
+            .load(path, group, group_tag)
+            .ok()
+            .and_then(|tag| object_struct(tag.root(), 0).and_then(|object| object.read_tag_ref_with_group("model")).map(|(_, p)| p.trim().to_owned()))
+            .filter(|p| !p.is_empty())
+        else {
             continue;
         };
         let (lod, geometry) = models

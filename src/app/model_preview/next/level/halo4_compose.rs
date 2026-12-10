@@ -2017,7 +2017,10 @@ mod tests {
         let mut bare = super::super::scene_build::build_level_scene(&level);
         let control = dress_halo4(&level, &mut bare, &source, Some(&assembly));
         assert_eq!(control.stats.decorator_blocks, 0);
-        assert!(!control.frame.stages.iter().any(|s| s.name == "decorators" || s.name == "stipple"), "the control has no decorator stage");
+        assert!(!control.frame.stages.iter().any(|s| s.name == "decorators"), "the control has no decorator stage");
+        // The stipple pattern stays only for the object imposters' hand-over.
+        let object_imposters = control.object_imposters.is_some();
+        assert!(object_imposters || !control.frame.stages.iter().any(|s| s.name == "stipple"), "the control's stipple serves only the object imposters");
         // The composite stays only for what the imposters stamp (stage 12 is
         // added for them when the decorators did not).
         println!("control: {} imposters, composite {}", control.stats.imposters, control.stats.single_pass_composite);
@@ -2282,9 +2285,9 @@ mod tests {
         // into the light, and gore valley has imposters: every shot drops
         // their stage, so the composite carries the decorators' stamps alone.
         let with = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "instance imposters");
-        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite" && s.name != "instance imposters");
+        let neither = |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| frame.stages.retain(|s| s.name != "decorators" && s.name != "single-pass composite" && s.name != "instance imposters" && s.name != "object imposters");
         let empty = |frame: &mut FrameDesc, view: &crate::app::model_preview::next::camera::View| {
-            frame.stages.retain(|s| s.name != "instance imposters");
+            frame.stages.retain(|s| s.name != "instance imposters" && s.name != "object imposters");
             for stage in frame.stages.iter_mut().filter(|s| s.name == "decorators") {
                 stage.view = Some(Arc::new(StageView { view: *view, visible: Some(VisibleSet::default()), viewport: None }));
             }
@@ -3978,13 +3981,15 @@ mod tests {
 
     /// With the Halo 4 kit (GPU): `ca_canyon`'s shadowed screen-space spots
     /// (G-H4f) draw their maps. From beside a spot, looking into its pool,
-    /// the frame with the casters differs from the frame whose maps hold none
-    /// (cleared to 1: every pixel lit). The control: the camera turned away
-    /// changes ≤ 4 px.
+    /// the frame with that spot's casters (and no other spot's) differs from
+    /// the frame whose maps hold none (cleared to 1: every pixel lit). The
+    /// control: the camera turned away changes ≤ 4 px.
     #[test]
     fn canyon_light_shadows_change_the_picture() {
         use crate::app::model_preview::next::cache::{Budget, ResourceCaches};
         use crate::app::model_preview::next::harness::device;
+        use crate::app::model_preview::next::scene::VisibleSet;
+        use crate::app::model_preview::next::stages::StageView;
         use std::sync::atomic::Ordering;
         let Some(loaded) = load_halo4("levels\\multi\\ca_canyon\\ca_canyon", "canyon_light_shadows_change_the_picture") else { return };
         let gpu = device::gpu().expect("a windowless adapter");
@@ -4008,9 +4013,32 @@ mod tests {
             let eye: [f32; 3] = std::array::from_fn(|k| p[k] - d[k] * 0.2 * r + side[k] * 0.3 * r);
             let target: [f32; 3] = std::array::from_fn(|k| p[k] + d[k] * 0.5 * r);
             let away: [f32; 3] = std::array::from_fn(|k| 2.0 * eye[k] - target[k]);
+            // "With" draws this light's casters only: the other shadowed
+            // spots' maps hold none (cleared to 1, lit), as in "without".
+            // So the pair differs by this light's shadow alone, and a turned
+            // camera that frames another spot's pool (the first run's
+            // control: 1070 px with 3 spots framed, the spot at x ≈ 23.6
+            // lighting what the camera turned from x ≈ 10.4 looks at) does
+            // not count that spot's shadow against this one.
+            let own = light.quad;
+            let only_this = move |frame: &mut FrameDesc, _: &crate::app::model_preview::next::camera::View| {
+                // A generate stage's light is the stage after it
+                // (`H4LightShadows::stages`).
+                let others: Vec<usize> = frame
+                    .stages
+                    .windows(2)
+                    .enumerate()
+                    .filter(|(_, pair)| pair[0].name == "halo4 light shadow generate" && pair[1].view.as_ref().and_then(|v| v.visible.as_ref()).and_then(|v| v.instances.first()).map(|&(q, _)| q) != Some(own))
+                    .map(|(i, _)| i)
+                    .collect();
+                for i in others {
+                    let cleared = frame.stages[i].view.as_ref().map(|v| Arc::new(StageView { view: v.view, visible: Some(VisibleSet::default()), viewport: v.viewport }));
+                    frame.stages[i].view = cleared;
+                }
+            };
             let mut pair = |camera: crate::app::model_preview::next::camera::FreeCamera| {
                 shadows.casters_shown.store(true, Ordering::Relaxed);
-                let with = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
+                let with = level_shot(&loaded, camera, &only_this, &all, &mut caches, SIZE);
                 shadows.casters_shown.store(false, Ordering::Relaxed);
                 let without = level_shot(&loaded, camera, &none, &all, &mut caches, SIZE);
                 shadows.casters_shown.store(true, Ordering::Relaxed);
